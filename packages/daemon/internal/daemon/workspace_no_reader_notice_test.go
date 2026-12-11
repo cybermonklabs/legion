@@ -93,8 +93,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			if err := runner.notice(ctx, architectRow, architect); err != nil {
 				t.Fatalf("run the architect's row: %v", err)
 			}
-			if err := runner.finish(ctx, architectRow); err != nil {
-				t.Fatalf("finish the architect's row: %v", err)
+			if kept, err := runner.finish(ctx, architectRow); err != nil || kept {
+				t.Fatalf("finish the architect's row: kept %t, %v", kept, err)
 			}
 			got := observed()
 			if !strings.HasPrefix(got.Architect.Outcome, tc.architect) || got.Architect.DeliveredAt.IsZero() == tc.delivered ||

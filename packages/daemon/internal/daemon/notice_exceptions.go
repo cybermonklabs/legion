@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -36,10 +37,6 @@ const noticeExceptionSubjects = "notifications.envoy.exceptions." + notify.RoleT
 // errNoticeException is a report the listener sent that cannot be read as the failed forward of
 // a notice.
 var errNoticeException = errors.New("malformed role-lane exception")
-
-// Match the notice kind before decoding a row the executor already decoded, as ownerStepOfRow
-// does for owner-step notices. Only no-reader finishes need their notice payload again.
-var noReaderNoticeKind = []byte(record.WorkspaceNoReaderNotice)
 
 // roleLaneException is the listener's report of one failed role-lane forward, the payload of its
 // exception envelope: the original envelope's topic, summary, payload and dedupe key, the session
@@ -208,11 +205,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		// The row stays as it is, its claims and its reserved moments with it, and runs again until
 		// a publish is taken; a claim that ended while the listener waited for the receipt ends it
 		// here, as a role nobody holds does.
-		state := r.claimState(architect)
-		if architectEnded(tree, state) != "" {
-			return r.noticeArchitectEnded(ctx, row, payload, tree, architect, state)
-		}
-		return r.roleWait(notify.RoleTopicPrefix+string(architect), view, published,
+		return r.noticeWaitsOrEnds(ctx, row, payload, tree, architect, r.claimState(architect), view, published,
 			wait.Errorf("the notice for %s waits for its architect %s, whose session did not confirm it: %w",
 				row.Issue, architect, published))
 	case errors.As(published, &refused):
@@ -245,12 +238,23 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return r.roleWait(notify.RoleTopicPrefix+string(architect), view, published,
 			wait.Errorf("the notice for %s waits for its architect %s to take it: %w", row.Issue, architect, published))
 	}
-	state := r.claimState(architect)
+	return r.noticeWaitsOrEnds(ctx, row, payload, tree, architect, r.claimState(architect), view, published,
+		fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published))
+}
+
+// noticeWaitsOrEnds is what a run of a notice row whose architect did not take it ends in, as
+// noticeAnswered and noReaderForwardFailed decide it: the notice ends undelivered where its
+// architect will not hold its role again (architectEnded, noticeArchitectEnded), judged on state,
+// the caller's read of that architect's claim's state; otherwise the row waits for its architect
+// (roleWait) on the architect's topic, with view, the claim as the run read it, answer, the
+// listener's last answer, and waiting, the wait as the caller words it.
+func (r *outbox) noticeWaitsOrEnds(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot,
+	architect claim.Token, state supervise.ClaimState, view supervise.ClaimView, answer, waiting error,
+) error {
 	if architectEnded(tree, state) != "" {
 		return r.noticeArchitectEnded(ctx, row, payload, tree, architect, state)
 	}
-	return r.roleWait(notify.RoleTopicPrefix+string(architect), view, published,
-		fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published))
+	return r.roleWait(notify.RoleTopicPrefix+string(architect), view, answer, waiting)
 }
 
 // noticeArchitectEnded ends a notice row undelivered because its owning architect will not hold
@@ -322,9 +326,35 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 	return nil
 }
 
+// noReaderNoticeKind is the kind a notice of a pod that no path can read carries
+// (record.WorkspaceNoReaderNotice), as the bytes its payload holds it in.
+var noReaderNoticeKind = []byte(record.WorkspaceNoReaderNotice)
+
+// noReaderNoticeOfRow is the notice row carries where row is a notice of a pod that no path can
+// read (record.WorkspaceNoReaderNotice), and nil for every other row: what the finish of a row
+// reads to decide that notice under its lease (finishNoReaderNoticeTx). Only a notice row whose
+// payload holds that kind is decoded, as ownerStepOfRow decodes only an owner-step, so the finish
+// of every other row decodes nothing the executor decoded already. A payload that holds the kind
+// and does not decode fails the finish.
+func noReaderNoticeOfRow(row record.OutboxRow) (*record.Notice, error) {
+	if row.Kind != record.OutboxKindNotice || !bytes.Contains(row.Payload, noReaderNoticeKind) {
+		return nil, nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return nil, err
+	}
+	notice := payload.(record.Notice)
+	if notice.Kind != record.WorkspaceNoReaderNotice {
+		return nil, nil
+	}
+	return &notice, nil
+}
+
 // finishNoReaderNoticeTx decides a successful publish's outcome under the row's lease and the
-// lifecycle serializer. A reported failure clears the successful answer and leaves the row for
-// settle's normal role wait. Otherwise the caller deletes the row in this same transaction.
+// lifecycle serializer. A reported failure clears both of the lease's marks and answers true: finish
+// keeps the row, and settle settles it as that failure (noReaderForwardFailed). Otherwise the caller
+// deletes the row in this same transaction.
 func (r *outbox) finishNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice record.Notice) (bool, error) {
 	if err := treelifecycle.Serialize(ctx, tx); err != nil {
 		return false, err
@@ -382,9 +412,10 @@ func noticeLeaseMark(row record.OutboxRow) string {
 
 var errNoReaderForwardFailed = errors.New("the listener reported that the notice's forward failed")
 
-// noReaderForwardFailed answers a successful HTTP publish whose forward was reported failed.
-// It uses the normal receipt-timeout ending: retain the row on its role wait, or end it once
-// its architect will not hold the role again. It makes no second publish.
+// noReaderForwardFailed answers a successful HTTP publish whose forward was reported failed, as
+// noticeAnswered answers a receipt the architect's session did not confirm (noticeWaitsOrEnds):
+// the row waits for its architect, or ends once that architect will not hold its role again. It
+// makes no second publish.
 func (r *outbox) noReaderForwardFailed(ctx context.Context, row record.OutboxRow) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -403,10 +434,7 @@ func (r *outbox) noReaderForwardFailed(ctx context.Context, row record.OutboxRow
 		return err
 	}
 	view := r.supervisedClaim(architect)
-	if architectEnded(tree, view.State) != "" {
-		return r.noticeArchitectEnded(ctx, row, notice, tree, architect, view.State)
-	}
-	return r.roleWait(notify.RoleTopicPrefix+string(architect), view, errNoReaderForwardFailed,
+	return r.noticeWaitsOrEnds(ctx, row, notice, tree, architect, view.State, view, errNoReaderForwardFailed,
 		wait.Errorf("the notice for %s waits for its architect %s: %w", row.Issue, architect, errNoReaderForwardFailed))
 }
 

@@ -331,14 +331,54 @@ func eventWait(key string, waiting error) error {
 	return eventWaiting{key: key, err: waiting}
 }
 
+// claimKeyWait is one refusal an outbox row meets at its claim's machine and waits out for any
+// change of that claim (record.WaitForClaim): refusal is the error the row's run answers, matched
+// with errors.Is, and holds reads from the claim's machine whether the condition the row waits on
+// still holds. claimWait reads it to give the refusal the claim's key, and claimWaitEnded to
+// recheck its condition once the row's retry has committed that key.
+type claimKeyWait struct {
+	refusal error
+	holds   func(machine *supervise.Machine) bool
+}
+
+// claimKeyWaits is every refusal a row waits out on its claim's key, in the order claimWait and
+// claimWaitEnded read them, so a refusal added here is given the key and rechecked alike. Each
+// ends at a change of the claim the machine tells (supervise.Deps.ClaimChanged), which releases
+// every row waiting on the claim's key (record.Store.ExpediteWaits); the one other end is the
+// issue's move past the step a start that names no agent waits on (errStepSuspensionResolves).
+// The machine publishes the claim a change leaves before it tells the change (supervise's
+// unlock), so holds reads the claim as the machine last published it.
+var claimKeyWaits = []claimKeyWait{
+	// A task on its way to the agent, which the send's end settles. It is read first, ahead of
+	// supervise.ErrDeliveryPending, which a refusal behind a pending task that waits for a send
+	// carries as well (claimWait).
+	{supervise.ErrTaskSending, func(m *supervise.Machine) bool { return m.View().SendInFlight }},
+	// A suspension held for a turn, a launch or a compaction, which lands at its end.
+	{supervise.ErrSuspendHeld, func(m *supervise.Machine) bool { return m.Published().SuspensionHeld }},
+	// A suspension that holds, which a resume lifts.
+	{supervise.ErrHeldByOperator, func(m *supervise.Machine) bool { return m.Published().RuleHolds() }},
+	{supervise.ErrHeldByController, func(m *supervise.Machine) bool { return m.Published().RuleHolds() }},
+	// A start whose claim the step preparation asked to suspend while it still runs
+	// (prepareClaimForStep), which the suspension's landing ends: the claim then runs nothing.
+	{errStepClaimRuns, func(m *supervise.Machine) bool { return !m.Published().RunsNothing() }},
+	// A start that names no agent on a claim suspended for its step's agent
+	// (startOnStepSuspension), which that agent's start ends: it brings the claim back and clears
+	// the mark (supervise's revive). The issue's move past that step ends it too, and is no change
+	// of the claim.
+	{errStepSuspensionResolves, func(m *supervise.Machine) bool { return m.Published().StepSuspends() }},
+	// A launch that waits for what its spec reads (supervise.ErrLaunchWaits), which the machine
+	// tries again at its probe interval, each try at the claim's next generation (supervise's
+	// relaunchAtProbe, writeTry). Until a try starts a process the claim stays launching with no
+	// process recorded; a try that waits again leaves it so, and the condition still holds.
+	{supervise.ErrLaunchWaits, func(m *supervise.Machine) bool {
+		c := m.Published()
+		return c.State == supervise.StateLaunching && c.Locator == nil
+	}},
+}
+
 // claimWait is err, the answer of token's claim's machine to what an outbox row asked of it, as
-// the row's event wait where that answer is a wait whose end the daemon records itself. Each of
-// these the machine ends with a change of the claim it tells (supervise.Deps.ClaimChanged). For
-// most the row waits for any change of the claim
-// (record.WaitForClaim): a task on its way to the agent (supervise.ErrTaskSending), which the
-// send's end settles; a suspension held for a turn, a launch or a compaction
-// (supervise.ErrSuspendHeld), which lands at its end; and a suspension that holds
-// (supervise.ErrHeldByOperator, supervise.ErrHeldByController), which a resume lifts. A change of
+// the row's event wait where that answer is a wait whose end the daemon records itself. A
+// refusal of claimKeyWaits waits for any change of the claim (record.WaitForClaim). A change of
 // the claim's pending delivery makes a delivery refused behind it (supervise.ErrDeliveryPending)
 // due: a turn confirms it, or it is retired, dropped or replaced (supervise.PendingChanged).
 // So the row waits for that change alone
@@ -346,7 +386,7 @@ func eventWait(key string, waiting error) error {
 // or a turn start that leaves the pending delivery as it was does not cut its backoff short. The
 // one such refusal that waits for a send carries supervise.ErrTaskSending as well: a delivery
 // behind a pending task whose production check look or retro has ended while that task's send is
-// in flight, which the machine would retire but finds on its way. ErrTaskSending is read first, so
+// in flight, which the machine would retire but finds on its way. claimKeyWaits is read first, so
 // that refusal waits for the send's end through the claim's key (the send's end is no change of
 // the pending delivery), and its next run retires the ended task and gives its own. A tree's
 // reserved cleanup that the claim's admission or launch met (treelifecycle.ErrCleanupReserved)
@@ -363,19 +403,34 @@ func claimWait(token claim.Token, tree string, err error) error {
 		return eventWait(record.WaitForEpoch(tree), err)
 	case errors.Is(err, treelifecycle.ErrLifecycleClosed):
 		return eventWait(record.WaitForEpoch(tree), wait.Errorf("%s waits for the next epoch of tree %s: %w", token, tree, err))
-	case errors.Is(err, supervise.ErrTaskSending), errors.Is(err, supervise.ErrSuspendHeld),
-		errors.Is(err, supervise.ErrHeldByOperator), errors.Is(err, supervise.ErrHeldByController):
+	}
+	if _, ok := claimKeyWaitOf(err); ok {
 		return eventWait(record.WaitForClaim(token), err)
-	case errors.Is(err, supervise.ErrDeliveryPending):
+	}
+	if errors.Is(err, supervise.ErrDeliveryPending) {
 		return eventWait(record.WaitForPendingDelivery(token), err)
 	}
 	return err
 }
 
-// claimWaitEnded rechecks the condition behind a claimWait refusal after retry commits key as the
-// row's subscription. A release before that commit may have found the row on another key; a release
-// after it finds the new key, even if this read still finds the condition holding. Ordinary pending
-// deliveries keep their own key and are not released by a send's end.
+// claimKeyWaitOf is the first refusal of claimKeyWaits that err is, and whether it is one.
+func claimKeyWaitOf(err error) (claimKeyWait, bool) {
+	for _, w := range claimKeyWaits {
+		if errors.Is(err, w.refusal) {
+			return w, true
+		}
+	}
+	return claimKeyWait{}, false
+}
+
+// claimWaitEnded rechecks the condition behind a refusal of claimKeyWaits (claimKeyWait.holds)
+// after retry commits key as the row's subscription, and answers whether it no longer holds. A
+// release before that commit may have found the row on another key; a release after it finds the
+// new key, even if this read still finds the condition holding. A claim this daemon no longer
+// supervises holds no such condition. The refusal is read from cause whatever wait gave the row
+// the claim's key, so a launch that waits for its spec's reads is rechecked where a role row's
+// wake met it too (deliveryWake's launchWait). Ordinary pending deliveries keep their own key and
+// are not released by a send's end.
 func (r *outbox) claimWaitEnded(key string, cause error) bool {
 	if r.supervisor == nil {
 		return false
@@ -384,17 +439,12 @@ func (r *outbox) claimWaitEnded(key string, cause error) bool {
 	if !ok {
 		return false
 	}
-	machine, found := r.supervisor.Machine(claim.Token(token))
-	switch {
-	case errors.Is(cause, supervise.ErrTaskSending):
-		return !found || !machine.View().SendInFlight
-	case errors.Is(cause, supervise.ErrSuspendHeld):
-		return !found || !machine.Published().SuspensionHeld
-	case errors.Is(cause, supervise.ErrHeldByOperator), errors.Is(cause, supervise.ErrHeldByController):
-		return !found || !machine.Published().RuleHolds()
-	default:
+	w, ok := claimKeyWaitOf(cause)
+	if !ok {
 		return false
 	}
+	machine, found := r.supervisor.Machine(claim.Token(token))
+	return !found || !w.holds(machine)
 }
 
 // launchWait is waiting, the wait of a row of a kind that waits for its role

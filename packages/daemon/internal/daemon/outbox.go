@@ -659,10 +659,19 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if record.LaneOf(row.Kind) == record.LaneState {
 		return
 	}
-	if err := r.finish(ctx, row); errors.Is(err, errNoReaderForwardFailed) {
-		r.settle(ctx, row, r.noReaderForwardFailed(ctx, row))
-	} else if err != nil {
+	kept, err := r.finish(ctx, row)
+	if err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		return
+	}
+	// A no-reader notice whose publish a failed-forward report fenced is kept (finish's kept), and
+	// settles again as that failure (noReaderForwardFailed): a role wait for its architect, or the
+	// notice's end where that architect will not hold its role again. The second settle ends
+	// there: the finish that kept the row cleared both of its lease's marks
+	// (finishNoReaderNoticeTx), so a finish that settle makes finds no answer to fence and deletes
+	// the row, and a wait keeps the row on its retry.
+	if kept {
+		r.settle(ctx, row, r.noReaderForwardFailed(ctx, row))
 	}
 }
 
@@ -701,35 +710,31 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 // under its lease the same way, waiting or not, and its finish also ends its notice, in the same
 // transaction and only where the delete removed the row (finishOwnerStep).
 // A successful no-reader notice writes its delivery in this transaction, beside its deletion.
-// A failed-forward report on this lease keeps the row instead, and settle applies the normal
-// receipt-timeout ending after the transaction releases its locks.
+// A failed-forward report on this lease keeps the row instead, its marks cleared, and kept says
+// so: settle then settles the row as that failure (noReaderForwardFailed) once this transaction
+// has released its locks.
 //
 // The same transaction makes due every row that waits for this row's end (expediteFinished,
 // finishedWaits, record.Store.ExpediteWaits): a close
 // or a release behind a role stop, a teardown behind its workspace check, a child architect's
 // first start behind the child's branch, and a notice behind an earlier notice to its architect.
-func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
+func (r *outbox) finish(ctx context.Context, row record.OutboxRow) (kept bool, err error) {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
-			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+			return false, fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 		}
 	}
 	step := ownerStepOfRow(row)
-	var notice record.Notice
-	if row.Kind == record.OutboxKindNotice && bytes.Contains(row.Payload, noReaderNoticeKind) {
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return err
-		}
-		notice = payload.(record.Notice)
+	notice, err := noReaderNoticeOfRow(row)
+	if err != nil {
+		return false, err
 	}
-	noReader := notice.Kind == record.WorkspaceNoReaderNotice
-	reported := false
+	noReader := notice != nil
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if noReader {
 			var err error
-			reported, err = r.finishNoReaderNoticeTx(ctx, tx, row, notice)
-			if err != nil || reported {
+			kept, err = r.finishNoReaderNoticeTx(ctx, tx, row, *notice)
+			if err != nil || kept {
 				return err
 			}
 		}
@@ -752,14 +757,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 		return r.expediteFinished(ctx, tx, row)
 	}); err != nil {
 		if errors.Is(err, record.ErrOutboxLeaseLost) {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+		return false, fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
-	if reported {
-		return errNoReaderForwardFailed
-	}
-	return nil
+	return kept, nil
 }
 
 // finishRefused finishes a row whose failure no retry repairs (permanentRefusal), its follow-up in
@@ -2928,12 +2930,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
 	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
-	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
-	// publish and the copy noticeAnswered holds again carry one text. A notice records no
-	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
-	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
-	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
-	// retries the row rather than publish the text the Reason was composed with.
+	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published. The row keeps
+	// the text it was queued with, so a row noticeAnswered keeps for its architect reads the text in
+	// force again at its next run, and each publish carries the text in force when it is made. A
+	// notice records no generation (record.Notice), so the read is held to the issue's generation as
+	// readNoticeTree read it at the start of this delivery, before ownerStepRuns' own read; a new
+	// generation ends the run, so a notice of an earlier generation is stopped by that run check. A
+	// failed read retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {

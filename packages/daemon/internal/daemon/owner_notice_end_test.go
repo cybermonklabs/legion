@@ -212,8 +212,8 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		if told, _ := r.told(); told != 0 {
 			t.Fatalf("%d owner-steps are queued after worker B's finish, want none", told)
 		}
-		if err := r.runner(&heldClock{at: finished.Add(ownerBound / 2)}, &outboxPublisher{}).finish(r.ctx, stalled); err != nil {
-			t.Fatalf("worker A's late finish: %v", err)
+		if kept, err := r.runner(&heldClock{at: finished.Add(ownerBound / 2)}, &outboxPublisher{}).finish(r.ctx, stalled); err != nil || kept {
+			t.Fatalf("worker A's late finish: kept %t, %v", kept, err)
 		}
 		toldOnceAfter(t, r, finished)
 	})

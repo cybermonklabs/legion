@@ -313,8 +313,8 @@ func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("run outbox row %d: %v", id, err)
 		}
-		if err := runner.finish(ctx, row); err != nil {
-			t.Fatalf("finish outbox row %d: %v", id, err)
+		if kept, err := runner.finish(ctx, row); err != nil || kept {
+			t.Fatalf("finish outbox row %d: kept %t, %v", id, kept, err)
 		}
 	}
 }

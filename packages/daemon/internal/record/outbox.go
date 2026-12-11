@@ -1201,9 +1201,9 @@ func (n Notice) Published(id int64) (Notice, string) {
 // catch-up out and the moment its hold began, the turns it waited, and the due time its join was
 // given with what moved it (PacedAt, PacedFrom, PacedTurns, PacedDue, PacedPassedBy,
 // PacedLeftAhead, PacedLate). It is the one statement of which fields that account is, for the
-// publish that strips it (Published, from the zero notice) and the re-hold that puts it back on
-// the copy (the daemon's noticeAnswered), so a field added to the account is stripped and carried
-// alike.
+// publish that strips it (Published, from the zero notice), so a field added to the account is
+// stripped with the rest and never reaches the architect. A re-held copy carries none of it: it is
+// decoded from what that publish carried (the daemon's exceptionNotice).
 func (n Notice) WithPacingOf(from Notice) Notice {
 	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
 	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate

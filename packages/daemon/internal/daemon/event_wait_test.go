@@ -193,6 +193,60 @@ func (d *eventWaitRow) dueAtItsEvent(event func()) {
 	}
 }
 
+// dueWhenItsEndBeatsTheRetry claims the row, due now and waiting for nothing, and runs it once
+// (outbox.execute), and fails the test unless the run answers an event wait for key. It then
+// raises end, which ends what the run waits for, and releases what the claim-change hook recorded
+// of it as one pass of the daemon's loop does, while the row is still leased and holds no key, so
+// that release cannot find it. It settles the run after that (outbox.settle), whose retry commits
+// key as the row's wait, and fails the test unless the row is then due at once at step 0 on key
+// (outbox.claimWaitEnded) and the first drain after it runs the row.
+func (d *eventWaitRow) dueWhenItsEndBeatsTheRetry(key string, end func()) {
+	d.t.Helper()
+	ctx := context.Background()
+	if got := d.state(); !got.queued || got.key != "" {
+		d.t.Fatalf("before its first run row %d waits for %q (queued %t), want it queued waiting for nothing", d.id, got.key, got.queued)
+	}
+	var held record.OutboxRow
+	if err := store.Transact(ctx, d.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var claimed bool
+		var err error
+		held, claimed, err = d.runner.records.ClaimRow(ctx, tx, d.id, d.clock.Now(), time.Hour)
+		if err == nil && !claimed {
+			err = errors.New("the row could not be claimed")
+		}
+		return err
+	}); err != nil {
+		d.t.Fatalf("claim row %d: %v", d.id, err)
+	}
+	cause := d.runner.execute(ctx, held)
+	var waiting eventWaiting
+	if !errors.As(cause, &waiting) || waiting.key != key {
+		d.t.Fatalf("row %d's run answered %v, want an event wait for %q", d.id, cause, key)
+	}
+	d.forget()
+	end()
+	d.release()
+	var woken bool
+	var lease string
+	if err := d.pool.QueryRow(ctx, "select wait_woken, lease_token from outbox where id = $1", d.id).Scan(&woken, &lease); err != nil {
+		d.t.Fatalf("read row %d after the release of its wait's end: %v", d.id, err)
+	}
+	if woken || lease != held.LeaseToken {
+		d.t.Fatalf("after the release of its wait's end row %d is woken %t under lease %q, want it not woken and still leased by %q", d.id, woken, lease, held.LeaseToken)
+	}
+
+	d.runner.settle(ctx, held, cause)
+	retried := d.state()
+	if !retried.queued || retried.key != key || retried.step != 0 || retried.due.After(d.clock.Now()) || retried.attempts != held.Attempts+1 {
+		d.t.Fatalf("once its retry committed row %d is %+v, want it due now at step 0 waiting for %q after %d attempts: what it waited for ended before that commit",
+			d.id, retried, key, held.Attempts+1)
+	}
+	d.drain()
+	if after := d.state(); after.queued && after.attempts != retried.attempts+1 {
+		d.t.Fatalf("the first drain after its retry left row %d at %d attempts, want %d: it did not run", d.id, after.attempts, retried.attempts+1)
+	}
+}
+
 // keepsTheOutboxBackoff runs the row n times and fails the test unless each run left it on the
 // outbox's own backoff (record.RetryBackoff, by its attempts), waiting for nothing an event of the
 // daemon's makes due: a wait whose end the daemon does not record. A plain failure of the row would
@@ -322,7 +376,8 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // waits of stopInLeftTree, and E19 to E19d covering a notice behind an earlier notice's finish,
 // refused finish and delete; E21 and E22, reviewerAtRecordedHead; E24, a notice whose architect's
 // start is queued; E25, a held message whose wake's launch of a released reviewer waits for what
-// its spec reads), makes its row wait for
+// its spec reads; E26 and E27, the step preparation's waits; E28, a start whose resume's launch
+// waits for what its spec reads), makes its row wait for
 // that event's key on the capped backoff, and the event makes the row due at once, at its first
 // outbox run after it. Each wait whose end the daemon does not record (O1 to O9) keeps its backoff.
 // E1, a start behind its claim's pending delivery,
@@ -364,6 +419,9 @@ func TestEventWaitListed(t *testing.T) {
 		{"E22 a held message to a reviewer waits for its machine's lock", eventWaitReviewerMachineBusy},
 		{"E24 a notice waits for its architect whose start is queued", eventWaitArchitectComing},
 		{"E25 a held message to a released reviewer whose launch waits for its spec's reads waits for the launch's retry", eventWaitReviewerLaunchWaits},
+		{"E26 a start of a step's agent waits for its claim to end another agent's turn", eventWaitStepTurnEnds},
+		{"E27 a start that names no agent waits for the start of its step's agent", eventWaitStepAgentStart},
+		{"E28 a start whose resume's launch waits for its spec's reads waits for the launch's retry", eventWaitStartLaunchWaits},
 		{"O1 a write waits for a Dispatch that serves its route", eventWaitNoRoute},
 		{"O2 a claim release waits for Dispatch to apply it", eventWaitClaimRelease},
 		{"O3 a fresh session waits for the Envoy listener to free its role", eventWaitForgetsForRole},
@@ -1398,6 +1456,206 @@ func (s *launchWaitsSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (ru
 		return runtime.SpawnSpec{}, errors.Join(errors.New("read pull request #86: GitHub did not answer"), supervise.ErrLaunchWaits)
 	}
 	return outboxSpecs{}.SpawnSpec(ctx, c)
+}
+
+// claimOfEarlierAgent is LEGION-208's implementer's claim spawned for earlierAgent, which it records
+// as the agent of its session (supervise.Claim.SessionAgent), and ready in ses-earlier: the claim a
+// step of another agent finds holding that session (prepareClaimForStep).
+func (h *eventWaitHarness) claimOfEarlierAgent() (claim.Token, *supervise.Machine) {
+	h.t.Helper()
+	token := mustClaimToken(h.t, "LEGION-208", claim.RoleImplementer)
+	machine, _, err := h.sup.Create(h.ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if err != nil {
+		h.t.Fatalf("create %s: %v", token, err)
+	}
+	h.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if err := machine.Handle(h.ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Agent: earlierAgent}}); err != nil {
+		h.t.Fatalf("spawn %s for %s: %v", token, earlierAgent, err)
+	}
+	readyClaimAs(h.t, h.sup, token, claim.RoleImplementer, "ses-earlier")
+	if got := machine.Claim(); got.State != supervise.StateReady || got.SessionAgent != earlierAgent {
+		h.t.Fatalf("%s is %s in a session of agent %q, want it ready in %s's", token, got.State, got.SessionAgent, earlierAgent)
+	}
+	return token, machine
+}
+
+// stepTurnRig is the rig of E26: LEGION-208 in implementing, its implementer's claim in a turn of
+// earlierAgent's session (claimOfEarlierAgent), and the start of the implementer's step for
+// laterAgent, due now.
+func stepTurnRig(t *testing.T) (*eventWaitHarness, *eventWaitRow, claim.Token, *supervise.Machine) {
+	t.Helper()
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+	implementer, machine := h.claimOfEarlierAgent()
+	if err := machine.Handle(h.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
+		t.Fatalf("the turn of %s: %v", implementer, err)
+	}
+	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1,
+		Phase: phase.Implementing, Task: "Build the manual.", Agent: laterAgent}, h.clock.Now())
+	return h, start, implementer, machine
+}
+
+// E26: a start of a step's agent whose claim is in a turn of another agent's session waits while
+// the step preparation's suspension is held for that turn (prepareClaimForStep, errStepClaimRuns),
+// for the claim's change; the turn's end lands the suspension, which makes the start due at once,
+// and its run brings the claim back for its own agent.
+func eventWaitStepTurnEnds(t *testing.T) {
+	h, start, implementer, machine := stepTurnRig(t)
+
+	start.waitsOnToTheCap(record.WaitForClaim(implementer))
+	if got := machine.Claim(); got.State != supervise.StateWorking || got.SessionAgent != earlierAgent {
+		t.Fatalf("while the start waited the claim is %s in a session of agent %q, want it in %s's turn still", got.State, got.SessionAgent, earlierAgent)
+	}
+	start.dueAtItsEvent(func() { endTurn(h.ctx, t, machine, implementer) })
+	if got := machine.Claim(); got.SessionAgent != laterAgent || got.StepSuspended {
+		t.Fatalf("after the start ran at the turn's end the claim records session %q of agent %q (step-suspended %t), want %s's and the mark cleared",
+			got.Session, got.SessionAgent, got.StepSuspended, laterAgent)
+	}
+}
+
+// stepSuspendedRig is the rig of E27: LEGION-208 standing at its implementer's step of the plan
+// putTwoStepPlan writes, whose agent is step:1:p, its implementer's claim suspended for that step
+// with earlierAgent's session kept (supervise.Claim.StepSuspended), and an owner step's start of the
+// implementer, which names no agent, due now, as the rows of
+// TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedPast build them.
+func stepSuspendedRig(t *testing.T) (*eventWaitHarness, *eventWaitRow, claim.Token, *supervise.Machine) {
+	t.Helper()
+	h := newEventWaitHarness(t, "LEGION-208")
+	issue := h.issue("LEGION-208", phase.Implementing, "in_progress", nil)
+	implementer, machine := h.claimOfEarlierAgent()
+	putPhaseRow(t, h.pool, h.records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: implementer, StepTask: "p", StepPlace: 1, Entry: 2})
+	putTwoStepPlan(t, &agentStartRig{t: t, ctx: h.ctx, issue: issue, token: implementer, machine: machine, rt: h.rt, runner: h.runner})
+	if err := machine.Handle(h.ctx, supervise.RequestSuspend{Claim: implementer, By: supervise.SuspendedByDaemon,
+		Reason: "its claim's next work on LEGION-208 is another agent's", StepSuspend: true}); err != nil {
+		t.Fatalf("suspend %s for its step's agent: %v", implementer, err)
+	}
+	if got := machine.Claim(); got.State != supervise.StateSuspended || !got.StepSuspended {
+		t.Fatalf("%s is %+v, want it step-suspended", implementer, got)
+	}
+	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1,
+		Phase: phase.Implementing, Entry: 3, Task: "Build the manual."}, h.clock.Now())
+	return h, start, implementer, machine
+}
+
+// startStepAgent brings machine's step-suspended claim back for step:1:p, the agent of the step its
+// issue stands at, as that agent's start does (the start executor's rule resume of a suspended
+// claim, supervise's revive), and fails the test unless the claim no longer reads step-suspended.
+func startStepAgent(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
+	t.Helper()
+	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: "the start of step:1:p",
+		Start: supervise.StartWork{Phase: phase.Implementing, Generation: 1, Agent: "step:1:p"}}); err != nil {
+		t.Fatalf("the start of step:1:p on %s: %v", token, err)
+	}
+	if got := machine.Claim(); got.StepSuspends() {
+		t.Fatalf("after the start of its step's agent %s is %+v, want it brought back with the step mark cleared", token, got)
+	}
+}
+
+// E27: a start that names no agent and must act on a claim the step preparation suspended for the
+// step its issue stands at waits while that step's agent is still to start (startOnStepSuspension,
+// errStepSuspensionResolves), for the claim's change; that agent's start brings the claim back,
+// which makes the start due at once.
+func eventWaitStepAgentStart(t *testing.T) {
+	h, start, implementer, machine := stepSuspendedRig(t)
+
+	start.waitsOnToTheCap(record.WaitForClaim(implementer))
+	if got := machine.Claim(); got.State != supervise.StateSuspended || !got.StepSuspended {
+		t.Fatalf("while the start waited the claim is %+v, want it still step-suspended", got)
+	}
+	start.dueAtItsEvent(func() { startStepAgent(h.ctx, t, machine, implementer) })
+}
+
+// startLaunchWaitsTask is the task of E28's start.
+const startLaunchWaitsTask = "Review the pull request."
+
+// startLaunchWaitsRig is the rig of E28: LEGION-208 in reviewing, its reviewer's claim as an idle
+// release left it (releasedClaim), every launch's spec waiting for its read (launchWaitsSpecs), the
+// machine's retry of such a launch a timer of the rig's clock, and a start of the reviewer, due now.
+func startLaunchWaitsRig(t *testing.T) (*eventWaitHarness, *eventWaitRow, claim.Token, *supervise.Machine, *launchWaitsSpecs) {
+	t.Helper()
+	h := newEventWaitHarness(t, "LEGION-208")
+	h.sup.deps.Clock = h.clock
+	h.issue("LEGION-208", phase.Reviewing, "in_progress", nil)
+	specs := &launchWaitsSpecs{}
+	specs.waits.Store(true)
+	h.sup.deps.Specs = specs
+	machine := releasedClaim(t, h.sup, claim.RoleReviewer)
+	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	start := h.queue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 1,
+		Phase: phase.Reviewing, Task: startLaunchWaitsTask}, h.clock.Now())
+	return h, start, reviewer, machine, specs
+}
+
+// launchAnswers lets specs' read answer and fires the machine's retry of the launch that waited
+// for it, which launches the claim at its next generation, and fails the test unless a retry was
+// armed.
+func launchAnswers(t *testing.T, h *eventWaitHarness, machine *supervise.Machine, specs *launchWaitsSpecs) {
+	t.Helper()
+	specs.waits.Store(false)
+	if fired := h.clock.fire(h.sup.deps.Timeouts.Probe); fired == 0 {
+		t.Fatal("no retry of the waiting launch was armed")
+	}
+	machine.Wait()
+}
+
+// E28: a start of a reviewer an idle release released resumes its claim (the start executor's rule
+// resume), and the resume's launch waits for what its spec reads (supervise.ErrLaunchWaits), as
+// E25's wake of such a reviewer does: nothing starts, and the machine tries the launch again at
+// its probe interval, each try at the claim's next generation. The start waits for the claim's
+// change from that run on (claimWait, claimKeyWaits), not on the outbox's backoff. Once the read
+// answers, the probe's retry launches the reviewer, a change of the claim that makes the start due
+// at once, and its run gives its task to the launched claim.
+func eventWaitStartLaunchWaits(t *testing.T) {
+	h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+
+	start.waitsOn(record.WaitForClaim(reviewer), 1)
+	if launched := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); launched != 0 {
+		t.Fatalf("while the reviewer's spec waited the runtime was asked for %d processes, want none", launched)
+	}
+	if c := machine.Claim(); c.State != supervise.StateLaunching || c.Locator != nil {
+		t.Fatalf("the resumed reviewer whose spec waits is %s with process %+v, want it launching with none", c.State, c.Locator)
+	}
+	start.dueAtItsEvent(func() { launchAnswers(t, h, machine, specs) })
+	if got := start.state(); got.queued {
+		t.Fatalf("the start still waits at step %d for %q once the reviewer launched, want it run and finished", got.step, got.key)
+	}
+	if pending := machine.Claim().Pending; pending == nil || pending.Task != startLaunchWaitsTask {
+		t.Fatalf("the launched reviewer holds %+v pending, want the start's task", pending)
+	}
+}
+
+// R6 (E26 to E28): what a wait on its claim's key waits for can end between the run that refuses
+// the row and the retry that commits that key as the row's wait, where the claim-change hook's
+// release finds the row on no key. The retry's recheck of the refusal's condition (claimWaitEnded,
+// claimKeyWaits) makes the row due at once all the same, at step 0, rather than one step up its
+// backoff: the step suspension the turn's end lands (E26), the start of the step's agent (E27),
+// and the retry that launches a claim whose launch waited for its spec's reads (E28).
+func TestEventWaitClaimKeyEndedBeforeTheRetryCommitsIsDueAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		rig  func(t *testing.T) (row *eventWaitRow, key string, end func())
+	}{
+		{name: "E26 the turn's end lands the step suspension", rig: func(t *testing.T) (*eventWaitRow, string, func()) {
+			h, start, implementer, machine := stepTurnRig(t)
+			return start, record.WaitForClaim(implementer), func() { endTurn(h.ctx, t, machine, implementer) }
+		}},
+		{name: "E27 the step's agent starts", rig: func(t *testing.T) (*eventWaitRow, string, func()) {
+			h, start, implementer, machine := stepSuspendedRig(t)
+			return start, record.WaitForClaim(implementer), func() { startStepAgent(h.ctx, t, machine, implementer) }
+		}},
+		{name: "E28 the launch's retry starts the reviewer", rig: func(t *testing.T) (*eventWaitRow, string, func()) {
+			h, start, reviewer, machine, specs := startLaunchWaitsRig(t)
+			return start, record.WaitForClaim(reviewer), func() { launchAnswers(t, h, machine, specs) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			row, key, end := tc.rig(t)
+			row.dueWhenItsEndBeatsTheRetry(key, end)
+		})
+	}
 }
 
 // eventWaitBackoffRuns is how many runs an out-of-scope row is held to the outbox's backoff for:

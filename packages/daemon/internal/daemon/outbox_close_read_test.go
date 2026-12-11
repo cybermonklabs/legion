@@ -397,8 +397,8 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				if err := runner.execute(ctx, row); err != nil {
 					t.Fatalf("execute close read %d: %v", row.ID, err)
 				}
-				if err := runner.finish(ctx, row); err != nil {
-					t.Fatalf("finish close read %d: %v", row.ID, err)
+				if kept, err := runner.finish(ctx, row); err != nil || kept {
+					t.Fatalf("finish close read %d: kept %t, %v", row.ID, kept, err)
 				}
 			}
 			waiting := func() record.OutboxRow {
