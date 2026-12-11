@@ -9,8 +9,8 @@ import {
   formatThreadQuote,
   layoutMarginThreads,
   type ReaderTextCommentEntry,
-  textCommentPlacement,
   type TextCommentThread,
+  textCommentPlacement,
 } from "./text-comments";
 
 export interface MarginThreadEntry extends TextCommentThread {
@@ -24,12 +24,7 @@ export interface MarginThreadEntry extends TextCommentThread {
 
 export type MarginThreadCardProps = Omit<
   ThreadCardProps,
-  | "anchorNodeId"
-  | "anchorParentId"
-  | "displayQuote"
-  | "expanded"
-  | "rootKind"
-  | "thread"
+  "anchorNodeId" | "anchorParentId" | "displayQuote" | "expanded" | "rootKind" | "thread"
 >;
 
 export interface MarginThreadsProps {

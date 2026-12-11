@@ -153,14 +153,7 @@ function draw(children: ReactNode, server = resource()) {
 function list(read: NodeLenses, props: Partial<LensListProps> = {}) {
   return (
     <div aria-label="Issue" role="tree">
-      <LensList
-        issueKey={KEY}
-        nodeDrawn
-        read={read}
-        renderText={plain}
-        view="graph"
-        {...props}
-      />
+      <LensList issueKey={KEY} nodeDrawn read={read} renderText={plain} view="graph" {...props} />
     </div>
   );
 }
@@ -181,18 +174,19 @@ function InvokeHost({
   const [focus, setFocus] = useState<string>();
   // The host's first read is supplied by the page, not a first-paint lens request.
   const read = useQuery({ ...nodeLensesQuery(address, api), enabled: false }).data;
-  const lenses = read === undefined ? null : (
-    <LensList
-      api={api}
-      focusLensId={focus}
-      issueKey={KEY}
-      nodeDrawn
-      placement={placement}
-      read={read}
-      renderText={plain}
-      view={view}
-    />
-  );
+  const lenses =
+    read === undefined ? null : (
+      <LensList
+        api={api}
+        focusLensId={focus}
+        issueKey={KEY}
+        nodeDrawn
+        placement={placement}
+        read={read}
+        renderText={plain}
+        view={view}
+      />
+    );
   const control = (
     <LensControl
       api={api}
@@ -279,10 +273,7 @@ describe("Task 23's exact v2 lens boundary", () => {
     const transport = createLensTransport(fetcher);
     expect(await transport.read("/api/v2/lens-kinds")).toEqual(CATALOGUE);
     const refusal = createLensTransport(async () =>
-      Response.json(
-        { code: "NODE_GONE", error: "The target was removed." },
-        { status: 409 }
-      )
+      Response.json({ code: "NODE_GONE", error: "The target was removed." }, { status: 409 })
     );
     await expect(refusal.read("/api/v2/lenses")).rejects.toMatchObject({
       code: "NODE_GONE",
@@ -335,7 +326,9 @@ describe("lenses from their node's read", () => {
     expect(view.container.querySelector('[data-node-id="lens-2"]')).toHaveTextContent(
       "No verdict yet"
     );
-    const finding = required(view.container.querySelector('[data-node-id="lens/lens-1#finding-one"]'));
+    const finding = required(
+      view.container.querySelector('[data-node-id="lens/lens-1#finding-one"]')
+    );
     expect(finding).toHaveAttribute("aria-level", "3");
     expect(finding.querySelector("[data-node-words]")).toHaveTextContent(
       "The whole finding, with no source cut."
@@ -357,7 +350,7 @@ describe("lenses from their node's read", () => {
     }));
     const { view } = draw(
       list(nodeRead([lens(1, { risks })]), {
-        name: (address) => address === check ? "c-one: the whole prevention check" : undefined,
+        name: (address) => (address === check ? "c-one: the whole prevention check" : undefined),
       })
     );
     for (const risk of risks) {
@@ -370,7 +363,9 @@ describe("lenses from their node's read", () => {
       expect(row).toHaveTextContent(risk.prevention);
     }
     const covered = required(view.container.querySelector<HTMLElement>('[data-node-id="risk-0"]'));
-    expect(within(covered).getByRole("link")).toHaveTextContent("c-one: the whole prevention check");
+    expect(within(covered).getByRole("link")).toHaveTextContent(
+      "c-one: the whole prevention check"
+    );
     expect(covered).not.toHaveTextContent("Prevented by nothing");
     expect(view.container.querySelector('[data-node-id="risk-1"]')).toHaveTextContent(
       "Prevented by nothing"
@@ -385,7 +380,9 @@ describe("lenses from their node's read", () => {
       })
     );
     const server = resource([required(all[0])]);
-    server.state.read.chains = [{ lenses: all.slice(0, 50), stopped_at: required(all[50]).address }];
+    server.state.read.chains = [
+      { lenses: all.slice(0, 50), stopped_at: required(all[50]).address },
+    ];
     const whole: NodeLenses = {
       ...nodeRead(),
       lens: required(all[0]),
@@ -441,8 +438,7 @@ describe("lenses from their node's read", () => {
     }
     const { view } = draw(list(read, { view: "spec", placement: "margin" }));
     expect(view.container.querySelectorAll("[data-node-row]")).toHaveLength(0);
-    expect(view.container.querySelector("[data-margin-lens]"))
-      .toHaveTextContent(KIND.words);
+    expect(view.container.querySelector("[data-margin-lens]")).toHaveTextContent(KIND.words);
   });
 });
 
@@ -481,7 +477,9 @@ describe("constraints and reference words", () => {
         />
       </>
     );
-    const row = required(view.container.querySelector<HTMLElement>('[data-node-id="constraint-one"]'));
+    const row = required(
+      view.container.querySelector<HTMLElement>('[data-node-id="constraint-one"]')
+    );
     expect(row).toHaveAttribute("aria-level", "1");
     expect(row).toHaveTextContent(constraint.standard ?? "");
     expect(row).toHaveTextContent(constraint.reference ?? "");
@@ -500,7 +498,9 @@ describe("constraints and reference words", () => {
       (kind) => lensReference(KEY, `dispatch://${kind}/one`).words
     );
     const text = `${Object.values(LENS_WORDS).join(" ")} ${labels.join(" ")}`;
-    expect(text).not.toMatch(/\b(lens_block|lens_kind|triggered_by|constrained_by|prevented_by|has_kind)\b/);
+    expect(text).not.toMatch(
+      /\b(lens_block|lens_kind|triggered_by|constrained_by|prevented_by|has_kind)\b/
+    );
     expect(labels).toEqual(["Lens", "Finding", "Lens kind", "Risk", "Constraint"]);
   });
 });
@@ -689,7 +689,9 @@ describe("the catalogue and invocation state machine", () => {
       const memo = required(drawn.container.querySelector<HTMLElement>("[data-memo-surface]"));
       act(() => memo.focus());
       await pickFirst(user);
-      await waitFor(() => expect(within(memo).getByRole("status")).toHaveTextContent("Lens added."));
+      await waitFor(() =>
+        expect(within(memo).getByRole("status")).toHaveTextContent("Lens added.")
+      );
       const status = within(memo).getByRole("status");
       expect(within(status).getByRole("link").getAttribute("href")).toContain("/graph");
       expect(memo).toHaveFocus();

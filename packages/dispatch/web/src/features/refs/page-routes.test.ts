@@ -9,7 +9,11 @@ import {
 } from "./routes";
 
 test("Graph round-trips the complete stored node id in its query", () => {
-  const route = { key: "CORE-1", kind: "graph", node: "CORE-1/spec#criterion with spaces" } as const;
+  const route = {
+    key: "CORE-1",
+    kind: "graph",
+    node: "CORE-1/spec#criterion with spaces",
+  } as const;
   const path = buildIssuePath(route);
   const url = new URL(path, "https://dispatch.test");
   expect(url.pathname).toBe("/issues/CORE-1/graph");
@@ -32,6 +36,8 @@ test("web-only Graph and Documents refer to the issue without changing text refe
     const route = { key: "CORE-1", kind };
     expect(buildDispatchReference(route)).toBe("dispatch://CORE-1");
     expect(shortForm(route)).toBe(`CORE-1 ${kind}`);
-    expect(referenceRouteFromHref(buildIssuePath(route), ["https://dispatch.test"])).toBeUndefined();
+    expect(
+      referenceRouteFromHref(buildIssuePath(route), ["https://dispatch.test"])
+    ).toBeUndefined();
   }
 });

@@ -37,12 +37,7 @@ import {
   settleSucceeded,
 } from "../graph-view/node-settle";
 import { NoTooltips } from "../NoTooltips";
-import {
-  CONTROL_LABELS,
-  GRAPH_WORDS,
-  SETTLE_REFUSAL_SENTENCES,
-  SETTLE_WORDS,
-} from "../page-words";
+import { CONTROL_LABELS, GRAPH_WORDS, SETTLE_REFUSAL_SENTENCES, SETTLE_WORDS } from "../page-words";
 import { FAILED_READ_RETRY } from "../slots/failed-read-line";
 import { AppProviders } from "../slots/stage-fixtures";
 import { projectConversation } from "./conversation-model";

@@ -34,10 +34,12 @@ let parser: HeadlessProofEditor;
 let rich: DocumentJSON;
 beforeAll(async () => {
   parser = await createHeadlessProof({ blockId: () => "b-rich" });
-  rich = parser.parseMarkdown(
-    "Birch **bold** *italic* `code` [reference](dispatch://TREE-1/spec#b-other) " +
-      "![atom](https://example.test/picture.png) end."
-  ).toJSON() as DocumentJSON;
+  rich = parser
+    .parseMarkdown(
+      "Birch **bold** *italic* `code` [reference](dispatch://TREE-1/spec#b-other) " +
+        "![atom](https://example.test/picture.png) end."
+    )
+    .toJSON() as DocumentJSON;
 });
 
 interface Held<T> {
@@ -201,9 +203,11 @@ function drawOutline(facts: Facts): DrawnOutline {
 
 /** Same public DOM observation as redesign/node-editor.ts: no fake contenteditable model. */
 function documentOf(box: HTMLElement): DocumentJSON {
-  const description = (box as HTMLElement & {
-    pmViewDesc?: { node?: { toJSON(): DocumentJSON } };
-  }).pmViewDesc;
+  const description = (
+    box as HTMLElement & {
+      pmViewDesc?: { node?: { toJSON(): DocumentJSON } };
+    }
+  ).pmViewDesc;
   if (description?.node === undefined) throw new Error("The editor has no ProseMirror document.");
   return description.node.toJSON();
 }
@@ -363,9 +367,9 @@ describe("real single-node rich content", () => {
     expect(JSON.stringify(documentOf(box))).toContain('"type":"hardbreak"');
     act(() => {
       editor.view.pasteHTML(
-        '<p><strong>Pasted bold</strong> <em>italic</em> <code>code</code> ' +
-        '<a href="https://example.test/ref">link</a>' +
-        '<img src="https://example.test/paste.png" alt="paste atom"></p>'
+        "<p><strong>Pasted bold</strong> <em>italic</em> <code>code</code> " +
+          '<a href="https://example.test/ref">link</a>' +
+          '<img src="https://example.test/paste.png" alt="paste atom"></p>'
       );
     });
     expect(box.querySelectorAll("strong").length).toBeGreaterThan(1);
@@ -440,10 +444,12 @@ describe("NE: node sessions and reserved row layout", () => {
     });
     await answer(held.saves[0], { kind: "conflict", reason: "The original write was refused." });
     expect(drawn.root.dataset.persistedRevision).toBe("remote-r2");
-    await userEvent.setup().click(within(drawn.status).getByRole("button", {
-      name: NODE_EDITOR_WORDS.retry,
-      exact: true,
-    }));
+    await userEvent.setup().click(
+      within(drawn.status).getByRole("button", {
+        name: NODE_EDITOR_WORDS.retry,
+        exact: true,
+      })
+    );
     expect(held.saves[1]?.write.revision).toBe(TOKEN);
     expect(held.reads).toHaveLength(1);
     expect(box.textContent).toContain("Remote.");
@@ -505,10 +511,12 @@ describe("NE: node sessions and reserved row layout", () => {
     const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
     typeIn(box, " Elm");
     await answer(held.saves[0], { kind: "conflict", reason: "Changed by another reader." });
-    await userEvent.setup().click(within(drawn.status).getByRole("button", {
-      name: NODE_EDITOR_WORDS.merge,
-      exact: true,
-    }));
+    await userEvent.setup().click(
+      within(drawn.status).getByRole("button", {
+        name: NODE_EDITOR_WORDS.merge,
+        exact: true,
+      })
+    );
     expect(drawn.message()).toBe(NODE_EDITOR_WORDS.merging);
     const first = rich.content?.[0];
     if (first === undefined) throw new Error("The rich fixture has no paragraph.");
@@ -576,8 +584,12 @@ describe("NE: node sessions and reserved row layout", () => {
     expect(documentOf(box)).toEqual(rich);
     expect(document.querySelectorAll('[contenteditable="true"]')).toHaveLength(1);
     expect(drawn.root.querySelector("[data-staged-document], [data-document]")).toBeNull();
-    expect(drawn.root.querySelector("[data-node-editor-host]")?.classList.contains("absolute")).toBe(true);
-    expect(drawn.root.querySelector("[data-node-editor-words]")?.classList.contains("invisible")).toBe(true);
+    expect(
+      drawn.root.querySelector("[data-node-editor-host]")?.classList.contains("absolute")
+    ).toBe(true);
+    expect(
+      drawn.root.querySelector("[data-node-editor-words]")?.classList.contains("invisible")
+    ).toBe(true);
     expect(drawn.root.querySelector("[data-node-editor-words]")?.textContent).toBe(DRAWN);
     expect(drawn.status).toBe(slot);
     expect(slot.className).toBe(layout);
@@ -627,7 +639,9 @@ describe("NE: node sessions and reserved row layout", () => {
       expect(documentOf(box)).toEqual(draft);
       expect(drawn.message()).toContain("This text cannot be stored yet.");
       expect(drawn.status.textContent).not.toContain("Saved");
-      await userEvent.setup().click(within(drawn.status).getByRole("button", { name: "Retry", exact: true }));
+      await userEvent
+        .setup()
+        .click(within(drawn.status).getByRole("button", { name: "Retry", exact: true }));
       expect(held.saves).toHaveLength(2);
       expect(held.reads).toHaveLength(1);
       expect(held.saves[1]?.write).toEqual({ content: draft, revision: TOKEN });
@@ -684,13 +698,17 @@ describe("NE: node sessions and reserved row layout", () => {
     await answer(held.saves[0], { kind: "refused", reason: "Still paused." });
     const remounted = drawOutline(facts);
     await enter(remounted.row);
-    const resumed = await within(remounted.root).findByRole("textbox", { name: NODE_EDITOR_WORDS.box });
+    const resumed = await within(remounted.root).findByRole("textbox", {
+      name: NODE_EDITOR_WORDS.box,
+    });
     await waitFor(() => expect(document.activeElement).toBe(resumed));
     expect(documentOf(resumed)).toEqual(draft);
     expect(remounted.message()).toContain("Still paused.");
     expect(held.reads).toHaveLength(1);
     expect(sessionOf(nodeEditorSession("another-node", held.transport).getSnapshot())).toBeNull();
-    expect(sessionOf(nodeEditorSession(TARGET, heldTransport().transport).getSnapshot())).toBeNull();
+    expect(
+      sessionOf(nodeEditorSession(TARGET, heldTransport().transport).getSnapshot())
+    ).toBeNull();
   });
 
   test("Cmd+Enter keeps a pending draft; Discard is unavailable until that write answers", async () => {
@@ -806,7 +824,9 @@ describe("NE-07 and D5 read-only admission", () => {
     typeIn(box, "!");
     await answer(held.saves[0], { kind: "refused", reason: "Paused." });
     act(() => nodeEditorSession(TARGET, held.transport).setEditable(false));
-    expect(sessionOf(nodeEditorSession(TARGET, held.transport).getSnapshot())?.document).not.toBeNull();
+    expect(
+      sessionOf(nodeEditorSession(TARGET, held.transport).getSnapshot())?.document
+    ).not.toBeNull();
     expect(nodeEditorSession(TARGET, held.transport).getSnapshot().mode).toBe("reading");
     expect(held.saves).toHaveLength(1);
   });

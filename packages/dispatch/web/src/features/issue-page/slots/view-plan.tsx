@@ -76,11 +76,7 @@ function CanonicalPlanSlot({
   );
 }
 
-function StandalonePlanSlot({
-  issue,
-  onAddressDrawn,
-  route,
-}: PlanSlotProps): ReactNode {
+function StandalonePlanSlot({ issue, onAddressDrawn, route }: PlanSlotProps): ReactNode {
   const { hash, search } = useLocation();
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);

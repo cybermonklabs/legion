@@ -224,7 +224,11 @@ function createSession(
           const current = sessionOf(state);
           if (current?.phase === "recovering") {
             commit(
-              withSession(state, { ...current, phase: "revision-conflict", reason: reasonOf(error) })
+              withSession(state, {
+                ...current,
+                phase: "revision-conflict",
+                reason: reasonOf(error),
+              })
             );
           }
         }

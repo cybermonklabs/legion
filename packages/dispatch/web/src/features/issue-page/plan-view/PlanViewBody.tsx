@@ -200,7 +200,11 @@ function StepRows({
         key={first.key}
       >
         {first.inCycle ? <TaskLinks label={PLAN_WORDS.cycle} links={first.cycleMembers} /> : null}
-        {Rows === undefined ? section.map(renderRow) : <Rows renderRow={renderRow} rows={section} />}
+        {Rows === undefined ? (
+          section.map(renderRow)
+        ) : (
+          <Rows renderRow={renderRow} rows={section} />
+        )}
       </div>
     );
   });

@@ -61,13 +61,13 @@ import {
   folderEntryId,
   nextDocumentsOffset,
 } from "./documents-model";
+import { FolderDialog, type FolderDialogState } from "./FolderDialog";
 import {
   defaultFolderApi,
   type FolderApi,
   folderQueryKeys,
   readFolderCollection,
 } from "./folder-api";
-import { FolderDialog, type FolderDialogState } from "./FolderDialog";
 import { OpenedResource } from "./OpenedResource";
 import { type DocumentsEventSource, useDocumentsFolders } from "./useDocumentsFolders";
 
@@ -320,8 +320,7 @@ function SiblingCollection(props: CollectionProps): ReactNode {
   const filteredPage = searching ? documentsPage(matching, shown) : undefined;
   const entries = filteredPage?.entries ?? matching;
   const loaded = data?.pages.reduce((count, page) => count + (page.items?.length ?? 0), 0) ?? 0;
-  const remaining =
-    filteredPage?.remaining ?? Math.max(0, (data?.pages[0]?.total ?? 0) - loaded);
+  const remaining = filteredPage?.remaining ?? Math.max(0, (data?.pages[0]?.total ?? 0) - loaded);
   const status = searching ? search : read;
   const ready = searching ? searchData !== undefined : data !== undefined;
   return (
@@ -504,7 +503,9 @@ export function DocumentsViewBody({
         {ownerMode === "node" && !nodeModeWritable ? (
           <p role="status">{STATE_LINES.canonical_folders_readonly}</p>
         ) : null}
-        {documents.isPending ? <p role="status">{STATE_LINES.canonical_documents_loading}</p> : null}
+        {documents.isPending ? (
+          <p role="status">{STATE_LINES.canonical_documents_loading}</p>
+        ) : null}
         {documents.isError ? (
           <QueryError
             error={documents.error}

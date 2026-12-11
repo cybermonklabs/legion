@@ -108,10 +108,7 @@ export function LensList({
             {model.risks.map(({ risk, id, checks }) => (
               <LensRow
                 actions={
-                  <LensControl
-                    {...controls}
-                    target={{ address: risk.address, kind: "risk" }}
-                  />
+                  <LensControl {...controls} target={{ address: risk.address, kind: "risk" }} />
                 }
                 address={risk.address}
                 context={<RiskDetails checks={checks} risk={risk} renderText={renderText} />}
@@ -339,10 +336,7 @@ function SurfaceLens({
         <div data-node-id={id} key={id}>
           {renderText(risk.heading, risk.heading_tree)}
           <RiskDetails checks={checks} risk={risk} renderText={renderText} />
-          <LensControl
-            {...controls}
-            target={{ address: risk.address, kind: "risk" }}
-          />
+          <LensControl {...controls} target={{ address: risk.address, kind: "risk" }} />
         </div>
       ))}
       {actions}
@@ -371,9 +365,9 @@ function ChainDisclosure({
   const read = useQuery({ ...lensChainQuery(seed, api), enabled: open });
   const models = read.data === undefined ? [] : projectLensChain(read.data, issueKey, name);
   const follow = (address: string) => {
-    const target = [
-      ...(panel.current?.querySelectorAll<HTMLElement>("[data-lens-id]") ?? []),
-    ].find((item) => item.dataset.lensId === lensNodeId(address));
+    const target = [...(panel.current?.querySelectorAll<HTMLElement>("[data-lens-id]") ?? [])].find(
+      (item) => item.dataset.lensId === lensNodeId(address)
+    );
     target?.focus();
   };
   return (

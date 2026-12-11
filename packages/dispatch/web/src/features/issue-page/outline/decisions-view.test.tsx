@@ -400,10 +400,14 @@ describe("Decisions whole shared entries", () => {
         "bg-page-decision"
       );
       expect(
-        within(target).getByRole("button", { name: /^Keep$/ }).closest("[data-decision-card]")
+        within(target)
+          .getByRole("button", { name: /^Keep$/ })
+          .closest("[data-decision-card]")
       ).toBeNull();
       expect(
-        within(target).getByRole("button", { name: /^Change$/ }).closest("[data-decision-card]")
+        within(target)
+          .getByRole("button", { name: /^Change$/ })
+          .closest("[data-decision-card]")
       ).toBeNull();
       expect(view.getDecisions).not.toHaveBeenCalled();
     } finally {

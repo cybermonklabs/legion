@@ -62,9 +62,7 @@ export type DocumentsResource =
   | { readonly kind: "artifact"; readonly artifact: Artifact };
 
 export function actualDocuments(resources: readonly DocumentsResource[]): readonly Artifact[] {
-  return resources.flatMap((resource) =>
-    resource.kind === "artifact" ? [resource.artifact] : []
-  );
+  return resources.flatMap((resource) => (resource.kind === "artifact" ? [resource.artifact] : []));
 }
 
 export function documentsPage<T>(entries: readonly T[], shown = DOCUMENTS_PAGE_SIZE) {

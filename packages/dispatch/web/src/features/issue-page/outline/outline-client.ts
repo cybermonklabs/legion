@@ -101,7 +101,10 @@ export function useCanonicalOutline(
   const client = useQueryClient();
   const { cursor, depth, enabled = true, node } = options;
   const scope = useMemo(() => ({ cursor, depth, node }), [cursor, depth, node]);
-  const queryKey = useMemo(() => canonicalOutlineKey(issueKey, view, scope), [issueKey, scope, view]);
+  const queryKey = useMemo(
+    () => canonicalOutlineKey(issueKey, view, scope),
+    [issueKey, scope, view]
+  );
   const initial = useMemo(() => firstRead(issueKey, view, scope), [issueKey, scope, view]);
   const requestPage = useCallback(
     (reason: OutlinePageReason = "press", focusedNodeId?: string) => {

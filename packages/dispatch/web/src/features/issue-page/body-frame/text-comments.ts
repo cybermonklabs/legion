@@ -153,9 +153,7 @@ export interface TextCommentThread {
 
 /** Only served anchors and explicit reply quotes make a margin thread. A deleted quoted item
  * or an answer with no quote is a reply row; an ordinary issue post stays a post row. */
-export function textCommentPlacement(
-  item: TextCommentThread
-): "thread" | "reply-row" | "post-row" {
+export function textCommentPlacement(item: TextCommentThread): "thread" | "reply-row" | "post-row" {
   const root = item.thread.root.comment;
   if (item.thread.anchor !== null || root.anchor !== null) return "thread";
   const block = root.reply_block;

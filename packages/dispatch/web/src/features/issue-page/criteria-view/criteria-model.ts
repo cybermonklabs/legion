@@ -167,8 +167,7 @@ export function projectChildPlanTasks(
     const lastPosition = context.orderedNodeIds.length;
     tasks.sort(
       (one, other) =>
-        (positions.get(one.nodeId) ?? lastPosition) -
-        (positions.get(other.nodeId) ?? lastPosition)
+        (positions.get(one.nodeId) ?? lastPosition) - (positions.get(other.nodeId) ?? lastPosition)
     );
   }
   return tasks;

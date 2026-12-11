@@ -163,9 +163,9 @@ describe("Plan tasks from the canonical outline", () => {
     const ordered = projectPlan(source(nodes, needs));
     expect(ordered.rows.map((row) => row.nodeId)).toEqual(ids);
     for (const [index, row] of ordered.rows.entries()) expect(row.position).toBe(index + 1);
-    expect(
-      projectPlan(source([...nodes].reverse(), needs)).rows.map((row) => row.nodeId)
-    ).toEqual(ids);
+    expect(projectPlan(source([...nodes].reverse(), needs)).rows.map((row) => row.nodeId)).toEqual(
+      ids
+    );
     const tied = projectPlan(source([task(A), task(B), task(C)], [edge("needs", C, A)]));
     expect(tied.rows.map((row) => row.nodeId)).toEqual([A, B, C]);
   });
@@ -278,10 +278,7 @@ describe("Recorded estimates and supported timing inputs", () => {
   });
 
   test("PL-07/13: an unknown blocker names the wait, never substituting now", () => {
-    const read = source(
-      [task(A), task(B, { attributes: { size: "45m" } })],
-      [edge("needs", B, A)]
-    );
+    const read = source([task(A), task(B, { attributes: { size: "45m" } })], [edge("needs", B, A)]);
     const model = projectPlan(read, [{ nodeId: B, issueKey: ISSUE, plansFrom: START }]);
     expect(rowModel(model, B).planned).toBeNull();
     expect(rowModel(model, B).noBarReason).toBe(`No start time: waits on ${A}`);

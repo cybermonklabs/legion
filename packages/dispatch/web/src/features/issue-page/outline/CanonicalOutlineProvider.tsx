@@ -107,7 +107,12 @@ export function CanonicalOutlineProvider({
       namesFailure: undefined,
       namesHeld: source !== undefined,
       published: NOTHING_PUBLISHED,
-      reads: { asks: undefined, comments: undefined, held: source !== undefined, messages: undefined },
+      reads: {
+        asks: undefined,
+        comments: undefined,
+        held: source !== undefined,
+        messages: undefined,
+      },
       readsSettled: source !== undefined || failure !== undefined,
       root,
     }),

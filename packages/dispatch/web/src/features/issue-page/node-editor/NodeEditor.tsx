@@ -218,8 +218,7 @@ function OneNodeEditor({
   const status = nodeEditorStatus(state, gate);
   const failed = status.failed;
   const retry =
-    gate.editable &&
-    (session?.phase === "save-refused" || session?.phase === "revision-conflict");
+    gate.editable && (session?.phase === "save-refused" || session?.phase === "revision-conflict");
   const draft = hasDraft(session);
   const escapeToRow = (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
     if (event.key !== "Escape" || inputMethodKey(event)) return;

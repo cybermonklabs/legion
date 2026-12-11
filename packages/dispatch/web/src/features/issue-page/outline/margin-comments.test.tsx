@@ -18,6 +18,7 @@ import type { Comment } from "../../../api/types";
 import { saveCommentEdit } from "../../conversation/send-request";
 import type { Thread } from "../../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { BodyFrame, useBodyFrame } from "../body-frame/BodyFrame";
 import {
   ALLOCATED_WIDE_MARGIN_PX,
   bodyFrameLayout,
@@ -25,7 +26,6 @@ import {
   CONTENTS_MAX_WIDTH_PX,
   CONTENTS_MIN_WIDTH_PX,
 } from "../body-frame/body-frame";
-import { BodyFrame, useBodyFrame } from "../body-frame/BodyFrame";
 import {
   type MarginThreadCardProps,
   type MarginThreadEntry,
@@ -34,9 +34,16 @@ import {
   ThreadQuote,
 } from "../body-frame/MarginThreads";
 import {
+  readTextCommentSelection,
+  TextCommentComposer,
+  type TextCommentComposerProps,
+  type TextCommentSend,
+  type TextCommentSendAnswer,
+} from "../body-frame/TextCommentComposer";
+import {
   admitTextSelection,
-  canCommentOnNode,
   type CommentComposerResult,
+  canCommentOnNode,
   commentComposerReducer,
   EMPTY_COMMENT_COMPOSER,
   formatThreadQuote,
@@ -44,16 +51,9 @@ import {
   placeTextCommentThreads,
   readerCommentsInTreeOrder,
   resolveTextCommentRoute,
-  textCommentPlacement,
   type TextCommentSelection,
+  textCommentPlacement,
 } from "../body-frame/text-comments";
-import {
-  readTextCommentSelection,
-  TextCommentComposer,
-  type TextCommentComposerProps,
-  type TextCommentSend,
-  type TextCommentSendAnswer,
-} from "../body-frame/TextCommentComposer";
 import { MemoSurface } from "./MemoSurface";
 import { commentTargets } from "./node-kind-tables";
 import { type CanonicalTreeRead, type OutlineNode, projectOutline } from "./outline-source";
@@ -281,9 +281,7 @@ function MemoComments(): ReactNode {
   const wordsRef = useRef<HTMLElement | null>(null);
   const [surface, setSurface] = useState<HTMLElement>();
   const [focused, setFocused] = useState<string>();
-  const [memo] = useState(() =>
-    node("memo", "memo", { memo: true, text: "Birch memo sentence." })
-  );
+  const [memo] = useState(() => node("memo", "memo", { memo: true, text: "Birch memo sentence." }));
   const [memoThread] = useState(() => entry("memo-thread", { nodeId: memo.id }));
   useLayoutEffect(() => {
     const element = wrapper.current?.querySelector<HTMLElement>("[data-memo-surface]");
@@ -434,7 +432,9 @@ describe("BF-01..BF-04 and D6: allocated body frame", () => {
     const whole = "Amber whole text. ".repeat(80);
     const view = renderPage(
       <BodyFrame>
-        <p data-node-words="" data-testid="whole-text">{whole}</p>
+        <p data-node-words="" data-testid="whole-text">
+          {whole}
+        </p>
       </BodyFrame>
     );
     const text = screen.getByTestId("whole-text");
@@ -834,7 +834,10 @@ describe("MT-02..MT-14/MT-23/MT-26: canonical expanded threads", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Accept suggestion", exact: true }));
     fireEvent.click(screen.getByRole("button", { name: "Reject suggestion", exact: true }));
-    expect(actions).toEqual([["suggestion", "accept"], ["suggestion", "reject"]]);
+    expect(actions).toEqual([
+      ["suggestion", "accept"],
+      ["suggestion", "reject"],
+    ]);
   });
 
   test("agent threads use the same card and delivery slot but offer no other author's Edit", () => {
@@ -925,9 +928,9 @@ describe("MT-21/MT-22: addresses and the reader's Contents index", () => {
     expect(
       resolveTextCommentRoute({ ...address, nodeId: "undrawn" }, conversation, graph).kind
     ).toBe("not-drawn");
-    expect(
-      resolveTextCommentRoute({ ...address, orphaned: true }, conversation, graph).kind
-    ).toBe("not-drawn");
+    expect(resolveTextCommentRoute({ ...address, orphaned: true }, conversation, graph).kind).toBe(
+      "not-drawn"
+    );
   });
 
   test("Contents is reader-only tree order without result or plan-task targets", () => {
@@ -960,12 +963,8 @@ describe("MT-21/MT-22: addresses and the reader's Contents index", () => {
       </nav>
     );
     const links = [...view.container.querySelectorAll("[data-comment-entry]")];
-    expect(links.map((link) => link.getAttribute("data-to"))).toEqual([
-      "on-child",
-      "on-sibling",
-    ]);
-    const excluded =
-      '[data-comment-target-kind="result"], [data-comment-target-kind="plan_task"]';
+    expect(links.map((link) => link.getAttribute("data-to"))).toEqual(["on-child", "on-sibling"]);
+    const excluded = '[data-comment-target-kind="result"], [data-comment-target-kind="plan_task"]';
     expect(view.container.querySelector(excluded)).toBeNull();
   });
 });

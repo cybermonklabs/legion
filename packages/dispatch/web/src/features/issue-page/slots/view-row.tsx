@@ -56,7 +56,10 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.
   const signals = useMemo(
     () =>
-      page === undefined && readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
+      page === undefined &&
+      readsHeld &&
+      viewer !== undefined &&
+      (namesHeld || address.filter === "")
         ? filterSignals(root, address.filter)
         : undefined,
     [address.filter, namesHeld, page, readsHeld, root, viewer]

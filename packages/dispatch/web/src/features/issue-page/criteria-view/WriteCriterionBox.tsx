@@ -8,12 +8,12 @@ import { SendStoppedError } from "../../writes/keyed-write";
 import type { OutlineNode } from "../outline/outline-source";
 import { authorText, pageChrome } from "../page-structure";
 import {
-  canWriteCriterion,
   type CreatedCriterion,
   type CriterionCreationTransport,
   type CriterionLanding,
-  criterionNodeAuthor,
   type CriterionWriteGateInput,
+  canWriteCriterion,
+  criterionNodeAuthor,
   criterionWriteReducer,
   INITIAL_CRITERION_WRITE_STATE,
 } from "./criteria-model";

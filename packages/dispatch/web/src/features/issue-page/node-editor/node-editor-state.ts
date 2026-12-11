@@ -130,9 +130,7 @@ export function openEditor(
 ): NodeEditorState {
   if (state.mode === "editing" || state.mode === "opening") return state;
   const session = sessionOf(state);
-  return session === null
-    ? { mode: "opening", read, caret }
-    : { mode: "editing", session, caret };
+  return session === null ? { mode: "opening", read, caret } : { mode: "editing", session, caret };
 }
 
 export function completeRead(
@@ -305,7 +303,7 @@ export function nodeEditorStatus(state: NodeEditorState, gate: NodeEditGate) {
   return {
     phase: state.mode === "editing" ? state.session.phase : "reading",
     words: session === null ? "" : SAVE_WORDS[session.phase],
-    reason: failed ? session?.reason ?? null : null,
+    reason: failed ? (session?.reason ?? null) : null,
     failed,
   } as const;
 }

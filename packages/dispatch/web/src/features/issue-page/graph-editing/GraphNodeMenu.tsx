@@ -271,7 +271,9 @@ export function GraphNodeMenu(props: GraphNodeMenuProps): ReactNode {
                     className={pageHeaderControl}
                     data-graph-menu-stop=""
                     onClick={() => {
-                      panel.current?.querySelector<HTMLElement>("[data-graph-entry=delete]")?.focus();
+                      panel.current
+                        ?.querySelector<HTMLElement>("[data-graph-entry=delete]")
+                        ?.focus();
                       editing.retryCount(facts);
                     }}
                     tabIndex={-1}

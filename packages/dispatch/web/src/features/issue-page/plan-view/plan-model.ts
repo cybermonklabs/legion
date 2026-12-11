@@ -228,7 +228,10 @@ export function projectPlan(
   }
   const live = tasks.filter((node) => node.state !== "overtaken");
   const overtaken = tasks.filter((node) => node.state === "overtaken");
-  const groups = taskGroups(live.map((node) => node.id), needs);
+  const groups = taskGroups(
+    live.map((node) => node.id),
+    needs
+  );
   const byId = new Map(tasks.map((node) => [node.id, node]));
   const timingById = new Map(
     timings.map((timing) => [timingKey(timing.issueKey, timing.nodeId), timing])

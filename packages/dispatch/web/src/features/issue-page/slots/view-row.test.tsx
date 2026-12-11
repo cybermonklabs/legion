@@ -323,7 +323,9 @@ test("a failed background refresh retains the last canonical totals beside the f
   await waitFor(() => expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS));
   reads.tree.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "Unavailable." }));
   await act(async () => client.invalidateQueries({ queryKey: canonicalOutlineKey(KEY) }));
-  await waitFor(() => expect(client.getQueryData<OutlineReadState>(TREE_KEY)?.failure).toBeDefined());
+  await waitFor(() =>
+    expect(client.getQueryData<OutlineReadState>(TREE_KEY)?.failure).toBeDefined()
+  );
   expect(drawnCounts(view.container)).toEqual(ANSWERED_COUNTS);
 });
 

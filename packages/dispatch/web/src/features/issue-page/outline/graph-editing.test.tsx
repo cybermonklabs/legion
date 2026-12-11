@@ -241,10 +241,7 @@ function Host(props: HostProps): ReactNode {
     transport: props.ready ? props.held.transport : undefined,
     view: props.view,
   });
-  const targetText = useMemo(
-    () => props.source.nodes.get(TARGET)?.text ?? "",
-    [props.source]
-  );
+  const targetText = useMemo(() => props.source.nodes.get(TARGET)?.text ?? "", [props.source]);
   const nodeEditorTransport = useMemo(
     () => ({
       readNode: async () => ({
@@ -978,8 +975,8 @@ describe("Graph timed delete states", () => {
     const drawn = draw();
     try {
       const dialog = await countAndPick(user, drawn);
-      const before = [...drawn.view.container.querySelectorAll("[data-node-row]")].map(
-        (one) => one.getAttribute("data-node-id")
+      const before = [...drawn.view.container.querySelectorAll("[data-node-row]")].map((one) =>
+        one.getAttribute("data-node-id")
       );
       await user.click(within(dialog).getByRole("button", { name: "Delete", exact: true }));
       expect(drawn.gone).toEqual([]);
@@ -989,8 +986,8 @@ describe("Graph timed delete states", () => {
         status: 409,
       });
       expect(statusOf(drawn.view).textContent).toBe(GRAPH_EDIT_WORDS.refusals.holdsResult);
-      const after = [...drawn.view.container.querySelectorAll("[data-node-row]")].map(
-        (one) => one.getAttribute("data-node-id")
+      const after = [...drawn.view.container.querySelectorAll("[data-node-row]")].map((one) =>
+        one.getAttribute("data-node-id")
       );
       expect(after).toEqual(before);
       expect(drawn.gone).toEqual([]);

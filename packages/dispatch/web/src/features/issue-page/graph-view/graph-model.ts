@@ -127,7 +127,9 @@ export function projectGraphView(
     if (!drawn.has(placement.nodeId)) continue;
     if (
       conversation !== undefined &&
-      !conversation.get(placement.nodeId)?.some((row) => row.placementKey === placement.placementKey)
+      !conversation
+        .get(placement.nodeId)
+        ?.some((row) => row.placementKey === placement.placementKey)
     ) {
       continue;
     }

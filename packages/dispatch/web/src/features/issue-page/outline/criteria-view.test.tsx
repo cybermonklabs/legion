@@ -13,12 +13,12 @@ import {
   ReadingRow,
 } from "../criteria-view/CriterionRows";
 import {
-  canWriteCriterion,
   type CreatedCriterion,
-  criterionChildrenWindow,
   type CriterionCreateAnswer,
   type CriterionCreationTransport,
   type CriterionLanding,
+  canWriteCriterion,
+  criterionChildrenWindow,
   criterionNodeAuthor,
   criterionWriteReducer,
   INITIAL_CRITERION_WRITE_STATE,

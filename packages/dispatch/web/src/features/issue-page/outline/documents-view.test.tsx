@@ -25,8 +25,8 @@ import {
   type DocumentsViewBodyProps,
 } from "../documents-view/DocumentsViewBody";
 import {
-  actualDocuments,
   type ArtifactPlacement,
+  actualDocuments,
   DOCUMENTS_PAGE_SIZE,
   documentsEventAffectsIssue,
   documentsPage,
@@ -187,9 +187,7 @@ function resource(documents = [document()], folders: Folder[] = []) {
         .map((item) => item.id);
       state.folders = state.folders
         .filter((item) => item.id !== id)
-        .map((item) =>
-          item.parent_id === id ? { ...item, parent_id: removed.parent_id } : item
-        );
+        .map((item) => (item.parent_id === id ? { ...item, parent_id: removed.parent_id } : item));
       for (const child of artifacts) state.placement.set(child, removed.parent_id);
       return {
         folder: removed,
@@ -210,7 +208,7 @@ function resource(documents = [document()], folders: Folder[] = []) {
       const moved = state.folders.find((item) => item.id === id);
       if (moved === undefined) throw new Error("Folder not found");
       const answer = { ...moved, parent_id: parentId };
-      state.folders = state.folders.map((item) => item.id === id ? answer : item);
+      state.folders = state.folders.map((item) => (item.id === id ? answer : item));
       return answer;
     }),
     placeDocument: jest.fn(async (id: string, parentId: string | null) => {
@@ -221,7 +219,7 @@ function resource(documents = [document()], folders: Folder[] = []) {
       const renamed = state.folders.find((item) => item.id === id);
       if (renamed === undefined) throw new Error("Folder not found");
       const answer = { ...renamed, name };
-      state.folders = state.folders.map((item) => item.id === id ? answer : item);
+      state.folders = state.folders.map((item) => (item.id === id ? answer : item));
       return answer;
     }),
   } satisfies FolderApi;
@@ -233,9 +231,16 @@ function eventSource() {
   const readers = new Set<(event: unknown) => void>();
   const subscribe: DocumentsEventSource = (reader) => {
     readers.add(reader);
-    return () => { readers.delete(reader); };
+    return () => {
+      readers.delete(reader);
+    };
   };
-  return { emit: (event: unknown) => { for (const reader of readers) reader(event); }, subscribe };
+  return {
+    emit: (event: unknown) => {
+      for (const reader of readers) reader(event);
+    },
+    subscribe,
+  };
 }
 
 function Host(props: Omit<DocumentsViewBodyProps, "onBack" | "onVersionChange" | "openedSlug">) {
@@ -348,11 +353,13 @@ describe("Documents' pure resource model", () => {
   test("DV-02: canonical classification, not the name spec or plan, distinguishes query views", () => {
     const spec = document(1, { name: "spec", primary: true });
     const plan = document(2, { name: "plan.md", role: "plan" });
-    expect(actualDocuments([
-      { artifact: spec, kind: "artifact" },
-      { href: "/spec", kind: "query-view", name: "Spec" },
-      { artifact: plan, kind: "artifact" },
-    ])).toEqual([spec, plan]);
+    expect(
+      actualDocuments([
+        { artifact: spec, kind: "artifact" },
+        { href: "/spec", kind: "query-view", name: "Spec" },
+        { artifact: plan, kind: "artifact" },
+      ])
+    ).toEqual([spec, plan]);
   });
 
   test("DV-05: move targets exclude the folder and all descendants, but not siblings", () => {
@@ -389,7 +396,11 @@ describe("Documents' pure resource model", () => {
       { folder: prior, kind: "rename", name: "Aspen after" },
       { folder: prior, kind: "move-folder", parentId: "parent" },
       { artifact: document(), folderId: "parent", kind: "place-document", previousFolderId: null },
-      { folder: prior, kind: "delete", summary: { destination: "Documents", documents: 2, folders: 1 } },
+      {
+        folder: prior,
+        kind: "delete",
+        summary: { destination: "Documents", documents: 2, folders: 1 },
+      },
     ];
     for (const operation of operations) {
       const idle: FolderWriteState = { phase: "idle" };
@@ -431,8 +442,15 @@ describe("Documents' pure resource model", () => {
       expect(documentsEventAffectsIssue({ issue_key: KEY, type }, KEY)).toBe(true);
       expect(documentsEventAffectsIssue({ issue_key: "OTHER-1", type }, KEY)).toBe(false);
     }
-    expect(documentsEventAffectsIssue({ payload: { folder: folder("live") }, type: "folder.created" }, KEY)).toBe(true);
-    expect(documentsEventAffectsIssue({ issue_key: KEY, type: "comment.created" }, KEY)).toBe(false);
+    expect(
+      documentsEventAffectsIssue(
+        { payload: { folder: folder("live") }, type: "folder.created" },
+        KEY
+      )
+    ).toBe(true);
+    expect(documentsEventAffectsIssue({ issue_key: KEY, type: "comment.created" }, KEY)).toBe(
+      false
+    );
   });
 
   test("DV-09: node writes need explicit native binding readiness", () => {
@@ -473,13 +491,22 @@ describe("the exact additive v2 folder transport", () => {
       "/api/v2/artifacts/doc/folder",
     ]);
     expect(writes).toEqual([
-      { body: { name: "New", parent_id: null }, method: "POST", path: `/api/v2/issues/${KEY}/folders` },
+      {
+        body: { name: "New", parent_id: null },
+        method: "POST",
+        path: `/api/v2/issues/${KEY}/folders`,
+      },
       { body: { name: "Renamed" }, method: "PATCH", path: "/api/v2/folders/folder" },
       { body: { parent_id: null }, method: "PUT", path: "/api/v2/folders/folder/parent" },
       { method: "DELETE", path: "/api/v2/folders/folder" },
       { body: { folder_id: "folder" }, method: "PUT", path: "/api/v2/artifacts/doc/folder" },
     ]);
-    expect(folderQueryKeys.siblings(KEY, "parent")).toEqual(["issue", KEY, "folder-entries", "parent"]);
+    expect(folderQueryKeys.siblings(KEY, "parent")).toEqual([
+      "issue",
+      KEY,
+      "folder-entries",
+      "parent",
+    ]);
   });
 
   test("HTTP reads preserve page totals and exact server refusals", async () => {
@@ -529,9 +556,13 @@ describe("Documents as drawn", () => {
     );
     expect(within(first).getByRole("link", { name: "Comments" })).toBeVisible();
     await userEvent.setup().click(screen.getByRole("button", { name: /next 20.*684/i }));
-    await waitFor(() => expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(40));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(40)
+    );
     expect(screen.getByRole("button", { name: /next 20.*664/i })).toBeVisible();
-    expect(server.api.listEntries.mock.calls.map(([, , request]) => request.offset)).toEqual([0, 20]);
+    expect(server.api.listEntries.mock.calls.map(([, , request]) => request.offset)).toEqual([
+      0, 20,
+    ]);
   });
 
   test("DV-01: mixed siblings share one page while an expanded folder gets a separate page", async () => {
@@ -546,7 +577,11 @@ describe("Documents as drawn", () => {
     await screen.findByRole("button", { name: "A", exact: true });
     expect(view.container.querySelectorAll("[data-folder-row]")).toHaveLength(2);
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(18);
-    await userEvent.setup().click(within(folderRow(view.container, "A")).getByRole("button", { name: "A", exact: true }));
+    await userEvent
+      .setup()
+      .click(
+        within(folderRow(view.container, "A")).getByRole("button", { name: "A", exact: true })
+      );
     await screen.findByRole("link", { name: "document-0.md", exact: true });
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(38);
     expect(screen.getByRole("button", { name: /next 20.*5 left/i })).toBeVisible();
@@ -588,8 +623,12 @@ describe("Documents as drawn", () => {
       queryViews: [{ href: "/issues/CORE-1/spec", kind: "query-view", name: "Spec" }],
     });
     await screen.findByRole("link", { name: "verification.md", exact: true });
-    expect(screen.getByRole("navigation", { name: "Converted query views" })).toHaveTextContent("Query view");
-    expect(view.container.querySelectorAll('[data-document-row][data-query-view="true"]')).toHaveLength(0);
+    expect(screen.getByRole("navigation", { name: "Converted query views" })).toHaveTextContent(
+      "Query view"
+    );
+    expect(
+      view.container.querySelectorAll('[data-document-row][data-query-view="true"]')
+    ).toHaveLength(0);
     expect(view.container.querySelectorAll("[data-document-row]")).toHaveLength(3);
   });
 
@@ -606,7 +645,9 @@ describe("Documents as drawn", () => {
     expect(view.container.querySelectorAll("[data-node-editor]")).toHaveLength(0);
     expect(screen.getByRole("button", { name: /^Version\b/ })).toBeVisible();
     expect(screen.getByRole("region", { name: "Document comments" })).toBeVisible();
-    expect(runtime.editors.some((editor) => editor.root.textContent?.includes("The whole document"))).toBe(true);
+    expect(
+      runtime.editors.some((editor) => editor.root.textContent?.includes("The whole document"))
+    ).toBe(true);
     await user.click(screen.getByRole("button", { name: "Back to Documents" }));
     expect(screen.getByRole("link", { name: "document-24.md", exact: true })).toBeVisible();
     expect(screen.getByRole("link", { name: "document-24.md", exact: true })).toHaveFocus();
@@ -616,9 +657,16 @@ describe("Documents as drawn", () => {
 
   test("DV-04: a cold stable document address opens the legitimate document directly", async () => {
     const artifact = document();
-    const { view } = draw(resource([artifact]), {}, buildIssuePath({ key: KEY, kind: "artifact", slug: artifact.slug }));
+    const { view } = draw(
+      resource([artifact]),
+      {},
+      buildIssuePath({ key: KEY, kind: "artifact", slug: artifact.slug })
+    );
     await screen.findByLabelText("Document editor");
-    expect(view.container.querySelector("[data-open-document]")).toHaveAttribute("data-open-document", artifact.id);
+    expect(view.container.querySelector("[data-open-document]")).toHaveAttribute(
+      "data-open-document",
+      artifact.id
+    );
     expect(screen.getByRole("button", { name: "Back to Documents" })).toBeVisible();
   });
 
@@ -632,14 +680,20 @@ describe("Documents as drawn", () => {
     await user.type(screen.getByRole("textbox", { name: "Folder name" }), "Amber");
     await user.click(screen.getByRole("button", { name: "Create", exact: true }));
     await screen.findByRole("button", { name: "Amber", exact: true });
-    await user.click(within(folderRow(view.container, "Amber")).getByRole("button", { name: "Rename" }));
+    await user.click(
+      within(folderRow(view.container, "Amber")).getByRole("button", { name: "Rename" })
+    );
     await user.clear(screen.getByRole("textbox", { name: "Folder name" }));
     await user.type(screen.getByRole("textbox", { name: "Folder name" }), "Cedar");
     await user.click(screen.getByRole("button", { name: "Save", exact: true }));
     await screen.findByRole("button", { name: "Cedar", exact: true });
-    await user.click(within(folderRow(view.container, "Birch")).getByRole("button", { name: "Move" }));
+    await user.click(
+      within(folderRow(view.container, "Birch")).getByRole("button", { name: "Move" })
+    );
     await user.click(screen.getByRole("menuitem", { name: "Cedar", exact: true }));
-    await waitFor(() => expect(server.state.folders.find((item) => item.id === "Birch")?.parent_id).toBe("made-1"));
+    await waitFor(() =>
+      expect(server.state.folders.find((item) => item.id === "Birch")?.parent_id).toBe("made-1")
+    );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: "Cedar", exact: true }));
     await screen.findByRole("button", { name: "Birch", exact: true });
@@ -655,20 +709,28 @@ describe("Documents as drawn", () => {
     const { view } = draw(server);
     const user = userEvent.setup();
     await screen.findByRole("button", { name: "Alder before", exact: true });
-    await user.click(within(folderRow(view.container, "Alder before")).getByRole("button", { name: "Rename" }));
+    await user.click(
+      within(folderRow(view.container, "Alder before")).getByRole("button", { name: "Rename" })
+    );
     await user.clear(screen.getByRole("textbox", { name: "Folder name" }));
     await user.type(screen.getByRole("textbox", { name: "Folder name" }), "Aspen after");
     await user.click(screen.getByRole("button", { name: "Save", exact: true }));
     await waitFor(() => expect(server.api.renameFolder).toHaveBeenCalledTimes(1));
     expect(folderRow(view.container, "Alder before")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Aspen after", exact: true })).toBeNull();
-    expect(screen.getByRole("button", { name: "Save", exact: true })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Save", exact: true })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
     const renamed = folder("alder", null, "Aspen after");
     server.state.folders = [renamed];
     act(() => held.resolve(renamed));
     await screen.findByRole("button", { name: "Aspen after", exact: true });
     expect(server.api.listEntries.mock.calls.length).toBeGreaterThan(1);
-    expect(view.container.querySelector("[data-documents-view]")).toHaveAttribute("data-folder-state", "folder/write-success");
+    expect(view.container.querySelector("[data-documents-view]")).toHaveAttribute(
+      "data-folder-state",
+      "folder/write-success"
+    );
   });
 
   test("DV-06: moving a document preserves its identity, versions and stable links", async () => {
@@ -680,8 +742,12 @@ describe("Documents as drawn", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "one", exact: true }));
     await screen.findByRole("link", { name: artifact.name, exact: true });
-    const href = within(documentRow(view.container, artifact.id)).getByRole("link", { name: artifact.name, exact: true }).getAttribute("href");
-    await user.click(within(documentRow(view.container, artifact.id)).getByRole("button", { name: "Move" }));
+    const href = within(documentRow(view.container, artifact.id))
+      .getByRole("link", { name: artifact.name, exact: true })
+      .getAttribute("href");
+    await user.click(
+      within(documentRow(view.container, artifact.id)).getByRole("button", { name: "Move" })
+    );
     await user.click(screen.getByRole("menuitem", { name: "two", exact: true }));
     await waitFor(() => expect(server.state.placement.get(artifact.id)).toBe("two"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -689,7 +755,9 @@ describe("Documents as drawn", () => {
     const moved = await screen.findByRole("link", { name: artifact.name, exact: true });
     expect(moved).toHaveAttribute("href", href);
     expect(server.state.documents[0]).toEqual(before);
-    expect(artifactVersionUrl(artifact.id, 1, { download: true })).not.toBe(artifactVersionUrl(artifact.id, 2, { download: true }));
+    expect(artifactVersionUrl(artifact.id, 1, { download: true })).not.toBe(
+      artifactVersionUrl(artifact.id, 2, { download: true })
+    );
   });
 
   test("DV-07 folder/write-pending and write-success: delete confirms full direct counts, reparents only direct children", async () => {
@@ -703,19 +771,33 @@ describe("Documents as drawn", () => {
     const held = Promise.withResolvers<void>();
     const remove = server.api.deleteFolder.getMockImplementation();
     if (remove === undefined) throw new Error("Missing controlled delete");
-    server.api.deleteFolder.mockImplementationOnce(async (id) => { await held.promise; return remove(id); });
+    server.api.deleteFolder.mockImplementationOnce(async (id) => {
+      await held.promise;
+      return remove(id);
+    });
     const { view } = draw(server);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "parent", exact: true }));
     await screen.findByRole("button", { name: "middle", exact: true });
-    await user.click(within(folderRow(view.container, "middle")).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent("Move 1 direct child folders and 1 documents to parent"));
+    await user.click(
+      within(folderRow(view.container, "middle")).getByRole("button", { name: "Delete" })
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "Move 1 direct child folders and 1 documents to parent"
+      )
+    );
     await user.click(screen.getByRole("button", { name: "Confirm delete" }));
     await waitFor(() => expect(server.api.deleteFolder).toHaveBeenCalledTimes(1));
     expect(folderRow(view.container, "middle")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Confirm delete" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Confirm delete" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
     act(() => held.resolve());
-    await waitFor(() => expect(screen.queryByRole("button", { name: "middle", exact: true })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "middle", exact: true })).toBeNull()
+    );
     expect(server.state.folders.find((item) => item.id === child.id)?.parent_id).toBe(parent.id);
     expect(server.state.folders.find((item) => item.id === grand.id)?.parent_id).toBe(child.id);
     expect(server.state.placement.get(artifact.id)).toBe(parent.id);
@@ -735,15 +817,21 @@ describe("Documents as drawn", () => {
     act(() => events.emit({ issue_key: KEY, type: "folder.created" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(within(reader).getByRole("button", { name: "Live folder", exact: true })).toBeVisible();
+        expect(
+          within(reader).getByRole("button", { name: "Live folder", exact: true })
+        ).toBeVisible();
       }
     });
     server.state.folders = [folder("live", null, "Renamed live")];
     act(() => events.emit({ issue_key: KEY, type: "folder.renamed" }));
     await waitFor(() => {
       for (const reader of readers) {
-        expect(within(reader).getByRole("button", { name: "Renamed live", exact: true })).toBeVisible();
-        expect(within(reader).queryByRole("button", { name: "Live folder", exact: true })).toBeNull();
+        expect(
+          within(reader).getByRole("button", { name: "Renamed live", exact: true })
+        ).toBeVisible();
+        expect(
+          within(reader).queryByRole("button", { name: "Live folder", exact: true })
+        ).toBeNull();
       }
     });
     server.state.folders = [folder("parent"), folder("live", "parent", "Renamed live")];
@@ -751,7 +839,9 @@ describe("Documents as drawn", () => {
     await waitFor(() => {
       for (const reader of readers) {
         expect(within(reader).getByRole("button", { name: "parent", exact: true })).toBeVisible();
-        expect(within(reader).queryByRole("button", { name: "Renamed live", exact: true })).toBeNull();
+        expect(
+          within(reader).queryByRole("button", { name: "Renamed live", exact: true })
+        ).toBeNull();
       }
     });
     server.state.placement.set(artifact.id, "parent");
@@ -767,7 +857,9 @@ describe("Documents as drawn", () => {
     await waitFor(() => {
       for (const reader of readers) {
         expect(within(reader).queryByRole("button", { name: "parent", exact: true })).toBeNull();
-        expect(within(reader).getByRole("link", { name: artifact.name, exact: true })).toBeVisible();
+        expect(
+          within(reader).getByRole("link", { name: artifact.name, exact: true })
+        ).toBeVisible();
       }
     });
     server.state.documents = [];
@@ -814,24 +906,35 @@ describe("Documents as drawn", () => {
     const { view } = draw(server);
     const user = userEvent.setup();
     await screen.findByRole("link", { name: artifact.name, exact: true });
-    await user.click(within(documentRow(view.container, artifact.id)).getByRole("button", { name: "Move" }));
+    await user.click(
+      within(documentRow(view.container, artifact.id)).getByRole("button", { name: "Move" })
+    );
     await user.click(screen.getByRole("menuitem", { name: "target", exact: true }));
     expect(await screen.findByRole("alert")).toHaveTextContent(`${artifact.name}: ${reason}`);
     expect(server.api.placeDocument).toHaveBeenCalledTimes(1);
     expect(server.state.placement.get(artifact.id)).toBeUndefined();
     expect(documentRow(view.container, artifact.id)).toHaveAttribute("data-folder-id", "");
-    expect(view.container.querySelector("[data-documents-view]")).toHaveAttribute("data-folder-state", "folder/write-refused");
+    expect(view.container.querySelector("[data-documents-view]")).toHaveAttribute(
+      "data-folder-state",
+      "folder/write-refused"
+    );
   });
 
   test("DV-11: creation/upload use the shared controls and version downloads name stored version routes", async () => {
     const artifact = document();
     const { view } = draw(resource([artifact]));
     await screen.findByRole("link", { name: artifact.name, exact: true });
-    await userEvent.setup().click(screen.getByRole("button", { name: "New document", exact: true }));
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "New document", exact: true }));
     expect(screen.getByRole("form", { name: "New document" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
     expect(view.container.querySelector('input[type="file"]')).not.toBeNull();
-    expect(within(documentRow(view.container, artifact.id)).getByRole("link", { name: "Download version 2" })).toHaveAttribute("href", artifactVersionUrl(artifact.id, 2, { download: true }));
+    expect(
+      within(documentRow(view.container, artifact.id)).getByRole("link", {
+        name: "Download version 2",
+      })
+    ).toHaveAttribute("href", artifactVersionUrl(artifact.id, 2, { download: true }));
   });
 
   test("DV-11: shared create and upload submit artifact writes and refresh the list", async () => {
@@ -848,7 +951,10 @@ describe("Documents as drawn", () => {
     const base = spyOn(api, "ownerArtifactText").mockRejectedValue(
       new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "Artifact not found" })
     );
-    restored.push(() => upload.mockRestore(), () => base.mockRestore());
+    restored.push(
+      () => upload.mockRestore(),
+      () => base.mockRestore()
+    );
     const { client, view } = draw(server);
     client.setQueryData(["artifact", made.id], made);
     client.setQueryData(["artifact", made.id, "blocks"], []);
@@ -864,10 +970,7 @@ describe("Documents as drawn", () => {
     await user.type(screen.getByRole("textbox", { name: "Title" }), made.name);
     await user.click(screen.getByRole("button", { name: "Create", exact: true }));
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
-    expect(upload.mock.calls[0]?.slice(0, 2)).toEqual([
-      { issue: KEY },
-      { name: made.name },
-    ]);
+    expect(upload.mock.calls[0]?.slice(0, 2)).toEqual([{ issue: KEY }, { name: made.name }]);
     await screen.findByRole("button", { name: "Back to Documents" });
     await user.click(screen.getByRole("button", { name: "Back to Documents" }));
     await screen.findByRole("link", { name: made.name, exact: true });
@@ -886,9 +989,11 @@ describe("Documents as drawn", () => {
     expect(upload.mock.calls[1]?.[1].file).toBe(bytes);
     await screen.findByRole("link", { name: uploaded.name, exact: true });
     expect(server.state.documents[0]).toBe(original);
-    expect(within(documentRow(view.container, original.id)).getByRole("link", {
-      name: "Download version 2",
-    })).toHaveAttribute("href", artifactVersionUrl(original.id, 2, { download: true }));
+    expect(
+      within(documentRow(view.container, original.id)).getByRole("link", {
+        name: "Download version 2",
+      })
+    ).toHaveAttribute("href", artifactVersionUrl(original.id, 2, { download: true }));
   });
 
   test("DV-07: delete confirmation counts direct documents beyond the first twenty", async () => {
@@ -901,9 +1006,11 @@ describe("Documents as drawn", () => {
     }
     const { view } = draw(server);
     await screen.findByRole("button", { name: "delete-count", exact: true });
-    await userEvent.setup().click(
-      within(folderRow(view.container, "delete-count")).getByRole("button", { name: "Delete" })
-    );
+    await userEvent
+      .setup()
+      .click(
+        within(folderRow(view.container, "delete-count")).getByRole("button", { name: "Delete" })
+      );
     await waitFor(() =>
       expect(screen.getByRole("dialog")).toHaveTextContent(
         "Move 0 direct child folders and 25 documents to Documents"
@@ -918,7 +1025,9 @@ describe("Documents as drawn", () => {
     const { view } = draw(server);
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load Documents.");
     expect(screen.queryByText("No documents or folders yet.")).toBeNull();
-    await userEvent.setup().click(within(view.container).getByRole("button", { name: "Retry", exact: true }));
+    await userEvent
+      .setup()
+      .click(within(view.container).getByRole("button", { name: "Retry", exact: true }));
     expect(await screen.findByText("No documents or folders yet.")).toBeVisible();
   });
 
@@ -926,7 +1035,10 @@ describe("Documents as drawn", () => {
     const { client, view } = draw();
     await screen.findByRole("link", { name: "document-1.md", exact: true });
     expect(
-      client.getQueryCache().getAll().some((query) => query.queryKey.includes("outline"))
+      client
+        .getQueryCache()
+        .getAll()
+        .some((query) => query.queryKey.includes("outline"))
     ).toBe(false);
     expect(view.container.querySelectorAll("[data-node-row]")).toHaveLength(0);
   });

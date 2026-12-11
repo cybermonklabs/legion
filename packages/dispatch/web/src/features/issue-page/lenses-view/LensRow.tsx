@@ -103,7 +103,10 @@ export function LensRow({
       style={{ paddingInlineStart: Math.min(Math.max(level - 1, 0), 6) * 28 }}
       tabIndex={-1}
     >
-      <span aria-hidden="true" className={`flex size-6 items-center justify-center ${pageMutedText}`}>
+      <span
+        aria-hidden="true"
+        className={`flex size-6 items-center justify-center ${pageMutedText}`}
+      >
         <NodeGlyph token={mark.glyph} />
       </span>
       <div className="min-w-0 [overflow-wrap:anywhere]">

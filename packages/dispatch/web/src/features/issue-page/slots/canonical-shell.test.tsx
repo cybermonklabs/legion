@@ -104,7 +104,9 @@ test("the live Spec slot draws canonical rows and Enter/double-click mount no do
   const user = userEvent.setup();
   await user.keyboard("{Enter}");
   await user.dblClick(row.querySelector("[data-node-words]") ?? row);
-  expect(view.container.querySelector('[contenteditable="true"], [data-staged-document]')).toBeNull();
+  expect(
+    view.container.querySelector('[contenteditable="true"], [data-staged-document]')
+  ).toBeNull();
   expect(view.container.querySelector("[data-body-frame]")).not.toBeNull();
   expect(blocks).not.toHaveBeenCalled();
   expect(coverage).not.toHaveBeenCalled();

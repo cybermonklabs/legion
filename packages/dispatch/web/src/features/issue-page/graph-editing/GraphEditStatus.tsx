@@ -45,11 +45,7 @@ export interface GraphEditStatusProps {
 }
 
 /** The pending act or refusal beside a Graph row, never an optimistic change to its tree. */
-export function GraphEditStatus({
-  editing,
-  live = true,
-  nodeId,
-}: GraphEditStatusProps): ReactNode {
+export function GraphEditStatus({ editing, live = true, nodeId }: GraphEditStatusProps): ReactNode {
   const pending = pendingWords(editing.state, nodeId);
   const notice = editing.state.notices.get(nodeId);
   if (pending === undefined && notice === undefined) return null;

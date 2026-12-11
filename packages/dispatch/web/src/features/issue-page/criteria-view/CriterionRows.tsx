@@ -153,9 +153,7 @@ export function ChildPlanTaskRow({
         {...frame}
         attribution={
           <>
-            <Link to={buildIssuePath({ key: item.issueKey, kind: "issue" })}>
-              {item.issueKey}
-            </Link>
+            <Link to={buildIssuePath({ key: item.issueKey, kind: "issue" })}>{item.issueKey}</Link>
             <Attribution author={criterionNodeAuthor(item.node)} time={item.node.made_at} />
           </>
         }

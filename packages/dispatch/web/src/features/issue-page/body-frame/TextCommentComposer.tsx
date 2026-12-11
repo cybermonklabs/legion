@@ -319,56 +319,57 @@ export function TextCommentComposer({
     setSelected(undefined);
   };
 
-  const form = state.selection === undefined || !open ? null : (
-    <form
-      aria-busy={pending || undefined}
-      aria-label="Comment composer"
-      className={`min-w-0 space-y-2 rounded-xl border p-3 ${card}`}
-      data-comment-composer=""
-      data-composer-state={state.phase}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || pending) return;
-        event.preventDefault();
-        dispatch({ type: "cancel" });
-        setSelected(undefined);
-        wordsRef.current?.closest<HTMLElement>("[data-node-id]")?.focus();
-      }}
-      onSubmit={(event) => void submit(event)}
-    >
-      <blockquote className="whitespace-pre-wrap border-l-2 pl-2">
-        {state.selection.quote}
-      </blockquote>
-      <label className="block text-sm" htmlFor={fieldId}>
-        {kind === "ask" ? "Ask" : kind === "suggestion" ? "Suggest" : "Comment"}
-      </label>
-      <textarea
-        className={`block min-h-24 w-full min-w-0 rounded border p-2 ${focusVisibleRing}`}
-        disabled={pending}
-        id={fieldId}
-        onChange={(event) => dispatch({ draft: event.currentTarget.value, type: "draft" })}
-        ref={field}
-        value={state.draft}
-      />
-      {state.announcement === "" ? null : <p role="status">{state.announcement}</p>}
-      <div className="flex flex-wrap gap-3">
-        <button disabled={pending || state.draft.trim() === ""} type="submit">
-          {pending ? "Sending…" : "Send"}
-        </button>
-        <button
-          className={linkText}
+  const form =
+    state.selection === undefined || !open ? null : (
+      <form
+        aria-busy={pending || undefined}
+        aria-label="Comment composer"
+        className={`min-w-0 space-y-2 rounded-xl border p-3 ${card}`}
+        data-comment-composer=""
+        data-composer-state={state.phase}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || pending) return;
+          event.preventDefault();
+          dispatch({ type: "cancel" });
+          setSelected(undefined);
+          wordsRef.current?.closest<HTMLElement>("[data-node-id]")?.focus();
+        }}
+        onSubmit={(event) => void submit(event)}
+      >
+        <blockquote className="whitespace-pre-wrap border-l-2 pl-2">
+          {state.selection.quote}
+        </blockquote>
+        <label className="block text-sm" htmlFor={fieldId}>
+          {kind === "ask" ? "Ask" : kind === "suggestion" ? "Suggest" : "Comment"}
+        </label>
+        <textarea
+          className={`block min-h-24 w-full min-w-0 rounded border p-2 ${focusVisibleRing}`}
           disabled={pending}
-          onClick={() => {
-            dispatch({ type: "cancel" });
-            setSelected(undefined);
-            wordsRef.current?.closest<HTMLElement>("[data-node-id]")?.focus();
-          }}
-          type="button"
-        >
-          Cancel
-        </button>
-      </div>
-    </form>
-  );
+          id={fieldId}
+          onChange={(event) => dispatch({ draft: event.currentTarget.value, type: "draft" })}
+          ref={field}
+          value={state.draft}
+        />
+        {state.announcement === "" ? null : <p role="status">{state.announcement}</p>}
+        <div className="flex flex-wrap gap-3">
+          <button disabled={pending || state.draft.trim() === ""} type="submit">
+            {pending ? "Sending…" : "Send"}
+          </button>
+          <button
+            className={linkText}
+            disabled={pending}
+            onClick={() => {
+              dispatch({ type: "cancel" });
+              setSelected(undefined);
+              wordsRef.current?.closest<HTMLElement>("[data-node-id]")?.focus();
+            }}
+            type="button"
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
 
   return (
     <>

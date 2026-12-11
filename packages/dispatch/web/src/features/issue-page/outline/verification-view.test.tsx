@@ -539,10 +539,9 @@ describe("Verification's one nested flow", () => {
       const checks = view.container.querySelectorAll(`[data-node-row][data-node-id="${CHILD}"]`);
       expect(checks).toHaveLength(2);
       for (const check of checks) {
-        expect(within(check as HTMLElement).getByRole("link", { name: /^WIRE-2$/ })).toHaveAttribute(
-          "href",
-          "/issues/WIRE-2"
-        );
+        expect(
+          within(check as HTMLElement).getByRole("link", { name: /^WIRE-2$/ })
+        ).toHaveAttribute("href", "/issues/WIRE-2");
         expect(check.querySelector("[data-node-parent-line]")).toHaveTextContent(
           "Child with its own spec"
         );

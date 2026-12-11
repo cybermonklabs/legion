@@ -162,7 +162,8 @@ export function FolderDialog({
               {DOCUMENTS_WORDS.delete_only} “{dialog.folder.name}”. {DOCUMENTS_WORDS.move}{" "}
               {summary.folders} {DOCUMENTS_WORDS.direct_child_folders} {summary.documents}{" "}
               {DOCUMENTS_WORDS.documents_to} {summary.destination}.{" "}
-              {STATE_LINES.canonical_delete_resources_kept} {STATE_LINES.canonical_delete_parents_kept}
+              {STATE_LINES.canonical_delete_resources_kept}{" "}
+              {STATE_LINES.canonical_delete_parents_kept}
             </p>
           )}
           <button

@@ -70,11 +70,7 @@ export interface LensChip {
 export type LensNameLookup = (address: string) => string | undefined;
 
 /** Until its words arrive, keep a chip with the target's kind word and Graph destination. */
-export function lensReference(
-  issueKey: string,
-  address: string,
-  name?: LensNameLookup
-): LensChip {
+export function lensReference(issueKey: string, address: string, name?: LensNameLookup): LensChip {
   const stored = address.replace(/^dispatch:\/\//, "");
   const head = stored.split("/")[0] ?? "";
   let kind: OutlineKind = isOutlineKind(head) ? head : "block";
@@ -119,11 +115,7 @@ export interface LensListModel {
   readonly chains: readonly LensChainCut[];
 }
 
-export function projectLens(
-  lens: LensRead,
-  issueKey: string,
-  name?: LensNameLookup
-): LensRowModel {
+export function projectLens(lens: LensRead, issueKey: string, name?: LensNameLookup): LensRowModel {
   const chip = (address: string) => lensReference(issueKey, address, name);
   return {
     id: lensNodeId(lens.address),
@@ -132,7 +124,10 @@ export function projectLens(
     verdict: lens.verdict?.trim() ? lens.verdict : LENS_WORDS.noVerdict,
     author: lens.author,
     time: lens.created_at,
-    findings: (lens.findings ?? []).map((finding) => ({ id: lensNodeId(finding.address), finding })),
+    findings: (lens.findings ?? []).map((finding) => ({
+      id: lensNodeId(finding.address),
+      finding,
+    })),
     risks: (lens.risks ?? []).map((risk) => ({
       id: lensNodeId(risk.address),
       risk,
@@ -183,9 +178,7 @@ export function projectLensList({
         {
           seed: first.address,
           stoppedAt:
-            chain.stopped_at === null
-              ? null
-              : lensReference(issueKey, chain.stopped_at, names),
+            chain.stopped_at === null ? null : lensReference(issueKey, chain.stopped_at, names),
           count: chain.lenses?.length ?? 0,
         },
       ];

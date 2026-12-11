@@ -80,9 +80,7 @@ export function useDocumentsFolders({
   useEffect(() => {
     const gap = () => {
       if (!sending.current) {
-        void reread().catch(() =>
-          setReadNotice(STATE_LINES.canonical_collection_refresh_failed)
-        );
+        void reread().catch(() => setReadNotice(STATE_LINES.canonical_collection_refresh_failed));
       }
     };
     const changed = (event: unknown) => {

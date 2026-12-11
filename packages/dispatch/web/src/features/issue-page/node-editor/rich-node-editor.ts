@@ -65,11 +65,7 @@ function difference(before: ProseMirrorNode, after: ProseMirrorNode) {
   return { from, to, slice, size: slice.size };
 }
 
-function positionAfter(
-  position: number,
-  edit: ContentReplacement,
-  after: boolean
-): number {
+function positionAfter(position: number, edit: ContentReplacement, after: boolean): number {
   if (position < edit.from || (position === edit.from && !after)) return position;
   if (position > edit.to || (position === edit.to && after)) {
     return position + edit.size - (edit.to - edit.from);
@@ -212,11 +208,11 @@ export async function createRichNodeEditor(
         if (change !== null) {
           const own = difference(before, view.state.doc);
           // An overlapping snapshot must not overwrite the local draft or its precondition.
-          const overlaps = own !== null && (
-            Math.max(own.from, change.from) < Math.min(own.to, change.to) ||
-            (own.from === own.to && change.from < own.from && own.from < change.to) ||
-            (change.from === change.to && own.from < change.from && change.from < own.to)
-          );
+          const overlaps =
+            own !== null &&
+            (Math.max(own.from, change.from) < Math.min(own.to, change.to) ||
+              (own.from === own.to && change.from < own.from && own.from < change.to) ||
+              (change.from === change.to && own.from < change.from && change.from < own.to));
           if (overlaps) return null;
           const insertion = change.from === change.to;
           const from = own === null ? change.from : positionAfter(change.from, own, !insertion);
