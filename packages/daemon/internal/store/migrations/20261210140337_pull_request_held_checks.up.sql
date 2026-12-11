@@ -9,13 +9,15 @@
 -- CI message for a tree's wait on a person. Kept on the row, the mark outlives a restart of the
 -- daemon in the middle of a wait.
 --
--- There is no down file and no way back: migrations here are forward-only. The release before
--- names each column of pull_requests it reads and writes (the record store's pullRequestColumns
--- and PutPullRequest), so it neither reads nor writes this one, and its update of a row leaves the
--- column as it stands. A rollback leaves the column standing and ends the hold: the release before
--- reads no unsent in pull_requests.merge_forward, so it sends an ask recorded during a wait at its
--- asked role's next ready, and its rewrites of the jsonb drop unsent and holdTold. It starts a new
--- generation without clearing held_checks, so a mark can outlive its run; after the roll forward, a
--- mark left on a row is told once where the tree no longer waits, at the pull request's next
--- settlement or a pushing worker's next ready (workflow's tellMissedWaitEnd).
+-- It carries no way back: migrations here are forward-only. The release before names each column of
+-- pull_requests it reads and writes (the record store's pullRequestColumns and PutPullRequest), so it
+-- neither reads nor writes this one, and its update of a row leaves the column as it stands. A
+-- rollback leaves the column standing and ends the hold: the release before reads no unsent in
+-- pull_requests.merge_forward, so it sends an ask recorded during a wait at its asked role's next
+-- ready, and its rewrites of the jsonb drop unsent and holdTold. It starts a new generation without
+-- clearing held_checks, so a mark can outlive its run; after the roll forward, a mark left on a row
+-- is told once where the tree no longer waits, at the pull request's next settlement or a pushing
+-- worker's next ready (workflow's tellMissedWaitEnd). The migration touches none of the six columns
+-- that the phase entry's block drops (the way back of 20261111225552_phase_entry), so that block
+-- holds over it.
 alter table pull_requests add column if not exists held_checks jsonb;
