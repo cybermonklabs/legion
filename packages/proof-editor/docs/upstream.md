@@ -95,7 +95,9 @@ In a browser, `packages/dispatch/e2e/markdown-table-width.e2e.ts`'s `a document 
 
 ## The prosemirror-view internals the folds read
 
-`src/outliner-folds.ts`'s `FoldDecorations` extends prosemirror-view's `@internal` constructor, `new DecorationSet(local, children)`, and calls its `@internal` `DecorationSet.prototype.eq`.
+`src/outliner-folds.ts`'s `FoldDecorations` extends prosemirror-view's `@internal` constructor, `new DecorationSet(local, children)`, and gives it as `children` the nested set's `@internal` `children` field, which `treeOf` reads.
+The base set's own `eq` and `find` read that field, and the view draws a block again only where `eq` finds the block's new decorations and its last ones unequal (`NodeViewDesc.matchesNode`).
 prosemirror-view's own set makes each keystroke beside a large fold cost time that grows with the square of the hidden blocks, and the class's comment names the three places.
-A bump of `prosemirror-view` reads both in the new version's `dist/index.js` before it lands.
+A bump of `prosemirror-view` reads the constructor, the `children` field and the base `eq` and `find` in the new version's `dist/index.js` before it lands.
 `tests/outliner.test.ts`'s `folds write no Yjs update or undo step, map across edits, and reveal around a caret` fails where the constructor no longer takes `(local, children)`, since no block is then drawn hidden.
+`tests/outliner.test.ts`'s `unfolding a list item alone in its document shows its child list at once, with no other change to draw it` and `unfolding a list item with a sibling item shows its child list at once, with no other change to draw it` fail where the base `eq` no longer compares `children`, since the unfold then leaves the child list hidden.
