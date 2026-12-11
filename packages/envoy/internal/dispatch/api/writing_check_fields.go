@@ -48,6 +48,7 @@ var (
 	markSecret     = proseMark{why: "a code or a digest the server compares, never shown as text"}
 	markQuery      = proseMark{why: "a question or a draft the server reads to search and stores nothing of"}
 	markRoundTrip  = proseMark{why: "a draft the server parses and renders back, storing nothing of it"}
+	markRulesDraft = proseMark{why: "a proposed write used only to compute its rules; stores none of its text"}
 	markConfig     = proseMark{why: "a repository, a branch, a path, a program, a URL or a job name the server matches"}
 	markHandoff    = proseMark{why: "a handoff body is one JSON object a daemon reads, never shown as Markdown"}
 	markAttributes = proseMark{why: "a typed block's attributes: ids, states and values the block schema names"}
@@ -82,6 +83,7 @@ var proseTypesNotRead = map[reflect.Type]string{
 // type that embeds it, as encoding/json reads them, and is marked as a type of its own.
 var proseRegistry = map[reflect.Type]map[string]proseMark{
 	// Issues.
+	reflect.TypeFor[writingRulesInput](): {"route": markConfig, "body": markRulesDraft},
 	reflect.TypeFor[createIssueInput](): {
 		"title": markProse, "spec": markProse, "components": rawAs[issueComponentsInput](),
 		"project": markIdentifier, "parent": markIdentifier, "blocked_by": markIdentifier,

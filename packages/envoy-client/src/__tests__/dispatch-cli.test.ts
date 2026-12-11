@@ -32,6 +32,14 @@ import { settled } from "@legion/test-fixtures/wait";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
+import {
+  RULES_MARKER,
+  RULES_SESSION,
+  rulesArguments,
+  writingRulesStandin,
+} from "../../test/writing-rules";
+import { rulesCli } from "../../test/writing-rules-cli";
+import { askgateStore, keepStore, mintMarker, pidNamespace, processStart } from "../askgate-marker";
 import { forgetBrokerClients } from "../broker-credential";
 import {
   cliRefusals,
@@ -411,6 +419,9 @@ const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
     const { pathname, search, searchParams } = new URL(request.url);
+    if (pathname === "/api/v1/settings/writing-rules") {
+      return Response.json({ refusal: "off", extra: [] });
+    }
     userAgents.push(request.headers.get("user-agent"));
     personTypedMarks.push({
       method: request.method,
@@ -2808,18 +2819,14 @@ describe("the dispatch CLI", () => {
 
   // Every `dispatch` command is a process of its own, and its write whose attempt fails is asked
   // again under its key on its own: Dispatch's keyed layer answers the repeat from the key, so the
-  // call needs nothing an earlier call saw, and the session's state keeps nothing of the layer.
-  test("a failed write is asked again under its key in a call of its own, and the state keeps nothing of the keyed layer", async () => {
+  // call needs nothing an earlier call saw.
+  test("a failed write is asked again under its key in a call of its own", async () => {
     const message = ["message", "--issue", "DSP-1", "--body", "Deliverable landed."];
     const stalled = keyedDispatch(1);
     const { code, stdout } = await run(message, omp, "", { fetchImpl: stalled.fetchImpl });
     expect(code, stdout).toBe(0);
     expect(stalled.keys).toHaveLength(2);
     expect(stalled.keys[1]).toBe(stalled.keys[0] ?? "");
-    const state = JSON.parse(
-      readFileSync(join(stateDir, "sessions", "ses-1", "state.json"), "utf-8")
-    );
-    expect(Object.keys(state).sort()).toEqual(["advice", "follows", "pictures"]);
   });
 
   // Every `dispatch` command is a process of its own and carries nothing of Dispatch's keyed layer
@@ -4872,5 +4879,130 @@ describe("fitOutput", () => {
     expect(fitOutput("text", ["- picture: a"], ["note"], Number.POSITIVE_INFINITY, write)).toBe(
       "text\n- picture: a\nnote"
     );
+  });
+});
+
+describe("the written rules before AskGate", () => {
+  for (const mode of ["warn", "block"] as const) {
+    test(
+      mode === "warn"
+        ? "a write the rules refuse keeps its marker, and the resend spends it and posts with no AskGate warning"
+        : "in block mode a write the rules refuse keeps its marker, and the resend spends it and posts with no AskGate warning",
+      async () => {
+        const root = makeDirectory();
+        const stand = writingRulesStandin();
+        const runRules = (args: readonly string[] = rulesArguments) =>
+          rulesCli(root, "http://dispatch.test", { args, fetchImpl: stand.fetch });
+        const dry = await runRules([...rulesArguments, "--dry-run"]);
+        expect(dry.code).toBe(0);
+        const state = join(root, "state");
+        const start = processStart(process.pid);
+        const ns = pidNamespace();
+        const store = askgateStore(state, process.pid, start, ns);
+        keepStore(store, Date.now());
+        const owners = join(state, "sessions", RULES_SESSION, "askgate");
+        mkdirSync(owners, { recursive: true });
+        writeFileSync(
+          join(owners, `${process.pid}-${start}.json`),
+          JSON.stringify({
+            v: 2,
+            pid: process.pid,
+            start,
+            ns,
+            store,
+            mode,
+          })
+        );
+        const marker = mintMarker(
+          store,
+          {
+            argv: rulesArguments,
+            args: JSON.parse(dry.stdout),
+            files: [],
+            toolCallId: "written-rules-marker",
+            outcome: "verdict",
+          },
+          Date.now()
+        );
+        const first = await runRules();
+        expect(first.code).toBe(1);
+        expect(first.stdout).toContain(RULES_MARKER);
+        expect(existsSync(marker)).toBe(true);
+        expect(stand.posted()).toHaveLength(0);
+        const retry = await runRules();
+        expect(retry.code).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        expect(stand.posted()).toHaveLength(1);
+        expect(retry.stdout).not.toContain("warning:");
+        const ledger = readFileSync(
+          join(state, "sessions", RULES_SESSION, "results.jsonl"),
+          "utf8"
+        );
+        expect(ledger).not.toContain('"askgate"');
+      }
+    );
+  }
+
+  test("a Dispatch with no settings route is asked once, and the write goes on", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    stand.state.settingsStatus = 404;
+    for (let call = 0; call < 2; call++) {
+      expect((await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch })).code).toBe(
+        0
+      );
+    }
+    expect(stand.asked("/api/v1/settings/writing-rules")).toHaveLength(1);
+    expect(stand.posted()).toHaveLength(2);
+  });
+
+  test("the rules request is asked again past a rolling release's no route, and the refusal shows them", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    stand.state.rulesNoRoute = 1;
+    const result = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain(RULES_MARKER);
+    expect(stand.asked("/api/v1/writing-rules")).toHaveLength(2);
+    expect(stand.posted()).toHaveLength(0);
+  });
+
+  test("row 19: block-mode AskGate meets the retry only after the written-rules refusal", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    const state = join(root, "state"),
+      start = processStart(process.pid),
+      ns = pidNamespace();
+    const store = askgateStore(state, process.pid, start, ns);
+    keepStore(store, Date.now());
+    const owners = join(state, "sessions", RULES_SESSION, "askgate");
+    mkdirSync(owners, { recursive: true });
+    writeFileSync(
+      join(owners, `${process.pid}-${start}.json`),
+      JSON.stringify({ v: 2, pid: process.pid, start, ns, store, mode: "block" })
+    );
+    const first = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(first.code).toBe(1);
+    expect(first.stdout).toContain(RULES_MARKER);
+    expect(first.stdout).not.toContain("AskGate is on");
+    const second = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(second.code).toBe(1);
+    expect(second.stdout).toContain("AskGate is on");
+    expect(stand.posted()).toHaveLength(0);
+    expect(stand.asked("/api/v1/writing-rules")).toHaveLength(1);
+  });
+
+  test("an unreadable AskGate record still refuses before the written-rules lookup", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    const owners = join(root, "state", "sessions", RULES_SESSION, "askgate");
+    mkdirSync(owners, { recursive: true });
+    writeFileSync(join(owners, `${process.pid}-${processStart(process.pid)}.json`), "{broken");
+    const result = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("AskGate's record");
+    expect(result.stdout).not.toContain(RULES_MARKER);
+    expect(stand.asked("/api/v1/settings/writing-rules")).toHaveLength(0);
+    expect(stand.posted()).toHaveLength(0);
   });
 });

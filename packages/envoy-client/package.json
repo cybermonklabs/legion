@@ -267,6 +267,14 @@
       "types": "./test/upload-type-matrix.ts",
       "bun": "./test/upload-type-matrix.ts"
     },
+    "./test/writing-rules": {
+      "types": "./test/writing-rules.ts",
+      "bun": "./test/writing-rules.ts"
+    },
+    "./test/writing-rules-cli": {
+      "types": "./test/writing-rules-cli.ts",
+      "bun": "./test/writing-rules-cli.ts"
+    },
     "./tmux-place": {
       "types": "./src/tmux-place.ts",
       "bun": "./src/tmux-place.ts",

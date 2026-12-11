@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Count only completed SessionStart compact events for the CLI's opt-in written-rules
+  refusal. Use a nonempty ENVOY_SESSION_ID override, otherwise the host session id.
+  Startup, resume, fork, clear and subagent starts advance no compaction count.
+time: 2026-12-11T19:47:22Z
+custom:
+  Issue: written-rules

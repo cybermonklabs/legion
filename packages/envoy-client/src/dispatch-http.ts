@@ -113,6 +113,9 @@ import type {
   UpdateIssueInput,
   Version,
   WhoamiResponse,
+  WritingRulesInput,
+  WritingRulesResponse,
+  WritingRulesSettings,
 } from "@legion/contracts";
 import {
   answerNotKept,
@@ -1947,6 +1950,18 @@ function keyNamedBack(response: Response): string {
   return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
 }
 
+/** A local capture of an unsent mutation. This is not a server-held write. */
+export class DispatchWriteHeld extends Error {
+  constructor(
+    readonly method: string,
+    readonly url: string,
+    readonly body: string | null
+  ) {
+    super(`captured unsent ${method} ${url}`);
+    this.name = "DispatchWriteHeld";
+  }
+}
+
 /** What a `DispatchClient` is built with beside its URL, its credential and its fetch. */
 export interface DispatchClientOptions {
   readonly signal?: AbortSignal | undefined;
@@ -1971,6 +1986,8 @@ export interface DispatchClientOptions {
   readonly userAgent?: string | undefined;
   /** This command was typed by a person. Marks writes only; never read from the environment. */
   readonly personTyped?: boolean | undefined;
+  /** Capture every non-GET/non-HEAD request before credentials, attempts or transmission. */
+  readonly holdWrites?: boolean | undefined;
   /** Told once when a write waits for a run Dispatch may still be making of it. */
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
 }
@@ -2009,6 +2026,7 @@ export class DispatchClient {
   readonly #retryNoRoute: boolean;
   readonly #userAgent: string;
   readonly #personTyped: boolean;
+  readonly #holdWrites: boolean;
   readonly writeRetry: DispatchWriteRetry;
   /**
    * When this client was made, on the write clock: asks stop `inFlightWithinMs` after it, unless
@@ -2078,6 +2096,7 @@ export class DispatchClient {
     this.#retryNoRoute = options.retryNoRoute ?? true;
     this.#userAgent = options.userAgent ?? DISPATCH_CLIENT_USER_AGENT;
     this.#personTyped = options.personTyped === true;
+    this.#holdWrites = options.holdWrites === true;
     this.#madeAt = this.#now();
   }
 
@@ -2164,6 +2183,21 @@ export class DispatchClient {
       undefined,
       read
     );
+  }
+
+  /** The opt-in refusal settings, or null for an older server with no such route. */
+  async writingRulesSettings(): Promise<WritingRulesSettings | null> {
+    try {
+      return await this.#json("GET", ["api", "v1", "settings", "writing-rules"]);
+    } catch (error) {
+      if (isNoRoute(error) || error instanceof DispatchNoRouteError) return null;
+      throw error;
+    }
+  }
+
+  /** A keyed computation that stores no text and calls no model. */
+  async writingRules(input: WritingRulesInput): Promise<WritingRulesResponse> {
+    return this.#writingNothing(["api", "v1", "writing-rules"], WRITE_ROWS.writingRules, input);
   }
 
   /** `POST /api/v1/markdown/round-trip`: the markdown Dispatch would store for this text. The
@@ -2882,6 +2916,12 @@ export class DispatchClient {
     const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
     // Only the route's declared members reach the wire; JSON leaves out undefined values.
     const body = { actor: input.actor, state: input.state, reason: input.reason };
+    if (this.#holdWrites) {
+      this.#captureWrite("POST", this.#url(path), {
+        content: JSON.stringify(body),
+        type: "application/json",
+      });
+    }
     try {
       // A box sign-in whose token lacks approve approves through Cipher's proxy. A sign-in
       // whose token holds approve has no approve route, so the review goes straight to Dispatch.
@@ -4399,6 +4439,19 @@ export class DispatchClient {
     throw refusal;
   }
 
+  #captureWrite(method: string, url: string, body: EncodedBody | undefined): void {
+    if (!this.#holdWrites || method === "GET" || method === "HEAD") return;
+    throw new DispatchWriteHeld(
+      method,
+      url,
+      body === undefined
+        ? null
+        : typeof body.content === "string"
+          ? body.content
+          : new TextDecoder().decode(body.content)
+    );
+  }
+
   /** One request of `#send`'s (a read, a PUT, a DELETE or `sendRoute`'s write), presenting the
    *  credential for it, and the headers it presented; `signal` aborts it beside the client's own
    *  signal, and `headers` are the request's own. `writes` has the same default as `#send`.
@@ -4415,6 +4468,7 @@ export class DispatchClient {
     headers: Readonly<Record<string, string>> | undefined,
     writes = method !== "GET"
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
+    this.#captureWrite(method, url, body);
     // The call's own deadline and the client's, which the credential is given too, less the
     // request's reserve (`#credentialSignal`): a broker credential waiting on a pod's missing
     // registration stops at it, naming the session, and one whose renewal goes unanswered answers
@@ -4555,6 +4609,7 @@ export class DispatchClient {
     beforeFirstSend?: () => void,
     extraHeaders?: Readonly<Record<string, string>>
   ): Promise<WriteAnswer> {
+    this.#captureWrite(method, url, body);
     let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
     const stores = rowStores(write.row);

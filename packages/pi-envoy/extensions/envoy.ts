@@ -101,6 +101,7 @@ import {
   writeAtomically,
 } from "@legion/envoy-client/dispatch-session-directory";
 import {
+  noteCompaction,
   readResultsSince,
   resultsEnd,
   writeSessionTitle,
@@ -5059,6 +5060,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // own tool calls carry, which a task subagent's instance knows too.
   pi.on("session_compact", async (_event, context) => {
     const session = eventSessionID(context);
+    if (!(await isSubagent(context))) {
+      try {
+        noteCompaction(dispatchSessionDirectory(process.env, session));
+      } catch (error) {
+        logger.warn("envoy: could not count the completed compaction", {
+          error: messageFor(error),
+          sessionID: session,
+        });
+      }
+    }
     if (agentStreamTurn?.session === session && context.isIdle?.() === true) {
       settleAgentStreamTurn();
     }

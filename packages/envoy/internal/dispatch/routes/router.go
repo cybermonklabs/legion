@@ -181,6 +181,8 @@ type AppContextOptions struct {
 	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
 	// api.Deps.RewriteDefine.
 	RewriteDefine *api.RewriteDefine
+	// WritingRules is the deployment's opt-in CLI refusal.
+	WritingRules api.WritingRulesConfig
 	// TestModels are the models a test request may name in its Dispatch-Test-Model header
 	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
 	// api.Deps.TestModels.
@@ -340,6 +342,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:               opts.Embedder,
 		Answerer:               opts.Answerer,
 		RewriteDefine:          opts.RewriteDefine,
+		WritingRules:           opts.WritingRules,
 		TestModels:             opts.TestModels,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,

@@ -592,27 +592,10 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
+	actor, err = askRewordActor(&ask, actor, asThePerson)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
-	}
-	if ask.Kind == "approval" {
-		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
-	}
-	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		// A session rewording its own ask is recorded as that session acting for its owner, as
-		// it always was, so nothing a session reads back of its own reword changes. Rewording
-		// somebody else's is the person's act, which needs the `person` scope: a credential of
-		// theirs that holds it is recorded as the person with the agent beside them, exactly as
-		// their browser's reword is recorded as them, and every other credential keeps the
-		// refusal.
-		if asThePerson == nil {
-			writeError(w, r, apicode.NotAuthor,
-				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
-		}
-		actor = *asThePerson
 	}
 
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}

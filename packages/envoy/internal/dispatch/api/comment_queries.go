@@ -494,13 +494,13 @@ func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.C
 }
 
 // loadOwnedComment reads a comment and refuses one that is not on this owner, with the 400 every
-// reply_to walk answers. It locks no row: the caller holds the owner's lock (requireOpenOwner),
-// which every writer of a comment takes before it reads one, so the comment cannot change under
-// the caller until it commits.
+// reply_to walk answers. It locks no row. Live writers hold the owner's lock before this read,
+// so the comment cannot change until they commit. The written-rules computation uses the same
+// check through the pool without taking that lock.
 func (s *server) loadOwnedComment(
-	ctx context.Context, tx pgx.Tx, owner owner, id string,
+	ctx context.Context, q queryer, owner owner, id string,
 ) (model.Comment, error) {
-	comment, err := s.loadComment(ctx, tx, id)
+	comment, err := s.loadComment(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
 		return model.Comment{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 	}

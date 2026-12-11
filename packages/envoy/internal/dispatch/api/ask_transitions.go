@@ -98,8 +98,10 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 					return model.Ask{}, errorf(apicode.AskApprovalReview, "an approval is a review of a document version; record a new review on the document instead")
 				case !ask.Answer.At.Equal(*options.ReplacesAnswer):
 					return model.Ask{}, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
-				case model.CanonicalLogin(ask.Answer.User) != model.CanonicalLogin(actor.ID):
-					return model.Ask{}, errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
+				default:
+					if err := answererRefusal(ask.Answer, actor); err != nil {
+						return model.Ask{}, err
+					}
 				}
 				previousAnswer = ask.Answer
 			}
@@ -469,9 +471,8 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			// closed request answers its state's refusal first, and the rolled-back transaction
 			// writes nothing. Unlike a reword, a permitted close is recorded as the actor that made
 			// it, a person's credential naming a session as that session.
-			if ask.Kind == "approval" && actor.Kind == "session" && !writer.person && !ask.Author.SameAs(actor) {
-				return model.Ask{}, errorf(apicode.NotAuthor,
-					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			if err := approvalResolutionRefusal(&ask, actor, writer.person); err != nil {
+				return model.Ask{}, err
 			}
 			// The check of who writes an issue's spec or Verification document, on the block's
 			// document and each copy of the ask, before the first document call.

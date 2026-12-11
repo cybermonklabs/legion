@@ -75,6 +75,26 @@ type updateIssueInput struct {
 	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
 }
 
+// issueLabelsAfterPatch is the label projection used by the write and its authorization-only
+// computation. A merge error stays separate because the write raises it after its access checks.
+func issueLabelsAfterPatch(before *model.Issue, input *updateIssueInput, additions []string) (after *[]string, mergeErr error, err error) {
+	var labels []string
+	if input.LabelsAdd != nil {
+		labels, mergeErr = mergeIssueLabels(before.Labels, additions, ownRepoLabel(before.Labels, before.ExternalLinks))
+		if mergeErr == nil {
+			after = &labels
+		}
+	}
+	if input.Labels != nil {
+		labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
+		if err != nil {
+			return nil, mergeErr, err
+		}
+		after = &labels
+	}
+	return after, mergeErr, nil
+}
+
 // patchIssue is PATCH /api/v1/issues/{key}: it decodes the body, resolves who writes it, and
 // answers what the write core (writeIssue) wrote.
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
@@ -605,18 +625,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
-	// labels_add merges into the labels the issue holds under its owner lock. The merge is made
-	// here, so the rule's plan below holds the labels the write leaves, and a merge past the cap
-	// is refused where the row's columns are set, below, so the refusals keep their order.
-	var labelsMerged error
-	if input.LabelsAdd != nil {
-		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
+	// The same projected labels drive authorization and the eventual row update. A failed
+	// labels_add merge keeps its existing refusal position below the access checks.
+	labelsAfter, labelsMerged, err := issueLabelsAfterPatch(&before, &input, labelsAdd)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
-	if input.Labels != nil {
-		labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
-		if err != nil {
-			return issueWriteResult{}, err
-		}
+	if labelsAfter != nil {
+		labels = *labelsAfter
 	}
 	afterParent := before.Parent
 	if parentProvided {
@@ -624,10 +640,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
-	var labelsAfter *[]string
-	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
-		labelsAfter = &labels
-	}
 	var statusAfter *string
 	if input.Status != nil {
 		statusAfter = &status

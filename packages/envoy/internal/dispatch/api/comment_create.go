@@ -429,6 +429,27 @@ func (s *server) normalizeCommentThreadTarget(
 	owner owner,
 	input commentInput,
 ) (commentThreadTarget, error) {
+	target, err := s.readCommentThreadTarget(ctx, tx, who, owner, input)
+	if err != nil || input.ReplyToBlock == nil {
+		return target, err
+	}
+	kind, itemID := refs.ItemAsk, input.AskID
+	if input.ReplyTo != nil {
+		kind, itemID = refs.ItemComment, target.Answers
+	}
+	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, kind, *itemID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+	if err != nil {
+		return commentThreadTarget{}, err
+	}
+	return target, nil
+}
+
+// readCommentThreadTarget checks the reply's references and reads its thread without planning a
+// document write. Live writers call it under the owner's lock. The written-rules computation
+// calls it through the pool before it derives any reader.
+func (s *server) readCommentThreadTarget(
+	ctx context.Context, q queryer, who model.Actor, owner owner, input commentInput,
+) (commentThreadTarget, error) {
 	if input.ReplyTo != nil && input.AskID != nil {
 		return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to and ask_id cannot both be set")
 	}
@@ -449,47 +470,28 @@ func (s *server) normalizeCommentThreadTarget(
 		if _, err := uuid.Parse(*input.ReplyTo); err != nil {
 			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must be a full comment id")
 		}
-		parent, err := s.loadOwnedComment(ctx, tx, owner, *input.ReplyTo)
+		parent, err := s.loadOwnedComment(ctx, q, owner, *input.ReplyTo)
 		if err != nil {
 			return commentThreadTarget{}, err
 		}
-		// A reply adds text under the post it answers, and a deleted post takes none: the
-		// thread reply is refused as the delivery callback's reply is (comment_delivery.go's
-		// answerCommentDelivery), on the parent this walk has already locked, so the refusal costs no
-		// read of its own. Only the comment the request named is judged: a reply under a live
-		// comment stands whatever became of the root above it, and a reply written before the
-		// delete keeps its text and its place.
+		// A reply adds text under the post it answers, and a deleted post takes none.
+		// Only the comment the request named is judged. A reply under a live comment stands
+		// whatever became of the root above it.
 		if parent.DeletedAt != nil {
 			return commentThreadTarget{}, deletedPostError(refs.ItemComment)
 		}
-		target, err := s.threadHeadOf(ctx, tx, owner, parent)
-		if err != nil || input.ReplyToBlock == nil {
-			return target, err
-		}
-		target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemComment, parent.ID, *input.ReplyToBlock, input.Quote, input.Occurrence)
-		if err != nil {
-			return commentThreadTarget{}, err
-		}
-		return target, nil
+		return s.threadHeadOf(ctx, q, owner, parent)
 	}
 	if input.AskID == nil {
 		return commentThreadTarget{}, nil
 	}
 	if strings.TrimSpace(*input.AskID) == "" {
-		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
+		return commentThreadTarget{}, s.askIDInputForOwner(ctx, q, who, owner)
 	}
 	if _, err := uuid.Parse(*input.AskID); err != nil {
-		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
+		return commentThreadTarget{}, s.askIDInputForOwner(ctx, q, who, owner)
 	}
-	target, err := s.describeAsk(ctx, tx, owner, input.AskID)
-	if err != nil || input.ReplyToBlock == nil {
-		return target, err
-	}
-	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, *input.AskID, *input.ReplyToBlock, input.Quote, input.Occurrence)
-	if err != nil {
-		return commentThreadTarget{}, err
-	}
-	return target, nil
+	return s.describeAsk(ctx, q, owner, input.AskID)
 }
 
 // namedReplyBlock is the block reply_to_block names, read from the item the same request named:
@@ -522,8 +524,9 @@ func (s *server) namedReplyBlock(
 	})
 }
 
-// threadHeadOf climbs reply_to from a comment read under the owner's lock to the head of its
-// thread: the ask the thread hangs under, or the thread's root comment when it hangs under no ask.
+// threadHeadOf climbs reply_to from a comment to the head of its thread: the ask the thread
+// hangs under, or the thread's root comment when it hangs under no ask. Live writers hold the
+// owner's lock throughout this read. The written-rules computation takes no lock.
 // The walk is bounded like every other parent walk (the outbox's thread walk, the issue ancestor
 // walk): comments.reply_to has no acyclicity constraint, so a cyclic chain answers 400 instead of
 // holding the transaction open.
@@ -533,9 +536,9 @@ func (s *server) namedReplyBlock(
 // as Answers and stored in comments.answers, and the graph's `answers` arm nests a reply under
 // it (migration 20261105014808).
 func (s *server) threadHeadOf(
-	ctx context.Context, tx pgx.Tx, owner owner, from model.Comment,
+	ctx context.Context, q queryer, owner owner, from model.Comment,
 ) (commentThreadTarget, error) {
-	target, err := s.threadHeadFrom(ctx, tx, owner, from)
+	target, err := s.threadHeadFrom(ctx, q, owner, from)
 	if err != nil {
 		return commentThreadTarget{}, err
 	}
@@ -545,12 +548,12 @@ func (s *server) threadHeadOf(
 
 // threadHeadFrom is threadHeadOf's climb alone, without the answered comment its caller adds.
 func (s *server) threadHeadFrom(
-	ctx context.Context, tx pgx.Tx, owner owner, from model.Comment,
+	ctx context.Context, q queryer, owner owner, from model.Comment,
 ) (commentThreadTarget, error) {
 	root := from
 	for depth := 1; ; depth++ {
 		if root.AskID != nil {
-			return s.describeAsk(ctx, tx, owner, root.AskID)
+			return s.describeAsk(ctx, q, owner, root.AskID)
 		}
 		if root.ReplyTo == nil {
 			return commentThreadTarget{ReplyTo: &root.ID, ReplyRoot: &root}, nil
@@ -558,7 +561,7 @@ func (s *server) threadHeadFrom(
 		if depth >= parentDepthCap {
 			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 		}
-		next, err := s.loadOwnedComment(ctx, tx, owner, *root.ReplyTo)
+		next, err := s.loadOwnedComment(ctx, q, owner, *root.ReplyTo)
 		if err != nil {
 			return commentThreadTarget{}, err
 		}
@@ -570,10 +573,10 @@ func (s *server) threadHeadFrom(
 // that belongs to another: the state its node holds, which the comment's event shows, and whether
 // its row holds it open, which decides the reply's turn (commentThreadTarget.AskOpen).
 func (s *server) describeAsk(
-	ctx context.Context, tx pgx.Tx, owner owner, askID *string,
+	ctx context.Context, q queryer, owner owner, askID *string,
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a

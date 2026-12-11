@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Count completed main-session compactions for the CLI's opt-in written-rules refusal.
+  A task subagent's compaction advances neither its parent nor a refusal interval of its
+  own. The refusal defaults to off and preserves AskGate's marker for the resend.
+time: 2026-12-11T19:47:22Z
+custom:
+  Issue: written-rules

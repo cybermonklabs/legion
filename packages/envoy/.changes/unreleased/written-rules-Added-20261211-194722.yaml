@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add authenticated written-rules settings and computation routes at both API versions.
+  The computation applies the proposed write's access checks before it returns the reader
+  or rules, stores no prose and calls no model. The CLI refusal defaults to off, with no
+  extra rule sets. Both settings belong to the existing writing group.
+time: 2026-12-11T19:47:22Z
+custom:
+  Issue: written-rules

@@ -80,8 +80,8 @@ var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::t
 
 // legionManagedStatusWithLabelsSQL is legionManagedStatusSQL that answers the stored labels and
 // project of the issue keyed by $1 too, in the same statement: its labels, its project, then
-// whether it is a Legion issue. R26's refusal reads all three from the row as it is stored under
-// the caller's owner locks (legion_status_scope.go).
+// whether it is a Legion issue. R26 reads all three from the stored row; live write callers hold
+// the owner locks (legion_status_scope.go).
 var legionManagedStatusWithLabelsSQL = `select i.labels, i.project_key, (` + legionManagedStatusSQL + `) from issues i where i.key = $1`
 
 // issueChainSQL builds the chain used by the label, status-writer and document-writer checks.
@@ -111,22 +111,23 @@ const legionOnChainSQL = `exists (
 		select 1 from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 	)`
 
-// legionManagedStatus runs legionManagedStatusSQL inside the caller's transaction. That keeps the
-// issue's own row as the caller locked it, and nothing more: an ancestor's labels, and a reparent
-// above the issue, are read as they stand. Claim and write advice use the answer as advice.
+// legionManagedStatus runs legionManagedStatusSQL through the caller's queryer. Live writes pass
+// their transaction, keeping the issue's own row as the caller locked it. Ancestors' labels and
+// reparents above the issue are read as they stand. Claim and write advice use the answer as advice.
 // The status guard checks the stored row and the proposed row (legion_status_scope.go).
 // The document-writer guard also checks whether a write takes the issue out of Legion
 // (spec_writer.go). Neither check locks the ancestors' labels.
-func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
-	return legionManagedStatusBy(ctx, tx, legionManagedStatusSQL, key)
+// The written-rules computation uses the same read without taking locks or writing.
+func legionManagedStatus(ctx context.Context, q queryer, key string) (bool, error) {
+	return legionManagedStatusBy(ctx, q, legionManagedStatusSQL, key)
 }
 
 // legionManagedStatusBy is legionManagedStatus running walk, a statement that answers as
 // legionManagedStatusSQL does, in its place: the claim's walk runs the one its server names, which
 // only a test makes another (server.claimWalkStatement).
-func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bool, error) {
+func legionManagedStatusBy(ctx context.Context, q queryer, walk, key string) (bool, error) {
 	var managed bool
-	if err := tx.QueryRow(ctx, walk, key).Scan(&managed); err != nil {
+	if err := q.QueryRow(ctx, walk, key).Scan(&managed); err != nil {
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil
@@ -136,9 +137,9 @@ func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bo
 // project given rather than read (legionManagedStatusOfRowSQL): the row as a write leaves it,
 // before the write writes it (writeAdviceBefore), or the row after a call that R26's refusal
 // judges (legion_status_scope.go).
-func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project string, parent *string, labels []string) (bool, error) {
+func legionManagedStatusOfRow(ctx context.Context, q queryer, key, project string, parent *string, labels []string) (bool, error) {
 	var managed bool
-	if err := tx.QueryRow(ctx, legionManagedStatusOfRowSQL, parent, labels, project).Scan(&managed); err != nil {
+	if err := q.QueryRow(ctx, legionManagedStatusOfRowSQL, parent, labels, project).Scan(&managed); err != nil {
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil

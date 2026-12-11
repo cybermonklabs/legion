@@ -120,6 +120,7 @@ import {
 } from "@legion/envoy-client/dispatch-first"
 import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { noteCompaction } from "@legion/envoy-client/dispatch-session-state"
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
@@ -176,6 +177,8 @@ const OpenAsksInput = z.object({
   session_id: z.string().min(1),
   cwd: z.string().optional(),
   session_title: z.string().optional(),
+  hook_event_name: z.string().optional(),
+  source: z.string().optional(),
 })
 const DispatchFirstInput = z.object({
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
@@ -399,6 +402,17 @@ async function openAsks(raw: unknown): Promise<void> {
     await recordChosenTitle(input.session_id, input.session_title)
   } catch (error) {
     process.stderr.write(`envoy: could not record the session title — ${messageFor(error)}\n`)
+  }
+
+  const rulesSession = process.env["ENVOY_SESSION_ID"] || input.session_id
+  if (input.hook_event_name === "SessionStart" && input.source === "compact") {
+    try {
+      noteCompaction(sessionDirectory(process.env, rulesSession))
+    } catch (error) {
+      process.stderr.write(
+        `envoy: could not count the completed compaction — ${messageFor(error)}\n`,
+      )
+    }
   }
 
   const directory = claudeProjectDirectory(

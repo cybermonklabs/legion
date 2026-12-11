@@ -289,15 +289,15 @@ func (call *issueWriteCall) unlinkFrom(parent string) {
 	}
 }
 
-// refuseIssueWritePlan is the one check of a plan, which its caller runs before the plan's first
-// write, with the owner lock of each step's issue held, and for a step that writes a status or a
-// parent, the locks of its current and new parent too.
+// refuseIssueWritePlan is the one check of a plan. Live callers hold the owner lock of each
+// step's issue and, for a status or parent write, its current and new parents' locks too.
+// The written-rules computation applies the same checks through the pool without taking locks.
 // It refuses with an error R26's refusal, while its setting is on, and what no setting lets
 // through. Then it answers the conflict with R24 (parentStatusConflictOf), or nil when the plan
 // keeps the rule. An unjudged plan answers nil without R24's read, since its caller refuses no
 // conflict; R26 judges it all the same. Every other caller refuses the conflict only while the
 // rule is on, but for a dry run of the route.
-func (s *server) refuseIssueWritePlan(ctx context.Context, q pgx.Tx, writer issueWriter, plan issueWritePlan) (*parentStatusConflict, error) {
+func (s *server) refuseIssueWritePlan(ctx context.Context, q queryer, writer issueWriter, plan issueWritePlan) (*parentStatusConflict, error) {
 	// R26 (legion_status_scope.go) comes first, so a call that R24 refuses too answers R26's code.
 	// It runs with the parent-status rule off too: an unjudged plan returns after it.
 	if err := refuseLegionStatusWrite(ctx, q, s.deps.LegionStatusScope, writer, plan); err != nil {
@@ -336,12 +336,12 @@ type plannedIssue struct {
 // each issue whose status a step changes) and writes each step's status and parent over them. A
 // status change judges the issue with its parent and with each direct child. A change of parent
 // judges the issue with its new parent. A pair that no step changes is not judged, so a plan that
-// changes no pair reads nothing. Every writer of a pair holds the parent's owner lock, so two
-// writes of one pair are judged one after the other. The issues are listed in the order of the
+// changes no pair reads nothing. Live writers of a pair hold the parent's owner lock, so their
+// writes are judged one after the other. The issues are listed in the order of the
 // steps, a parent before the children, and the children in the order of their numbers. The rule
 // judges every pair, an issue that caller, the one project the request's credential names, cannot
 // see included. The answer leaves out each such issue (seenConflictIssues).
-func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, caller string) (*parentStatusConflict, error) {
+func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan, caller string) (*parentStatusConflict, error) {
 	var judged []issueWriteStep
 	var parentsOfChildren []string
 	for _, step := range plan.steps {

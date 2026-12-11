@@ -236,6 +236,7 @@ export const WRITE_ROWS = {
   markdownRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   fileRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   related: storesNothing(z.looseObject({ outcome: z.string() })),
+  writingRules: storesNothing(z.looseObject({ text: z.string() })),
   /** `issueUpdateCommand` reads the key and the status on every path, and each other member only
    *  where the call wrote it, so those are optional. */
   updateIssue: updatedIssue,

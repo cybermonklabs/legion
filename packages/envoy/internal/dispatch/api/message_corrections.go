@@ -86,17 +86,8 @@ func (s *server) lockedMessageForCorrection(
 	}
 	// The author is compared as a writer and not field by field, as the comment edit compares:
 	// a person's actor carries the credential that acted beside them (model.ActorAct).
-	if !message.Author.SameAs(actor) {
-		writeError(w, r, apicode.NotAuthor, "only the message author may "+verb+" it")
-		return model.Message{}, time.Time{}, false
-	}
-	if message.IssueKey == nil {
-		writeError(w, r, apicode.NotAnIssueMessage,
-			"only a message on an issue is "+past+": this one belongs to a conversation")
-		return model.Message{}, time.Time{}, false
-	}
-	if message.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
+	if err := messageCorrectionRefusal(&message, actor, verb, past); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Message{}, time.Time{}, false
 	}
 	return message, now.UTC(), true

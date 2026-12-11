@@ -861,6 +861,25 @@ Lifecycle and scope decisions between Legion roles go through `envoy_publish` to
 architect's role topic; Dispatch is for durable questions to the human and the shared
 document, not for coordination between roles.
 
+## The written rules
+
+`plain-words` teaches the frozen writing rules and the six phrases to stop.
+With `DISPATCH_WRITING_RULES_REFUSAL=on` on Dispatch, the CLI refuses the first agent `ask`, `issue`, `comment` or `message`.
+It shows the reader's rules and tells the agent to compare, revise and resend its text.
+The retry posts normally.
+A completed main-session compaction makes the next qualifying write show the rules once again.
+A subagent's compaction does not advance its parent.
+The setting defaults to `off`.
+`DISPATCH_WRITING_RULES_EXTRA` can add `reader_words` and `ask_parts`, in the configured order.
+Settings are cached for ten minutes.
+A person's direct `!dispatch` line bypasses this refusal without consuming the agent's first-show interval.
+The CLI consumes its typed-call flag before it starts a child.
+
+The refusal runs after the session and Dispatch configuration checks and before AskGate spends a marker or records its warning.
+A refused write keeps its marker.
+A broken or unreadable AskGate record still refuses first.
+The retry meets AskGate normally.
+
 ## AskGate
 
 AskGate reviews the Dispatch writes that a session's main agent sends with the `dispatch` commands

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
@@ -23,6 +24,48 @@ var _ = declareSettingReaderCases(writingSettingCases())
 // to resolveWritingSettings through the table.
 func writingSettingCases() map[string]func(t *testing.T) {
 	cases := map[string]func(t *testing.T){
+		"DISPATCH_WRITING_RULES_REFUSAL": func(t *testing.T) {
+			if resolveWith(t, nil).Writing.WritingRules.Refusal {
+				t.Fatal("the refusal defaults to on")
+			}
+			if !resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "on"}).Writing.WritingRules.Refusal {
+				t.Fatal("the refusal setting did not reach its reader")
+			}
+			if resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "off"}).Writing.WritingRules.Refusal {
+				t.Fatal("off enabled the refusal")
+			}
+			refusedWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "yes"}, "DISPATCH_WRITING_RULES_REFUSAL must be on or off")
+			boot := resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_REFUSAL": "on"})
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
+			answer := serve(handler, personRequest(t, http.MethodGet, "/api/v1/settings/writing-rules", nil, "alice"))
+			var settings struct {
+				Refusal string `json:"refusal"`
+			}
+			if err := json.Unmarshal(answer.Body.Bytes(), &settings); err != nil || answer.Code != http.StatusOK || settings.Refusal != "on" {
+				t.Fatalf("the configured CLI refusal: %d %s (%v)", answer.Code, answer.Body.String(), err)
+			}
+		},
+		"DISPATCH_WRITING_RULES_EXTRA": func(t *testing.T) {
+			if got := resolveWith(t, nil).Writing.WritingRules.Extra; len(got) != 0 {
+				t.Fatalf("the extras default to %v, want empty", got)
+			}
+			got := resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_EXTRA": "ask_parts,reader_words"}).Writing.WritingRules.Extra
+			if !slices.Equal(got, []reviewer.RuleSet{reviewer.RuleAskParts, reviewer.RuleReaderWords}) {
+				t.Fatalf("the extras reached their reader as %v", got)
+			}
+			for _, bad := range []string{"noslop", "ask_parts, reader_words", "reader_words,", " reader_words"} {
+				refusedWith(t, map[string]string{"DISPATCH_WRITING_RULES_EXTRA": bad}, "DISPATCH_WRITING_RULES_EXTRA must be a comma list")
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_WRITING_RULES_EXTRA": "ask_parts,reader_words"})
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
+			answer := serve(handler, personRequest(t, http.MethodGet, "/api/v2/settings/writing-rules", nil, "alice"))
+			var settings struct {
+				Extra []string `json:"extra"`
+			}
+			if err := json.Unmarshal(answer.Body.Bytes(), &settings); err != nil || answer.Code != http.StatusOK || !slices.Equal(settings.Extra, []string{"ask_parts", "reader_words"}) {
+				t.Fatalf("the configured extra rules: %d %s (%v)", answer.Code, answer.Body.String(), err)
+			}
+		},
 		"DISPATCH_REVIEWER_RULES": func(t *testing.T) {
 			if got := resolveWith(t, nil).Writing.ReviewerRules; !slices.Equal(got, reviewer.DefaultRules) {
 				t.Errorf("unset: ReviewerRules = %v", got)

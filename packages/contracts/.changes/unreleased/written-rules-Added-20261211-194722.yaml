@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Add the writing-rules settings and computation contracts at both API versions.
+  Settings answer refusal and the ordered extra rule sets. The computation takes the
+  proposed route and body, then answers its authorized reader and written rules.
+time: 2026-12-11T19:47:22Z
+custom:
+  Issue: written-rules

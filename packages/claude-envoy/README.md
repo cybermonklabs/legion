@@ -734,6 +734,7 @@ in that command's environment, so no value reaches your shell or your transcript
 `approval-review` is read by no other session than one judging an approval request: what such a
 request asks, what an agent never decides and hands back, and how to retrieve the nearest past
 decisions.
+
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
 stays their only source; the pack resolves each link into the skill's own files, since a published
 package carries no link of this kind (`package.json`'s `prepack`, `scripts/pack-skills.sh`). With
@@ -749,6 +750,21 @@ stay out of this plugin: they belong to Legion's roles (the architect, controlle
 skills, and the phase workers' `legion-worker` and `simplify-settled-diff`; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root). A phase worker on Claude Code gets them from the
 generated `legion/` plugin (below). Link another root skill here only when a standalone Claude
 Code session needs it.
+
+## The written rules
+
+The frozen `plain-words` rules include six phrases to stop.
+Dispatch can enable a local CLI refusal with `DISPATCH_WRITING_RULES_REFUSAL=on`, which defaults to `off`.
+The first agent `ask`, `issue`, `comment` or `message` shows the reader's rules and exits without posting.
+The agent compares, revises and resends its text.
+The retry posts normally.
+The CLI caches the deployment's settings for ten minutes.
+`DISPATCH_WRITING_RULES_EXTRA` adds `reader_words` or `ask_parts`, in deployment order.
+
+Only a completed `SessionStart` with `source: "compact"` starts another once-only refusal interval.
+The hook uses a nonempty `ENVOY_SESSION_ID` override, otherwise the host's session id, matching the CLI.
+Startup, resume, fork, clear and subagent starts advance no count.
+A person's typed call bypasses the refusal without consuming the agent's interval or passing its typed-call flag to children.
 
 ## Legion phase workers
 

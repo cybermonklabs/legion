@@ -84,6 +84,8 @@ export interface ExecuteDispatchToolInput {
   readonly userAgent?: string;
   /** A person's typed command, whose writes carry the origin mark. */
   readonly personTyped?: boolean;
+  /** Capture an unsent mutation for the CLI's written-rules display. */
+  readonly holdWrites?: boolean;
   /** Told once when a write waits for a run Dispatch may still be making of it. */
   readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly exec?: ExecFn;
@@ -437,6 +439,7 @@ export function dispatchClientFor(
     | "userAgent"
     | "onRunWait"
     | "personTyped"
+    | "holdWrites"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -447,6 +450,7 @@ export function dispatchClientFor(
     userAgent: input.userAgent,
     onRunWait: input.onRunWait,
     personTyped: input.personTyped,
+    holdWrites: input.holdWrites,
     ...options,
   });
 }

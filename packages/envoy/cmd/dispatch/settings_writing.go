@@ -11,6 +11,10 @@ import (
 var _ = declareSettingGroup(settingGroup{
 	Order: 115,
 	Settings: []setting{
+		{Name: "DISPATCH_WRITING_RULES_REFUSAL", Default: "`off`", Required: "no",
+			Description: "Whether the dispatch CLI refuses an agent's first ask, issue, comment or message once per session and completed compaction, showing the reader's written rules. Takes `on` or `off`."},
+		{Name: "DISPATCH_WRITING_RULES_EXTRA", Default: "empty", Required: "no",
+			Description: "Extra written rules, in display order: empty, or a comma list of `reader_words` and `ask_parts`, with no spaces. `reader_words` shows words the reader asked about. `ask_parts` shows the parts of an ask for an ask write."},
 		{Name: "DISPATCH_REVIEWER_RULES", Default: "`" + strings.Join(ruleSetNames(reviewer.DefaultRules...), ",") + "`", Required: "no",
 			Description: "A comma list of the rule sets Rewrite and Define apply: `noslop` (ce-noslop's tests and patterns, as Dispatch's copy of the plain-words rules in `internal/dispatch/writingcheck/plainwords` holds them), `phrases` (the six phrase shapes of those rules), `reader_words` (the words the reader asked about before) and `ask_parts` (an ask's parts: the decision, why it is needed now, the facts, a recommendation, what each option causes). A name not in that list refuses startup."},
 		{Name: "DISPATCH_REWRITE_DEFINE_MODEL_KIND", Required: "when another `DISPATCH_REWRITE_DEFINE_MODEL_*` setting is set; with none of them set Rewrite and Define are off",

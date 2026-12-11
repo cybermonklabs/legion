@@ -1,0 +1,228 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+)
+
+func TestTheWritingRulesSettingsAnswerWhatTheDeploymentSet(t *testing.T) {
+	t.Parallel()
+	for _, config := range []WritingRulesConfig{{}, {Refusal: true, Extra: []reviewer.RuleSet{reviewer.RuleAskParts, reviewer.RuleReaderWords}}} {
+		handler, _, _ := newTestServer(t, testServerOptions{writingRules: config})
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			answer := dispatchRequest(t, handler, http.MethodGet, version+"/settings/writing-rules", nil, "alice")
+			if answer.Code != http.StatusOK {
+				t.Fatalf("settings: %d %s", answer.Code, answer.Body.String())
+			}
+			got := decodeBody[writingRulesSettings](t, answer)
+			want := "off"
+			if config.Refusal {
+				want = "on"
+			}
+			if got.Refusal != want || got.Extra == nil || len(got.Extra) != len(config.Extra) {
+				t.Fatalf("settings = %+v, configuration = %+v", got, config)
+			}
+			for i, set := range config.Extra {
+				if got.Extra[i] != string(set) {
+					t.Fatalf("extra rules changed order: %v", got.Extra)
+				}
+			}
+		}
+	}
+}
+
+func requestWrittenRules(t *testing.T, handler http.Handler, endpoint, route string, body any, person string) writingRulesResponse {
+	t.Helper()
+	answer := dispatchRequest(t, handler, http.MethodPost, endpoint, map[string]any{"route": route, "body": body}, person)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("rules for %s: %d %s", route, answer.Code, answer.Body.String())
+	}
+	return decodeBody[writingRulesResponse](t, answer)
+}
+
+// This test replaces the composed rules with its own marker, a process-global value.
+func TestTheWritingRulesAnswerTheSkillForTheWritesReader(t *testing.T) {
+	before := writingRulesBase
+	writingRulesBase = "test-composition-marker-935"
+	defer func() { writingRulesBase = before }()
+	handler, database, _ := newTestServer(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords, reviewer.RuleAskParts}}})
+	key := createTestIssue(t, handler, "RUL", "Rules composition")
+	var eventsBefore int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events`).Scan(&eventsBefore); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		comment := requestWrittenRules(t, handler, version+"/writing-rules", "POST "+version+"/issues/"+key+"/comments", map[string]any{"body": "The deploy finished."}, "alice")
+		if comment.Reader != "alice" || comment.Text != writingRulesBase {
+			t.Fatalf("comment rules = %+v", comment)
+		}
+		ask := requestWrittenRules(t, handler, version+"/writing-rules", "POST "+version+"/issues/"+key+"/asks", map[string]any{"question": "Which window?"}, "alice")
+		if ask.Reader != comment.Reader || !strings.HasPrefix(ask.Text, writingRulesBase+"\n") {
+			t.Fatalf("ask rules did not compose the marker and the ask renderer: %+v", ask)
+		}
+		created := requestWrittenRules(t, handler, version+"/writing-rules", "POST "+version+"/issues", map[string]any{"project": "RUL", "title": "Next", "assignee": "bob"}, "alice")
+		if created.Reader != "bob" {
+			t.Fatalf("new issue reader = %q", created.Reader)
+		}
+	}
+	var eventsAfter int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events`).Scan(&eventsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if eventsAfter != eventsBefore {
+		t.Fatalf("rules computation appended %d events", eventsAfter-eventsBefore)
+	}
+}
+
+func TestTheWrittenRulesShowAPersonAtABrowserNoOtherPersonsWords(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords}}})
+	key := createTestIssue(t, handler, "RWD", "Reader vocabulary")
+	const word = "test-reader-vocabulary-827"
+	recordWords(t, database, "alice", time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC), word)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		route := "POST " + version + "/issues/" + key + "/comments"
+		alice := requestWrittenRules(t, handler, version+"/writing-rules", route, map[string]any{"body": "A note."}, "alice")
+		bob := requestWrittenRules(t, handler, version+"/writing-rules", route, map[string]any{"body": "A note."}, "bob")
+		if alice.Reader != "alice" || bob.Reader != alice.Reader || !strings.Contains(alice.Text, word) || strings.Contains(bob.Text, word) {
+			t.Fatalf("reader words leaked or were lost: alice=%+v bob=%+v", alice, bob)
+		}
+		agent := agentRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{"route": route, "body": map[string]any{"body": "A note.", "actor": map[string]any{"kind": "session", "id": "rules-writer"}}}, "agent-token")
+		if agent.Code != http.StatusOK || !strings.Contains(decodeBody[writingRulesResponse](t, agent).Text, word) {
+			t.Fatalf("agent rules: %d %s", agent.Code, agent.Body.String())
+		}
+	}
+}
+
+func TestTheWritingRulesRefuseAWriteNoReaderRuleServes(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, route := range []string{"GET " + version + "/issues", "POST " + version + "/nowhere", "POST", "POST http://elsewhere.example/api/v1/issues", ""} {
+			answer := dispatchRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{"route": route, "body": map[string]any{}}, "alice")
+			if answer.Code != http.StatusBadRequest {
+				t.Errorf("route %q: %d %s", route, answer.Code, answer.Body.String())
+			}
+		}
+		for _, body := range []any{map[string]any{"title": 7}, []string{"not an object"}, nil} {
+			answer := dispatchRequest(t, handler, http.MethodPost, version+"/writing-rules", map[string]any{"route": "POST " + version + "/issues", "body": body}, "alice")
+			if answer.Code != http.StatusBadRequest {
+				t.Errorf("body %v: %d %s", body, answer.Code, answer.Body.String())
+			}
+		}
+	}
+}
+
+func TestTheWritingRulesAuthorizePrivateProjectsAndParentsBeforeReturningAReader(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{writingRules: WritingRulesConfig{Extra: []reviewer.RuleSet{reviewer.RuleReaderWords}}})
+	private := rig.issue(t, privateTestProject, "Private reader", nil)
+	rig.makePrivate(t)
+	before := rig.written(t, private)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, target := range []struct {
+			route string
+			body  map[string]any
+		}{
+			{"POST " + version + "/issues", map[string]any{"project": privateTestProject, "title": "Not permitted"}},
+			{"POST " + version + "/issues", map[string]any{"project": brokerTestProject, "title": "Not permitted", "parent": private}},
+			{"POST " + version + "/issues/" + private + "/comments", map[string]any{"body": "Not permitted"}},
+		} {
+			want := rig.send(t, scopedToken, strings.Fields(target.route)[0], strings.Fields(target.route)[1], target.body)
+			answer := rig.send(t, scopedToken, http.MethodPost, version+"/writing-rules", map[string]any{"route": target.route, "body": target.body})
+			if answer.Code != want.Code || answer.Body.String() != want.Body.String() {
+				t.Errorf("%s: rules returned %d %s, write returned %d %s", target.route, answer.Code, answer.Body.String(), want.Code, want.Body.String())
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(answer.Body.Bytes(), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if fields["reader"] != nil || fields["text"] != nil {
+				t.Fatalf("private target disclosed rules: %s", answer.Body.String())
+			}
+		}
+	}
+	if after := rig.written(t, private); after != before {
+		t.Fatalf("refused rules changed %s to %s", before, after)
+	}
+	allowed := rig.send(t, namingToken, http.MethodPost, "/api/v1/writing-rules", map[string]any{"route": "POST /api/v1/issues/" + private + "/comments", "body": map[string]any{"body": "Permitted"}})
+	if allowed.Code != http.StatusOK {
+		t.Fatalf("covered target: %d %s", allowed.Code, allowed.Body.String())
+	}
+}
+
+func TestTheWritingRulesAuthenticateBeforeDecodingAtBothVersions(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, path := range []string{"/writing-rules", "/settings/writing-rules"} {
+			method := http.MethodPost
+			target := version + path
+			if strings.Contains(path, "settings") {
+				method = http.MethodGet
+				target += "?unexpected=1"
+			}
+			request := httptest.NewRequest(method, target, strings.NewReader("{broken"))
+			request.Header.Set("Content-Type", "application/json")
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if !slices.Contains([]int{http.StatusUnauthorized, http.StatusForbidden}, answer.Code) {
+				t.Fatalf("%s: unauthenticated body was decoded: %d %s", version+path, answer.Code, answer.Body.String())
+			}
+		}
+	}
+}
+
+func TestTheWritingRulesApplyTheTargetsSessionAndScopeChecks(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "rules-target-authority"
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, target := range []struct {
+			path string
+			body map[string]any
+		}{
+			{version + "/agents/another-session/artifacts", map[string]any{"name": "notes.md", "content": "# A note"}},
+			{version + "/agents/another-session/messages", map[string]any{"body": "A note", "delivery": "steer"}},
+		} {
+			direct := rig.serve(caller.presenting(t, http.MethodPost, target.path, token, target.body))
+			rules := rig.serve(caller.presenting(t, http.MethodPost, version+"/writing-rules", token, map[string]any{
+				"route": "POST " + target.path, "body": target.body,
+			}))
+			if direct.Code != http.StatusForbidden || rules.Code != direct.Code || rules.Body.String() != direct.Body.String() {
+				t.Errorf("%s: rules returned %d %s; target returned %d %s", target.path, rules.Code, rules.Body.String(), direct.Code, direct.Body.String())
+			}
+		}
+	}
+}
+
+func TestTheWritingRulesEnvelopeUsesOneBoundAtBothVersions(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	key := createTestIssue(t, handler, "RLM", "Rules request bound")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		path := version + "/writing-rules"
+		input := map[string]any{"route": "POST " + version + "/issues/" + key + "/comments", "body": map[string]any{"body": strings.Repeat("x", int(maxJSONRequestBytes)-64)}}
+		within := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+		if within.Code != http.StatusOK {
+			t.Fatalf("a full target write in the rules envelope: %d %s", within.Code, within.Body.String())
+		}
+		input["body"] = map[string]any{"body": strings.Repeat("x", int(writingRulesLimit))}
+		over := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+		if over.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("an oversized rules envelope: %d %s", over.Code, over.Body.String())
+		}
+		if limit, _ := routeBody(http.MethodPost, path); limit != writingRulesLimit {
+			t.Fatalf("%s: keyed/drain bound = %d, want %d", path, limit, writingRulesLimit)
+		}
+	}
+}

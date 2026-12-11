@@ -477,7 +477,7 @@ func refuseSpecWriterOfDocuments(ctx context.Context, q queryer, writer specWrit
 // decide: a document the check holds decides alone, and a copy is a document of the same owner, so
 // a block on a document of no issue has no copy the check holds. ctx is joined to the caller's
 // transaction tx, which holds the ask's owner lock. An ask with no block writes no document.
-func (s *server) refuseSpecWriterOfAsk(ctx context.Context, tx pgx.Tx, writer specWriter, ask model.Ask) error {
+func (s *server) refuseSpecWriterOfAsk(ctx context.Context, tx queryer, writer specWriter, ask model.Ask) error {
 	if writer.person || ask.BlockID == nil {
 		return nil
 	}
@@ -516,7 +516,7 @@ func (s *server) refuseSpecWriterOfAsk(ctx context.Context, tx pgx.Tx, writer sp
 // as the write leaves it (legionManagedStatusOfRow) - is checked on the issue's chain as it stands
 // before the write, with the daemon's pass. A labels write that keeps the label legion on the
 // chain, and a labels_add, which cannot remove it, take nothing out.
-func refuseSpecWriterOfIssueWrite(ctx context.Context, tx pgx.Tx, writer specWriter, step issueWriteStep) error {
+func refuseSpecWriterOfIssueWrite(ctx context.Context, tx queryer, writer specWriter, step issueWriteStep) error {
 	if writer.person {
 		return nil
 	}
@@ -599,7 +599,7 @@ const labelledIssuesSQL = `
 // A person passes before this runs, and the daemon passes none of these checks. As in
 // legionManagedStatus, no lock holds the labels this reads of the issues around key: a concurrent
 // label write can change the answer before the move commits.
-func refuseSpecWriterOfMovedSubtree(ctx context.Context, tx pgx.Tx, writer specWriter, key, project, to string, toChecked bool) error {
+func refuseSpecWriterOfMovedSubtree(ctx context.Context, tx queryer, writer specWriter, key, project, to string, toChecked bool) error {
 	runs, err := legionManagedStatus(ctx, tx, key)
 	if err != nil {
 		return err

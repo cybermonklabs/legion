@@ -254,6 +254,23 @@ it is reviewed.
 
 `{ "askgate": { "enabled": false } }` in the session's own `envoy.json` turns the review off.
 
+## The written rules
+
+Dispatch can enable a once-only CLI refusal with `DISPATCH_WRITING_RULES_REFUSAL=on`.
+It defaults to `off`.
+The first agent `dispatch ask`, `issue`, `comment` or `message` shows the actual reader's written rules instead of posting.
+Compare each sentence with those rules.
+Revise the text where needed, then resend the command.
+The next call meets AskGate normally and posts if it passes.
+The rules refusal leaves any AskGate marker untouched and writes no AskGate warning.
+
+Each completed main-session compaction starts another once-only interval.
+Two simultaneous calls share one exclusive claim, so only one is refused for that count.
+Settings are cached for ten minutes.
+If the server has no settings route, or the settings or rules request fails, the write proceeds.
+A failed rules request releases that call's claim, so the next write tries again.
+A person's own direct `!dispatch` line bypasses the refusal and preserves the agent's first-show interval.
+
 ## Ask, comment, suggest, or message
 
 Each kind of write reaches people differently. Pick by what you need from them.

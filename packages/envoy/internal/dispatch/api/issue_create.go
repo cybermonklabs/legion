@@ -160,28 +160,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
-	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
-		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
-	}
-	// A scoped caller is asked here too about a parent or a blocked_by target
-	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
-	// write before the transaction, so a create it may not make records no near-copy check. A
-	// parent or a target that no issue holds, or of a private project that the credential does
-	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
-	// the reads under the locks ask again, the final check.
-	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, blockers, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if err := checkIssueCreateAccess(r.Context(), s.deps.Store.Pool, callerProject, input.Project, parentKey, blockers); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if input.External != "" {
 		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
@@ -733,18 +714,41 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
 }
 
-// readCreateParent reads, under a create's locks, the parent that the create names: the project
-// of that issue and its assignee. A parent may be an issue of any project. caller is the one
+// checkIssueCreateAccess is the create's read-only check of the body's project and dependencies,
+// before any near-copy record or issue is written. The written-rules computation uses it too.
+// The lock step and readCreateParent repeat the dependency check under the create's locks.
+func checkIssueCreateAccess(ctx context.Context, q queryer, caller, project, parent string, blockers []string) error {
+	if caller == "" {
+		return nil
+	}
+	if projectKeyPattern.MatchString(project) {
+		private, found, err := projectVisibility(ctx, q, project)
+		if err != nil {
+			return err
+		}
+		if !found || !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+			return pgx.ErrNoRows
+		}
+	}
+	if parent != "" || len(blockers) > 0 {
+		_, err := foreignDependencyTargets(ctx, q, project, caller, blockers, parent)
+		return err
+	}
+	return nil
+}
+
+// readCreateParent reads the parent that a create or its written-rules request names: the project
+// of that issue and its assignee. The create calls it under its locks. caller is the one
 // project the request's credential names, empty for a credential that names none. A parent that
 // no issue holds answers parentNotFound. A credential that names one project is asked about the
 // parent again here, under the locks, as the lock step asked before them
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
-func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
+func readCreateParent(ctx context.Context, q queryer, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string
 	var private bool
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select i.project_key, i.assignee, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key

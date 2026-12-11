@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -113,6 +114,7 @@ func ruleSetNames(sets ...reviewer.RuleSet) []string {
 // writingSettings are the settings of Rewrite and Define, as resolveWritingSettings checked them.
 // Every default keeps them off: their model group is unset.
 type writingSettings struct {
+	WritingRules api.WritingRulesConfig
 	// ReviewerRules are the rule sets Rewrite and Define apply (DISPATCH_REVIEWER_RULES).
 	ReviewerRules []reviewer.RuleSet
 	// RewriteDefineModel is Rewrite and Define's model group (DISPATCH_REWRITE_DEFINE_MODEL_*).
@@ -252,6 +254,25 @@ func (g modelGroup) pace(pacer *modelpace.Pacer) (*modelpace.Caller, error) {
 // whose quota paces a group on its deployment.
 func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer answererConfig) (writingSettings, error) {
 	var cfg writingSettings
+	switch value := env.get("DISPATCH_WRITING_RULES_REFUSAL"); value {
+	case "", "off":
+	case "on":
+		cfg.WritingRules.Refusal = true
+	default:
+		return writingSettings{}, fmt.Errorf("DISPATCH_WRITING_RULES_REFUSAL must be on or off")
+	}
+	cfg.WritingRules.Extra = []reviewer.RuleSet{}
+	if raw := env.get("DISPATCH_WRITING_RULES_EXTRA"); raw != "" {
+		for _, name := range strings.Split(raw, ",") {
+			set := reviewer.RuleSet(name)
+			if set != reviewer.RuleReaderWords && set != reviewer.RuleAskParts {
+				return writingSettings{}, fmt.Errorf("DISPATCH_WRITING_RULES_EXTRA must be a comma list of reader_words and ask_parts with no spaces")
+			}
+			if !slices.Contains(cfg.WritingRules.Extra, set) {
+				cfg.WritingRules.Extra = append(cfg.WritingRules.Extra, set)
+			}
+		}
+	}
 	if err := testHookURL(env, "DISPATCH_TEST_MODEL_URL", testHooksEnabled, &cfg.TestModelURL); err != nil {
 		return writingSettings{}, err
 	}

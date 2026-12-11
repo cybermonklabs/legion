@@ -266,6 +266,7 @@ func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	tables["handoffWriteRoute"] = []string{handoffWriteRoute}
 	tables["markdownRoundTripRoute"] = []string{markdownRoundTripRoute}
 	tables["fileRoundTripRoute"] = []string{fileRoundTripRoute}
+	tables["writingRulesRoute"] = []string{writingRulesRoute}
 	for table, routes := range tables {
 		for _, route := range routes {
 			if !registered[route] {

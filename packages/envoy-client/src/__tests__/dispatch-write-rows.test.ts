@@ -60,6 +60,11 @@ const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
 
 const CASES: readonly WriteRowCase[] = [
   {
+    method: "writingRules",
+    route: "POST /api/v1/writing-rules",
+    call: (client) => client.writingRules({ route: "POST /api/v1/issues", body: {} }),
+  },
+  {
     method: "issue",
     route: "POST /api/v1/issues",
     call: (client) => client.issue({ project: "ACME", title: "A title", actor }),
@@ -581,6 +586,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       "fileRoundTrip",
       "markdownRoundTrip",
       "related",
+      "writingRules",
     ]);
   });
 

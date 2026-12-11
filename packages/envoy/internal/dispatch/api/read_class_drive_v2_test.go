@@ -129,6 +129,9 @@ func init() {
 		readRowDrives["GET "+version+"/writing-check"] = rowDrive{
 			target: version + "/writing-check", fromMemory: "the writing check's state is built from the rule bundle's constants",
 		}
+		readRowDrives["GET "+version+"/settings/writing-rules"] = rowDrive{
+			target: version + "/settings/writing-rules", fromMemory: "the written-rules settings are the deployment's configuration",
+		}
 	}
 	// A deployment reads the map from dashboard_assets through the router's asset store; the
 	// drive's store is a fake that holds its map in memory.

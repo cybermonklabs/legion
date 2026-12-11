@@ -604,6 +604,8 @@ func routeBody(method, pattern string) (limit int64, tooLarge *apiError) {
 		return markdownRoundTripLimit, errMarkdownRoundTripTooLarge
 	case route == fileRoundTripRoute:
 		return fileRoundTripLimit, errFileRoundTripTooLarge
+	case route == writingRulesRoute || route == http.MethodPost+" /api/v2/writing-rules":
+		return writingRulesLimit, errWritingRulesTooLarge
 	default:
 		return maxJSONRequestBytes, errJSONTooLarge
 	}

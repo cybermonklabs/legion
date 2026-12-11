@@ -114,12 +114,8 @@ func (s *server) lockedCommentForCorrection(
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	if !comment.Author.SameAs(actor) {
-		writeError(w, r, apicode.NotAuthor, "only the comment author may "+verb+" it")
-		return model.Comment{}, false
-	}
-	if comment.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemComment))
+	if err := commentCorrectionRefusal(&comment, actor, verb); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
 	return comment, true

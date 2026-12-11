@@ -77,6 +77,7 @@ import { printable } from "./runner-log";
 import { sessionDispatchSettings, sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
+import { WRITING_RULES_COMMANDS, writingRulesRefusal } from "./writing-rules";
 
 export interface DispatchCliIo {
   /** Where the text the model reads goes: results, refusals and notices alike. */
@@ -793,6 +794,53 @@ export async function runDispatchCli(
     }
   }
 
+  // A broken gate record still refuses first. A live gate checks these rules before
+  // spending its marker or recording its unreviewed-write warning.
+  let rulesChecked = false;
+  const writingRulesExit = async (): Promise<number | undefined> => {
+    rulesChecked = true;
+    if (personTyped || WRITING_RULES_COMMANDS[parsed.tool] !== true) return undefined;
+    try {
+      const refusal = await writingRulesRefusal({
+        tool: parsed.tool,
+        dir,
+        now: Date.now(),
+        warn: (line) => io.stderr(`${line}\n`),
+        client: new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+          userAgent: io.userAgent,
+        }),
+        settingsClient: new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+          userAgent: io.userAgent,
+          retryNoRoute: false,
+        }),
+        passesCheck: async () =>
+          (
+            await checkDispatchCall({
+              tool: parsed.tool,
+              args: parsed.args,
+              cwd: io.cwd,
+              env,
+              serverUrls: dispatchServerUrls(config),
+            })
+          ).problems.length === 0,
+        heldRun: async () => {
+          const args = { ...parsed.args };
+          delete args.images;
+          return executeDispatchTool({
+            ...callFields(),
+            tool: parsed.tool,
+            args,
+            holdWrites: true,
+          });
+        },
+      });
+      if (refusal !== undefined) return refuse(refusal, REFUSED, parsed.tool);
+    } catch (error) {
+      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+    }
+    return undefined;
+  };
+
   // AskGate: a session a live Oh My Pi process records with its gate bound (its AskGate record in
   // this directory) posts a gated write only with one marker the gate minted for this exact argv,
   // whatever ran the CLI. A session no live process records needs none.
@@ -810,6 +858,8 @@ export async function runDispatchCli(
         );
       }
       if (gate.kind === "on") {
+        const rulesExit = await writingRulesExit();
+        if (rulesExit !== undefined) return rulesExit;
         // Each file the argv names, read once: its digest for the check, and an upload's bytes,
         // which are then the bytes the upload sends, so nothing changes between the check and
         // the send. Only a regular file is read; any other file has no digest, which matches no
@@ -892,6 +942,10 @@ export async function runDispatchCli(
         { mode: "block", why: messageFor(error) }
       );
     }
+  }
+  if (!rulesChecked) {
+    const rulesExit = await writingRulesExit();
+    if (rulesExit !== undefined) return rulesExit;
   }
 
   // A result names an owner the session is not subscribed to, or the line that subscribes it,

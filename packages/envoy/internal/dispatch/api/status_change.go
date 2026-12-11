@@ -509,35 +509,42 @@ func (s *server) planStatusChangeUnderLocks(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
-	// A credential that names one project writes, in a step, an issue of every project that
-	// access.CredentialCovers covers. The check above decided the issue the path names, and a
-	// parent may be an issue of another project (validateIssueParent), so an ancestor that
-	// include_parent moves and a descendant that include_children moves or unlink_children unlinks
-	// can each belong to another. Each other issue that the cascade walks is asked about here, as
-	// this transaction read it under the owner locks, before the first step and for a dry run as
-	// well: each step's issue, and each issue that the cascade passes on its way to one, which need
-	// not be a step's. A step whose issue is in a private project that the credential does not name
-	// is left out of the plan, and so is each step whose issue the cascade reaches only through
-	// such an issue: a descendant below it, or an ancestor above it (statusChangeRead.leftOut). The
-	// call does not move or unlink those issues, and neither its answer nor its dry run names them.
-	// The parent status rule still judges each pair that the plan changes, a left-out issue's
-	// included (parentStatusConflictOf reads it as it stands).
+	plan, err := s.checkStatusChangeSteps(ctx, tx, writer, change, again, steps, credential)
+	if err != nil {
+		return statusChangePlan{}, nil, err
+	}
+	plan.named = named
+	return plan, nil, nil
+}
+
+// checkStatusChangeSteps reads the scopes and access checks of a status-change plan without
+// taking locks or writing anything. Live callers hold the plan's owner locks. The written-rules
+// computation uses the same plan and checks through the pool.
+func (s *server) checkStatusChangeSteps(
+	ctx context.Context, q queryer, writer issueWriter, change statusChange,
+	read statusChangeRead, steps []statusChangeStep, credential access.Credential,
+) (statusChangePlan, error) {
+	callerProject := writer.callerProject
+	// The caller has checked the issue the path names. A parent may belong to another project,
+	// so each other issue the cascade walks is checked here too, as q reads it. A step in a
+	// private project the credential does not name is left out, as is a step reached only
+	// through such an issue. The parent-status rule still judges every pair the plan changes.
 	var keys []string
 	if callerProject != "" {
-		keys = again.walked()
+		keys = read.walked()
 	} else {
 		keys = make([]string, 0, len(steps))
 		for _, step := range steps {
 			keys = append(keys, step.key)
 		}
 	}
-	rows, err := readIssueWriteRows(ctx, tx, keys)
+	rows, err := readIssueWriteRows(ctx, q, keys)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, err
 	}
 	var leftOut map[string]bool
 	if callerProject != "" {
-		leftOut = again.leftOut(func(key string) bool {
+		leftOut = read.leftOut(func(key string) bool {
 			row := rows[key]
 			return !access.CredentialCovers(credential, row.project, row.private)
 		})
@@ -554,21 +561,19 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, writer, writes)
+	conflict, err := s.refuseIssueWritePlan(ctx, q, writer, writes)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, err
 	}
-	// The check of who writes an issue Legion runs (spec_writer.go), for every step of the plan
-	// under the plan's locks and before any step writes, so a call whose later step the check
-	// refuses writes no earlier step either. Each step's writeIssue checks again under its own
-	// locks.
+	// The spec-writer check judges every step before any live step writes. Each step's
+	// writeIssue checks again under its own locks.
 	specWriter := writer.specWriter()
 	for _, step := range writes.steps {
-		if err := refuseSpecWriterOfIssueWrite(ctx, tx, specWriter, step); err != nil {
-			return statusChangePlan{}, nil, err
+		if err := refuseSpecWriterOfIssueWrite(ctx, q, specWriter, step); err != nil {
+			return statusChangePlan{}, err
 		}
 	}
-	return statusChangePlan{named: named, steps: steps, conflict: conflict}, nil, nil
+	return statusChangePlan{steps: steps, conflict: conflict}, nil
 }
 
 // statusChangeRun is one attempt of a status change that runs its steps. callerName is the caller

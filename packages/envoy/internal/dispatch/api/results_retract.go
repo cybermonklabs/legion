@@ -255,9 +255,10 @@ func claimingSession(ctx context.Context, q queryer, key string) (string, error)
 // owner's lock does not: check_results is written once, by the record route under the check
 // issue's owner lock, and two retractions of one result are taken one after the other because
 // both hold that lock while they read and write (retractCheckResult).
-func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedResult, error) {
+// The written-rules computation uses the same plain read through the pool, without a transaction.
+func readRetractedResult(ctx context.Context, q queryer, id string) (retractedResult, error) {
 	var result retractedResult
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select issue_key, check_issue_key, check_block_id, commit_sha, session
 		from check_results where id = $1
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,

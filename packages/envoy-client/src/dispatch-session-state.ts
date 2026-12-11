@@ -3,6 +3,7 @@ import {
   appendFileSync,
   closeSync,
   type Dirent,
+  existsSync,
   fstatSync,
   mkdirSync,
   openSync,
@@ -56,6 +57,7 @@ interface SessionMemory {
   readonly advice: readonly string[];
   readonly pictures: readonly string[];
   readonly follows: readonly string[];
+  readonly writingRules?: { readonly settings: WritingRulesSettingsRead };
 }
 
 const PRIVATE_DIR = 0o700;
@@ -91,23 +93,100 @@ function stringList(value: unknown): string[] {
     : [];
 }
 
+/** The only written-rules data kept in state.json. Counts and claims have independent files. */
+export interface WritingRulesSettingsRead {
+  readonly readAt: string;
+  readonly refusal: boolean;
+}
+
+type SessionState = Record<string, unknown> & {
+  readonly advice?: unknown;
+  readonly pictures?: unknown;
+  readonly follows?: unknown;
+  readonly writingRules?: unknown;
+};
+
+function readState(dir: string): SessionState {
+  const path = join(dir, "state.json");
+  const text = readIfPresent(path);
+  if (text === undefined) return {};
+  try {
+    const state: unknown = JSON.parse(text);
+    if (typeof state !== "object" || state === null || Array.isArray(state)) {
+      throw new Error("expected an object");
+    }
+    return state as SessionState;
+  } catch (error) {
+    throw new Error(
+      `the session state ${path} is not JSON (${messageFor(error)}); remove it to start this session's memory over`
+    );
+  }
+}
+
+/** The deployment settings last read, if this session kept a valid answer. */
+export function readWritingRulesSettings(dir: string): WritingRulesSettingsRead | undefined {
+  const rules = readState(dir).writingRules;
+  if (typeof rules !== "object" || rules === null || !("settings" in rules)) return undefined;
+  const settings = rules.settings;
+  if (typeof settings !== "object" || settings === null) return undefined;
+  return "readAt" in settings &&
+    typeof settings.readAt === "string" &&
+    "refusal" in settings &&
+    typeof settings.refusal === "boolean"
+    ? { readAt: settings.readAt, refusal: settings.refusal }
+    : undefined;
+}
+
+export function saveWritingRulesSettings(dir: string, settings: WritingRulesSettingsRead): void {
+  const state = readState(dir);
+  ensureDirectory(dir);
+  writeAtomically(
+    join(dir, "state.json"),
+    `${JSON.stringify({ ...state, writingRules: { settings } })}\n`
+  );
+}
+
+/** Each completed compaction appends one small record. No state.json replacement can lose it. */
+export function noteCompaction(dir: string): void {
+  ensureDirectory(dir);
+  appendFileSync(join(dir, "writing-rules-compactions.jsonl"), "{}\n", { mode: PRIVATE_FILE });
+}
+
+export function writingRulesCompactions(dir: string): number {
+  const text = readIfPresent(join(dir, "writing-rules-compactions.jsonl")) ?? "";
+  let count = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) count++;
+  return count;
+}
+
+export function writingRulesShown(dir: string, count: number): boolean {
+  return existsSync(join(dir, `writing-rules-shown-${count}`));
+}
+
+/** Only the process that creates this file owns the refusal for count. */
+export function claimWritingRules(dir: string, count: number): boolean {
+  ensureDirectory(dir);
+  try {
+    closeSync(openSync(join(dir, `writing-rules-shown-${count}`), "wx", PRIVATE_FILE));
+    return true;
+  } catch (error) {
+    if (hasErrnoCode(error, "EEXIST")) return false;
+    throw error;
+  }
+}
+
+/** Called only by the claim's creator, when it could not obtain rules to show. */
+export function releaseWritingRulesClaim(dir: string, count: number): void {
+  rmSync(join(dir, `writing-rules-shown-${count}`));
+}
+
 /**
  * Reads `state.json`, seeds the advice and picture memories the library consults, and returns the
  * asks this session already printed a follow notice for. A missing file is an empty memory; one
  * that is not JSON throws, naming it.
  */
 export function loadSessionMemory(dir: string, sessionId: string): Set<string> {
-  const path = join(dir, "state.json");
-  const text = readIfPresent(path);
-  if (text === undefined) return new Set();
-  let state: Partial<Record<keyof SessionMemory, unknown>>;
-  try {
-    state = JSON.parse(text);
-  } catch (error) {
-    throw new Error(
-      `the session state ${path} is not JSON (${(error as Error).message}); remove it to start this session's memory over`
-    );
-  }
+  const state = readState(dir);
   const advice = adviceMemory();
   for (const key of stringList(state.advice)) advice.add(key);
   const pictures = shownPictures(sessionId);
@@ -122,10 +201,12 @@ export function saveSessionMemory(dir: string, sessionId: string, follows: Set<s
 }
 
 function writeMemory(dir: string, sessionId: string, follows: Set<string>): void {
+  const settings = readWritingRulesSettings(dir);
   const state: SessionMemory = {
     advice: [...adviceMemory()],
     pictures: [...shownPictures(sessionId)],
     follows: [...follows],
+    ...(settings === undefined ? {} : { writingRules: { settings } }),
   };
   writeAtomically(join(dir, "state.json"), `${JSON.stringify(state)}\n`);
 }

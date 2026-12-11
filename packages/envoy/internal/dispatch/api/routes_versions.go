@@ -377,6 +377,8 @@ type routeRow struct {
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
 	Auth routeAuth
+	// AuthBeforeDecode authenticates before the query/body decoder reads this request.
+	AuthBeforeDecode bool
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string

@@ -37,7 +37,7 @@ ajv.addSchema({ $id: "dispatch", ...document });
 
 /** `schema` with its `$ref` followed into the document's components. */
 function resolved(schema: Schema): Schema {
-  const ref = schema.$ref;
+  const ref = schema["$ref"];
   if (typeof ref !== "string") return schema;
   const name = ref.replace("#/components/schemas/", "");
   const target = document.components.schemas[name];
@@ -53,8 +53,8 @@ const MOST_DEPTH = 6;
 
 /** A value of a string schema: its first enum value, else one of its format. */
 function stringOf(schema: Schema): string {
-  if (Array.isArray(schema.enum)) return String(schema.enum[0]);
-  switch (schema.format) {
+  if (Array.isArray(schema["enum"])) return String(schema["enum"][0]);
+  switch (schema["format"]) {
     case "date-time":
       return "2026-11-17T01:00:00Z";
     case "uuid":
@@ -64,7 +64,9 @@ function stringOf(schema: Schema): string {
     case "uri":
       return "https://example.org/";
     default:
-      return "x".repeat(typeof schema.minLength === "number" ? Math.max(schema.minLength, 1) : 1);
+      return "x".repeat(
+        typeof schema["minLength"] === "number" ? Math.max(schema["minLength"], 1) : 1
+      );
   }
 }
 
@@ -74,10 +76,10 @@ function stringOf(schema: Schema): string {
  *  table would try one of them alone, and `answersOf` splits an answer's top into its branches. */
 export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   const schema = resolved(raw);
-  if ("const" in schema) return schema.const;
-  const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
+  if ("const" in schema) return schema["const"];
+  const branches = (schema["anyOf"] ?? schema["oneOf"]) as Schema[] | undefined;
   if (branches !== undefined) {
-    if (extent === "least" && branches.some((branch) => resolved(branch).type === "null")) {
+    if (extent === "least" && branches.some((branch) => resolved(branch)["type"] === "null")) {
       return null;
     }
     const values = branchesOf(schema);
@@ -88,39 +90,42 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
     }
     return values[0] === undefined ? null : instance(values[0], extent, depth);
   }
-  if (Array.isArray(schema.allOf)) {
+  if (Array.isArray(schema["allOf"])) {
     return Object.assign(
       {},
-      ...(schema.allOf as Schema[]).map((part) => instance(part, extent, depth) as object)
+      ...(schema["allOf"] as Schema[]).map((part) => instance(part, extent, depth) as object)
     );
   }
-  const types = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type];
+  const types = Array.isArray(schema["type"]) ? (schema["type"] as string[]) : [schema["type"]];
   if (extent === "least" && types.includes("null")) return null;
-  const type = types.find((name) => name !== "null") ?? (schema.properties ? "object" : undefined);
+  const type =
+    types.find((name) => name !== "null") ?? (schema["properties"] ? "object" : undefined);
   switch (type) {
     case "object": {
-      const required = new Set((schema.required as string[] | undefined) ?? []);
-      const properties = (schema.properties ?? {}) as Record<string, Schema>;
+      const required = new Set((schema["required"] as string[] | undefined) ?? []);
+      const properties = (schema["properties"] ?? {}) as Record<string, Schema>;
       const out: Record<string, unknown> = {};
       for (const [name, member] of Object.entries(properties)) {
         const wanted = required.has(name) || (extent === "most" && depth < MOST_DEPTH);
         if (wanted) out[name] = instance(member, required.has(name) ? extent : "most", depth + 1);
       }
-      if (extent === "most" && typeof schema.additionalProperties === "object") {
-        out.k = instance(schema.additionalProperties as Schema, extent, depth + 1);
+      if (extent === "most" && typeof schema["additionalProperties"] === "object") {
+        out["k"] = instance(schema["additionalProperties"] as Schema, extent, depth + 1);
       }
       return out;
     }
     case "array":
       return extent === "least" || depth >= MOST_DEPTH
         ? []
-        : [instance((schema.items ?? {}) as Schema, extent, depth + 1)];
+        : [instance((schema["items"] ?? {}) as Schema, extent, depth + 1)];
     case "string":
       return stringOf(schema);
     case "integer":
     case "number": {
-      const minimum = typeof schema.minimum === "number" ? schema.minimum : 1;
-      return typeof schema.exclusiveMinimum === "number" ? schema.exclusiveMinimum + 1 : minimum;
+      const minimum = typeof schema["minimum"] === "number" ? schema["minimum"] : 1;
+      return typeof schema["exclusiveMinimum"] === "number"
+        ? schema["exclusiveMinimum"] + 1
+        : minimum;
     }
     case "boolean":
       return extent === "most";
@@ -140,7 +145,7 @@ function operationOf(route: string) {
 /** The JSON schema `route` declares for its `status`. */
 function answerSchema(route: string, status: number): Schema {
   const answer = operationOf(route).operation.responses[String(status)];
-  const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
+  const schema = (answer?.["content"] as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
   ]?.schema;
   if (schema === undefined) throw new Error(`${route} declares no JSON body for ${status}`);
@@ -157,7 +162,7 @@ export function answersOf(route: string): { status: number; branch: number; sche
   for (const status of declared.map(Number)) {
     const schema = answerSchema(route, status);
     const top = resolved(schema);
-    const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
+    const branches = (top["anyOf"] ?? top["oneOf"]) as Schema[] | undefined;
     for (const [branch, part] of (branches ?? [schema]).entries()) {
       out.push({ status, branch, schema: part });
     }
@@ -229,9 +234,9 @@ export function answerErrors(route: string, status: number, body: unknown): stri
  *  null (a union inside a branch read the same way), or `raw` itself. */
 function branchesOf(raw: Schema): Schema[] {
   const schema = resolved(raw);
-  const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
+  const branches = (schema["anyOf"] ?? schema["oneOf"]) as Schema[] | undefined;
   if (branches === undefined) return [schema];
-  return branches.filter((branch) => resolved(branch).type !== "null").flatMap(branchesOf);
+  return branches.filter((branch) => resolved(branch)["type"] !== "null").flatMap(branchesOf);
 }
 
 /** The object schemas one branch stands for: the branch, or each part of its `allOf`. A member is
@@ -239,14 +244,14 @@ function branchesOf(raw: Schema): Schema[] {
 function objectParts(branch: Schema | undefined): Schema[] {
   if (branch === undefined) return [];
   const schema = resolved(branch);
-  if (Array.isArray(schema.allOf)) return (schema.allOf as Schema[]).flatMap(objectParts);
+  if (Array.isArray(schema["allOf"])) return (schema["allOf"] as Schema[]).flatMap(objectParts);
   return [schema];
 }
 
 /** The schema one of `parts` declares the member `name` with, or undefined. */
 function declaredIn(parts: readonly Schema[], name: string): Schema | undefined {
   return parts
-    .map((part) => (part.properties as Record<string, Schema> | undefined)?.[name])
+    .map((part) => (part["properties"] as Record<string, Schema> | undefined)?.[name])
     .find((declared) => declared !== undefined);
 }
 
@@ -299,7 +304,9 @@ function undeclaredMember(raw: Schema, value: unknown, at: string): string | und
 function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): string | undefined {
   const parts = objectParts(branch);
   if (Array.isArray(value)) {
-    const items = parts.find((part) => part.items !== undefined)?.items as Schema | undefined;
+    const items = parts.find((part) => part["items"] !== undefined)?.["items"] as
+      | Schema
+      | undefined;
     if (items === undefined) return undefined;
     for (const [index, item] of value.entries()) {
       const found = undeclaredMember(items, item, `${at}.${index}`);
@@ -310,8 +317,8 @@ function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): s
   if (typeof value !== "object" || value === null) return undefined;
   const open = parts.some(
     (part) =>
-      part.properties === undefined ||
-      (part.additionalProperties !== undefined && part.additionalProperties !== false)
+      part["properties"] === undefined ||
+      (part["additionalProperties"] !== undefined && part["additionalProperties"] !== false)
   );
   if (open) return undefined;
   for (const [name, member] of Object.entries(value)) {

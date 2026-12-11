@@ -51,6 +51,9 @@ const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
     const { pathname } = new URL(request.url);
+    if (request.method === "GET" && pathname === "/api/v1/settings/writing-rules") {
+      return Response.json({ refusal: "off", extra: [] });
+    }
     const ledgerFile = join(stateDir, "sessions", "ses-1", "results.jsonl");
     const ledgerText = existsSync(ledgerFile) ? readFileSync(ledgerFile, "utf-8") : "";
     const record = (sent?: unknown) =>

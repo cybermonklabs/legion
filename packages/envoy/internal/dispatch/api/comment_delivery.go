@@ -1501,8 +1501,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if actor.Kind != "session" || input.Attempt < 1 || (input.Body == nil) == (input.Error == nil) {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+	if err := deliveryReplyActorRefusal(actor, input.Attempt, input.Body, input.Error); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Body != nil {
@@ -1534,21 +1534,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	// below answers that comment, mention or attempt as it always has. A read that fails is the
 	// route's 500. An attempt past comment_deliveries.attempt's range names no delivery, so no read
 	// is made with it: the bound below (fitsIntegerColumn) answers it, where it always has.
-	var roleReply roleHolderReply
-	var err error
-	if fitsIntegerColumn(input.Attempt) {
-		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
-		select m.target, d.session_id
-		from comment_mentions m
-		left join comment_deliveries d on d.comment_id = m.comment_id and d.target = m.target and d.attempt = $3
-		where m.comment_id = $1 and m.target = coalesce($2, m.target)
-		order by m.target
-		limit 1
-	`, input.Target, input.Attempt)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	roleReply, err := s.commentReplyHolder(r, actor, input)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	// The writing check reads the reply's body or error report before the transaction opens.
 	s.writingCheck(r, actor, input)
@@ -1615,26 +1604,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	rows.Close()
-	target := ""
-	if input.Target == nil {
-		if len(targets) != 1 {
-			writeError(w, r, apicode.MentionInput, "target is required when a comment has multiple mentions")
-			return
-		}
-		target = targets[0]
-	} else {
-		target = *input.Target
-		found := false
-		for _, candidate := range targets {
-			if candidate == target {
-				found = true
-				break
-			}
-		}
-		if !found {
-			writeError(w, r, apicode.MentionInput, "target must name one of the comment mentions")
-			return
-		}
+	target, err := commentReplyTarget(targets, input.Target)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 
 	// The attempt is a number comment_deliveries keeps in an integer column, so one past that
@@ -1656,8 +1629,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	// role now, while it is live, and a session that replaced the one the attempt names: a
 	// different session that took the role, or that replaced the session, is handed what that
 	// session had not read (lookUpRoleHolderReply).
-	if (attempt.SessionID == nil || *attempt.SessionID != actor.ID) && !roleReply.allows(attempt.Target) {
-		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
+	if err := commentReplyRecipientRefusal(actor, &attempt, roleReply); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A replay of a callback that already posted its reply writes nothing and answers the stored
