@@ -14,9 +14,9 @@ var slackBodies = map[string]string{
 	"mention": "event_callback.json",
 }
 
-// slackKind follows contracts.SlackKind at da67df11d1d53b299ca696c978749a0efdb5b539,
-// packages/envoy/internal/contracts/normalize.go: app_mention is mention, every other event is
-// message. That implementation is not in this checkout, so the generator keeps this local rule.
+// internal/contracts/normalize.go holds this rule as the unexported slackKind.
+// The generator keeps a local copy for its ordered JSON representation, pinned to the listener
+// source at da67df11d1d53b299ca696c978749a0efdb5b539.
 func slackKind(doc any) string {
 	if inner, _ := lookup(doc, "event.type"); inner == "app_mention" {
 		return "mention"

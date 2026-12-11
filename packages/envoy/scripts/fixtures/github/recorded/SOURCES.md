@@ -51,8 +51,7 @@ A derived pair below is also present in that mix, with this file as its `From` i
 The CI encoded-size use is R20 of the processor's issue, dispatch://INFRA-8421/spec#b-ip-ci-lane, which names its test `TestTheCILaneMeasuresEachKind` in `packages/envoy/internal/intake/processor/cilane_test.go` and these files.
 That test reads the four named `workflow_job` files and every `check_run-*.json` and `workflow_run-*.json` as separate rows, measuring the source bytes and SHA256 and the compact payload and Envelope sizes.
 Those sizes are observed sizes of examples, not a bound on GitHub deliveries.
-The processor and its CI measurement test are not in this checkout.
-They belong to that later issue.
+The processor and its CI measurement test are provided by INFRA-8421's pull request.
 
 ## Payloads
 

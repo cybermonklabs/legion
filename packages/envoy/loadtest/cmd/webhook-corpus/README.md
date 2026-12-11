@@ -129,8 +129,8 @@ A mix file must use these labels: `parseMix` refuses, naming the pair, an empty 
 An excluded pair is held to the same labels, except that an excluded Slack event may be a kind the generator has no body for.
 `recordedName`, `schemaPath` and `hasUpstreamSchema` read the action `none` as the event's payload and schema with no action: `push.json` and `push/event.schema.json`.
 
-The generator's Slack rule, app_mention to `mention` and every other event to `message` (`slackKind` in `slack.go`), follows `contracts.SlackKind` in [`packages/envoy/internal/contracts/normalize.go` at `da67df11d1d53b299ca696c978749a0efdb5b539`](https://github.com/cybermonklabs/legion/blob/da67df11d1d53b299ca696c978749a0efdb5b539/packages/envoy/internal/contracts/normalize.go).
-This checkout has no `contracts.SlackKind`, so the generator keeps its own copy of the rule.
+The generator's Slack rule, app_mention to `mention` and every other event to `message` (`slackKind` in `slack.go`), follows the listener classification pinned at [`packages/envoy/internal/contracts/normalize.go` at `da67df11d1d53b299ca696c978749a0efdb5b539`](https://github.com/cybermonklabs/legion/blob/da67df11d1d53b299ca696c978749a0efdb5b539/packages/envoy/internal/contracts/normalize.go).
+`packages/envoy/internal/contracts/normalize.go` holds the rule as the unexported `slackKind`; the generator keeps a local copy for its ordered JSON representation.
 
 ## Derived payloads
 
@@ -502,7 +502,7 @@ GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLarge
 ```
 
 Use the same flags with each name below.
-The tests generate large corpora in temporary directories and remove them through `TestMain`.
+The tests generate large corpora in temporary directories and remove them through `TestMain` or `t.TempDir`.
 Several tests generate another full corpus, so allow several GB of scratch space.
 Whole-package suites run in CI, not an issue pod.
 
