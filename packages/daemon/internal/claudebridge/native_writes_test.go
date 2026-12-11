@@ -1756,7 +1756,7 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 // joined the Stop's wait takes that same bound: each is refused at it, which the clock passes
 // counted from the step's end, not from the Stop's bound. The clock runs the initialize bound and
 // the delivery's bound for the first read first, so that step's bound passes at turnStopTimeout +
-// 3*unreadBound. Claude Code is written the delivery once.
+// initializeTimeout + 2*unreadBound. Claude Code is written the delivery once.
 func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -1773,7 +1773,7 @@ func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testin
 	clock.raise(turnStopTimeout)
 	c.stopAnswer("stop", "not_taken")
 	inbox.noAnswer()
-	clock.raise(turnStopTimeout + 3*unreadBound)
+	clock.raise(turnStopTimeout + initializeTimeout + 2*unreadBound)
 	for _, which := range []string{"the delivery", "its redelivery"} {
 		var got stopWireAnswer
 		inbox.readLine(&got)
