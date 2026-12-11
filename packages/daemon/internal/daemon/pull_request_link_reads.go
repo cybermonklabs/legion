@@ -166,7 +166,10 @@ func (w *workflowRuntime) linkUnserved(ctx context.Context, repo ghrepo.Reposito
 	if answer.readError != "" {
 		return "", errors.New(answer.readError)
 	}
-	return w.repositories.entryOf(served.String()).webhookApp, nil
+	if answer.webhookError != nil {
+		return "", answer.webhookError
+	}
+	return answer.webhookApp, nil
 }
 
 // unservedOnce is check (linkUnserved) answered once for each repository, lowercased, for the
@@ -324,10 +327,10 @@ const bootLinksBound = 2 * time.Minute
 // its links, whatever order the reads ended in. Each repository is checked once for the whole pass
 // (unservedOnce). An issue already done is never read: its links reopen nothing (D10). A read that
 // fails is logged and leaves what it could not read to the next one: an issue whose links Dispatch
-// could not show keeps the links the record holds, a pull request GitHub could not answer for is
-// read again by the outbox (workflow's takeBootLinks queues it), and neither stops the boot. The
-// whole read is bounded (bootLinksBound): an issue whose read had not begun at the bound keeps the
-// links the record holds.
+// could not show keeps the links the record holds, a pull request whose GitHub read or Dispatch
+// webhook App lookup failed is read again by the outbox (workflow's takeBootLinks queues it), and
+// neither stops the boot. The whole read is bounded (bootLinksBound): an issue whose read had not
+// begun at the bound keeps the links the record holds.
 func (w *workflowRuntime) readLinksAtBoot(ctx context.Context) (*intake.BootLinks, map[string]intake.DispatchIssue) {
 	if w.dispatch == nil {
 		return nil, nil

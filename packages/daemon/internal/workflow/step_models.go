@@ -21,11 +21,11 @@ import (
 
 // A step record names the model its agent's launches were set to. It also names each model that
 // answered the agent's own calls during the step, with its count. The agent's shim counts the
-// calls of its launch, and the daemon reads those totals before each fact (Config.ReadTotals). A
-// step's calls are what the shim counted between the read its start used and the read its end
-// used. A launch that started during the step counts from zero. The final totals of a launch that
-// ended during the step stand in for the read at its end. Where any of these is missing, the
-// record says that it does not know its counts.
+// calls of its launch, and the daemon reads those totals before each fact that can start or end a
+// step (Config.ReadTotals, Engine.ReadFact). A step's calls are what the shim counted between the
+// read its start used and the read its end used. A launch that started during the step counts from
+// zero. The final totals of a launch that ended during the step stand in for the read at its end.
+// Where any of these is missing, the record says that it does not know its counts.
 
 // FactReads is each read of a launch's totals that a fact made before its transaction and that
 // gave totals, by launch (Config.ReadTotals).
@@ -63,7 +63,18 @@ var _ intake.Reader = (*Engine)(nil)
 // read-only transaction on pool. That transaction ends before the totals are read, so a read that
 // waits holds no connection. Without Config.ReadTotals no launch totals are read. Close-source
 // preparation runs independently, for this fact's prospective closes only.
+//
+// A change of what Dispatch computes for an issue's checks (intake.DispatchResultChanged) reads
+// nothing, not even its issue's agents. Its handler (resultChanged) starts and ends no step: it
+// asks for a read of the checks, opens one more look of a production check, or tells the
+// controller of a fail. Only a step's start and its end use a read (keepStartTotals, writeCounts).
+// The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
+// which reads the totals as every other fact does. So an agent that answers no read does not hold
+// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	if _, ok := fact.(intake.DispatchResultChanged); ok {
+		return withAppliedFact(ctx, fact, nil)
+	}
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {
 		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {

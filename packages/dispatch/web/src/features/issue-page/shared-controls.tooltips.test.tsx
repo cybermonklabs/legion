@@ -1590,10 +1590,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
       // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
-      // Answer is the split button's action, carrying its refusal as its `title` outside
-      // `NoTooltips`, followed by its chevron. The session's handles follow it, in the asker's
-      // popover, which is drawn at the end of the page's body.
-      "Pick an option or write an answer.",
+      // The split button's action - Ask back, as no option is picked - carries its refusal of the
+      // empty box as its `title` outside `NoTooltips`, followed by its chevron. The session's
+      // handles follow it, in the asker's popover, which is drawn at the end of the page's body.
+      "Write something first.",
       "More actions",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
@@ -1608,9 +1608,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
-      // The compact card's box and its split button stand in place: Answer refuses an empty
-      // draft with its reason, followed by the chevron.
-      "Pick an option or write an answer.",
+      // The compact card's box and its split button stand in place: Ask back, as neither Approve
+      // nor Request changes is picked, refuses an empty draft with its reason, followed by the
+      // chevron.
+      "Write something first.",
       "More actions",
     ],
   ],
@@ -2742,7 +2743,7 @@ test("inside NoTooltips no shared control sets a title", async () => {
       mountNamed("AskCard, an open blocking question with its session's handles open"),
       (view) => [
         scope(view).getByRole("button", { expanded: true, name: /Implementer/ }),
-        scope(view).getByRole("button", { name: "Answer" }),
+        scope(view).getByRole("button", { name: "Ask back" }),
       ],
     ],
     [
