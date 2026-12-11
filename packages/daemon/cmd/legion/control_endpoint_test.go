@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -566,6 +567,15 @@ func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 		output, err := read.CombinedOutput()
 		if err != nil || !strings.Contains(string(output), "FIRST") {
 			t.Fatalf("legion %v = %v, %s", args, err, output)
+		}
+		if args[0] == "status" && !strings.Contains(string(output), "healthy") {
+			t.Fatalf("status did not report a healthy daemon: %s", output)
+		}
+		if args[0] == "legions" {
+			var entries []map[string]any
+			if err := json.Unmarshal(output, &entries); err != nil || len(entries) != 4 {
+				t.Fatalf("legions did not enumerate the three broken entries and FIRST: %v, %s", err, output)
+			}
 		}
 	}
 	second := filepath.Join(home, "second.yaml")
