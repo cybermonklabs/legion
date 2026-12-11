@@ -519,6 +519,7 @@ ci_router_outputs.py, the expression reader, imports), gh, and git for a pinned 
 """
 
 import argparse
+import atexit
 import bisect
 import calendar
 import hashlib
@@ -2892,19 +2893,106 @@ def git_at(repo: Repo, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo.origin_root), *args], capture_output=True)
 
 
+class PinObjects:
+    """One `git cat-file --batch` in the git repository at --repo, which reads the objects of one pin for the
+    reader's whole run (pin_blob): a commit's objects never change, so one process serves every file read at
+    that pin, where a git of its own for each read costs a process start. It keeps no object's bytes."""
+
+    def __init__(self, root: Path):
+        self.process = subprocess.Popen(["git", "-C", str(root), "cat-file", "--batch"], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def blob(self, name: bytes) -> bytes | None:
+        """The bytes of the object that name (one batch line) names where it is a blob, as `git cat-file blob
+        <name>` prints them; None where git answers that the name is missing or ambiguous, or names no blob.
+        An OSError where git gives no answer of the batch's form, or ends inside one."""
+        self.process.stdin.write(name + b"\n")
+        self.process.stdin.flush()
+        header = self.process.stdout.readline()
+        if header in (name + b" missing\n", name + b" ambiguous\n"):
+            return None
+        fields = header.split(b" ")
+        if len(fields) != 3 or not fields[2].endswith(b"\n") or not fields[2][:-1].isdigit():
+            raise OSError(f"git cat-file --batch answered {header[:200]!r}")
+        size = int(fields[2])
+        data = self.process.stdout.read(size)
+        if len(data) != size or self.process.stdout.read(1) != b"\n":
+            raise OSError("git cat-file --batch ended inside an object")
+        return data if fields[1] == b"blob" else None
+
+    def close(self) -> None:
+        """Close both pipes, which ends git whether it reads or writes, and reap it."""
+        for pipe in (self.process.stdin, self.process.stdout):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+# The PinObjects of each pin that a git repository at --repo holds, by the repository's root and the pin's
+# exact commit (pin_blob), open until the reader exits. No byte of a plain tree is kept: each read reads the
+# tree again.
+PIN_OBJECTS: dict[tuple[str, str], PinObjects] = {}
+
+
+def close_pin_objects() -> None:
+    """End every PinObjects, as the reader exits."""
+    while PIN_OBJECTS:
+        PIN_OBJECTS.popitem()[1].close()
+
+
+atexit.register(close_pin_objects)
+
+# A path that one input line of git cat-file --batch cannot carry as `git cat-file blob <pin>:<path>` reads it:
+# one with a control character (a newline ends the line, and git drops a carriage return before it), or one
+# that starts with ./ or ../, which git reads from its working directory and, in a repository with no working
+# tree or for a path that leads out of it, refuses by ending the batch.
+BATCH_UNSAFE = re.compile(r"[\x00-\x1f\x7f]|\A\.\.?/")
+
+
 def pin_commit(repo: Repo, head: str) -> bool:
-    """Whether the git repository at --repo holds the pin's commit."""
-    return git_at(repo, "cat-file", "-e", f"{head}^{{commit}}").returncode == 0
+    """Whether the git repository at --repo holds the pin's commit: it does where pin_blob keeps the pin's
+    PinObjects open, which it opens only after this answered yes."""
+    return ((str(repo.origin_root), head) in PIN_OBJECTS
+            or git_at(repo, "cat-file", "-e", f"{head}^{{commit}}").returncode == 0)
+
+
+def pin_blob(repo: Repo, head: str, rel: str) -> bytes | None:
+    """The bytes of rel in the pin's commit, which the git repository at --repo holds (pin_commit), or None
+    where it holds no blob there. Where head is an exact commit and rel fits one batch line (BATCH_UNSAFE), the
+    pin's PinObjects reads it, opened at the first such read; else, and where that process fails, a
+    `git cat-file blob` of its own reads it, and the failed process is closed and dropped."""
+    name = f"{head}:{rel}"
+    if SHA.fullmatch(head) and not BATCH_UNSAFE.search(rel):
+        key, line = (str(repo.origin_root), head), os.fsencode(name)
+        objects = PIN_OBJECTS.get(key)
+        try:
+            if objects is None:
+                objects = PIN_OBJECTS[key] = PinObjects(repo.origin_root)
+            return objects.blob(line)
+        except BaseException as error:
+            if objects is not None:
+                PIN_OBJECTS.pop(key, None)
+                objects.close()
+            if not isinstance(error, OSError):
+                raise
+    done = git_at(repo, "cat-file", "blob", name)
+    return done.stdout if done.returncode == 0 else None
 
 
 def pin_source(repo: Repo, head: str, rel: str) -> bytes | None:
     """The bytes of rel at the run's pin (head), read through --repo and never at another pin: the pin's
-    Git object where the git repository at --repo holds that commit (for a Bazel run, the checkout
-    Repo.pinned pins its source from); else the plain tree at --repo, only where every run the
-    invocation reads has that head_sha, one --repo per pin (Repo.run_heads). None where neither gives it."""
+    Git object where the git repository at --repo holds that commit (pin_blob; for a Bazel run, the checkout
+    Repo.pinned pins its source from); else the plain tree at --repo, read again at each call, only where
+    every run the invocation reads has that head_sha, one --repo per pin (Repo.run_heads). None where neither
+    gives it."""
     if pin_commit(repo, head):
-        done = git_at(repo, "cat-file", "blob", f"{head}:{rel}")
-        return done.stdout if done.returncode == 0 else None
+        return pin_blob(repo, head, rel)
     if repo.run_heads != {head}:
         return None
     try:
