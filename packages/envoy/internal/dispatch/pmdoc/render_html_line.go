@@ -126,22 +126,27 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 }
 
 // htmlOnBreakLines is each html node of written, which asWritten wrote from doc, that stands in
-// doc on the line a hard break node opens in a paragraph outside a table cell: after a hard break
-// that is no soft break, with no other line ending between the two - no soft break, no line feed
-// in text, code included, and no HTML value holding a line feed. It reads doc's own nodes, since
-// asWritten writes a soft break as a space and a line feed in text as a hard break. asWritten
-// keeps doc's blocks, and each textblock's html nodes in their order, so the two trees are walked
-// together. It is nil where no html node stands so. A heading and a table cell hold none, so no
-// line a hard break opens there is judged, nor any later line of its HTML: the HTML is written as
-// it is. The browser editor's writer reads the same set (htmlOnBreakLines in
-// packages/proof-editor/src/hard-break-before-html.ts).
+// doc on the line a hard break node opens in a paragraph outside a table cell or in a heading of
+// level 1 or 2: after a hard break that is no soft break, with no other line ending between the
+// two - no soft break, no line feed in text, code included, and no HTML value holding a line feed.
+// It reads doc's own nodes, since asWritten writes a soft break as a space and a line feed in text
+// as a hard break. asWritten keeps doc's blocks, and each textblock's html nodes in their order, so
+// the two trees are walked together. It is nil where no html node stands so. A heading of level 1
+// or 2 that holds a hard break is written setext, its lines as a paragraph's (heading), so its HTML
+// is found as a paragraph's is. A heading of level 3 to 6, written ATX on one line, and a table
+// cell hold none, so no line a hard break opens there is judged, nor any later line of its HTML:
+// the HTML is written as it is. The browser editor's writer reads the same set (htmlOnBreakLines
+// in packages/proof-editor/src/hard-break-before-html.ts).
 func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	var found map[*Node]bool
 	var walk func(node, written *Node)
 	walk = func(node, written *Node) {
 		switch node.Type {
-		case "heading", "table_cell", "table_header":
-		case "paragraph":
+		case "table_cell", "table_header":
+		case "paragraph", "heading":
+			if node.Type == "heading" && HeadingLevel(node) > 2 {
+				return
+			}
 			open, next := false, 0
 			for _, child := range node.Children {
 				switch child.Type {
