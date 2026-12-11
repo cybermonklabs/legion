@@ -47,5 +47,5 @@ Every stage proof and rig takes its servers' ports this way.
 [`lib/rig.sh`](./rig.md#librigsh)'s `start_held`, `keep_port` and `start_kept` wrap it for the scripts that source the rig (Stage 1, `claude-backend-tmux.sh`, the docs rigs and the skill-scenarios rig).
 A daemon always serves on a keeper's socket, since its `legion.yaml` must name the port before it starts.
 A process that binds port 0 itself and reports what it got
-— `nats-server -p -1`, a Bun fake, `kubectl port-forward :<port>` — needs no helper; the rig reads its report with `report_port`.
+— `nats-server -p -1`, a Bun fake, `kubectl port-forward :<port>` — needs no helper; the rig reads its report with [`lib/report-port.sh`](./report-port.md#libreport-portsh)'s `report_port`.
 A port a person sets explicitly is used as given, and an occupied one fails with `address already in use`.

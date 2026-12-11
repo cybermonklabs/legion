@@ -709,7 +709,7 @@ var indexPasses = map[string]string{
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, and the event that recorded the version",
 	// The pass of a create past the inline bound over its spec's requirements, checks and plan
 	// tasks, whose blocks its index leaves to the reconciliation, appended under issue.created
 	// (QueueCausedStart).

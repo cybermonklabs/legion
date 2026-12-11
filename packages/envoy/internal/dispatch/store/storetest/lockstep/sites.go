@@ -47,17 +47,18 @@ var storeWriteCallSites = map[string]string{
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
 	// event, an issue's spec, whose create past the inline bound appends what its pass over the
 	// spec's requirements, checks and plan tasks stated under issue.created (QueueCausedStart),
-	// the block-index tick (indexOwedDocument), and the seed's documents. A settlement's version
-	// states it right after its event (appendCausedEvents, above). api's rig drives a create within
-	// the bound, whose QueueCausedStart queues no caused write, and one past it, whose
-	// QueueCausedStart appends its requirement's node facts under issue.created.
+	// the block-index tick and the decisions step's restore, through the index they share
+	// (indexStoredVersion), and the seed's documents. A settlement's version states it right after
+	// its event (appendCausedEvents, above). api's rig drives a create within the bound, whose
+	// QueueCausedStart queues no caused write, and one past it, whose QueueCausedStart appends its
+	// requirement's node facts under issue.created.
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/reference_excerpts.go#QueueCausedStart":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
-	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
 	// comment's node before the comments row that names it (queueCommentRow, through
 	// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
