@@ -86,8 +86,8 @@
 # GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
 # tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
-# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh
-# runs every tar option this repository calls, under ENOSYS. It prints the marker of the
+# answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
+# fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
 # they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
 # runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
@@ -1884,8 +1884,8 @@ RUN set -eu; \
 # The rest of this stage copies the toolchain first. A layer is reused only while every layer before it is,
 # so this stage copies in the order its inputs change, least often first (main commits in the 30
 # days to 2026-11-22): the toolchain pins and gopls (at most two each), GNU tar and the tar gate
-# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
-# repository calls), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
+# (tar's pins and patches move only with an Ubuntu fix, the gate's checks with tar-options.sh's
+# cases), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
 # (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
 # files: 40), the toolchain step, the Claude Code pin, the WebKit and CodeGraph text markers, the
 # notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -108,16 +109,19 @@ func fillNativesCache(root, omp string) (string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	stale, err := filepath.Glob(cache + ".fill-*")
-	if err != nil {
-		return "", err
-	}
-	for _, dead := range stale {
+	prefix := digest + ".fill-"
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		dead := filepath.Join(root, name)
 		if err := os.RemoveAll(dead); err != nil {
 			return "", err
 		}
 	}
-	staging, err := os.MkdirTemp(root, digest+".fill-")
+	staging, err := os.MkdirTemp(root, prefix)
 	if err != nil {
 		return "", err
 	}
