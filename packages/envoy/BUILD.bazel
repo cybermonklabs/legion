@@ -13,6 +13,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/infra/aws:__pkg__",
         "//packages/envoy/internal/cipher/config:__pkg__",
         "//packages/envoy/internal/smoke:__pkg__",
     ],
