@@ -1301,7 +1301,7 @@ func TestTheFirstRevisionOfAnAskedHeadIsLogged(t *testing.T) {
 	asked, unasked := ciTestHead(121), ciTestHead(122)
 	askedAt := time.Now().Add(-10 * time.Minute)
 	enrollCIHeads(t, rig.ctx, rig.pool, askedAt.Add(-time.Hour), ciKeyOf(asked), ciKeyOf(unasked))
-	if err := MarkCIHeadsAsked(rig.ctx, rig.pool, []CIHead{ciKeyOf(asked)}, askedAt); err != nil {
+	if _, err := markCIHeadAsked(rig.ctx, rig.pool, ciKeyOf(asked), askedAt); err != nil {
 		t.Fatalf("record the ask of %s: %v", asked, err)
 	}
 	reader := rig.startCIReader(t, rig.pool, nil)

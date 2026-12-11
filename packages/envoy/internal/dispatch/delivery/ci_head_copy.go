@@ -22,8 +22,9 @@ import (
 // answer from the copy (ci_parity_mismatches). The revisions' consumer writes a head through
 // ApplyCIHeadRevision, a results read reads the copy (ReadCIHeadCopies) and records what differs
 // and the heads the copy lacks (RecordCIParity), and the backfill asks intake for each enrolled
-// head that holds no revision (CIHeadsToAsk, MarkCIHeadsAsked, CIBackfillCounts). This file holds
-// no order of two observations: the consumer passes intake's contract's order, its one source.
+// head that holds no revision (CIHeadsToAsk, markCIHeadAsked, restoreCIHeadAsk, CIBackfillCounts).
+// This file holds no order of two observations: the consumer passes intake's contract's order, its
+// one source.
 
 // CIHeadAskAgainAfter is how long the backfill waits after its ask of intake for a head before it
 // asks for it again: intake answers asynchronously, and the hour bounds the asks for one missing
@@ -413,10 +414,11 @@ type CIToWrite[T any] func(stored, incoming T) (T, bool)
 // to rev, and writes each check of rev, keyed by its App id and check-run id, and each status,
 // keyed by its context: one the copy holds none of its key of as rev holds it, and one it holds a
 // row of as checkToWrite(stored, incoming) or statusToWrite(stored, incoming) decides. The caller
-// passes the contract's order as the two decisions, so the copy keeps no order rule of its own; a
-// key rev holds twice is folded by the same decision before the stored row is compared. Each row
-// written records rev.Revision, the Revision that incoming carries when it is decided on, whatever
-// the caller set. A check or a status the copy holds that rev leaves out stays.
+// passes the contract's order as the two decisions, so the copy keeps no order rule of its own,
+// and a revision the contract admits, which holds each key once (cievidence.DecodeRevision): the
+// write of a key rev holds twice fails. Each row written records rev.Revision, the Revision that
+// incoming carries when it is decided on, whatever the caller set. A check or a status the copy
+// holds that rev leaves out stays.
 //
 // The locked read, the reads of the stored checks and statuses, and the writes are two round
 // trips: the reads run after the lock in one batch, so they read what the previous holder of the
@@ -494,26 +496,13 @@ func ApplyCIHeadRevision(ctx context.Context, tx pgx.Tx, rev CIHeadRevision, che
 }
 
 // toWriteOfEachKey is the observations of incoming that the copy writes, each with its revision
-// set to revision: of two observations of one key, toWrite(earlier, later) gives the one kept where
-// it decides to write, and the one kept is written as it is where stored holds none of its key, and
-// as toWrite(stored, kept) gives it where that decides to write.
+// set to revision: one of a key stored holds none of as it is, and one of a key stored holds a row
+// of as toWrite(stored, observation) gives it where that decides to write. incoming holds each key
+// once (ApplyCIHeadRevision), so no two of its observations are compared.
 func toWriteOfEachKey[T any, K comparable](incoming []T, revision int64, key func(T) K, setRevision func(*T, int64), stored map[K]T, toWrite CIToWrite[T]) []T {
-	folded := make([]T, 0, len(incoming))
-	index := make(map[K]int, len(incoming))
+	written := make([]T, 0, len(incoming))
 	for _, observation := range incoming {
 		setRevision(&observation, revision)
-		k := key(observation)
-		if i, seen := index[k]; seen {
-			if kept, write := toWrite(folded[i], observation); write {
-				folded[i] = kept
-			}
-			continue
-		}
-		index[k] = len(folded)
-		folded = append(folded, observation)
-	}
-	written := folded[:0]
-	for _, observation := range folded {
 		if held, found := stored[key(observation)]; found {
 			kept, write := toWrite(held, observation)
 			if !write {
@@ -684,22 +673,6 @@ func CIHeadsToAsk(ctx context.Context, q store.Queryer, now time.Time, after CIH
 		return nil, after, nil
 	}
 	return heads, CIHeadAskCursor{last: &heads[len(heads)-1], due: lastDue}, nil
-}
-
-// MarkCIHeadsAsked records now as the time of the backfill's last ask of intake for each of heads
-// the copy has a row of. It sends nothing where heads is empty.
-func MarkCIHeadsAsked(ctx context.Context, q dbWriter, heads []CIHead, now time.Time) error {
-	if len(heads) == 0 {
-		return nil
-	}
-	repos, shas := ciHeadColumns(heads)
-	if _, err := q.Exec(ctx, `
-		update ci_heads set asked_at = $3
-		from unnest($1::text[], $2::text[]) as asked(repo, head_sha)
-		where ci_heads.repo = asked.repo and ci_heads.head_sha = asked.head_sha`, repos, shas, now); err != nil {
-		return fmt.Errorf("record the ask of intake for %d CI heads: %w", len(heads), err)
-	}
-	return nil
 }
 
 // markCIHeadAsked records now before sending head's ask and returns its previous nullable

@@ -450,7 +450,7 @@ func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 		first := ciNumberedHeads("acme/widgets", 1, 8)
 		b, a, c := ciKeyOf(ciTestHead(21)), ciKeyOf(ciTestHead(22)), ciKeyOf(ciTestHead(23))
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), append(slices.Clone(first), a)...)
-		if err := MarkCIHeadsAsked(ctx, pool, []CIHead{a}, ciBackfillStart.Add(-61*time.Minute)); err != nil {
+		if _, err := markCIHeadAsked(ctx, pool, a, ciBackfillStart.Add(-61*time.Minute)); err != nil {
 			t.Fatalf("record the ask of A, %s@%s: %v", a.Repo, a.HeadSHA, err)
 		}
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Minute), b)
@@ -468,7 +468,7 @@ func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 		b, a, c := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))
 		due := ciBackfillStart.Add(-30 * time.Minute)
 		enrollCIHeads(t, ctx, pool, due.Add(-3*time.Hour), a)
-		if err := MarkCIHeadsAsked(ctx, pool, []CIHead{a}, due.Add(-CIHeadAskAgainAfter)); err != nil {
+		if _, err := markCIHeadAsked(ctx, pool, a, due.Add(-CIHeadAskAgainAfter)); err != nil {
 			t.Fatalf("record the ask of A, %s@%s: %v", a.Repo, a.HeadSHA, err)
 		}
 		enrollCIHeads(t, ctx, pool, due, b, c)
@@ -764,7 +764,7 @@ func TestAFailedAskRestoresItsPreviousRecord(t *testing.T) {
 			head := ciKeyOf(ciTestHead(1))
 			enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), head)
 			if tc.previous != nil {
-				if err := MarkCIHeadsAsked(ctx, pool, []CIHead{head}, *tc.previous); err != nil {
+				if _, err := markCIHeadAsked(ctx, pool, head, *tc.previous); err != nil {
 					t.Fatalf("record the previous ask: %v", err)
 				}
 			}
@@ -779,7 +779,7 @@ func TestAFailedAskRestoresItsPreviousRecord(t *testing.T) {
 					t.Fatalf("the send sees its ask recorded at %s, want this attempt's moment %s", recordedAt, now)
 				}
 				if tc.recordNewer {
-					if err := MarkCIHeadsAsked(ctx, pool, []CIHead{head}, newer); err != nil {
+					if _, err := markCIHeadAsked(ctx, pool, head, newer); err != nil {
 						t.Fatalf("record a newer ask before the failed send returns: %v", err)
 					}
 				}
@@ -949,7 +949,7 @@ func TestEachPassLogsItsHeadCounts(t *testing.T) {
 	neverAsked, askedRecently, justEnrolled := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2)), ciKeyOf(ciTestHead(3))
 	enrolledHeld, held, unreadable := ciKeyOf(ciTestHead(4)), ciKeyOf(ciTestHead(5)), ciKeyOf(ciTestHead(6))
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Hour), neverAsked, askedRecently)
-	if err := MarkCIHeadsAsked(ctx, pool, []CIHead{askedRecently}, ciBackfillStart.Add(-30*time.Minute)); err != nil {
+	if _, err := markCIHeadAsked(ctx, pool, askedRecently, ciBackfillStart.Add(-30*time.Minute)); err != nil {
 		t.Fatalf("record the ask of %s@%s: %v", askedRecently.Repo, askedRecently.HeadSHA, err)
 	}
 	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-10*time.Minute), justEnrolled)
