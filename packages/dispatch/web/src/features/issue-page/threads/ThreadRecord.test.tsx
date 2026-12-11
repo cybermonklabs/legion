@@ -4,7 +4,7 @@ import { QueryObserver } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { correction, EDITED_AT } from "../../../__tests__/correction-feed";
+import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
 import {
   BODY,
   newQueryClient,
@@ -21,7 +21,6 @@ import {
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
-import { markCorrectedPost } from "../../../api/corrected-post";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -575,7 +574,6 @@ describe("the boxes and the send (R9, R11)", () => {
       client
         .getQueryData(key)
         ?.pages[0]?.threads?.find((row) => row.comment.id === REMARK.comment.id)?.comment;
-    const cancel = spyOn(client, "cancelQueries");
     try {
       await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
       await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -599,19 +597,11 @@ describe("the boxes and the send (R9, R11)", () => {
       );
       await waitFor(() => expect(comments).toHaveBeenCalledTimes(before + 1));
       expect(save).toHaveBeenCalledTimes(1);
-      const query = client.getQueryCache().find({ exact: true, queryKey: key });
-      const pending = query?.promise;
-      expect(pending).toBeDefined();
       const event = correction("comment", REMARK.comment.id, true, { issue_key: KEY });
 
-      act(() => markCorrectedPost(client, { ...event, issue_key: KEY }, "alice"));
+      expectReadKept(client, key, { ...event, issue_key: KEY }, "alice");
 
       expect(comments).toHaveBeenCalledTimes(before + 1);
-      expect(
-        cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === "comments")
-      ).toEqual([]);
-      expect(query?.promise).toBe(pending);
-      expect(query?.state.fetchStatus).toBe("fetching");
       expect(post()?.edited_at).toBe(EDITED_AT);
 
       await act(async () => first.resolve(answer));
@@ -636,7 +626,6 @@ describe("the boxes and the send (R9, R11)", () => {
         landing.resolve(marked);
         drawn.done();
       });
-      cancel.mockRestore();
       comments.mockRestore();
       save.mockRestore();
       client.clear();
@@ -741,20 +730,15 @@ describe("the boxes and the send (R9, R11)", () => {
         })
       );
       await waitFor(() => expect(comments).toHaveBeenCalledTimes(commentsBeforeEdit + 1));
-      const query = client.getQueryCache().find({ exact: true, queryKey: key });
-      const pending = query?.promise;
-      expect(pending).toBeDefined();
       expect(sent.asks).toBe(asksBeforeEdit);
       const event = correction("comment", saved.id, true, {
         ask_id: SETTLED?.id,
         issue_key: KEY,
       });
 
-      act(() => markCorrectedPost(client, { ...event, issue_key: KEY }, "alice"));
+      expectReadKept(client, key, { ...event, issue_key: KEY }, "alice");
 
       expect(comments).toHaveBeenCalledTimes(commentsBeforeEdit + 1);
-      expect(query?.promise).toBe(pending);
-      expect(query?.state.fetchStatus).toBe("fetching");
       expect(client.getQueryData(key)?.[0]?.edited_at).toBe(EDITED_AT);
       expect(sent.asks).toBe(asksBeforeEdit);
       expect(field.value).toBe(saved.body);

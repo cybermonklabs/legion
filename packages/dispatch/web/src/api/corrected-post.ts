@@ -443,11 +443,9 @@ export function markCorrectedPost(
   if (post === undefined) {
     return;
   }
-  // The keys of the reads this page asked after its own save of the comment, where the event is
-  // the viewer's edit of it.
   const ownReads =
     event.type === "comment.edited" && byViewer(event, viewer)
-      ? (ownEditReads.get(queryClient)?.get(post.id) ?? [])
+      ? [...(ownEditReads.get(queryClient) ?? [])].filter((read) => read.commentId === post.id)
       : [];
   // The reads of a written family out at the event that the correction is kept for: each read of
   // a query whose answer this writes nothing, and each read of the viewer's own edit this lets
@@ -465,7 +463,7 @@ export function markCorrectedPost(
     if (marked !== undefined && !refused) {
       if (
         query.state.fetchStatus === "fetching" &&
-        ownReads.some((queryKey) => partialMatchKey(query.queryKey, queryKey))
+        ownReads.some((read) => partialMatchKey(query.queryKey, read.queryKey))
       ) {
         queryClient.setQueryData(query.queryKey, marked);
         out.add(query.queryHash);
@@ -494,9 +492,16 @@ export function markCorrectedPost(
   keepCorrection(queryClient, { out, post, rollbacks });
 }
 
-/** Per QueryClient, by comment id, the key of each read this page asked after its own save of
- *  that comment's body that has not answered yet (`readAfterOwnEdit`). */
-const ownEditReads = new WeakMap<QueryClient, Map<string, QueryKey[]>>();
+/** A read of every query under `queryKey`, asked after this page's own save of comment
+ *  `commentId`'s body (`readAfterOwnEdit`). */
+interface OwnEditRead {
+  readonly commentId: string;
+  readonly queryKey: QueryKey;
+}
+
+/** Per QueryClient, the reads this page asked after its own save of a comment's body that have
+ *  not answered yet, each an entry of its own, so a read that answers takes away only its own. */
+const ownEditReads = new WeakMap<QueryClient, Set<OwnEditRead>>();
 
 /**
  * Reads again every query under `queryKey` (`invalidateQueries`) once Dispatch has answered this
@@ -512,17 +517,11 @@ export function readAfterOwnEdit(
   queryKey: QueryKey,
   commentId: string
 ): Promise<void> {
-  const reads = ownEditReads.get(queryClient) ?? new Map<string, QueryKey[]>();
+  const reads = ownEditReads.get(queryClient) ?? new Set<OwnEditRead>();
   ownEditReads.set(queryClient, reads);
-  const keys = reads.get(commentId) ?? [];
-  reads.set(commentId, keys);
-  keys.push(queryKey);
-  return queryClient.invalidateQueries({ queryKey }).finally(() => {
-    keys.splice(keys.indexOf(queryKey), 1);
-    if (keys.length === 0) {
-      reads.delete(commentId);
-    }
-  });
+  const read = { commentId, queryKey };
+  reads.add(read);
+  return queryClient.invalidateQueries({ queryKey }).finally(() => reads.delete(read));
 }
 
 /** The family of `queryKey`, as `CORRECTED_POST_FAMILIES` names one: its first element, with its

@@ -1819,7 +1819,6 @@ test("the margin's read after its own save of an edit is neither given up nor as
   }
 });
 
-/** CORE-1's comments: the list the edits below are of. */
 const ISSUE_COMMENTS = ["comments", "CORE-1"];
 
 /** CORE-1's comments as a page that runs the event feed reads them (`commentsPage`). */

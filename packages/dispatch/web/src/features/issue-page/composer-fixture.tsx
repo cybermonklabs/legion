@@ -279,7 +279,7 @@ function ViewRows(): ReactNode {
 }
 
 /** A fixed outline, or the outline projected from each answer of the comments read. */
-type BoxTree = TreeNode | ((comments: readonly CommentWithTrees[]) => TreeNode);
+export type BoxTree = TreeNode | ((comments: readonly CommentWithTrees[]) => TreeNode);
 
 /** The body and the foot of the page: the outline, or a view's rows while a view is on, and the
  *  box after them, as `IssueOutlinePage.tsx` draws the stage and the foot slot. */

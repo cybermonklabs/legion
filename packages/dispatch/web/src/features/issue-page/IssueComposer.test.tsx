@@ -6,7 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
-import { correction, EDITED_AT } from "../../__tests__/correction-feed";
+import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
   newQueryClient,
@@ -19,7 +19,6 @@ import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests_
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { markCorrectedPost } from "../../api/corrected-post";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -57,6 +56,7 @@ import {
   BOBS_COMMENT,
   type BoxPage,
   type BoxReads,
+  type BoxTree,
   commentNode,
   commentRecord,
   composerBox,
@@ -148,7 +148,7 @@ function answeredAsk(at: string, text: string, user = READER): IssueAskRow {
  *  page mounted again in the same tab, its held sends with it. */
 function renderPage(
   place: Place = {},
-  root: Parameters<typeof drawBoxPage>[3] = outline(),
+  root: BoxTree = outline(),
   client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -1317,19 +1317,10 @@ test("the outline edit's held comments read survives the viewer's edit event and
       commentBodyRequest(saved.id, { body: saved.body }, '"0"'),
       keyedAttempt
     );
-    const query = client.getQueryCache().find({ exact: true, queryKey: ["comments", KEY] });
-    const pending = query?.promise;
-    expect(pending).toBeDefined();
-    const cancel = stub(spyOn(client, "cancelQueries"));
 
-    act(() => markCorrectedPost(client, correction("comment", saved.id, true), READER));
+    expectReadKept(client, ["comments", KEY], correction("comment", saved.id, true), READER);
 
     expect(commentsRead).toHaveBeenCalledTimes(1);
-    expect(cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === "comments")).toEqual(
-      []
-    );
-    expect(query?.promise).toBe(pending);
-    expect(query?.state.fetchStatus).toBe("fetching");
     await waitFor(() =>
       expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
         CONTROL_LABELS.post_edited

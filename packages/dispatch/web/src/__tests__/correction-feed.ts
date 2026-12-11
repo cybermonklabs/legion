@@ -1,8 +1,9 @@
-import { expect, setSystemTime } from "bun:test";
+import { expect, setSystemTime, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { markCorrectedPost } from "../api/corrected-post";
 import { useEventFeed } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { whoAmIQuery } from "../api/queries";
@@ -50,6 +51,34 @@ export function correction(
     seq: lastEvent,
     type: `${kind}.${edited ? "edited" : "deleted"}`,
   } as unknown as DispatchEvent;
+}
+
+/**
+ * Sends `event`, delivered to `viewer`, as the feed does (`markCorrectedPost`), while a read of the
+ * query `queryKey` is out, and asserts that the read is kept: no cancel names a key that opens
+ * with `queryKey`'s first element (`comments` for a comments read), and the query is still
+ * fetching on the same promise.
+ */
+export function expectReadKept(
+  client: QueryClient,
+  queryKey: QueryKey,
+  event: DispatchEvent,
+  viewer: string
+): void {
+  const [family] = queryKey;
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  const pending = query?.promise;
+  expect(pending).toBeDefined();
+  const cancel = spyOn(client, "cancelQueries");
+  try {
+    act(() => markCorrectedPost(client, event, viewer));
+
+    expect(cancel.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === family)).toEqual([]);
+    expect(query?.promise).toBe(pending);
+    expect(query?.state.fetchStatus).toBe("fetching");
+  } finally {
+    cancel.mockRestore();
+  }
 }
 
 /** The page's event feed on a fake live socket, as `correctionFeed` drives it. */
