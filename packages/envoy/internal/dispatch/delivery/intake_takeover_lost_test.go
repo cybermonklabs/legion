@@ -24,7 +24,7 @@ const lostReplyPoll = 5 * time.Millisecond
 // A holder that dies is replaced within the bound held_durable.go states, intakeHoldTTL plus one
 // durableBindInterval, when the standby's take-over loses a JetStream reply with its connection.
 // The standby's link runs through a relay that drops the take-over's read of the durable under the
-// consumer lease, and the row then cuts that link (onConnection, readHeld).
+// consumer lease, and the row then cuts that link (readHeld, bus.RequestOnConnectionWithoutWait).
 //
 // The holder dies halfway through a renewal period, as a kill lands anywhere in one, so its hold
 // lapses 10.5 to 12.5 s after the death and the standby tries again at the lapse
