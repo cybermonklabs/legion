@@ -71,7 +71,7 @@ func sendSessionReread(ctx context.Context, url, enrollmentID string, key *ecdsa
 		return 0, nil, nil, err
 	}
 	request.Header.Set("Proof", signed)
-	resp, err := http.DefaultClient.Do(request)
+	resp, err := brokerHTTP.Do(request)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -91,9 +91,9 @@ func (p *brokerProcess) failReread(t *testing.T, ctx context.Context, what strin
 
 // gaveUp answers the line that says ctx's deadline ended sessionReread's wait for what with err,
 // and "" where ctx did not end it. It writes that line and the broker's log to stderr at once, as
-// testwait's give-up writes its line: without -v go test holds a test's log until the test ends,
-// and the cleanup that follows a stopped broker waits the broker's whole stop budget (90 s), past
-// rereadSpare, so go test's alarm would panic the binary with the row's log never printed.
+// testwait's give-up writes its line: without -v go test holds a test's log until cleanup ends.
+// startBroker clamps its graceful-stop wait to leave an exact-child kill and join allowance, but
+// writing here makes this diagnostic available while that cleanup is still running.
 func (p *brokerProcess) gaveUp(t *testing.T, ctx context.Context, what string, err error) string {
 	if ctx.Err() == nil {
 		return ""

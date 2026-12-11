@@ -6,10 +6,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // MaxPendingPage is the largest explicit visible page. The extra candidate is
@@ -18,6 +27,29 @@ const MaxPendingPage = 100
 
 // ErrPendingCursor means after is malformed or belongs to another list scope.
 var ErrPendingCursor = errors.New("pending cursor does not match this approver and these states")
+
+// PendingGenerationUnreadyMessage is the WARN line of each pending read refused
+// because the membership generation this build reads is not committed ready.
+// The line names the generation.
+const PendingGenerationUnreadyMessage = "broker: pending membership generation is not ready; refusing the pending list"
+
+// NewPendingGenerationUnready counts pending reads refused because the
+// membership generation this build reads is not ready, labelled by generation.
+func NewPendingGenerationUnready(r *metrics.Registry) *metrics.Counter {
+	return r.NewCounter("broker_pending_generation_unready_total",
+		"Pending reads refused because the membership generation this build reads is not ready, by generation.")
+}
+
+// PendingGenerationNotReady is the error of a pending read made while the
+// membership generation this build reads has no committed ready marker. No list
+// is read: the caller answers it as a refusal, never as a shorter list.
+type PendingGenerationNotReady struct {
+	Generation int64
+}
+
+func (e PendingGenerationNotReady) Error() string {
+	return fmt.Sprintf("pending membership generation %d is not ready", e.Generation)
+}
 
 type pendingKey struct {
 	CreatedAt time.Time `json:"at"`
@@ -33,40 +65,13 @@ type pendingCursor struct {
 	Key      pendingKey `json:"key"`
 }
 
+// pendingScan holds the selection's read-only snapshot through loading. pendingRows
+// commits it after closing the loaded rows and before any visibility read. A
+// strict scan fails a visibility read rather than leave that row out.
 type pendingScan struct {
-	last       pendingKey
-	count      int
-	strict     bool
-	visibility *pendingVisibility
+	tx     pgx.Tx
+	strict bool
 }
-
-// pendingVisibility belongs to one unmarked probe, not to a candidate batch.
-// When first needed, the member kind is read before that batch's row work.
-// The clocks and their memo start after the first batch's SQL rows close and
-// continue through later SQL batches and row reads until exit.
-type pendingVisibility struct {
-	own, fallback             context.Context
-	cancelOwn, cancelFallback context.CancelFunc
-	kindRead, approves        bool
-	cut                       int
-}
-
-func (v *pendingVisibility) close() {
-	if v.own == nil {
-		return
-	}
-	v.cancelFallback()
-	v.cancelOwn()
-}
-
-// Separate first/after statements keep the range predicate reachable even in a
-// prepared generic plan. The state lateral's OFFSET 0 barrier remains intact.
-const pendingPageFirstQuery = pendingStoredFilter + ` order by cr.created_at desc, cr.id desc limit $4`
-const pendingPageAfterQuery = pendingStoredFilter + ` and (cr.created_at,cr.id) < ($4::timestamptz,$5::text) order by cr.created_at desc,cr.id desc limit $6`
-const pendingStatesPageFirstQuery = pendingStatesFilter + ` order by s.state = 'expired',cr.created_at desc,cr.id desc limit $6`
-const pendingStatesPageAfterQuery = pendingStatesFilter + ` and (
-	(s.state = 'expired') > $6::boolean or (s.state = 'expired') = $6::boolean and (cr.created_at,cr.id) < ($7::timestamptz,$8::text)
-	) order by s.state = 'expired',cr.created_at desc,cr.id desc limit $9`
 
 func decodePendingCursor(after, login string, states PendingStates) (pendingKey, error) {
 	if after == "" {
@@ -97,42 +102,193 @@ func encodePendingCursor(key pendingKey, login string, states PendingStates) str
 	return base64.RawURLEncoding.EncodeToString(encoded)
 }
 
-func pendingPageStatement(login string, groups []string, states PendingStates, key pendingKey, limit int) (string, []any) {
-	args := []any{login, record.AnyoneApprover, groups}
-	if states == (PendingStates{}) {
-		if key.ID == "" {
-			return pendingPageFirstQuery, append(args, limit)
+// pendingAnchorArm selects one family's newest candidates per distinct approver.
+// Separate cursor shapes keep the range predicate reachable in generic plans.
+func pendingAnchorArm(column string, after bool) string {
+	family := column
+	if column == "stored_pending" {
+		family = "stored-pending"
+	}
+	rangeSQL := ""
+	if after {
+		rangeSQL = " and (x.created_at,x.record_id) < ($3::timestamptz,$4::text)"
+	}
+	active := "x." + column + " is not null and x." + column + " @> now()"
+	return `select m.record_id,m.created_at,m.family from unnest($1::text[]) a(approver)
+	cross join lateral (
+		select x.record_id,x.created_at,'` + family + `'::text as family from pending_memberships x
+		where x.approver=a.approver and ` + active + rangeSQL + `
+		order by x.created_at desc,x.record_id desc limit $2
+	) m order by m.created_at desc,m.record_id desc limit $2`
+}
+
+// pendingAnchorSplitExpiredArm merges stored expiries in creation order with due
+// deadlines. The due arm's index condition excludes every future deadline.
+func pendingAnchorSplitExpiredArm(after, gated bool) string {
+	rangeSQL, gateSQL := "", ""
+	if after {
+		rangeSQL = " and (x.created_at,x.record_id) < ($3::timestamptz,$4::text)"
+	}
+	if gated {
+		gateSQL = " and (select count(*) from pending_selected) < $2"
+	}
+	return `select m.record_id,m.created_at,m.family from unnest($1::text[]) a(approver)
+	cross join lateral (
+		select s.record_id,s.created_at,s.family from (
+			(select x.record_id,x.created_at,'expired'::text as family from pending_memberships x
+			where x.approver=a.approver and x.expired is not null and lower_inf(x.expired)` + rangeSQL + gateSQL + `
+			order by x.created_at desc,x.record_id desc limit $2)
+			union all
+			(select x.record_id,x.created_at,'expired'::text as family from pending_memberships x
+			where x.approver=a.approver and x.expired is not null and not lower_inf(x.expired) and lower(x.expired) <= now()` + rangeSQL + gateSQL + `
+			order by x.created_at desc,x.record_id desc limit $2)
+		) s order by s.created_at desc,s.record_id desc limit $2
+	) m order by m.created_at desc,m.record_id desc limit $2`
+}
+
+// pendingAnchorSelectionSQL selects at most $2 candidates. Both-state lists take
+// pending first and enter the expired arms only while that first family is short.
+// The generation read belongs to this statement, even when no candidate exists;
+// OFFSET 0 keeps its readiness guard inside the lateral, before any index read.
+// The generation is the statement's last parameter: the one this build reads
+// (store.PendingMembershipGeneration), never the newest the schema defines.
+func pendingAnchorSelectionSQL(states PendingStates, after, expired bool) string {
+	var selection string
+	switch {
+	case states == (PendingStates{}):
+		selection = pendingAnchorArm("stored_pending", after)
+	case !states.Pending || states.Expired && expired:
+		selection = pendingAnchorSplitExpiredArm(after, false)
+	case !states.Expired:
+		selection = pendingAnchorArm("pending", after)
+	default:
+		selection = `with pending_selected as materialized (` + pendingAnchorArm("pending", after) + `),
+		expired_selected as materialized (
+			select e.* from (` + pendingAnchorSplitExpiredArm(false, true) + `) e
+			where (select count(*) from pending_selected) < $2
+			limit greatest(0,$2-(select count(*) from pending_selected))
+		)
+		select * from (select * from pending_selected union all select * from expired_selected) u
+		order by u.family='expired',u.created_at desc,u.record_id desc limit $2`
+	}
+	generation := "$3"
+	if after {
+		generation = "$5"
+	}
+	return `with pending_generation as materialized (
+		select v.generation,coalesce(g.ready,false) as ready
+		from (select ` + generation + `::bigint as generation) v
+		left join pending_membership_generations g on g.generation=v.generation
+	)
+	select g.generation,g.ready,c.record_id,c.created_at,c.family
+	from pending_generation g left join lateral (
+		select candidates.* from (` + selection + `) candidates where g.ready offset 0
+	) c on true
+	order by c.family='expired',c.created_at desc,c.record_id desc`
+}
+
+type pendingSelectionShape struct {
+	states         PendingStates
+	after, expired bool
+}
+
+// pendingSelections builds every selection shape once, not on each page read.
+var pendingSelections = func() map[pendingSelectionShape]string {
+	out := map[pendingSelectionShape]string{}
+	for _, states := range []PendingStates{{}, {Pending: true}, {Expired: true}, {Pending: true, Expired: true}} {
+		for _, after := range []bool{false, true} {
+			for _, expired := range []bool{false, true} {
+				out[pendingSelectionShape{states: states, after: after, expired: expired}] = pendingAnchorSelectionSQL(states, after, expired)
+			}
 		}
-		return pendingPageAfterQuery, append(args, key.CreatedAt, key.ID, limit)
 	}
-	args = append(args, states.Pending, states.Expired)
-	if key.ID == "" {
-		return pendingStatesPageFirstQuery, append(args, limit)
+	return out
+}()
+
+// pendingLoadFrom reuses every authoritative payload column and join of the
+// complete reader, replacing only its approver filter with the selected ids.
+var pendingLoadFrom = func() string {
+	from, predicate, ok := strings.Cut(pendingListFrom, "\n\twhere ")
+	if !ok || predicate != "(cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and " {
+		panic("requests: cannot isolate pendingListFrom's select list and joins for the page's loading statement")
 	}
-	return pendingStatesPageAfterQuery, append(args, key.Expired, key.CreatedAt, key.ID, limit)
+	return from
+}()
+
+var (
+	pendingLoadQuery       = pendingLoadFrom + "\nwhere cr.id = any($1::text[]) order by cr.created_at desc, cr.id desc"
+	pendingStatesLoadQuery = pendingLoadFrom + "\nwhere cr.id = any($1::text[]) order by s.state = 'expired', cr.created_at desc, cr.id desc"
+)
+
+func pendingIdentities(login string, groups []string) []string {
+	identities := append([]string{login, record.AnyoneApprover}, groups...)
+	slices.Sort(identities)
+	return slices.Compact(identities)
 }
 
-// PendingPageForApprover reads a bounded page without materializing the complete
-// list. It fills past hidden and unverifiable candidates, closing each batch's
-// rows before any visibility call. A failed visibility read fails the page.
-// PendingForApprover remains the complete in-process operation.
+type pendingCandidate struct {
+	id        string
+	createdAt time.Time
+	family    string
+}
+
+func (c pendingCandidate) key() pendingKey {
+	return pendingKey{CreatedAt: c.createdAt, ID: c.id, Expired: c.family == "expired"}
+}
+
+// pendingCandidates reads the readiness of the generation this build reads and
+// at most size candidates in one statement. A missing marker is unready, not an
+// empty terminal page.
+func pendingCandidates(ctx context.Context, tx pgx.Tx, identities []string, states PendingStates, key pendingKey, size int) ([]pendingCandidate, bool, error) {
+	args := []any{identities, size}
+	if key.ID != "" {
+		args = append(args, key.CreatedAt, key.ID)
+	}
+	args = append(args, store.PendingMembershipGeneration)
+	query := pendingSelections[pendingSelectionShape{states: states, after: key.ID != "", expired: key.Expired}]
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var generation int64
+	var ready bool
+	candidates := make([]pendingCandidate, 0, size)
+	for rows.Next() {
+		var id, family pgtype.Text
+		var at pgtype.Timestamptz
+		if err := rows.Scan(&generation, &ready, &id, &at, &family); err != nil {
+			return nil, false, err
+		}
+		if id.Valid {
+			candidates = append(candidates, pendingCandidate{id: id.String, createdAt: at.Time, family: family.String})
+		}
+	}
+	return candidates, ready, rows.Err()
+}
+
+// PendingPageForApprover reads one batch of at most limit+1 candidates and loads
+// their full payloads in one read-only snapshot, closed before visibility calls.
+// Hidden or unverifiable candidates can produce short or empty nonterminal pages.
+// The continuation is nonempty while candidates remain and empty at the end. A
+// failed visibility read fails the page. Before the generation this build reads
+// is ready, the read is refused PendingGenerationNotReady and reads no list.
 func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after string) ([]PendingSummary, string, error) {
-	return m.pendingPageForApprover(ctx, approver, states, limit, after, true)
+	return m.pendingPage(ctx, approver, states, limit, after, true)
 }
 
-// PendingProbeForApprover reads the first bounded page for an unmarked list,
-// stopping at the 101st visible record to detect overflow. It follows
-// PendingForApprover's member-kind and per-row visibility rules, sharing one
-// visibility scope across candidate batches. Unanswered rows alone are left out.
-// SQL still runs on ctx: if it ends before remaining candidates can be read,
-// the probe fails rather than return a partial list.
+// PendingProbeForApprover reads an unmarked list's one batch of at most 101
+// candidates. An empty continuation means the batch selected fewer than 101, so
+// the rows are the complete list; any other means the caller must page. It keeps
+// PendingForApprover's visibility rules: a row Dispatch cannot answer for is left
+// out, and the rest are listed. It is refused as PendingPageForApprover is.
 func (m *Machine) PendingProbeForApprover(ctx context.Context, approver string, states PendingStates) ([]PendingSummary, string, error) {
-	return m.pendingPageForApprover(ctx, approver, states, MaxPendingPage, "", false)
+	return m.pendingPage(ctx, approver, states, MaxPendingPage, "", false)
 }
 
-// pendingPageForApprover shares page filling and scan counting; strict makes a
-// visibility failure fail an explicit page instead of following the complete list.
-func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after string, strict bool) ([]PendingSummary, string, error) {
+// pendingPage is both route paths' one selection batch and one load; strict
+// makes a failed visibility read fail the page instead of leaving its row out.
+func (m *Machine) pendingPage(ctx context.Context, approver string, states PendingStates, limit int, after string, strict bool) ([]PendingSummary, string, error) {
 	login := record.CanonicalLogin(approver)
 	key, err := decodePendingCursor(after, login, states)
 	if err != nil {
@@ -141,43 +297,50 @@ func (m *Machine) pendingPageForApprover(ctx context.Context, approver string, s
 	if limit < 1 || limit > MaxPendingPage {
 		limit = MaxPendingPage
 	}
-	groups := m.groupApprovers(login, true)
-	visible := make([]PendingSummary, 0, limit+1)
-	var visibility *pendingVisibility
-	if !strict {
-		visibility = &pendingVisibility{}
-		defer visibility.close()
+	identities := pendingIdentities(login, m.groupApprovers(login, true))
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, "", err
 	}
-	var next string
-	for {
-		if err := ctx.Err(); err != nil {
+	defer tx.Rollback(ctx)
+	candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)
+	if err != nil {
+		return nil, "", err
+	}
+	if !ready {
+		if err := tx.Commit(ctx); err != nil {
 			return nil, "", err
 		}
-		batchSize := limit + 1 - len(visible)
-		query, args := pendingPageStatement(login, groups, states, key, batchSize)
-		scan := &pendingScan{}
-		scan.strict = strict
-		scan.visibility = visibility
-		rows, err := m.pendingRows(ctx, login, states, query, args, scan)
-		if err != nil {
+		generation := store.PendingMembershipGeneration
+		m.logger().Warn(PendingGenerationUnreadyMessage, "generation", generation)
+		m.PendingGenerationUnready.Inc([2]string{"generation", strconv.FormatInt(generation, 10)})
+		return nil, "", PendingGenerationNotReady{Generation: generation}
+	}
+	if len(candidates) == 0 {
+		if err := tx.Commit(ctx); err != nil {
 			return nil, "", err
 		}
-		visible = append(visible, rows...)
-		if len(visible) > limit {
-			last := visible[limit-1]
-			next = encodePendingCursor(pendingKey{CreatedAt: last.RequestedAt, ID: last.RecordID, Expired: last.State == "expired"}, login, states)
-			visible = visible[:limit]
-			break
-		}
-		if scan.count < batchSize {
-			break
-		}
-		key = scan.last
+		return []PendingSummary{}, "", nil
 	}
-	// Only a completed probe logs its cuts. An error must not consume the reader's
-	// warning limit with a partial count.
-	if visibility != nil && visibility.cut > 0 && !errors.Is(ctx.Err(), context.Canceled) {
-		m.logFallbackCut(login, visibility.cut, visibility.fallback.Err())
+	ids := make([]string, len(candidates))
+	for i, c := range candidates {
+		ids[i] = c.id
 	}
-	return visible, next, nil
+	load := pendingLoadQuery
+	if states != (PendingStates{}) {
+		load = pendingStatesLoadQuery
+	}
+	visible, err := m.pendingRows(ctx, login, states, load, []any{ids}, &pendingScan{tx: tx, strict: strict})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(visible) > limit {
+		last := visible[limit-1].RecordID
+		at := slices.IndexFunc(candidates, func(c pendingCandidate) bool { return c.id == last })
+		return visible[:limit], encodePendingCursor(candidates[at].key(), login, states), nil
+	}
+	if len(candidates) <= limit {
+		return visible, "", nil
+	}
+	return visible, encodePendingCursor(candidates[len(candidates)-1].key(), login, states), nil
 }

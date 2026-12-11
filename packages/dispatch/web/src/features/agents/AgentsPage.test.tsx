@@ -171,8 +171,8 @@ function currentList(listed: readonly Agent[]): BroadcastRoster {
 }
 
 // The signed-in reader is `alice`, and a card's first number is their own work: these rows wait
-// on them, which is what the server answers in `waiting_on_person` for an ask nobody has handed
-// on whose issue is theirs.
+// on them, which is what the server answers in `waiting_on_person` for an ask without an explicit
+// recipient whose issue is theirs.
 let inbox: InboxRow[];
 beforeEach(() => {
   inbox = [1, 2].map((number) => ({
@@ -4218,7 +4218,8 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
 
 // An outage would hold a late broadcast, and every send behind it, for good. Stop trying ends it
 // between attempts: none follows, the row says it was stopped and offers Retry and Restore draft as
-// a refusal does, and Retry sends the very request again, key included.
+// a refusal does, and Discard, since a write that ended without Dispatch's verdict is always its
+// person's to drop; and Retry sends the very request again, key included.
 test("Stop trying ends a late broadcast, and Retry sends it again under the same key", async () => {
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
@@ -4242,6 +4243,7 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
       within(sends).getByText(`Stopped sending to 1 agent: ${new SendStoppedError().message}`)
     ).toBeTruthy();
     expect(within(sends).getByRole("button", { name: "Restore draft" })).toBeTruthy();
+    expect(within(sends).getByRole("button", { name: "Discard" })).toBeTruthy();
     await jump(30 * 60_000);
     expect(page.createBroadcast).toHaveBeenCalledTimes(5);
 

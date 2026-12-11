@@ -124,9 +124,8 @@ var subcommands = []subcommand{
 
 // runSubcommand runs the subcommand args name and returns its exit code. A name it does not know
 // is refused with exit 2 rather than falling through to the server: the server migrates the
-// database at boot, so a deployment running `envoy-dispatch census` on an image that predates
-// the subcommand must get a refusal, never a boot that applies the migrations the census was to
-// inspect.
+// database at boot, so an unknown subcommand, such as one a deployment asks of an image that
+// predates it, must get a refusal, never a boot that applies migrations.
 func runSubcommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	names := make([]string, len(subcommands))
 	for i, sub := range subcommands {
@@ -332,10 +331,10 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 }
 
 // openUnmigrated opens the database a dry run works on without writing to it: where this
-// binary's migrations are not all applied (store.Census, which migrates nothing and reads in a
-// read-only transaction), it refuses on out under the subcommand's label, since applying them is a
-// write; otherwise it opens the store and installs its block schema, as openMigrated does after
-// its migration run. The caller closes the returned store's pool.
+// binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
+// in a read-only transaction), it refuses on out under the subcommand's label, since applying
+// them is a write; otherwise it opens the store and installs its block schema, as openMigrated
+// does after its migration run. The caller closes the returned store's pool.
 //
 // kept for one release: decisions-step
 func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
@@ -343,19 +342,15 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	report, err := store.Census(ctx, databaseURL)
+	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false
 	}
-	if report.Fresh || len(report.Pending) > 0 {
+	if len(check.Pending) > 0 {
 		owed := "every migration of this build"
-		if !report.Fresh {
-			names := make([]string, len(report.Pending))
-			for index, entry := range report.Pending {
-				names[index] = entry.Migration.Name
-			}
-			owed = strings.Join(names, ", ")
+		if check.Recorded > 0 {
+			owed = strings.Join(check.Pending, ", ")
 		}
 		fmt.Fprintf(out, "%s: --dry-run writes nothing, and the database has %s still to apply; run %s without --dry-run, or boot a server of this build, first\n",
 			label, owed, label)
@@ -374,14 +369,23 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 	return database, true
 }
 
-// gatedDocumentService is the document service a backfill command writes through: a store and a
+// gatedDocumentService is the document service a maintenance command writes through: a store and a
 // broker, the server's origins (rebuildRefsOrigins), and the form gate of The Spec that specRoots
 // names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
 // runs, of a document a server left owing one, so carries a person's approval as the server's
 // settlement would, and carries none over a text that breaks the form. A value of specRoots that
 // is no list of issue keys is reported on out under label, and the service is shut down.
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins})
+//
+// dryRun builds the service with its compaction queue shut (docs.Deps.NoCompactionQueue): no load
+// or commit through it schedules a compaction, which would commit on a transaction of its own that
+// a dry run's rollback does not reach.
+func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
+	// kept for one release: decisions-step
+	dryRun bool,
+	label string, out io.Writer) (*docs.Service, bool) {
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
+		// kept for one release: decisions-step
+		NoCompactionQueue: dryRun})
 	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
 		_ = service.Shutdown(context.Background())
@@ -399,7 +403,10 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-block-ids", out)
+	service, ok := gatedDocumentService(database, specRoots, origins,
+		// kept for one release: decisions-step
+		false,
+		"backfill-block-ids", out)
 	if !ok {
 		return 1
 	}
@@ -475,8 +482,10 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 //
 // --dry-run writes nothing: it applies no migration and refuses, with exit 1, a database that
 // has one of this build's migrations still to apply (openUnmigrated), refuses one whose rows the
-// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs no catch-up, and runs
-// the third phase with the rewrite of the gated steps and each issue's transaction rolled back.
+// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs no catch-up, runs the
+// third phase with the rewrite of the gated steps and each issue's transaction rolled back, and
+// writes through a document service that schedules no compaction of the documents the phase reads
+// (gatedDocumentService's dryRun).
 //
 // It prints one line for each issue it touched (writeDecisionIssue), one for each issue it left
 // with nothing written because a document of it owes its block index, which the block-index
@@ -525,7 +534,10 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		fmt.Fprintf(stderr, "%s: the database holds no project %q; --project takes a project's key as the projects table holds it\n", name, key)
 		return 2
 	}
-	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins, name, stdout)
+	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins,
+		// kept for one release: decisions-step
+		*dryRun,
+		name, stdout)
 	if !ok {
 		return 1
 	}
@@ -600,7 +612,10 @@ func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, or
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-anchor-blocks", out)
+	service, ok := gatedDocumentService(database, specRoots, origins,
+		// kept for one release: decisions-step
+		false,
+		"backfill-anchor-blocks", out)
 	if !ok {
 		return 1
 	}

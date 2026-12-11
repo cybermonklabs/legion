@@ -1,39 +1,38 @@
 package storetest
 
 import (
+	"context"
 	_ "embed"
-	"testing"
+	"fmt"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/jackc/pgx/v5"
 )
 
 //go:embed bulk_history.sql
 var bulkHistorySQL string
 
-// SeedBulkHistory writes the decided history in bulk_history.sql: 1,000,000 granted requests
-// over 10,000 enrollments, including the store's existing enrollment. One record in ten belongs
-// to the store's measured approver; the remaining distribution is documented in the SQL.
-// The real-process pending-cap harness runs that same file through psql.
+// SeedBulkHistory writes the decided history in bulk_history.sql on tx: 1,000,000 granted
+// requests over 10,000 enrollments, including the store's existing enrollment. One record in ten
+// belongs to the store's measured approver; the remaining distribution is documented in the SQL.
+// Call it inside BulkFixture's load, which derives the history's membership set-wise and
+// migrates it ready. The real-process pending-cap harness runs that same file through psql.
 //
 // The store must hold exactly one enrollment and credential requests of exactly one approver;
-// it fails t before writing otherwise. The helper keeps its template and history scratch tables.
-// It writes some five million rows and runs for minutes. Never run a test that calls it on a
-// developer pod's small PostgreSQL: such a test runs in CI, on a server of its own.
-func SeedBulkHistory(t testing.TB, st *store.Store) {
-	t.Helper()
-	ctx := t.Context()
+// it answers an error before writing otherwise. The helper keeps its template and history scratch
+// tables. It writes some five million rows and runs for minutes. Never run a test that calls it on
+// a developer pod's small PostgreSQL: such a test runs in CI, on a server of its own.
+func SeedBulkHistory(ctx context.Context, tx pgx.Tx) error {
 	var enrollments, approvers int
-	if err := st.Pool.QueryRow(ctx, `select (select count(*) from enrollments),(select count(distinct approver) from credential_requests)`).Scan(&enrollments, &approvers); err != nil {
-		t.Fatal(err)
+	if err := tx.QueryRow(ctx, `select (select count(*) from enrollments),(select count(distinct approver) from credential_requests)`).Scan(&enrollments, &approvers); err != nil {
+		return err
 	}
 	if enrollments != 1 || approvers != 1 {
-		t.Fatalf("SeedBulkHistory needs one enrollment and credential requests of one approver; the store holds %d enrollments and %d approvers", enrollments, approvers)
+		return fmt.Errorf("SeedBulkHistory needs one enrollment and credential requests of one approver; the store holds %d enrollments and %d approvers", enrollments, approvers)
 	}
-	if _, err := st.Pool.Exec(ctx, `create table hot_history_template as
+	if _, err := tx.Exec(ctx, `create table hot_history_template as
 		select e.id enrollment_id, (select approver from credential_requests limit 1) approver from enrollments e`); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	if _, err := st.Pool.Exec(ctx, bulkHistorySQL); err != nil {
-		t.Fatal(err)
-	}
+	_, err := tx.Exec(ctx, bulkHistorySQL)
+	return err
 }

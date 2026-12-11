@@ -44,10 +44,13 @@ func migrate(ctx context.Context, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer st.Close()
-	if err := st.MigrateAll(ctx); err != nil {
+	report, err := st.MigrateAll(ctx)
+	if err != nil {
+		report.Write(stdout)
 		fmt.Fprintf(stderr, "%s: %v\n", migrateCommand, err)
 		return 1
 	}
 	fmt.Fprintln(stdout, "migrate: all migrations applied")
+	report.Write(stdout)
 	return 0
 }

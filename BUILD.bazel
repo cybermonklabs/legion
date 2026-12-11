@@ -146,8 +146,8 @@ filegroup(
 filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
-        # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go reads the rollback index and its per-section pages.
+        # guide_and_skill_texts_test.go reads the example; operator_guides_code_test.go reads the README.
+        # way_back_doc_test.go and plan_guidance_rollback_doc_test.go read rollback and section-only pages.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
     ] + glob(["docs/rollbacks/**/*.md"]),
@@ -159,8 +159,6 @@ filegroup(
     srcs = [
         # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
         ".github/workflows/dispatch-browser.yaml",
-        # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
-        ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
@@ -229,7 +227,8 @@ filegroup(
 )
 
 # Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (the release-path and notices checks of lint).
+# targets of //.github/ci/jobs (the release-path and notices checks of lint) and of
+# //packages/envoy (pack_envoy_binaries, envoy-go-build's pack of the release's archives).
 # keep
 exports_files(
     [
@@ -241,6 +240,18 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+# The step targets of //.github/ci/jobs: envoy-go-build's migration lint reads this configuration.
+# keep
+exports_files(
+    [
+        ".squawk.toml",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
     ],
 )
 
@@ -383,7 +394,6 @@ exports_files(
 exports_files(
     [
         ".dependency-cruiser.json",
-        ".golangci.yml",
         ".markdownlint.jsonc",
         ".ryl.toml",
         ".sqruff",
@@ -400,7 +410,6 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
-        ".github/ci-notes/README.md",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -525,7 +534,8 @@ filegroup(
 
 # Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
 # file check's and actionlint's) and envoy-go-build's spec-check guard step
-# (//.github/ci/jobs:envoy-go-build_steps).
+# (//.github/ci/jobs:envoy-go-build_steps, and its target,
+# //packages/envoy/cmd/spec-check:guard_repository).
 # keep
 filegroup(
     name = "github_workflows",
@@ -533,7 +543,45 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/cmd/spec-check:__pkg__",
     ],
+)
+
+# Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup.
+# keep
+exports_files(
+    [
+        ".github/workflows/ci-job-broker-client.yaml",
+        ".github/workflows/ci-job-broker-multiprocess.yaml",
+        ".github/workflows/ci-job-ci-filters.yaml",
+        ".github/workflows/ci-job-ci-images.yaml",
+        ".github/workflows/ci-job-claude-envoy.yaml",
+        ".github/workflows/ci-job-conflicts-script.yaml",
+        ".github/workflows/ci-job-contracts.yaml",
+        ".github/workflows/ci-job-dispatch-memory.yaml",
+        ".github/workflows/ci-job-dispatch-multiprocess.yaml",
+        ".github/workflows/ci-job-dispatch-ui.yaml",
+        ".github/workflows/ci-job-envoy-client.yaml",
+        ".github/workflows/ci-job-envoy-e2e-local.yaml",
+        ".github/workflows/ci-job-envoy-go-build.yaml",
+        ".github/workflows/ci-job-envoy-go-checks.yaml",
+        ".github/workflows/ci-job-envoy-go-claim-model.yaml",
+        ".github/workflows/ci-job-envoy-go-race-api.yaml",
+        ".github/workflows/ci-job-envoy-infra-go.yaml",
+        ".github/workflows/ci-job-envoy-session-stall.yaml",
+        ".github/workflows/ci-job-listener-server-change.yaml",
+        ".github/workflows/ci-job-merge-window-image.yaml",
+        ".github/workflows/ci-job-pi-envoy.yaml",
+        ".github/workflows/ci-job-pi-legion.yaml",
+        ".github/workflows/ci-job-pi-shared.yaml",
+        ".github/workflows/ci-job-plugin-pack.yaml",
+        ".github/workflows/ci-job-private-names-port.yaml",
+        ".github/workflows/ci-job-sessions-script.yaml",
+        ".github/workflows/ci-job-test-fixtures.yaml",
+        ".github/workflows/ci-job-typecheck.yaml",
+        ".github/workflows/docs-site.yaml",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Every architecture note, which envoy-go-build's architecture-check step judges whole
@@ -580,6 +628,7 @@ filegroup(
         "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/ci-ok-report:all_files",
+        "//.github/actions/ci-unit-result:all_files",
         "//.github/actions/dispatch-results:all_files",
         "//.github/actions/go-cpu-report:all_files",
         "//.github/actions/go-cpu-start:all_files",
@@ -638,6 +687,7 @@ filegroup(
         "//packages/daemon/internal/credential:all_files",
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/dispatch:all_files",
+        "//packages/daemon/internal/dispatch/dispatchtest:all_files",
         "//packages/daemon/internal/envlisting:all_files",
         "//packages/daemon/internal/execfile:all_files",
         "//packages/daemon/internal/experiment:all_files",
@@ -717,6 +767,7 @@ filegroup(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
         "//packages/daemon/internal/testrank:all_files",
@@ -724,6 +775,7 @@ filegroup(
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
         "//packages/daemon/internal/textcheck:all_files",
+        "//packages/daemon/internal/textcheck/claimwalk:all_files",
         "//packages/daemon/internal/timewords:all_files",
         "//packages/daemon/internal/tlsalert:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
@@ -757,6 +809,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-window:all_files",
@@ -764,6 +817,8 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
@@ -909,6 +964,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
         "//packages/envoy/internal/dispatch/deliveryrank:all_files",
+        "//packages/envoy/internal/dispatch/displaymodel:all_files",
         "//packages/envoy/internal/dispatch/docs:all_files",
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
@@ -983,6 +1039,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest:all_files",
         "//packages/envoy/internal/dispatch/specreport:all_files",
         "//packages/envoy/internal/dispatch/specresults:all_files",
+        "//packages/envoy/internal/dispatch/specsource:all_files",
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
@@ -1006,6 +1063,7 @@ filegroup(
         "//packages/envoy/internal/fileowner:all_files",
         "//packages/envoy/internal/fixtureenv:all_files",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/ghrename:all_files",
         "//packages/envoy/internal/githubappjwt:all_files",
         "//packages/envoy/internal/githubtest:all_files",
@@ -1178,8 +1236,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the test that runs it (textcheck_go_list_test), and the
-# worker image's build, which copies them.
+# The workspace files go list reads, for the tests that run it (textcheck_go_list_test,
+# textcheck_claims_walk_test and claimwalk_go_list_test), and the worker image's build, which
+# copies them.
 # keep
 exports_files(
     [
@@ -1190,6 +1249,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
+        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
     ],
 )
 

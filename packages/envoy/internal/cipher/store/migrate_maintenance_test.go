@@ -60,7 +60,7 @@ func baseRunnerMigrate(ctx context.Context, s *Store, set fs.FS) error {
 	})
 }
 
-func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *testing.T) {
+func TestMigrateWidensTheBaseRunners58VersionsWithoutChangingTheirHistory(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
@@ -102,8 +102,8 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 		return got
 	}
 	before := read()
-	if len(before) != 57 {
-		t.Fatalf("base fixture records %d versions, want the 57 shipped numbered files", len(before))
+	if len(before) != 58 {
+		t.Fatalf("base fixture records %d versions, want the 58 shipped numbered files", len(before))
 	}
 	for i, row := range before {
 		if row.Version != int64(i+1) {
@@ -124,13 +124,13 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 	// versions are retained, not refused or reassigned to a numbered migration.
 	set := maps.Clone(numbered)
 	set["migrations/20261201000000_expansion.up.sql"] = &fstest.MapFile{Data: []byte("create table maintenance_expansion (id integer)")}
-	if err := s.migrateAll(ctx, set); err != nil {
+	if _, err := s.migrateAll(ctx, set); err != nil {
 		t.Fatal(err)
 	}
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner boot over widened, expanded schema: %v", err)
 	}
-	if after := read(); len(after) != 58 || !reflect.DeepEqual(before, after[:57]) {
+	if after := read(); len(after) != 59 || !reflect.DeepEqual(before, after[:58]) {
 		t.Fatal("base runner changed numbered history or lost the new version")
 	}
 }
@@ -192,7 +192,7 @@ func TestMigrateAllBuildsOutsideTheBootLockAndLeavesBootFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.migrateAll(ctx, set) }()
+	go func() { _, err := s.migrateAll(ctx, set); done <- err }()
 	var builder int32
 	testwait.Until(t, "the concurrent index build waiting behind the writer", func() (string, bool) {
 		err := s.Pool.QueryRow(ctx, `select coalesce((select a.pid from pg_stat_activity a where a.datname=current_database() and a.query like '%create index concurrently%maintenance_index%' and $1=any(pg_blocking_pids(a.pid)) limit 1), 0)`, int32(holder.PgConn().PID())).Scan(&builder)
@@ -242,7 +242,7 @@ func TestMigrateAllBuildsOutsideTheBootLockAndLeavesBootFree(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, "select valid from maintenance_after").Scan(&valid); err != nil || !valid {
 		t.Fatalf("later migration saw valid index = %t, %v", valid, err)
 	}
-	if err := s.migrateAll(ctx, set); err != nil {
+	if _, err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("idempotent explicit migrate: %v", err)
 	}
 }
@@ -251,7 +251,7 @@ func TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt(t *testing.T) 
 	ctx := context.Background()
 	s := emptySchemaStore(t)
 	set := concurrentSet("(10 / id)")
-	if err := s.migrateAll(ctx, set); err == nil {
+	if _, err := s.migrateAll(ctx, set); err == nil {
 		t.Fatal("division-by-zero build succeeded")
 	}
 	var count int
@@ -265,7 +265,7 @@ func TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt(t *testing.T) 
 	if _, err := s.Pool.Exec(ctx, "update maintenance_source set id=1 where id=0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.migrateAll(ctx, set); err != nil {
+	if _, err := s.migrateAll(ctx, set); err != nil {
 		t.Fatalf("retry failed build: %v", err)
 	}
 	if err := s.Pool.QueryRow(ctx, "select valid from maintenance_after").Scan(&valid); err != nil || !valid {

@@ -38,7 +38,7 @@ func TestMigrationRunnerWaitsIdleBeforeAnyVersionWriteAndCancels(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			set := fstest.MapFS{"migrations/0001_probe.up.sql": {Data: []byte("create table migration_runner_probe(id integer)")}}
-			go func() { done <- s.migrateAll(waiting, set) }()
+			go func() { _, err := s.migrateAll(waiting, set); done <- err }()
 			var pid int32
 			for _, pause := range []time.Duration{50 * time.Millisecond, 100 * time.Millisecond} {
 				fake.AwaitArmed(t, "the migration runner's client-side retry pause", 1)
@@ -133,7 +133,7 @@ func TestMigrationRunnerUsesOnePoolSlotAndUnlocksBeforeReset(t *testing.T) {
 	}
 	defer s.Close()
 	set := fstest.MapFS{"migrations/0001_probe.up.sql": {Data: []byte("create table migration_runner_probe(id integer)")}}
-	if err := s.migrateAll(ctx, set); err != nil {
+	if _, err := s.migrateAll(ctx, set); err != nil {
 		t.Fatal(err)
 	}
 	log.mu.Lock()

@@ -17,6 +17,9 @@ import (
 func TestMigrationRunnerDiscardsAnUncertainUnlockBeforeStoreClose(t *testing.T) {
 	original := emptySchemaStore(t)
 	ctx := testwait.Context(t)
+	if _, err := original.MigrateAll(ctx); err != nil {
+		t.Fatal(err)
+	}
 	raw := original.Pool.Config().ConnString()
 	server, err := url.Parse(raw)
 	if err != nil {
@@ -41,9 +44,10 @@ func TestMigrationRunnerDiscardsAnUncertainUnlockBeforeStoreClose(t *testing.T) 
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(712300099)"); err != nil {
 		t.Fatal(err)
 	}
-	set := fstest.MapFS{"migrations/0001_probe.up.sql": {Data: []byte("create table migration_unlock_probe(id integer); select pg_advisory_xact_lock(712300099)")}}
+	set := membershipSet(t)
+	set["migrations/20991231000000_probe.up.sql"] = &fstest.MapFile{Data: []byte("create table migration_unlock_probe(id integer); select pg_advisory_xact_lock(712300099)")}
 	done := make(chan error, 1)
-	go func() { done <- s.migrateAll(ctx, set) }()
+	go func() { _, err := s.migrateAll(ctx, set); done <- err }()
 	pid := testwait.Until(t, "actual migration held before its final commit", func() (uint32, bool) {
 		var pid uint32
 		if err := original.Pool.QueryRow(ctx, "select coalesce((select pid from pg_stat_activity where datname=current_database() and $1=any(pg_blocking_pids(pid)) limit 1),0)", int32(holder.Conn().PgConn().PID())).Scan(&pid); err != nil {
@@ -51,7 +55,9 @@ func TestMigrationRunnerDiscardsAnUncertainUnlockBeforeStoreClose(t *testing.T) 
 		}
 		return pid, pid != 0
 	})
-	cut, err := relay.ArmAfterCommits(pid, pgrelay.NextDataRows, 1)
+	// After the migration commit, the completed membership phase commits its
+	// read-only readback. Drop only the unlock's answer.
+	cut, err := relay.ArmAfterCommits(pid, pgrelay.NextDataRows, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

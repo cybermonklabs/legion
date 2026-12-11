@@ -2,11 +2,12 @@
 # must fail: serving-boot-skips-concurrent
 --- a/packages/envoy/internal/cipher/store/store.go
 +++ b/packages/envoy/internal/cipher/store/store.go
-@@ -274,6 +274,9 @@
+@@ -274,6 +274,10 @@
  	}
  	pending, err := s.migrateTransactional(ctx, migrations)
  	if err == nil && pending != nil {
-+		return s.migrateAll(ctx, fsys)
++		_, err := s.migrateAll(ctx, fsys)
++		return err
 +	}
 +	if err == nil && pending != nil {
  		slog.Warn("broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied",

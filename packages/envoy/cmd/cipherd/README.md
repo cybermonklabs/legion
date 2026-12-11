@@ -66,7 +66,7 @@ and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the 57 numbered files keep their ids, names and identities.
+the 58 numbered files keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
 Serving boot still applies transactional migrations, but stops at the first pending file marked
@@ -183,8 +183,14 @@ On a file it would serve it prints every field of each kind and each profile the
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
 source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
-rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
+rows, its GitHub accounts, repositories, permissions, value and operations selector, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
+`github.operations` accepts only `webhook-deliveries`, only with `github.value: app` on a `github-app` source.
+It replaces default `GET`/`HEAD` under `/app` with only the exact delivery list and bodyless redelivery pair.
+The list accepts only `per_page`, `cursor` and `status` query keys.
+The redelivery POST accepts only an ASCII decimal id, with no query or body.
+An omitted or empty selector preserves the default scope.
+The report names selector changes under `--against`, and the profile fingerprint binds approvals and grants to that selection.
 It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
 each (`namespace "<name>": added` or `removed`), after the kinds and the profiles; and a file that
 declares namespaces gets, after the line that says it is valid, one line naming them all on every

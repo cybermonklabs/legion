@@ -122,7 +122,7 @@ func requirePendingEquality(t testing.TB, m *Machine, baseline map[string]string
 			if next == "" {
 				break
 			}
-			if len(paged) > len(want) || len(page) == 0 {
+			if len(paged) > len(want) || next == after {
 				t.Fatal("pending traversal did not advance")
 			}
 			after = next

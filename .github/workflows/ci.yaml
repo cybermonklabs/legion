@@ -80,6 +80,7 @@ env:
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
+      "bazel-disk-superseded",
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
@@ -1184,7 +1185,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:
@@ -1263,3 +1264,31 @@ jobs:
           CHECK_RUN_ID: ${{ job.check_run_id }}
           CONCLUSION: ${{ job.status }}
         run: .github/scripts/ci-ok-reconcile.sh
+
+  # why: .github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes
+  bazel-disk-superseded:
+    needs: [changes, ci-ok]
+    if: ${{ always() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - name: Delete this pull request's Bazel disk entries that its new ones supersede
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          bazel/cache-fill.sh matrix | jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' |
+            .github/scripts/cache-superseded.sh commit-batch bazel-disk-

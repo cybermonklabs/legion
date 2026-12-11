@@ -1,11 +1,6 @@
-// Package pgmigratetest holds the rules Envoy's migration sets are held to in tests: what a store
-// embeds is its whole migrations directory, every migration from a store's chosen number declares
-// a census, and a census names the new migrations whose objects it reads
-// (CheckCensusNamesTheMigrationsItReads), and the census's reading of which tables a migration
-// touches is held to the set, both by name (CheckTouchedTablesAreKnown) and against the locks
-// each migration really takes (CheckTouchedTablesAgainstLocks). It is an ordinary package rather
-// than a _test.go file so Dispatch's and the broker's store tests can both call it; Go shares no
-// test-only code across packages.
+// Package pgmigratetest holds the shared checks of Envoy's migration sets: embedding the whole
+// directory, recognizing the tables a migration touches, and holding the runner's first lock to
+// the locks each migration takes (CheckFirstLocksAgainstLocks).
 package pgmigratetest
 
 import (
@@ -74,24 +69,6 @@ func CheckEmbedsEveryFile(embedded fs.FS, dir string) error {
 	return nil
 }
 
-// CheckCensusDeclaredFrom reports an error unless every migration numbered from or above `from`
-// declares a census file (<version>_<name>.census.sql). A deployment reads the census before it
-// applies the migration (pgmigrate.Census); a migration that cannot refuse or rewrite any row
-// declares `select 0` with a comment saying why, so the author's judgment is on record.
-func CheckCensusDeclaredFrom(fsys fs.FS, dir string, from int) error {
-	migrations, err := pgmigrate.Load(fsys, dir)
-	if err != nil {
-		return err
-	}
-	for _, migration := range migrations {
-		if migration.Version >= from && migration.Census == "" {
-			return fmt.Errorf("migration %s declares no census: add %s.census.sql beside it, one select answering how many existing rows the migration would refuse or rewrite (select 0, with a comment, when none can be)",
-				migration.Name, strings.TrimSuffix(migration.Name, ".up.sql"))
-		}
-	}
-	return nil
-}
-
 var (
 	createTable = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
 	renameTable = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`)
@@ -103,9 +80,9 @@ var (
 // CheckTouchedTablesAreKnown reports an error unless every table pgmigrate.TouchedTables finds in
 // a migration is one the set creates in that migration or an earlier one. It reads file text
 // alone and needs no database, so a store's plain unit tests, run without a test database, still
-// catch a name the extractor misread. It is one-sided: it never catches a statement form the
-// extractor misses, which names nothing; CheckTouchedTablesAgainstLocks catches that, and a misread
-// name too, where a database is at hand.
+// catch a name the extractor misread. It does not catch a statement form the extractor misses;
+// CheckFirstLocksAgainstLocks catches one whose table the runner's first lock needs, where a
+// database is at hand.
 func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
@@ -128,153 +105,153 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 	return nil
 }
 
-// CheckTouchedTablesAgainstLocks applies every migration of the set in fsys, in version order and
-// each in its declared execution mode, on conn's database. Transactional migrations are checked
-// against pg_locks before commit: the tables CensusTables reads must be what they lock above
-// ACCESS SHARE, with index locks counted as their table. A concurrent build releases those locks
-// before returning, so its actual index target is read from the catalog at ddl_command_end. A
-// concurrent drop holds SHARE UPDATE EXCLUSIVE on its table in the last of the transactions it
-// runs, in which sql_drop fires, so the granted locks of its own session are read there.
-// Only preexisting tables count: a newly created table holds no row or other session's lock.
-// Two ways to fail:
+// autovacuumBlockedModes are the table lock modes, as pg_locks names them, that conflict with the
+// SHARE UPDATE EXCLUSIVE an autovacuum holds on the table it works on: a statement that asks for
+// one of them waits for a routine autovacuum of that table, which the runner's first lock is
+// there to outwait (pgmigrate.FirstLockTimeout).
+var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
+
+// CheckFirstLocksAgainstLocks applies every migration of the set in fsys, in version order, on
+// conn's database, which holds none of the set's tables yet, and holds the runner's first lock to
+// what each transactional migration locks. The first lock is the tables pgmigrate.FirstLockTables
+// answers, which Locking.Exec takes SHARE UPDATE EXCLUSIVE on before a transactional migration's
+// own statements run. For each such migration the check reads that answer on the database as the
+// earlier migrations left it, applies the migration's text in a transaction of its own, and reads
+// the relation locks its backend holds before it commits, an index's lock counted as its table's.
+// It reports an error naming the migration and the table where a table that existed before the
+// migration is held in a mode an autovacuum blocks (autovacuumBlockedModes) and is not in that
+// answer. A partition or inheritance child of a table in the answer, as the inheritance stands
+// before the migration's statements run, counts as in it: Locking.Exec's LOCK TABLE names no
+// ONLY, so it locks every descendant of each table it names too. A table that is not in the answer
+// has one of two causes, which the error names with the remedy of each. Either the statement that
+// locks it has a form touched.go's patterns do not read: add the form to them, and a row to
+// TestTouchedTablesFindsEveryStatementFormTheMigrationsUse. Or the patterns read the statement and
+// firstLockNames, whose doc lists the tables it leaves out, does not add the table it locks: add
+// that table in firstLockNames. Either way the runner takes no first lock on it, and the statement
+// can wait behind a routine autovacuum of it. A table the migration creates is not held to this: no
+// autovacuum can hold it before the migration runs, and the first lock skips it too. The check
+// applies the migration's text itself, not through Locking.Exec, whose own first lock would show
+// in pg_locks as the very lock the check looks for.
 //
-//   - a table the migration locks above ACCESS SHARE (every write and every DDL) that the reading
-//     misses: a statement form the census's patterns do not know, whose table the census would
-//     neither count nor check for holders;
-//   - a table a statement of the migration is read to name that the migration never locks: a
-//     misread statement, which would refuse a deploy over a table the migration leaves alone. A
-//     table a foreign key reaches is not held to this, since it is locked only when the migration
-//     writes a row there or in the table it is reached from; nor is one only a DO block's body
-//     names (TouchedTable.Conditional), since the block can branch on rows the audit's database
-//     does not hold.
+// A table the migration only writes rows to (ROW EXCLUSIVE: an insert, an update, a delete, and
+// the rows a foreign key cascades into), only checks rows against (ROW SHARE: a foreign key's
+// check) or only reads (ACCESS SHARE) is not required. No autovacuum blocks those modes, and
+// firstLockNames in touched.go leaves such a table out on purpose: a first lock on it would only
+// hold up a concurrent ANALYZE or index build of it. The check is one-sided: a table in the answer
+// that the migration takes no lock on passes. Such a table costs the runner a needless SHARE
+// UPDATE EXCLUSIVE wait, never a missed one, and a DO block's branch that the check's database
+// does not take leaves a table it names unlocked here, though the runner must first-lock that
+// table on a database whose rows take the branch. A name the patterns misread into no table at
+// all is CheckTouchedTablesAreKnown's to catch.
 //
-// The locks a foreign key takes are taken on rows: a row the migration writes is checked against,
-// or cascades into, the tables its keys connect. The audit sees them only where the set's earlier
-// migrations leave rows, as the tests' own sets do; a store's real set is applied to an empty
-// database, where the audit holds its statements' own locks to the reading, and the tables a
-// foreign key reaches are the catalog's (CensusTables).
-//
-// A table the migration only reads (ACCESS SHARE: insert … select from, create view … as) is left
-// out of the reading on purpose: its lock waits only behind an ACCESS EXCLUSIVE holder, and
-// counting it would refuse a deploy over every long reader, the nightly dump among them.
-func CheckTouchedTablesAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
+// A non-transactional migration (-- pgmigrate:non-transactional) is applied with
+// pgmigrate.ExecNonTransactional, so the later migrations see its schema, and nothing is checked
+// for it, since the runner takes no first lock for it: only Locking.Exec takes one, and it refuses
+// such a migration. A lock is held until the transaction that took it ends, and a concurrent
+// build or drop cannot run inside a transaction block.
+func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
-		if err := auditMigrationLocks(ctx, conn, migration); err != nil {
+		if migration.NonTransactional {
+			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := auditFirstLocks(ctx, conn, migration); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func auditMigrationLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
+// auditFirstLocks applies the transactional migration on conn in a transaction of its own and
+// commits it once every table that existed before it and that it holds in a mode of
+// autovacuumBlockedModes is one pgmigrate.FirstLockTables answers for it or a partition or
+// inheritance child of one, both read in that transaction before its statements run
+// (CheckFirstLocksAgainstLocks says why).
+func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
 	before, err := schemaTables(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("migration %s: list tables before it: %w", migration.Name, err)
 	}
-	existed := map[string]bool{}
-	for _, name := range before {
-		existed[name] = true
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
 	}
-	reading, err := pgmigrate.CensusTables(ctx, conn, migration.SQL)
+	defer tx.Rollback(ctx)
+	firstLocks, err := pgmigrate.FirstLockTables(ctx, tx, migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	read, named := map[string]bool{}, map[string]bool{}
-	for _, table := range reading {
-		read[table.Name] = true
-		if table.Through == "" && !table.Conditional {
-			named[table.Name] = true
+	firstLocked := make(map[uint32]bool, len(firstLocks))
+	oids := make([]uint32, len(firstLocks))
+	for i, table := range firstLocks {
+		firstLocked[table.OID] = true
+		oids[i] = table.OID
+	}
+	// LOCK TABLE without ONLY locks every table below each one it names in pg_inherits, each
+	// partition and inheritance child at any depth, so the first lock takes those too. They are
+	// read before the migration's statements run, as the runner's LOCK TABLE finds them: a table
+	// the migration attaches (attach partition, inherit) was not under that lock, and one it
+	// detaches (detach partition, no inherit) was.
+	if len(oids) > 0 {
+		rows, err := tx.Query(ctx, `
+			with recursive descendants(oid) as (
+				select inhrelid from pg_inherits where inhparent = any($1::oid[])
+				union
+				select i.inhrelid from pg_inherits i join descendants d on i.inhparent = d.oid
+			)
+			select oid from descendants`, oids)
+		if err != nil {
+			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
+		}
+		var descendant uint32
+		if _, err := pgx.ForEachRow(rows, []any{&descendant}, func() error {
+			firstLocked[descendant] = true
+			return nil
+		}); err != nil {
+			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
 		}
 	}
-	// A concurrent build releases its table locks before ddl_command_end. For that single
-	// statement, audit the index's actual catalog target instead of claiming to observe locks. A
-	// concurrent drop, a marked migration's own or the drop of a build's leftover, still holds its
-	// table's SHARE UPDATE EXCLUSIVE in its last transaction, where sql_drop fires, so that
-	// trigger records the granted locks of the drop's own session. Its index is gone by then, so
-	// its pg_index row is not read, and the index's own lock names no table of the schema.
-	query := `
-		select coalesce(i.indrelid, l.relation), l.mode
+	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
+	}
+	// An index's lock is read as its table's, through its pg_index row: an alter index locks the
+	// index alone, and the first lock takes the index's table for it. An index the migration
+	// dropped has no pg_index row left in its transaction, so its own lock names no table of the
+	// schema; a drop index locks the table itself too, and that lock is read.
+	rows, err := tx.Query(ctx, `
+		select distinct coalesce(i.indrelid, l.relation), l.mode
 		from pg_locks l left join pg_index i on i.indexrelid = l.relation
 		where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
-			and l.database = (select oid from pg_database where datname = current_database())`
-	var tx pgx.Tx
-	if migration.NonTransactional {
-		if _, err := conn.Exec(ctx, `create temp table pgmigrate_audit_locks (relation oid, mode text);
-			create function pg_temp.pgmigrate_audit_locks() returns event_trigger language plpgsql as $body$
-			begin insert into pgmigrate_audit_locks
-				select i.indrelid, 'IndexTarget' from pg_event_trigger_ddl_commands() d
-				join pg_index i on i.indexrelid = d.objid where d.classid = 'pg_class'::regclass;
-			end $body$;
-			create event trigger pgmigrate_audit_locks on ddl_command_end when tag in ('CREATE INDEX')
-			execute function pg_temp.pgmigrate_audit_locks();
-			create function pg_temp.pgmigrate_audit_drop_locks() returns event_trigger language plpgsql as $body$
-			begin insert into pgmigrate_audit_locks
-				select l.relation, l.mode from pg_locks l
-				where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
-					and l.database = (select oid from pg_database where datname = current_database());
-			end $body$;
-			create event trigger pgmigrate_audit_drop_locks on sql_drop when tag in ('DROP INDEX')
-			execute function pg_temp.pgmigrate_audit_drop_locks()`); err != nil {
-			return fmt.Errorf("migration %s: install concurrent lock audit: %w", migration.Name, err)
-		}
-		defer conn.Exec(ctx, `drop event trigger pgmigrate_audit_locks; drop event trigger pgmigrate_audit_drop_locks;
-			drop function pg_temp.pgmigrate_audit_locks(); drop function pg_temp.pgmigrate_audit_drop_locks();
-			drop table pgmigrate_audit_locks`)
-		if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
-			return err
-		}
-		query = "select relation, mode from pgmigrate_audit_locks"
-	} else {
-		tx, err = conn.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
-		}
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-			return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
-		}
-	}
-	rows, err := conn.Query(ctx, query)
+			and l.database = (select oid from pg_database where datname = current_database())
+			and l.mode = any($1)
+		order by 1, 2`, autovacuumBlockedModes)
 	if err != nil {
 		return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
 	}
-	defer rows.Close()
-	locked := map[string]bool{}
-	lockedAboveRead := map[string]bool{}
-	for rows.Next() {
-		var relation uint32
-		var mode string
-		if err := rows.Scan(&relation, &mode); err != nil {
-			return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
+	missed := map[string][]string{}
+	var relation uint32
+	var mode string
+	if _, err := pgx.ForEachRow(rows, []any{&relation, &mode}, func() error {
+		if name, existed := before[relation]; existed && !firstLocked[relation] {
+			missed[name] = append(missed[name], mode)
 		}
-		name, existed := before[relation]
-		if !existed {
-			continue
-		}
-		locked[name] = true
-		if mode != "AccessShareLock" {
-			lockedAboveRead[name] = true
-		}
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
 	}
-	for _, name := range slices.Sorted(maps.Keys(lockedAboveRead)) {
-		if !read[name] {
-			return fmt.Errorf("migration %s locks %s above ACCESS SHARE, which pgmigrate.CensusTables does not read from it: the census would neither count that table nor check who holds it; add the statement's form to the patterns in touched.go and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse", migration.Name, name)
-		}
+	if len(missed) > 0 {
+		name := slices.Sorted(maps.Keys(missed))[0]
+		return fmt.Errorf("migration %s locks %s in %s, which an autovacuum blocks, and pgmigrate.FirstLockTables does not answer %s for it: the runner takes no first lock on %s, so the migration's statement can wait behind a routine autovacuum of it; either the patterns in touched.go do not read the statement's form, and then add the form to them and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse, or they read the statement and firstLockNames in touched.go, whose doc lists the tables it leaves out, does not add %s, and then add %s in firstLockNames",
+			migration.Name, name, strings.Join(missed[name], " and "), name, name, name, name)
 	}
-	for _, name := range slices.Sorted(maps.Keys(named)) {
-		if existed[name] && !locked[name] {
-			return fmt.Errorf("migration %s names %s, which pgmigrate.CensusTables reads from it, but takes no lock on it: the extractor misread a statement, and the census would refuse a deploy over a table the migration leaves alone; fix the patterns in touched.go", migration.Name, name)
-		}
-	}
-	if tx != nil {
-		return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("migration %s: commit: %w", migration.Name, err)
 	}
 	return nil
 }
@@ -287,191 +264,14 @@ func schemaTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string, error
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	tables := map[uint32]string{}
-	for rows.Next() {
-		var oid uint32
-		var name string
-		if err := rows.Scan(&oid, &name); err != nil {
-			return nil, err
-		}
+	var oid uint32
+	var name string
+	if _, err := pgx.ForEachRow(rows, []any{&oid, &name}, func() error {
 		tables[oid] = name
-	}
-	return tables, rows.Err()
-}
-
-// CheckCensusNamesTheMigrationsItReads applies every migration of the set in fsys, in version
-// order and in their declared execution modes, on the empty database conn is connected to, recording
-// which migration created each table, column, function and type, and which last renamed one or
-// gave a column a new type, and reports an error unless every census names, in its text, each
-// migration numbered from `from` on that created or changed what it reads. What a census reads is
-// what Postgres records it depends on as a view, created just before its migration applies and
-// rolled back.
-//
-// A deployment takes every census before any migration of its release applies, so a census that
-// reads what an earlier migration of the same release creates, renames or retypes names something
-// the database does not have yet, and refuses every deploy of that release. Where releases split
-// is not in the set, so the test cannot tell; naming the migration in the census, in a comment
-// saying it ships in an earlier release, is the author's word that it does. A table or column an
-// earlier migration of the same release creates holds no row the census could count, so such a
-// census does not read it.
-func CheckCensusNamesTheMigrationsItReads(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string, from int) error {
-	migrations, err := pgmigrate.Load(fsys, dir)
-	if err != nil {
-		return err
-	}
-	created := map[catalogObject]createdBy{}
-	for _, migration := range migrations {
-		if migration.Census != "" {
-			reads, err := censusReads(ctx, conn, migration.Census)
-			if err != nil {
-				return fmt.Errorf("census %s: %w", migration.CensusName, err)
-			}
-			for _, object := range reads {
-				creator, ok := created[object]
-				if !ok || creator.migration.Version < from || strings.Contains(migration.Census, strings.TrimSuffix(creator.migration.Name, ".up.sql")) {
-					continue
-				}
-				advice := "write the census without it"
-				if creator.kind == createdKindCreated {
-					advice += " (a table or column the same release creates holds no row to count)"
-				}
-				return fmt.Errorf("census %s reads %s, which %s %s: a deployment takes the census before any migration of its release applies, so a release carrying both refuses every deploy; ship %s in an earlier release and name it in a comment in the census, or %s",
-					migration.CensusName, creator.name, creator.migration.Name, creator.verb(), creator.migration.Name, advice)
-			}
-		}
-		if migration.NonTransactional {
-			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
-				return err
-			}
-		} else {
-			tx, err := conn.Begin(ctx)
-			if err != nil {
-				return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
-			}
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				tx.Rollback(ctx)
-				return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				return fmt.Errorf("migration %s: commit: %w", migration.Name, err)
-			}
-		}
-		if err := recordChanges(ctx, conn, migration, created); err != nil {
-			return fmt.Errorf("migration %s: %w", migration.Name, err)
-		}
-	}
-	return nil
-}
-
-// catalogObject is a catalog row a census can depend on, as pg_depend names it: the catalog
-// (pg_class, pg_proc, pg_type), the object's oid, and a column's number, 0 for the object itself.
-type catalogObject struct {
-	class, oid uint32
-	sub        int32
-}
-
-// createdBy is the migration that last made a catalog object what a census reads: what it did to
-// it, and the name and, for a column, the type it left.
-type createdBy struct {
-	migration pgmigrate.Migration
-	kind      createdKind
-	name      string
-	priorName string
-	typ       uint32
-}
-
-type createdKind uint8
-
-const (
-	createdKindCreated createdKind = 1 << iota
-	createdKindRenamed
-	createdKindRetyped
-)
-
-func (c createdBy) verb() string {
-	switch c.kind {
-	case createdKindCreated:
-		return "creates"
-	case createdKindRenamed:
-		return "renames from " + c.priorName
-	case createdKindRetyped:
-		return "gives a new type"
-	case createdKindRenamed | createdKindRetyped:
-		return "renames from " + c.priorName + " and gives a new type"
-	}
-	panic(fmt.Sprintf("unknown created kind %d", c.kind))
-}
-
-// recordChanges records migration as the creator of every table, column, function and type of the
-// schema the connection creates in that no earlier migration created, and as the last changer of
-// one an earlier migration made whose name it changes, or a column's type: a rename or a new type
-// keeps the catalog row's oid, but a census that reads the object under its new name or type reads
-// what the database does not have before migration applies.
-func recordChanges(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, created map[catalogObject]createdBy) error {
-	rows, err := conn.Query(ctx, `
-		select 'pg_class'::regclass::oid, c.oid, 0, c.relname::text, 0::oid from pg_class c where c.relnamespace = current_schema()::regnamespace
-		union all
-		select 'pg_class'::regclass::oid, c.oid, a.attnum::int, c.relname || '.' || a.attname, a.atttypid
-		from pg_attribute a join pg_class c on c.oid = a.attrelid
-		where c.relnamespace = current_schema()::regnamespace and a.attnum > 0 and not a.attisdropped
-		union all
-		select 'pg_proc'::regclass::oid, p.oid, 0, p.proname::text, 0::oid from pg_proc p where p.pronamespace = current_schema()::regnamespace
-		union all
-		select 'pg_type'::regclass::oid, t.oid, 0, t.typname::text, 0::oid from pg_type t where t.typnamespace = current_schema()::regnamespace`)
-	if err != nil {
-		return fmt.Errorf("list what it created: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var object catalogObject
-		var name string
-		var typ uint32
-		if err := rows.Scan(&object.class, &object.oid, &object.sub, &name, &typ); err != nil {
-			return fmt.Errorf("list what it created: %w", err)
-		}
-		prior, ok := created[object]
-		switch {
-		case !ok:
-			created[object] = createdBy{migration: migration, kind: createdKindCreated, name: name, typ: typ}
-		case prior.name != name || prior.typ != typ:
-			var kind createdKind
-			if prior.name != name {
-				kind |= createdKindRenamed
-			}
-			if prior.typ != typ {
-				kind |= createdKindRetyped
-			}
-			created[object] = createdBy{migration: migration, kind: kind, name: name, priorName: prior.name, typ: typ}
-		}
-	}
-	return rows.Err()
-}
-
-// censusReads is every catalog object census depends on, read from pg_depend for a temporary
-// view of it, which a rolled-back transaction creates.
-func censusReads(ctx context.Context, conn *pgx.Conn, census string) ([]catalogObject, error) {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "create temporary view pgmigratetest_census as "+strings.TrimSuffix(strings.TrimSpace(census), ";")); err != nil {
-		return nil, fmt.Errorf("read it as a view: %w", err)
-	}
-	// Ordered so that a table comes before its columns, and one failure names the same object on
-	// every run.
-	rows, err := tx.Query(ctx, `
-		select d.refclassid, d.refobjid, d.refobjsubid
-		from pg_depend d join pg_rewrite r on r.oid = d.objid
-		where d.classid = 'pg_rewrite'::regclass and r.ev_class = 'pgmigratetest_census'::regclass
-			and d.refobjid <> 'pgmigratetest_census'::regclass
-		order by 1, 2, 3`)
-	if err != nil {
-		return nil, fmt.Errorf("read what it depends on: %w", err)
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (catalogObject, error) {
-		var object catalogObject
-		return object, row.Scan(&object.class, &object.oid, &object.sub)
-	})
+	return tables, nil
 }

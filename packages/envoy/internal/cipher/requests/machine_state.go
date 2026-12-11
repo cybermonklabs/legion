@@ -60,6 +60,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -347,6 +349,9 @@ type Machine struct {
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
 	// what cmd/cipherd leaves it: a test hands it a logger of its own and reads the lines there.
 	Log *slog.Logger
+	// PendingGenerationUnready counts pending reads refused because the membership
+	// generation this build reads is not ready, labelled by the generation. Nil counts nothing.
+	PendingGenerationUnready *metrics.Counter
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
 	// skipped and its request goes to its approver unchecked.
@@ -430,9 +435,16 @@ type Machine struct {
 	// no tagged secret (policy.Loader.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's or a machine's account to (exchange.Set.MappedProjects), which is the
-	// project such a credential names. nil names none.
+	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
+	// the issuer the pod's enrollment recorded) or a machine's account to
+	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
+	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
+	// setting's order: the value enroll.Service.Issuers takes. A pod's enrollment records the URL
+	// of the issuer whose token enrolled it, and credentialProjects reads that URL as its name
+	// here (oidc.IssuerName): a service's pod names the project its account's Exchange entry maps
+	// only while that entry names the issuer.
+	Issuers []oidc.NamedIssuer
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and
@@ -592,10 +604,13 @@ type enrollmentRow struct {
 	// no person. A pod acts for this person only while BROKER_POD_OPERATORS still maps its
 	// account to that person (requester). Service is the service of the launcher credential that
 	// enrolled it, nil for a person's machine. Subject is a pod's verified service account or the
-	// credential subject a machine's session recorded, nil for every other session. Host is that
-	// credential's host.
-	Operator, Service, Subject, Host *string
-	RuntimeID, Slot                  string
+	// credential subject a machine's session recorded, nil for every other session. Issuer is the
+	// URL of the issuer whose token proved a pod's Subject (enrollments.issuer), nil for a pod
+	// enrolled before enrollments recorded one, which was the first issuer's, and for every other
+	// kind: a service's pod names its exchange entry's project only while that entry names this
+	// issuer (credentialProjects). Host is that credential's host.
+	Operator, Service, Subject, Issuer, Host *string
+	RuntimeID, Slot                          string
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
 	// the grant-log line a committed transaction writes names the session it decided for
@@ -623,9 +638,8 @@ type enrollmentRow struct {
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
 // serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
-// was made for, which the approval record, the grant log and the grant list's selection read;
-// mayRevoke, the person rule's exemption and the grant list's operator read whom the enrollment
-// acts for now (operatorOf), as this does.
+// was made for, which the approval record and the grant log read; mayRevoke, the person rule's
+// exemption and the grant list read whom the enrollment acts for now (operatorOf), as this does.
 // It is read on every request, decision and release, so a change to one of these settings
 // changes what an enrolled pod or machine gets at its next call, not at its lease's end. A
 // caller that decides
@@ -2503,10 +2517,15 @@ func (d decider) eventLogin() *string {
 // grantApprover is the approver the grant this decision mints records: the deciding person, and
 // for the judge the record's own approver — the owner's login, or record.AnyoneApprover for a
 // shared secret — since the judge approves in that approver's stead and holds none of their
-// rights over the grant afterwards (D1: the grant's approver is what GrantsForApprover lists and
-// what mayRevoke reads). A grant a member of a group approver decided records the group, as
-// written, and not the member: the grant is the group's to list and revoke, every member's as it
-// was the one owner's, while requests.decided_by and the record's decision name the member.
+// rights over the grant afterwards (D1). Two rules read this stored approver, and they differ.
+// GrantsForApprover lists the grant to the person it names, or to each member of the group it
+// names, and never lists a grant through record.AnyoneApprover. mayRevoke lets that person, or a
+// member of that group, end the grant by its id, and lets anyone who may see a
+// record.AnyoneApprover grant, and whom Dispatch calls no restricted member, end it by its id
+// whether or not their list shows it. A grant a member of a group approver decided records the
+// group, as written, and not the member: the grant is the group's to list and revoke, every
+// member's as it was the one owner's, while requests.decided_by and the record's decision name
+// the member.
 func (d decider) grantApprover(recordApprover string) string {
 	if _, group := record.GroupOf(record.CanonicalLogin(recordApprover)); d.isJudge() || group {
 		return recordApprover
@@ -2697,10 +2716,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := tx.QueryRow(ctx, `select e.id,
 			e.dormant_since is not null or (e.revoked_at is null
 				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
-			e.kind, e.operator, e.subject, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
+			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
-		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
+		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
 		return Decision{}, false, err
 	}
 	if m.testAdoptionHook != nil {
@@ -3235,10 +3254,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 // enrollment reads a live enrollment (not revoked, lease not lapsed); pgx.ErrNoRows otherwise.
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
 	return e, err
 }
 

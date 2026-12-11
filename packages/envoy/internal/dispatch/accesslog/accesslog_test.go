@@ -950,3 +950,26 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		})
 	}
 }
+
+// Route metadata follows the same recorder through normal, keyed and websocket contexts.
+func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
+	t.Parallel()
+	if got := RouteOf(context.Background()); got != "" {
+		t.Fatalf("a bare context names route %q", got)
+	}
+	for _, pattern := range []string{"/api/v1/issues/{key}/comments", "/ws/doc/{room}", "/ws/live"} {
+		t.Run(pattern, func(t *testing.T) {
+			handler := Handler(pattern, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				for _, ctx := range []context.Context{r.Context(), context.WithoutCancel(r.Context())} {
+					if got := RouteOf(ctx); got != pattern {
+						t.Errorf("RouteOf = %q, want the registered pattern %q", got, pattern)
+					}
+				}
+				if got := RouteOf(Detached(r.Context())); got != "" {
+					t.Errorf("a context with its recorder masked names route %q", got)
+				}
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/concrete-path?value=private", nil))
+		})
+	}
+}

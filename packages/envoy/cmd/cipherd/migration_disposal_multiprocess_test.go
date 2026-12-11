@@ -106,7 +106,9 @@ func observeMigrationDisposal(t *testing.T, module string) migrationDisposalObse
 		}
 		return pid, pid != 0
 	})
-	cut, err := relay.ArmAfterCommits(pid, pgrelay.NextDataRows, 1)
+	// After the migration commit, the completed membership phase commits its read-only
+	// readback. The intervening to_regclass SELECT emits no CommandComplete COMMIT.
+	cut, err := relay.ArmAfterCommits(pid, pgrelay.NextDataRows, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +117,7 @@ func observeMigrationDisposal(t *testing.T, module string) migrationDisposalObse
 	}
 	fault := testwait.Receive(t, "the target's unlock DataRow suppression", cut)
 	process.WaitForOutput(t, migrationDisposalWriterReached)
-	observation := migrationDisposalObservation{PID: pid, Dropped: fault.Dropped, ReachedBeforeOuterClose: true, ReportedUnlockError: strings.Contains(process.Output.String(), "unlock the migration runner") && strings.Contains(process.Output.String(), "no rows")}
+	observation := migrationDisposalObservation{PID: pid, Dropped: fault.Dropped, ReachedBeforeOuterClose: true}
 	// The target remains inside io.Writer.Write for this entire observation.
 	// Neither its deferred Store.Close nor a relay/pgx transport close can pass
 	// this property for a bad-cleanup target: the suppression keeps sockets live.
@@ -143,5 +145,8 @@ func observeMigrationDisposal(t *testing.T, module string) migrationDisposalObse
 		t.Fatal(err)
 	}
 	requireRunnerExit(t, process, 1)
+	// The error follows the readback, whose first line held the target during the observation.
+	output := process.Output.String()
+	observation.ReportedUnlockError = strings.Contains(output, "unlock the migration runner") && strings.Contains(output, "no rows")
 	return observation
 }

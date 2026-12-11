@@ -126,7 +126,7 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only readers: regression fixtures query the intentionally complete in-process method or bounded unmarked probe for visibility, state, responsibility, cancellation and ordering; none assembles transport pages or supplies a deployed reader",
 	},
 	{
-		files: pendingFiles("packages/envoy/internal/cipher/api/", `account_google_test.go account_limit_test.go api_test.go approver_group_test.go bound_ended_test.go dispatch_signin_test.go edge_test.go ended_request_test.go expired_requests_test.go judge_hold_test.go machine_logins_test.go project_access_unavailable_test.go refusal_record_test.go request_approver_test.go request_owner_test.go request_responsible_test.go restricted_approver_test.go route_bound_stall_test.go route_bounds_test.go`),
+		files: pendingFiles("packages/envoy/internal/cipher/api/", `account_google_test.go account_limit_test.go api_test.go approver_group_test.go bound_ended_test.go dispatch_signin_test.go edge_test.go ended_request_test.go expired_requests_test.go issuers_test.go judge_hold_test.go machine_logins_test.go other_issuer_test.go project_access_unavailable_test.go refusal_record_test.go request_approver_test.go request_owner_test.go request_responsible_test.go restricted_approver_test.go route_bound_stall_test.go route_bounds_test.go`),
 		why:   "test-only broker route callers: small pending responses exercise authentication, rate/deadline bounds, visibility, refusal and state; they do not implement page traversal",
 	},
 	{
@@ -138,8 +138,8 @@ var pendingReaderContracts = []callerRow{
 		why:   "test-only broker flow: queries the pending route while exercising enrollment and decisions on a small corpus; not a complete-list client implementation",
 	},
 	{
-		files: pendingFiles("packages/envoy/cmd/cipherd/", `account_powers_test.go approval_page_test.go edge_test.go google_api_caller_test.go pod_audiences_test.go signin_off_test.go`),
-		why:   "test-only process callers: pending-route powers, approval URL, audience and sign-in-off assertions use small complete answers or refusals, not page assembly",
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `account_powers_test.go approval_page_test.go edge_test.go google_api_caller_test.go named_issuers_fixture_test.go named_issuers_hang_routes_test.go named_issuers_hang_test.go named_issuers_test.go pod_audiences_test.go signin_off_test.go`),
+		why:   "test-only process callers: pending-route powers, issuer acceptance and hang deadlines, approval URL, audience and sign-in-off assertions use small complete answers or refusals, not page assembly",
 	},
 	{
 		files: pendingFiles("packages/envoy/cmd/cipherd/", `pending_process_test.go pending_process_transport_test.go pending_process_groups_test.go`),
@@ -174,7 +174,7 @@ var pendingReaderContracts = []callerRow{
 		why:   "adoption fixtures only: frozen Go text for the route-layout migration, not compiled serving routes or broker callers",
 	},
 	{
-		files: pendingFiles("packages/dispatch/web/src/", `api/types.ts __tests__/event-feed-socket.test.tsx __tests__/first-screen-replaced-entries.test.tsx __tests__/network.ts __tests__/responsive-shell.test.tsx __tests__/settings.test.tsx __tests__/sidebar.test.ts features/credentials/MachineLoginPage.test.tsx features/inbox/Inbox.no-broker.test.tsx features/inbox/Inbox.test.tsx features/inbox/ThreadBody.test.tsx features/inbox/dismiss.test.tsx features/inbox/inbox-fixture.ts features/inbox/read-state.test.tsx features/settings/SettingsPage.test.tsx features/sidebar/Sidebar.test.tsx`),
+		files: pendingFiles("packages/dispatch/web/src/", `api/types.ts __tests__/event-feed-socket.test.tsx __tests__/first-screen-replaced-entries.test.tsx __tests__/network.ts __tests__/responsive-shell.test.tsx __tests__/settings.test.tsx __tests__/sidebar.test.ts features/credentials/MachineLoginPage.test.tsx features/inbox/Inbox.no-broker.test.tsx features/inbox/Inbox.reading-view.test.tsx features/inbox/Inbox.test.tsx features/inbox/ThreadBody.test.tsx features/inbox/dismiss-fixture.tsx features/inbox/inbox-fixture.ts features/inbox/read-state.test.tsx features/settings/SettingsPage.test.tsx features/sidebar/Sidebar.test.tsx`),
 		why:   "not independent readers: API type re-export and explicit UI/network stand-ins for counts, null, failure, refetch and navigation; the shared production consumers have their own 251-row tests above",
 	},
 	{
@@ -182,7 +182,7 @@ var pendingReaderContracts = []callerRow{
 		why:   "not independent readers: explicit test stand-ins, command-surface captures and as-of support metadata mark this route as having no history; actual Inbox traversal consumes the session side read above",
 	},
 	{
-		files: pendingFiles("packages/dispatch/e2e/", `__tests__/outside-edge-refusals-fixtures.ts __tests__/outside-edge-refusals.test.ts ask-body-today.e2e.ts inbox.e2e.ts live.e2e.ts question-map-load.e2e.ts refetch-budget.e2e.ts review-routes.ts shard-weights.json`),
+		files: pendingFiles("packages/dispatch/e2e/", `__tests__/outside-edge-refusals-fixtures.ts __tests__/outside-edge-refusals.test.ts inbox.e2e.ts question-map-load.e2e.ts refetch-budget.e2e.ts review-routes.ts shard-weights.json`),
 		why:   "test-only browser callers/artifacts: edge-refusal probes, pending-request builders, response barriers, network overrides, timed-poll/visual accounting and captured row timings; not complete-list transports",
 	},
 	{
@@ -241,8 +241,8 @@ var pendingReaderContracts = []callerRow{
 		why: "reader/producer: bounded keyset operation shares decoding and visibility with the complete in-process reader; explicit pages refuse failed visibility reads and the unmarked probe keeps the complete reader's per-row rules",
 	},
 	{
-		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go store/storetest/pending.go`),
-		why:   "test-only readers/fixtures: real signed corpus, page traversal, complete direct approval page and frozen-answer oracle; shared fixture preserves request and secret visibility facts",
+		files: pendingFiles("packages/envoy/internal/cipher/", `api/pending_page_test.go approval/page_test.go requests/frozen_corpus_test.go requests/membership_writers_test.go store/storetest/pending.go`),
+		why:   "test-only readers/fixtures: real signed corpus, page traversal, complete direct approval page, frozen-answer oracle and maintained-membership comparison; shared fixture preserves request and secret visibility facts",
 	},
 	{
 		files: []string{"packages/envoy/scripts/judge-check.test.sh"},
@@ -252,7 +252,6 @@ var pendingReaderContracts = []callerRow{
 		files: pendingFiles("packages/envoy/internal/cipher/requests/", `plan_test.go baseline_queries_test.go`),
 		tests: []namedTest{
 			goTest("packages/envoy/internal/cipher/requests", "TestReuseReadsFewerThanFiftyBlocks"),
-			goTest("packages/envoy/internal/cipher/requests", "TestThePendingListReadsFewerThanFiftyBlocks"),
 			goTest("packages/envoy/internal/cipher/requests", "TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase"),
 		},
 		why: "test-only SQL readers: actual-source baseline selection and executed query/EXPLAIN comparisons, with whole-statement block bounds independent of protocol proof",

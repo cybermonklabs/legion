@@ -118,9 +118,10 @@ type PendingEntry struct {
 }
 
 // PendingResponse is GET /v1/pending's answer: one explicit page to a request that sends limit,
-// and the complete list of at most 100 records to one that sends none. A request that sends no
-// limit while more than 100 records match is refused 409 PENDING_PAGING_REQUIRED instead, with no
-// list, so no answer without next_after is ever a first page.
+// and the complete list to one that sends none, when its one candidate batch selects fewer than
+// 101 records. Any other request that sends no limit is refused 409 PENDING_PAGING_REQUIRED, with
+// no list, so no answer without next_after is ever a first page. Before the membership generation
+// this build reads is ready, both are refused 503 PENDING_GENERATION_NOT_READY.
 type PendingResponse struct {
 	// The undecided records the named person decides. With no ?state=, every record still
 	// pending by what is stored, newest first, an overdue one included until the expiry sweep
@@ -128,9 +129,9 @@ type PendingResponse struct {
 	// expired ones nobody has dismissed after them, each newest first.
 	Pending []PendingEntry `json:"pending"`
 	// Explicit pages always send this string: nonempty resumes with the same
-	// approver and states; empty ends traversal, even on a full final page.
-	// Absent means the complete answer, at most 100 records to a request that
-	// sent no limit, and an older broker's complete list to one that sent limit.
+	// approver and states, even on a short or empty page; empty ends traversal.
+	// Absent means a complete answer: this broker's to a request that sent no
+	// limit, or an older broker's complete list to one that sent limit.
 	// Dispatch assembles pages before relaying its complete-list response and
 	// omits this broker-only cursor.
 	NextAfter *string `json:"next_after,omitempty"`
@@ -150,8 +151,10 @@ type DismissResponse struct {
 	DismissedAt time.Time `json:"dismissed_at"`
 }
 
-// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a grant on a session the login
-// operates, automatic or approved by anyone, or a grant the login approved on anyone's session.
+// ApproverGrantResp is one grant in GET /v1/grants?approver=<login>: a live grant, on any session,
+// whose recorded approver is the login or a group that lists the login, or a live grant of a
+// session that acts for the login now, automatic or approved. The list holds no other grant. It is
+// not the set of grants the login may revoke by id: the revoke route decides that by its own rule.
 type ApproverGrantResp struct {
 	// The grant's id, which the revoke route takes.
 	GrantID string `json:"grant_id"`
@@ -165,11 +168,13 @@ type ApproverGrantResp struct {
 	Enrollment RecordEnrollmentResp `json:"enrollment"`
 	// The secrets it covers.
 	Names []string `json:"names"`
-	// The person who approved it; null for an automatic grant. It is who the grant belongs to,
-	// which is what the revoke rule reads (requests.Machine.RevokeByApprover's mayRevoke), and
-	// for a grant the model judge approved it is the record's own approver — the owner, or
-	// "anyone" for a shared secret — in whose stead the judge decided. Who decided it is
-	// DecidedBy, which for such a grant is the judge and not this person.
+	// The grant's recorded approver: a person's login, a group as "group:<address>", or "anyone";
+	// null for an automatic grant. For a grant the model judge approved it is the record's own
+	// approver — the owner, a group, or "anyone" for a shared secret — in whose stead the judge
+	// decided. The revoke rule reads it (requests.Machine.RevokeByApprover's mayRevoke), and so does
+	// the grant list, which lists a grant to the person or group members it names but never through
+	// "anyone". Who decided it is DecidedBy, which for a judged grant is the judge and not this
+	// approver.
 	Approver *string `json:"approver"`
 	// Who decided the request this grant rests on (requests.decided_by): the approving person's
 	// own login, or "judge:<model id>" where the model judge approved it. Null for an automatic
@@ -184,7 +189,8 @@ type ApproverGrantResp struct {
 
 // ApproverGrantsResponse is GET /v1/grants's answer.
 type ApproverGrantsResponse struct {
-	// The live grants of the named person's sessions, and those the person approved, newest first.
+	// The named person's live grants, newest first: each one whose recorded approver is the person
+	// or a group that lists them, and each one of a session that acts for them now.
 	Grants []ApproverGrantResp `json:"grants"`
 }
 

@@ -68,6 +68,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -484,24 +485,31 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 // countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var n int
-	if err := conn.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
 }
 
-// countMigrations is how many migrations the binary embeds, counted from the directory it embeds
-// (internal/cipher/store's `//go:embed all:migrations`) rather than written down here, so a
-// migration added without touching this file still has to show up in the table a row reads.
+// countMigrations counts the complete prefix a serving boot applies on an empty database.
+// pgmigrate's loader gives the embedded directory's version order and non-transactional marker;
+// the explicit migrate command applies the remaining migrations.
 func countMigrations(t *testing.T) int {
 	t.Helper()
-	const dir = "../../internal/cipher/store/migrations"
-	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("count the migrations under %s: %d files, %v", dir, len(files), err)
+	const dir = "../../internal/cipher/store"
+	migrations, err := pgmigrate.LoadBuilt(os.DirFS(dir), "migrations")
+	if err != nil || len(migrations) == 0 {
+		t.Fatalf("load the migrations under %s: %d migrations, %v", dir, len(migrations), err)
 	}
-	return len(files)
+	for i, migration := range migrations {
+		if migration.NonTransactional {
+			return i
+		}
+	}
+	return len(migrations)
 }
 
 // soloBroker is one cmd/cipherd process on a database of its own, with a client pinned to it. The
@@ -548,14 +556,17 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 // mustRequest GETs path at addr over a connection of its own and answers the status and the body.
 // A transport per call, never a client's idle keep-alive connection: what a drain is about is
 // whether the listener is still ACCEPTING, which only a connection opened after the signal can
-// show. Its one bound is the test binary's deadline (testwait.Context): a broker the machine's
-// load slows is waited for, and one that never answers fails the row when the test gives up, with
-// the error naming the request. Every caller asserts what the broker ANSWERED, so a request that
-// never reached it at all is the row's failure rather than its observation.
+// show. Its one bound is the test binary's deadline (testwait.GiveUpAt, through callContext): a
+// broker the machine's load slows is waited for, and one that never answers fails the row when
+// the test gives up, with the error naming the request. Every caller asserts what the broker
+// ANSWERED, so a request that never reached it at all is the row's failure rather than its
+// observation.
 func mustRequest(t *testing.T, addr, path string) (int, string) {
 	t.Helper()
 	target := "http://" + addr + path
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatalf("GET %s: %v", target, err)
 	}
@@ -808,7 +819,8 @@ func TestTwoBrokers(t *testing.T) {
 	// AwaitListening, which fails if either never logs "broker listening"), asks both for their
 	// health, and then reads what the two of them left in the schema table.
 	//
-	// What it reads there is the COMPLETE set: as many rows as the binary embeds migrations.
+	// What it reads there is the COMPLETE serving-boot prefix, ending before the first
+	// non-transactional migration. The explicit migrate command applies the rest.
 	// Asserting that each version appears once would assert nothing at all — version is that
 	// table's primary key — and a count of its own would pass on a half-applied schema, which is
 	// the outcome a race between two migrators could actually leave and the one a broker would
@@ -823,11 +835,11 @@ func TestTwoBrokers(t *testing.T) {
 		}
 
 		freshConn := fresh.database(t)
-		embedded := countMigrations(t)
+		prefix := countMigrations(t)
 		versions := countRows(t, freshConn, `select count(*) from broker_schema_migrations`)
-		if versions != embedded {
-			t.Fatalf("two brokers booted together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations the binary embeds",
-				versions, embedded)
+		if versions != prefix {
+			t.Fatalf("two brokers booted together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations in the complete serving-boot prefix",
+				versions, prefix)
 		}
 	})
 
@@ -1046,12 +1058,16 @@ func TestTwoBrokers(t *testing.T) {
 		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
 		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
 
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
 		if err != nil {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
-		defer func() { _ = holder.Rollback(ctx) }()
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			defer cancel()
+			_ = holder.Rollback(cleanup)
+		}()
 		// Exactly one row, which is the only one there is to block on: the ask above made this
 		// session's single grant, and a lock that found none would leave the release below
 		// running straight through instead of waiting.

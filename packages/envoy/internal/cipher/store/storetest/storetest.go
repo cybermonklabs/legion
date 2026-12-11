@@ -193,6 +193,13 @@ func makeTemplate(raw string) (_ string, resultErr error) {
 		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	ctx := context.Background()
+	// The once result is shared by all callers, so its statement deadline belongs to the test
+	// process, not the subtest that first asks for the template.
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, lockDatabase))
 	if err != nil {
 		return "", fmt.Errorf("connect to the %s database of the template's server: %w", lockDatabase, err)
@@ -268,13 +275,8 @@ func makeTemplate(raw string) (_ string, resultErr error) {
 	// binary's deadline less the margin (testwait.MainGiveUpAt), and a build a client never stops
 	// reconnecting to fails the test that asked for the template, naming its backends, before go
 	// test's alarm. Under -timeout 0 they have no end, as that wait has none.
-	sweep, cancel := ctx, func() {}
-	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		sweep, cancel = context.WithDeadline(ctx, end)
-	}
-	defer cancel()
 	for _, leftover := range leftovers {
-		if err := testdb.Drop(sweep, conn, leftover); err != nil {
+		if err := testdb.Drop(ctx, conn, leftover); err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
@@ -397,7 +399,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
-	if err := st.MigrateAll(ctx); err != nil {
+	if _, err := st.MigrateAll(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
 	return nil
@@ -452,12 +454,62 @@ func OpenOn(t testing.TB, server url.URL) *store.Store {
 // openStore is store.Open on databaseURL, closed when t ends.
 func openStore(t testing.TB, databaseURL string) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), databaseURL)
+	st, err := store.Open(testwait.Context(t), databaseURL)
 	if err != nil {
 		t.Fatalf("open test store: %v", err)
 	}
 	t.Cleanup(st.Close)
 	return st
+}
+
+// BulkFixture loads source rows on a disposable fixture database with no serving processes.
+// Only the four membership maintenance triggers are suspended; the transaction rolls their
+// state and the fixture back together on failure. All anchors are then derived set-wise, and
+// the actual migrate phase must reconcile them and validate its indexes before marking ready.
+func BulkFixture(t testing.TB, st *store.Store, load func(pgx.Tx) error) {
+	t.Helper()
+	ctx := t.Context()
+	err := pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table credential_requests disable trigger pending_membership_record;
+			alter table requests disable trigger pending_membership_request;
+			alter table credential_request_events disable trigger pending_membership_event;
+			alter table credential_request_dismissals disable trigger pending_membership_dismissal`); err != nil {
+			return fmt.Errorf("disable fixture membership maintenance: %w", err)
+		}
+		if err := load(tx); err != nil {
+			return fmt.Errorf("load bulk fixture: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into pending_memberships as anchor
+			(record_id,approver,created_at,stored_pending,pending,expired,dismissed,computed,revision)
+			select d.record_id,coalesce(cr.approver,a.approver),coalesce(cr.created_at,a.created_at),
+				d.stored_pending,d.pending,d.expired,d.dismissed,true,1
+			from pending_membership_derive(array(
+				select id from credential_requests union select record_id from pending_memberships)) d
+			left join credential_requests cr on cr.id=d.record_id
+			left join pending_memberships a on a.record_id=d.record_id
+			on conflict(record_id) do update set approver=excluded.approver,created_at=excluded.created_at,
+				stored_pending=excluded.stored_pending,pending=excluded.pending,expired=excluded.expired,
+				dismissed=excluded.dismissed,computed=true,revision=anchor.revision+1`); err != nil {
+			return fmt.Errorf("derive bulk fixture membership: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `update pending_membership_generations set ready=false,completed_at=null,reconciled=false
+			where generation=pending_membership_version();
+			alter table credential_requests enable trigger pending_membership_record;
+			alter table requests enable trigger pending_membership_request;
+			alter table credential_request_events enable trigger pending_membership_event;
+			alter table credential_request_dismissals enable trigger pending_membership_dismissal`); err != nil {
+			return fmt.Errorf("restore fixture membership maintenance: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report, err := st.MigrateAll(ctx); err != nil || !report.Ready {
+		var readback strings.Builder
+		report.Write(&readback)
+		t.Fatalf("complete bulk fixture membership: %v\n%s", err, readback.String())
+	}
 }
 
 // RepeatableReadByDefault opens a second pool on st's database whose connections begin every
@@ -541,8 +593,14 @@ func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 // waits for its waiters through testwait.Until until the shared wait's bound.
 func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	t.Helper()
+	ctx := t.Context()
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	var waiting []int32
-	if err := q.QueryRow(context.Background(), `with recursive waiting(pid) as (
+	if err := q.QueryRow(ctx, `with recursive waiting(pid) as (
 			select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
 			union
 			select a.pid from pg_stat_activity a, waiting w where w.pid = any(pg_blocking_pids(a.pid))
