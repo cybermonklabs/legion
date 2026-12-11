@@ -15,7 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A reason can name the check, lower pull request or unread fact. A day with no group returns an empty list. " +
 			"To a caller who cannot see the issue's project, its rank says only that it has an issue, and its check is empty. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
-			"A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
+			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
+			"This route reads stored groups and makes no GitHub request.",
 		Handler: s.getMergeBotGroups,
 		Query:   mergeBotDayQuery{},
 		// FEATURE_OFF's 404 on a Dispatch with no merge bot records, in writeError's plain body.
