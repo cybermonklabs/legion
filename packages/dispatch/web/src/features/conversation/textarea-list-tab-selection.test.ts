@@ -8,7 +8,7 @@ import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
 import { gfmItems, type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
-import { applyEdit, itemDepth } from "./textarea-list-fixture";
+import { applyEdit, expectMarked, itemDepth, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 /** A key and what the list is after it: its items as `markdownItems` reads them, or `unchanged`
@@ -557,6 +557,119 @@ test("a selection moves a bare nested marker as the caret does", () => {
     ]);
   }
 });
+
+// That marker is the one Tab writes there, the parent's bullet. Any other bare marker on a line of
+// an item's words after their first is more of those words, as for a caret: `+` or `*` under a
+// `-` item, `1.` under a bullet, `1)` under `1.`. The Proof editor holds it as those words, and
+// stores `* Alpha +\n* Charlie` for the first two rows, so a selection over it touches the item
+// whose words they are and moves no item of its own, in a numbered list, a task list, a quote or
+// a sublist alike. GFM reads the item's words with the line break the editor holds as a space.
+// `|` marks the selection's ends, before and after the key.
+for (const [key, before, after, items] of [
+  [
+    "Shift+Tab",
+    "- |Alpha\n  +|\n- Charlie",
+    "- |Alpha\n  +|\n- Charlie",
+    [
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- |Alpha\n  +\n- Charlie|",
+    "- |Alpha\n  +\n- Charlie|",
+    [
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- |Alpha\n  *|\n- Charlie",
+    "- |Alpha\n  *|\n- Charlie",
+    [
+      ["Alpha\n*", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- |Alpha\n  1.|\n- Charlie",
+    "- |Alpha\n  1.|\n- Charlie",
+    [
+      ["Alpha\n1.", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. |Alpha\n   1)\n2. Charlie|",
+    "1. |Alpha\n   1)\n2. Charlie|",
+    [
+      ["Alpha\n1)", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. |Alpha\n   +\n2. Charlie|",
+    "1. |Alpha\n   +\n2. Charlie|",
+    [
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- [ ] |Alpha\n  +\n- [x] Charlie|",
+    "- [ ] |Alpha\n  +\n- [x] Charlie|",
+    [
+      ["Alpha\n+", null, 1, false],
+      ["Charlie", null, 1, true],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "> - |Alpha\n>   +|\n> - Charlie",
+    "> - |Alpha\n>   +|\n> - Charlie",
+    [
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  - Bravo\n    |+|\n- Charlie",
+    "- Alpha\n- Bravo\n  |+|\n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zulu\n- Alpha\n  |+|\n- Charlie",
+    "- Zulu\n  - Alpha\n    |+|\n- Charlie",
+    [
+      ["Zulu", null, 1, null],
+      ["Alpha\n+", "Zulu", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} over a line of an item's words that looks like a marker moves that item: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const [from, to] = [field.selectionStart, field.selectionEnd];
+    const edit = listSelectionTabEdit(field.value, from, to, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(from), edit.map(to));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+  });
+}
 
 // Lists, items and quotes count toward the editor's shared block limit. Tab may reach the limit,
 // but not cross it, including when only a descendant would cross it or no parent item exists.

@@ -13,6 +13,7 @@ import {
   afterTaskBox,
   type Block,
   caretLineItem,
+  continuedItem,
   continuesParagraph,
   endingParagraph,
   fits,
@@ -24,6 +25,7 @@ import {
   type ListMarker,
   lineStart,
   markerLine,
+  nestedByTab,
   type Probe,
   paragraphBeforeList,
   probeAfter,
@@ -48,8 +50,10 @@ import {
  *  has no place before the words: at their start (`itemPlace`), past the opening delimiters of the
  *  marks they open with (`afterOpeners`), whether the key moves the item or is taken with no
  *  change. Any other caret `map` keeps where the person put it, moved only with the text the key
- *  changes. `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed
- *  it. */
+ *  changes. A line of an item's words after their first that only looks like a marker is those
+ *  words (`continuedItem`), so a caret there moves that item (`continuedTabEdit`), but for the
+ *  bare marker Tab writes there for an empty item (`nestedByTab`), which moves as that item.
+ *  `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -59,7 +63,12 @@ export function listTabEdit(
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
-  const item = caretLineItem(text, start, caret, candidate, tree);
+  const blocks = tree ?? fromMarkdown(text, ITEM_WORDS).children;
+  const holder = continuedItem(blocks, text.slice(0, start).split("\n").length);
+  if (holder !== undefined && !(candidate.empty && nestedByTab(text, holder, candidate))) {
+    return continuedTabEdit(text, holder, outdent, blocks);
+  }
+  const item = caretLineItem(text, start, caret, candidate, blocks);
   if (item === undefined) return undefined;
   const edit = itemTabEdit(text, start, item, outdent);
   if (edit === undefined) return undefined;
@@ -67,6 +76,29 @@ export function listTabEdit(
   if (words === caret) return edit;
   const place = afterOpeners(text, item.nodes, words);
   return { ...edit, map: (position) => edit.map(position === caret ? place : position) };
+}
+
+/** Tab, or Shift+Tab where `outdent`, with the caret on a line of `holder`'s words after their
+ *  first (`continuedItem`): it moves `holder` as a caret in its words on its own line does, an
+ *  inner item where markers share that line, as the Proof editor moves the item whose words its
+ *  caret stands in. The caret stays in the words, moved only with the text the key changes.
+ *  `tree` is `text`'s own. */
+function continuedTabEdit(
+  text: string,
+  holder: Item,
+  outdent: boolean,
+  tree: readonly Block[]
+): ListTabEdit | undefined {
+  const at = holder.position?.start.offset;
+  const head = at === undefined ? undefined : markerLine(text, at, 0);
+  if (at === undefined || head === undefined) return undefined;
+  const start = lineStart(text, at);
+  const candidate = markerLine(text, start);
+  if (candidate === undefined) return undefined;
+  // The start of `holder`'s words stands in `holder`, past any markers before it on its line.
+  const words = head.at + head.token.length + head.padding.length;
+  const item = caretLineItem(text, start, words, candidate, tree);
+  return item === undefined ? undefined : itemTabEdit(text, start, item, outdent);
 }
 
 /** Maps a selection end before an item's words on its marker line to their start (`itemPlace`).
@@ -116,8 +148,10 @@ function touchesItem(
 /** The tree the moves of the selection `from`..`to` are planned in, how an offset of the source it
  *  was parsed from maps onto `text`, and the lines of `bare` markers. A bare marker on a line of
  *  the selection that is no item is probed as `caretLineItem` probes it, and kept where the probe
- *  makes it an item in another item. One parse with every probe reads them all; where it keeps
- *  only some, a last parse holds those alone. `tree` is `text`'s own, with no probe. */
+ *  makes it an item in another item, but on a line of an item's words after their first it is
+ *  those words, as for a caret (`listTabEdit`), unless it is the marker Tab writes there for an
+ *  empty item (`nestedByTab`). One parse with every probe reads them all; where it keeps only
+ *  some, a last parse holds those alone. `tree` is `text`'s own, with no probe. */
 function selectionTree(text: string, from: number, to: number, tree: readonly Block[]) {
   const candidates: { readonly line: number; readonly probe: Probe }[] = [];
   let items: Map<number, boolean> | undefined;
@@ -126,7 +160,9 @@ function selectionTree(text: string, from: number, to: number, tree: readonly Bl
     const candidate = markerLine(text, start);
     if (candidate?.empty) {
       items ??= itemLines(tree);
-      if (!items.has(line)) candidates.push({ line, probe: probeAfter(candidate) });
+      const holder = continuedItem(tree, line);
+      const words = holder !== undefined && !nestedByTab(text, holder, candidate);
+      if (!items.has(line) && !words) candidates.push({ line, probe: probeAfter(candidate) });
     }
     const newline = text.indexOf("\n", start);
     if (newline === -1) break;

@@ -194,6 +194,162 @@ for (const [before, nested, outdented] of [
   });
 }
 
+// Those rows hold the one marker Tab writes there, the parent's bullet or 1 with its delimiter.
+// Any other marker on a line of an item's words after their first, one that cannot interrupt a
+// paragraph, is more of those words to CommonMark: `+` or `*` under a `-` item, `1.` under a
+// bullet, `1)` under `1.`, or `2.`, with words after it or none. The Proof editor holds it as
+// those words, and stores `* Alpha +\n* Charlie` for the first row, so the keys move the item whose
+// words they are, as the editor moves the item its caret stands in, in a quote, in a sublist,
+// inside markers that share a line or in a later paragraph alike. The caret stays where the person
+// put it, moved only with the text the key changes. GFM reads the item's words with the line break
+// the editor holds as a space. `|` marks the caret, before and after the key.
+for (const [key, before, after, items] of [
+  [
+    "Shift+Tab",
+    "- Alpha\n  +|\n- Charlie",
+    "- Alpha\n  +|\n- Charlie",
+    [
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zulu\n- Alpha\n  +|\n- Charlie",
+    "- Zulu\n  - Alpha\n    +|\n- Charlie",
+    [
+      ["Zulu", null, 1, null],
+      ["Alpha\n+", "Zulu", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zulu\n- Alpha\n  +|\n- Charlie",
+    "- Zulu\n- Alpha\n  +|\n- Charlie",
+    [
+      ["Zulu", null, 1, null],
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  *|\n- Charlie",
+    "- Alpha\n  *|\n- Charlie",
+    [
+      ["Alpha\n*", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  1.|\n- Charlie",
+    "- Alpha\n  1.|\n- Charlie",
+    [
+      ["Alpha\n1.", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zulu\n- Alpha\n  2.|\n- Charlie",
+    "- Zulu\n  - Alpha\n    2.|\n- Charlie",
+    [
+      ["Zulu", null, 1, null],
+      ["Alpha\n2.", "Zulu", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zulu\n- Alpha\n  2. Bravo|\n- Charlie",
+    "- Zulu\n  - Alpha\n    2. Bravo|\n- Charlie",
+    [
+      ["Zulu", null, 1, null],
+      ["Alpha\n2. Bravo", "Zulu", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. Alpha\n   1)|\n2. Charlie",
+    "1. Alpha\n   1)|\n2. Charlie",
+    [
+      ["Alpha\n1)", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. Alpha\n   +|\n2. Charlie",
+    "1. Alpha\n   +|\n2. Charlie",
+    [
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- [ ] Alpha\n  +|\n- [x] Charlie",
+    "- [ ] Alpha\n  +|\n- [x] Charlie",
+    [
+      ["Alpha\n+", null, 1, false],
+      ["Charlie", null, 1, true],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "> - Alpha\n>   +|\n> - Charlie",
+    "> - Alpha\n>   +|\n> - Charlie",
+    [
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  - Bravo\n    +|\n- Charlie",
+    "- Alpha\n- Bravo\n  +|\n- Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- - Alpha\n    +|\n- Charlie",
+    "-\n- Alpha\n  +|\n- Charlie",
+    [
+      ["", null, 1, null],
+      ["Alpha\n+", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zulu\n- Alpha\n\n  Para\n  +|\n- Charlie",
+    "- Zulu\n  - Alpha\n\n    Para\n    +|\n- Charlie",
+    [
+      ["Zulu", null, 1, null],
+      ["Alpha", "Zulu", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} with the caret on a line of an item's words that looks like a marker moves that item: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const caret = field.selectionStart;
+    const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(caret), edit.map(caret));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+  });
+}
+
 // Shift+Tab outdents its own item and changes no other item's level. The item's later
 // siblings stay at their level as its children, as the Proof editor's lift leaves them: a
 // document stores `2. Charlie\n   1. Delta` for the first row. Left as they were, `   3. Delta`

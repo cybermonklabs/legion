@@ -8,6 +8,7 @@ import {
   holdsWords,
   type Item,
   indentation,
+  interruptsParagraph,
   type LineItem,
   type List,
   type ListMarker,
@@ -146,7 +147,10 @@ export function joinsList(
  *  `parentParagraph` (`lineParagraph`), a blank line goes before it too. The blocks `after`,
  *  which follow the list in `parent`'s item, move by as far as the last lifted item's content
  *  column stands from `parent`'s (`contentIndent`), so they stay in the lifted item, where the
- *  Proof editor puts them. Where that item ends the list and holds nothing beyond its marker
+ *  Proof editor puts them; where they open with a list on the line right after the paragraph
+ *  that item ends with, at the end of the list, and its first item cannot interrupt that
+ *  paragraph, a blank line goes before it too, so CommonMark keeps it a list. Where that item
+ *  ends the list and holds nothing beyond its marker
  *  line, its marker on a line of its own or after `parent`'s, a blank line after it would end
  *  it, empty, and leave the blocks out of the list: the blank lines between its marker line and
  *  the blocks go, so they stay in it. Where `apart`, as for the newline key on that item
@@ -244,6 +248,23 @@ export function liftItems(
   const blocksEnd = original(lastBlock);
   let shift = column - (parent.baseColumn + contentIndent(parent));
   let shiftFrom = blocksStart;
+  // A list right after the paragraph the last lifted item ends with, where that item ends the
+  // list, comes to its content column, where a first item that cannot interrupt the paragraph,
+  // an empty one or one numbered other than 1, would be more of the paragraph's words: a blank
+  // line goes before it, as the document editor writes it.
+  const paragraphEnd =
+    last === list.children.length - 1 ? endingParagraph(list.children[last], original) : undefined;
+  const firstItem = after[0].type === "list" ? after[0].children[0] : undefined;
+  const firstHead =
+    firstItem === undefined ? undefined : selectionMarker(text, firstItem, quotes, original);
+  const spaced =
+    firstHead !== undefined &&
+    followsParagraph(text, firstHead, paragraphEnd) &&
+    (!interruptsParagraph(firstHead) || lineContinuesParagraph(text, firstHead, paragraphEnd));
+  if (spaced) {
+    const blank = quotedBlankLine(text, blocksStart, firstHead);
+    edits.push({ end: blocksStart, start: blocksStart, text: blank });
+  }
   if (empty !== undefined) {
     // The blank lines after the empty item's marker line go.
     edits.push({ end: blocksStart - 1, start: text.indexOf("\n", empty.head.end), text: "" });
@@ -291,7 +312,7 @@ export function liftItems(
     }
   }
   if (shift !== 0 && shiftFrom > 0) shiftLines(text, shiftFrom, blocksEnd, shift, quotes, edits);
-  return empty === undefined && shift === 0 ? end : blocksEnd;
+  return empty === undefined && shift === 0 && !spaced ? end : blocksEnd;
 }
 
 /** The edit that makes `edits`, in order of `start` and apart, to `text` from `start` to `end`. */

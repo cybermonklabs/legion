@@ -465,10 +465,12 @@ function itemParagraphs(markdown: string, words: string): readonly string[] | un
 // Shift+Tab lifts an item out of its parent with what follows it there: the later items of its
 // list, and the parent's later blocks, such as another sublist or a paragraph. Those blocks move
 // by as far as the lifted item's content column stands from the parent's, so they stay in the
-// lifted item, where the Proof editor puts them. A parent whose marker ends its line has its
-// content one column past the marker, whatever spaces follow it. A caret in Bravo and a selection
-// from Alpha's line start into Bravo's words both lift Bravo alone, and each later word keeps its
-// characters.
+// lifted item, where the Proof editor puts them. A sublist there whose first item cannot interrupt
+// a paragraph, an empty one or one numbered other than 1, would come right under the lifted item's
+// words and be more of them: a blank line, inside the line's quotes, goes before it, as the editor
+// writes it (`* Bravo\n\n  *`). A parent whose marker ends its line has its content one column
+// past the marker, whatever spaces follow it. A caret in Bravo and a selection from Alpha's line
+// start into Bravo's words both lift Bravo alone, and each later word keeps its characters.
 for (const [before, after, items, paragraphs] of [
   [
     "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
@@ -510,6 +512,39 @@ for (const [before, after, items, paragraphs] of [
       ["Bravo", null],
     ],
     ["Bravo", "more"],
+  ],
+  [
+    "- Alpha\n  - Bravo\n  +\n- Delta",
+    "- Alpha\n- Bravo\n\n  +\n- Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["", "Bravo"],
+      ["Delta", null],
+    ],
+    ["Bravo"],
+  ],
+  [
+    "- Alpha\n  - Bravo\n  2. Charlie\n- Delta",
+    "- Alpha\n- Bravo\n\n  2. Charlie\n- Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Charlie", "Bravo"],
+      ["Delta", null],
+    ],
+    ["Bravo"],
+  ],
+  [
+    "> - Alpha\n>   - Bravo\n>   +\n> - Delta",
+    "> - Alpha\n> - Bravo\n>\n>   +\n> - Delta",
+    [
+      ["Alpha", null],
+      ["Bravo", null],
+      ["", "Bravo"],
+      ["Delta", null],
+    ],
+    ["Bravo"],
   ],
 ] satisfies readonly (readonly [string, string, MarkdownItems, readonly string[]])[]) {
   for (const mode of ["caret", "selection"] as const) {

@@ -7,14 +7,14 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 
 /**
  * How the list keys read a list's Markdown source: the tree they read (`ITEM_WORDS`), the item a
- * line or a caret stands in (`locateLine`, `caretLineItem`), a marker and its columns
- * (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list context
- * (`withProbes`), the paragraph an item's line opens right after or continues (`lineParagraph`,
- * `lineContinuesParagraph`), and the blank line inside a line's quotes (`quotedBlankLine`). It
- * plans no edit, but names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item
- * moves both keys plan with are in `textarea-list-move.ts`, the places in an item's words in
- * `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
- * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
+ * line or a caret stands in (`locateLine`, `caretLineItem`) and the item whose words a line goes
+ * on with (`continuedItem`), a marker and its columns (`markerLine`, `marker`, `selectionMarker`),
+ * the probes that show a bare marker's list context (`withProbes`, `nestedByTab`), the paragraph
+ * an item's line opens right after or continues (`lineParagraph`, `lineContinuesParagraph`), and
+ * the blank line inside a line's quotes (`quotedBlankLine`). It plans no edit, but names the
+ * shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with are
+ * in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`, and each
+ * key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and `textarea-list-typing.ts`.
  */
 
 boundBlockNesting();
@@ -466,6 +466,45 @@ export function itemLines(
     }
   }
   return lines;
+}
+
+/** The list item whose words the line `line` stands in after their first line: a line of one of
+ *  the item's own paragraphs, or the underline of its setext heading, after that block's first.
+ *  CommonMark reads such a line as more of those words also where it looks like a list marker that
+ *  cannot interrupt a paragraph, an empty item's or one numbered other than 1, and the Proof
+ *  editor holds it as those words. Undefined where `line` is no such line. */
+export function continuedItem(nodes: readonly Block[], line: number): Item | undefined {
+  for (const node of nodes) {
+    const span = node.position;
+    // Blocks side by side share no line: only the one that spans `line` can hold it.
+    if (span === undefined || span.start.line > line || span.end.line < line) continue;
+    if (node.type === "blockquote" || node.type === "list") {
+      return continuedItem(node.children, line);
+    }
+    if (node.type !== "listItem") return undefined;
+    const words = node.children.find(
+      (child) =>
+        (child.type === "paragraph" || child.type === "heading") &&
+        child.position !== undefined &&
+        child.position.start.line < line &&
+        line <= child.position.end.line
+    );
+    return words === undefined ? continuedItem(node.children, line) : node;
+  }
+  return undefined;
+}
+
+/** Whether `candidate`, a bare marker on a line of the words of `holder` (`continuedItem`), is the
+ *  one Tab writes for an empty item it nests under those words (`sinkItem`, `itemTabEdit`):
+ *  `holder`'s own bullet, or in a numbered list 1 with `holder`'s delimiter. CommonMark reads it
+ *  as more of those words, or `-` as a setext underline, but the list keys read it as the item
+ *  Tab made, which the Proof editor holds as an empty item. Any other marker there is the words
+ *  the editor reads. */
+export function nestedByTab(text: string, holder: Item, candidate: ListMarker): boolean {
+  const at = holder.position?.start.offset;
+  const token = at === undefined ? undefined : markerLine(text, at, 0)?.token;
+  if (token === undefined) return false;
+  return candidate.token === (/^\d/.test(token) ? `1${token.at(-1)}` : token);
 }
 
 /** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
