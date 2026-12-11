@@ -1019,15 +1019,22 @@ func TestRenderAstralSymbolRunEdges(t *testing.T) {
 			}
 		}
 	}
-	corpus, err := os.ReadFile("testdata/corpus/astral-symbol-run-edges.md")
+	everyWriterReadsBack(t, names, corpusSeeds(t, "astral-symbol-run-edges", len(trees)), trees)
+}
+
+// corpusSeeds is the paragraphs of the corpus entry name, a seed for each of rows rows in order,
+// failing the test where the entry holds another number of paragraphs.
+func corpusSeeds(t *testing.T, name string, rows int) []string {
+	t.Helper()
+	corpus, err := os.ReadFile("testdata/corpus/" + name + ".md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	seeds := strings.Split(strings.TrimSuffix(string(corpus), "\n"), "\n\n")
-	if len(seeds) != len(trees) {
-		t.Fatalf("the corpus entry astral-symbol-run-edges holds %d paragraphs, want one for each of the %d rows", len(seeds), len(trees))
+	if len(seeds) != rows {
+		t.Fatalf("the corpus entry %s holds %d paragraphs, want one for each of the %d rows", name, len(seeds), rows)
 	}
-	everyWriterReadsBack(t, names, seeds, trees)
+	return seeds
 }
 
 // treeRun is a run of a paragraph as the editor holds it, as the shared trees
@@ -1201,15 +1208,7 @@ func TestAJoinedRunBesideASymbolOutsideTheBMPKeepsBothMarks(t *testing.T) {
 		{Text: "Mid", Marks: []treeMark{emphasis}},
 		{Text: "y"},
 	})
-	corpus, err := os.ReadFile("testdata/corpus/joined-run-beside-a-symbol-outside-the-bmp.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seeds := strings.Split(strings.TrimSuffix(string(corpus), "\n"), "\n\n")
-	if len(seeds) != len(trees) {
-		t.Fatalf("the corpus entry joined-run-beside-a-symbol-outside-the-bmp holds %d paragraphs, want one for each of the %d rows", len(seeds), len(trees))
-	}
-	everyWriterReadsBack(t, names, seeds, trees)
+	everyWriterReadsBack(t, names, corpusSeeds(t, "joined-run-beside-a-symbol-outside-the-bmp", len(trees)), trees)
 }
 
 // rendersBackAsItsReading renders each tree, whose paragraph stands in the blocks its block names
@@ -1363,6 +1362,32 @@ func TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers(t *testing.T) 
 		}
 	}
 	rendersBackInBothParsers(t, names, read)
+}
+
+// A run that reads back under no reader and holds a space it can be cut at is written in a
+// spelling for each segment where no one spelling reads back (spellBySegment), each chosen among
+// the writings the search made. A final resort that pairs a backslash is thrown away where it
+// holds a delimiter run the browser editor's engine cannot open or close beside U+0085 and the
+// first writing holds none, which no read-back shows (finalResorts), so no segment is written in
+// its spelling either. The tree is plain `p q`, then a strikethrough over a strong `.` and over
+// U+0085, a backslash and `x`. Its first writing, which the engine reads as the tree and Go reads
+// otherwise, is kept; that resort writes the segment after the space `&#113;~~**.**`, U+0085 and
+// `\\&#120;~~`, which closes the strong between `.` and U+0085, a letter to the engine, where the
+// engine closes no run. The engine must read the rendering back as the tree.
+func TestNoSegmentIsWrittenInAFinalResortThrownAwayBesideU0085(t *testing.T) {
+	t.Parallel()
+	const name = "plain p q, a strikethrough over a strong . and over U+0085, a backslash and x"
+	strike, strong := treeMark{Type: "strike_through"}, treeMark{Type: "strong", Marker: "*"}
+	tree := runsParagraph(t, name, []treeRun{
+		{Text: "p q"},
+		{Text: ".", Marks: []treeMark{strike, strong}},
+		{Text: "\u0085\\x", Marks: []treeMark{strike}},
+	}, "")
+	rendered := renderings(t, []string{name}, []*Node{tree})[0]
+	want, _ := paragraphReadingOf(tree, "")
+	if reading, holds := paragraphReadingOf(engineReadings(t, []string{rendered})[0], ""); !holds || !reading.equal(want) {
+		t.Errorf("%s: the engine reads the rendering %q as %s, want %s", name, rendered, reading, want)
+	}
 }
 
 // Both readers decode a numeric character reference to a control character other than a tab, a

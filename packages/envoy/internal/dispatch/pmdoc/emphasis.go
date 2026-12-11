@@ -195,8 +195,14 @@ func classifiedApart(char rune) bool {
 	return util.IsSpaceRune(char) != literalEnd(char) || util.IsPunctRune(char) != literalPunctuation(char)
 }
 
+// referenceDecodesBack reports whether both readers decode char's numeric reference back to char
+// (numericReferenceCharacter), rather than to U+FFFD.
+func referenceDecodesBack(char rune) bool {
+	return numericReferenceCharacter(int(char)) == char
+}
+
 // apartAsIs reports whether the readers put char in different classes (classifiedApart) and the
-// writer writes it as it is, since both decode its reference as U+FFFD (numericReferenceCharacter):
+// writer writes it as it is, since both decode its reference as U+FFFD (referenceDecodesBack):
 // U+0085, whitespace to goldmark and a letter to the browser editor's engine. A delimiter run
 // closes right before it, or opens right after it, for the engine only where the character on the
 // run's other side is no punctuation, and for goldmark wherever that character is no whitespace,
@@ -204,11 +210,11 @@ func classifiedApart(char rune) bool {
 // flankFirst and flankLast, flanksJoinedRun): a reference would cost the engine the run, and
 // gains goldmark nothing.
 func apartAsIs(char rune) bool {
-	return classifiedApart(char) && numericReferenceCharacter(int(char)) != char
+	return classifiedApart(char) && !referenceDecodesBack(char)
 }
 
 // asIsAround reports whether a character no reference both readers decode stands for
-// (numericReferenceCharacter), such as U+000B or U+0085, which the writer writes as it is, stands
+// (referenceDecodesBack), such as U+000B or U+0085, which the writer writes as it is, stands
 // at a far edge of the texts nodes[left] and nodes[right] that a run between them joins: the
 // first character of the left text or the last one before it, or the last character of the right
 // text or the first one after it.
@@ -217,8 +223,7 @@ func asIsAround(nodes []*Node, left, right int) bool {
 		if index < 0 || index >= len(nodes) || nodes[index].Type != "text" || nodes[index].Text == "" {
 			return false
 		}
-		char := edge(nodes[index].Text)
-		return numericReferenceCharacter(int(char)) != char
+		return !referenceDecodesBack(edge(nodes[index].Text))
 	}
 	return asIs(left-1, lastRune) || asIs(left, firstRune) || asIs(right, lastRune) || asIs(right+1, firstRune)
 }
@@ -280,11 +285,11 @@ func turnsBetween(one, other flankingClass) bool {
 // flanksAsReference reports whether char, written right beside a delimiter run, may be written as
 // its numeric reference, punctuation to both readers, for the run to open or close: where either
 // reader takes char for a letter as it is (outsideNeutral) and both decode its reference back to
-// it (numericReferenceCharacter). Both decode a reference to a control character other than a tab,
+// it (referenceDecodesBack). Both decode a reference to a control character other than a tab,
 // a line feed, a form feed and a carriage return, such as U+0085, or to a noncharacter as U+FFFD,
 // so such a character is written as it is, and the run beside it may stay literal delimiters.
 func flanksAsReference(char rune) bool {
-	return !outsideNeutral(char) && numericReferenceCharacter(int(char)) == char
+	return !outsideNeutral(char) && referenceDecodesBack(char)
 }
 
 // edgeNeutral reports whether char, the first or last character of a text written right inside a

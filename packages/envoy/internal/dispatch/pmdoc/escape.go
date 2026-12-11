@@ -626,12 +626,8 @@ func besideDelimiter(value string, offset int, delimiter byte, context escapeCon
 // beside its escape, punctuation to both. Both readers put every ASCII character in one class, so
 // only a neighbour outside ASCII is decoded and classified.
 func besideClassifiedApart(value string, offset int) bool {
-	if offset > 0 && value[offset-1] >= utf8.RuneSelf {
-		if before, _ := utf8.DecodeLastRuneInString(value[:offset]); classifiedApart(before) {
-			return true
-		}
-	}
-	return offset+1 < len(value) && value[offset+1] >= utf8.RuneSelf && classifiedApart(firstRune(value[offset+1:]))
+	return offset > 0 && value[offset-1] >= utf8.RuneSelf && classifiedApart(lastRune(value[:offset])) ||
+		offset+1 < len(value) && value[offset+1] >= utf8.RuneSelf && classifiedApart(firstRune(value[offset+1:]))
 }
 
 func emphasisDelimiter(value string, offset int, delimiter byte, scan *forwardScan) bool {

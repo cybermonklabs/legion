@@ -92,16 +92,17 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-	// keepsUnseen is whether the first writing holds a delimiter run the browser editor's engine
-	// cannot open or close beside U+0085 (misflankedUnseen), which a final resort that pairs a
-	// backslash may then hold too (finalResorts).
-	keepsUnseen := r.misflankedUnseen(from)
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
 	firstReads := readsBackUnder(r.b.Bytes()[from:], prefix, labels, signature)
 	if firstReads == readBackReaderCount {
 		return
 	}
+	// keepsUnseen is whether the first writing, still in the buffer here, holds a delimiter run the
+	// browser editor's engine cannot open or close beside U+0085 (misflankedUnseen), which a final
+	// resort that pairs a backslash may then hold too (finalResorts); only a run whose first writing
+	// reads back under no reader is written in one.
+	keepsUnseen := firstReads == 0 && r.misflankedUnseen(from)
 	written := string(r.b.Bytes()[from:])
 	// segments is the run's segments, nil where it holds no cut or its first writing reads back
 	// under a reader: only a run no writing reads back under inlineMarkdown is spelled by segment
@@ -124,16 +125,17 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		for index, spelling := range spellings {
 			r.b.Truncate(from)
 			r.segments = segments
-			discarded := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused() ||
-				spelling.pairBackslash && spelling.flankingFused && !keepsUnseen && r.misflankedUnseen(from)
+			fused := r.writeInlineRun(nodes, prefix, context, spelling) && spelling.discardsFused()
+			unseen := spelling.pairBackslash && spelling.flankingFused && !keepsUnseen && r.misflankedUnseen(from)
 			r.segments = nil
 			// bound is how many readers, from the first, every group of the run's segments reads
-			// back under, which the whole reads back under no more of.
+			// back under, which the whole reads back under no more of. A writing thrown away for a
+			// run beside U+0085 leaves no segment to be written in its spelling either.
 			bound := readBackReaderCount
 			if segments != nil && r.err == nil {
-				bound = segments.read(r.b.Bytes()[from:], spelling, readsByBytes)
+				bound = segments.read(r.b.Bytes()[from:], spelling, unseen, readsByBytes)
 			}
-			if discarded {
+			if fused || unseen {
 				reads[index] = -1
 				continue
 			}
@@ -804,13 +806,7 @@ func hasDelimiterMark(marks []Mark) bool {
 func (r *renderer) misflankedUnseen(from int) bool {
 	written := r.b.Bytes()
 	for _, run := range r.markRuns {
-		before, after := ' ', ' '
-		if run.start > from {
-			before, _ = utf8.DecodeLastRune(written[:run.start])
-		}
-		if run.end < len(written) {
-			after, _ = utf8.DecodeRune(written[run.end:])
-		}
+		before, after := run.sides(written, from)
 		if !apartAsIs(before) && !apartAsIs(after) {
 			continue
 		}
@@ -866,16 +862,17 @@ func flanksJoinedRun(flanking bool, char, beyond rune, asIsNear bool) bool {
 	if !flanksAsReference(char) {
 		return false
 	}
-	goldmarkTurns := turnsBetween(goldmarkClassInside(char), goldmarkClassInside(beyond))
-	engineTurns := turnsBetween(engineClassInside(char), engineClassInside(beyond))
+	goldmarkBeyond, engineBeyond := goldmarkClassInside(beyond), engineClassInside(beyond)
+	goldmarkTurns := turnsBetween(goldmarkClassInside(char), goldmarkBeyond)
+	engineTurns := turnsBetween(engineClassInside(char), engineBeyond)
 	if goldmarkTurns && engineTurns {
 		return false
 	}
-	if !flanksAsReference(beyond) && (goldmarkTurns && goldmarkClassInside(beyond) != flankingPunctuation ||
-		engineTurns && engineClassInside(beyond) != flankingPunctuation) {
+	if !flanksAsReference(beyond) && (goldmarkTurns && goldmarkBeyond != flankingPunctuation ||
+		engineTurns && engineBeyond != flankingPunctuation) {
 		return false
 	}
-	return flanking || goldmarkTurns && !engineTurns || engineTurns && !goldmarkTurns && !asIsNear
+	return flanking || goldmarkTurns || engineTurns && !asIsNear
 }
 
 // syntaxEdge stands for the syntax of a link, a code span or a strikethrough written right beside

@@ -100,6 +100,20 @@ type markRun struct {
 	opens, closes bool
 }
 
+// sides is the character written right before run and the one right after it in written, the
+// markdown whose inline run begins at from: a space where run begins that inline run or ends the
+// markdown, since the start and end of a line count as whitespace.
+func (run markRun) sides(written []byte, from int) (before, after rune) {
+	before, after = ' ', ' '
+	if run.start > from {
+		before, _ = utf8.DecodeLastRune(written[:run.start])
+	}
+	if run.end < len(written) {
+		after, _ = utf8.DecodeRune(written[run.end:])
+	}
+	return before, after
+}
+
 // recordMarkRuns records the delimiter runs that the marks written from from to the markdown's end,
 // their closers ending at closed, wrote beside a text: the run they begin with and the run they end
 // with, where each is a run of `*` or `~`. A run between two of their links' or code spans' syntax
@@ -138,13 +152,7 @@ func (r *renderer) recordMarkRuns(from, closed int) {
 func (r *renderer) misflanked(from int) bool {
 	written := r.b.Bytes()
 	for _, run := range r.markRuns {
-		before, after := ' ', ' '
-		if run.start > from {
-			before, _ = utf8.DecodeLastRune(written[:run.start])
-		}
-		if run.end < len(written) {
-			after, _ = utf8.DecodeRune(written[run.end:])
-		}
+		before, after := run.sides(written, from)
 		left, right := flanks(before, after)
 		if run.opens && !left || run.closes && !right {
 			return true
