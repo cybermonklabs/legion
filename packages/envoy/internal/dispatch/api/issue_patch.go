@@ -355,8 +355,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	// Each link's kind, free text, is stored with line feeds alone (pmdoc.LineFeeds), as every
-	// free text a write stores is. It is rewritten here, before the closed-issue gate compares the
-	// links with the stored ones.
+	// free text a write stores is.
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
