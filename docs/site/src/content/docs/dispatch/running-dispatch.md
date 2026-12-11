@@ -828,6 +828,12 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
+Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
+Each loop runs once per period across the servers.
+Together with three leased woken loops, they make seventeen leased loops among twenty-six leased names.
+Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
+
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
@@ -845,6 +851,13 @@ A document edit's own notification goes out in the transaction that writes the e
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
+
+Each Dispatch server process has a ceiling of 126 connections, including 34 lease connections and one direct HNSW freeze work connection.
+The HNSW freeze uses one lease reservation and one direct work connection.
+That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Count serving, surge and terminating Dispatch processes together when sizing a roll.
+A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 126 = 504 > 497`).
+A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 126 = 756 <= 797`), not seven.
 
 What a reader sees while two servers are serving:
 
@@ -924,6 +937,53 @@ Dispatch announces a new version on NATS (`server.started`) once every running s
 not as each one starts: a rollout announces once its last old server has stopped, restarting
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
+
+## HNSW heap freezing
+
+Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
+The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
+
+Its fixed hourly ticker starts at boot, under the normal `hnsw-freeze` duty lease.
+Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema.
+It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
+It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
+The login must own the table or have `MAINTAIN` on it.
+
+The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
+Only the VACUUM has `lock_timeout=30s` and `statement_timeout=0`.
+Following catalog reads use the connection's original settings.
+An ordinary autovacuum yields when PostgreSQL cancels it for the lock request.
+A wraparound autovacuum does not, and the job logs `lock_not_taken` and leaves the table to a later pass.
+No session is cancelled or terminated by the job.
+
+The VACUUM backend also takes a nonblocking session advisory work lock in the two-int namespace `FRZE` (`0x46525A45`), key zero, for the whole pass.
+This guard remains with a busy backend if a process dies before that backend ends, even if the idle backend holding the normal duty lease has exited.
+A successor that finds this guard held skips and retries only at a later normal pass.
+
+Cleanup unlocks on ordinary successful completion, then closes the connection.
+Cancellation and errors close it without sending an unlock.
+The dial and cleanup each have a five-second bound.
+A running VACUUM has no statement deadline.
+
+Each qualifying heap gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
+A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
+`reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
+A successful unchanged freeze under an old snapshot can omit that report.
+The actual catalog value is still read and logged.
+The notice handler matches the exact heap, never its separate TOAST summary.
+
+The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
+It includes `threshold` and `tables`.
+`tables` is a JSON string of `{"table":"schema.table","age":N}` entries sampled before vacuum.
+That inventory includes below-threshold heaps, deduplicates multiple indexes and is `[]` when empty.
+Below-threshold heaps get no run line.
+
+`DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
+`DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+Both settings are refused unless `DISPATCH_TEST_HOOKS=1`.
+Neither belongs in a deployment.
+The scenario and seed proof driver independently requires a loopback PostgreSQL address.
+The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
 ## Migrations
 
