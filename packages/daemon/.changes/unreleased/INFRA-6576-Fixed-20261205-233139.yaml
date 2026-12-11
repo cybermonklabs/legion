@@ -29,6 +29,16 @@ body: |-
     the pod. While a project is paused, a pause stop whose record the store did not take, which a
     supervised claim's machine still owes it, retired claims included, holds the pod as the pause's
     hold does, so no update round reads or replaces it. The daemon logs each such stop once.
+    A person's confirmation that the workspace of a pod no path can read may go does not let the
+    idle release, an update round or a launch take a pod a pause stop covers; only the close of
+    the pod, once its issue has left the workflow, uses it. The workspace-no-reader notices of such
+    a pod say so and ask no person while the issue is in the workflow, and a launch's keep over a
+    read of every head that found no reader records the pod's no-reader decline, which no timer
+    reads again. An idle release that a confirmation lets go on, over a pod no stop covers, records
+    `readConfirmed` on its teardown row, whose fence counts only a clean read of every head as
+    clean, so a stop after the release's check still cancels the teardown, and its line says that
+    the read failed and the confirmation let it through. While a claim's machine is in a decision,
+    such a check waits as the teardown does.
     The lines of these acts name the pod's UID, the read's scope and what it found. The scope is
     `allHeads` or `ordinary`, or `unrecorded` when an older release row did not record its scope.
     Store migration `20261205195710_pause_stop_pod` adds `project_pause_stops.pod_uid`, the
@@ -36,8 +46,8 @@ body: |-
     the controller's last update-stalled notice of the issue's pod named, which a later silent
     keep of a read that could not be made no longer changes; a stop row written before it names no
     pod, and the daemon binds it to the issue's live pod at its first read of the row. Its way back,
-    in `docs/rollbacks/20261205195710_pause_stop_pod.md`, also takes the outbox key `readScope` off
-    each queued `issue_release` row, which the release before refuses.
+    in `docs/rollbacks/20261205195710_pause_stop_pod.md`, also takes the outbox keys `readScope` and
+    `readConfirmed` off each queued `issue_release` row, which the release before refuses.
 time: 2026-12-05T23:31:39Z
 custom:
     Issue: INFRA-6576

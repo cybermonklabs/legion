@@ -1072,7 +1072,8 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 // have left a commit on a head that no working copy and no bookmark reaches, which only that read
 // counts, and the stop covers the pod however many roles of it have run since. That check names no
 // role and no claim, since no claim's shim reads it, and the mark still names checkClaim's role. Its
-// decline tells nobody (declineFor). The teardown then takes the pod the read was made over or
+// ordinary decline tells nobody, and a read of it that finds no reader tells the architect and the
+// controller (declineFor). The teardown then takes the pod the read was made over or
 // nothing (record.IssueRelease.PodUID), so a pod that took that pod's place is never torn down on
 // its read. The teardown carries the read's scope (record.IssueRelease.ReadScope), which its line
 // names. A teardown over the ordinary read reads the stops again, and a stop that covers the pod

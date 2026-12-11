@@ -111,7 +111,7 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 				}
 				rig.clock.advance(3 * podUpdateGrace)
 				noReader := noReaderRead(podUpdateIssue, podUpdatePod)
-				decline, err := noReaderDecline(podUpdateIssue, claim.RoleArchitect, store.PodReleaseUpdateRound, rig.clock.Now(), noReader, store.DeclinedWork{})
+				decline, err := noReaderDecline(podUpdateIssue, claim.RoleArchitect, store.PodReleaseUpdateRound, rig.clock.Now(), noReader, store.DeclinedWork{}, false)
 				if err != nil {
 					t.Fatal(err)
 				}

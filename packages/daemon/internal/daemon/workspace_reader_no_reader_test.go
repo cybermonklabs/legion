@@ -84,7 +84,12 @@ var noReaderStepLinks = []string{"“A pod no reader can read” in docs/kuberne
 //   - where no shim was asked, the architect's copy asks no person and asks the controller, in a
 //     Dispatch comment on the issue, to resume a role; the controller's copy starts one with
 //     resume_agent, reads lastEvidence, and only then opens the ask "Pod release of <issue>", has
-//     the same step of the day's report, and confirms, as in the case above.
+//     the same step of the day's report, and confirms, as in the case above;
+//   - where a stop of a project's pause covers the pod, each copy says that no confirmation lets
+//     the idle release, an update round or a launch take it, names the runbook that carries the
+//     disk's work out and the pause's rules, and has no role push; the architect's copy opens no
+//     ask, and the controller's asks nobody "while <issue> is in the workflow", has the step of the
+//     day's report, and opens the ask and confirms only once the issue "has left the workflow".
 func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, shows noReaderCase) {
 	t.Helper()
 	carries := func(reader, copy string, words ...string) {
@@ -128,6 +133,15 @@ func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, s
 		carries("architect", architect, comment, "resume one")
 		lacks("architect", architect, ask)
 		carries("controller", controller, append([]string{"resume_agent", "lastEvidence", ask}, confirms...)...)
+		carries("controller", controller, daily...)
+	case noReaderStopCovered:
+		covered := []string{"no person's confirmation lets the idle release, an update round or a launch delete this disk",
+			"“Carrying unpushed work out of an issue's pod” in docs/kubernetes.md", "“Pausing a project” in docs/kubernetes.md"}
+		carries("architect", architect, covered...)
+		carries("controller", controller, covered...)
+		lacks("architect", architect, ask, "push that work to legion/"+issue)
+		lacks("controller", controller, "push that work to legion/"+issue)
+		carries("controller", controller, append([]string{"while " + issue + " is in the workflow", issue + " has left the workflow", ask}, confirms...)...)
 		carries("controller", controller, daily...)
 	}
 }
@@ -492,7 +506,7 @@ func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
 	credential := "the shim of the tester fetched https://" + userinfo + "example.com/repo and was refused"
 	noReader := &runtime.NoWorkspaceReaderError{Issue: "LEGION-208", PodUID: readerPod, Evidence: []string{long, credential, "a short line"}}
 	given := slices.Clone(noReader.Evidence)
-	decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseIdleRelease, time.Now(), noReader, store.DeclinedWork{})
+	decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseIdleRelease, time.Now(), noReader, store.DeclinedWork{}, false)
 	if err != nil {
 		t.Fatalf("the decline of a pod no path can read: %v", err)
 	}
@@ -671,39 +685,121 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 	}
 }
 
+// A read that found no reader of a pod a stop of a project's pause covers tells the architect and
+// the controller that no person's confirmation lets the idle release, an update round or a launch
+// take the pod (noReaderStopCovered), so nobody asks a person while the issue is in the workflow.
+// The idle release of the live planner's pod finds no reader, a role's shim having refused the
+// read, with:
+//
+//   - a_stop_row_names_the_pod: a pause's stop row names the pod (stopRowIn), which the check
+//     reads in the store by the pause's Dispatch key (stopCoversRead);
+//   - a_stop_the_testers_machine_owes_names_the_pod: the stop's transaction failed, so the tester's
+//     machine owes the stop and the store holds no row of it (owedStopDuringCheck), which the
+//     check reads on the claims' views;
+//   - control:_a_stop_row_names_another_pod and control:_no_stop: no stop covers the pod, and the
+//     copies have the architect ask a person, as for any shim's refusal (noReaderRefused).
+//
+// The close of a left pod is outside that rule, since a person's confirmation still closes such a
+// pod (TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod): with a stop row that names the pod
+// (a_left_pod_close_of_a_pod_a_stop_row_names), its copies still have the architect ask a person.
+//
+// Where the check reads no stop, every row's copies ask a person; where the close reads the stops,
+// its copies tell nobody to ask for the confirmation that closes the pod.
+func TestANoReaderReadOfAPodAStopCoversSaysNoConfirmationLetsItGo(t *testing.T) {
+	t.Parallel()
+	stopRowNaming := func(pod string) func(t *testing.T, rig *idleRig) {
+		return func(t *testing.T, rig *idleRig) {
+			t.Helper()
+			rig.stopRowIn(t, pod)
+			stops, err := rig.st.PauseStopPodsOf(context.Background(), rig.runner.dispatchProject, []string{rig.issue.Key})
+			if err != nil || !stops[rig.issue.Key].Covers(pod) {
+				t.Fatalf("the stops of the pauses of %s = %+v, %v; want a stop row that names %s", rig.issue.Key, stops, err, pod)
+			}
+		}
+	}
+	liveRig := func(t *testing.T) *idleRig {
+		rig := newLeftPodRig(t, false)
+		rig.wireStopReads()
+		return rig
+	}
+	idleRelease := func(rig *idleRig) { rig.w.releaseIdlePods(context.Background()) }
+	for _, tc := range []struct {
+		name  string
+		rig   func(t *testing.T) *idleRig
+		pod   string
+		stop  func(t *testing.T, rig *idleRig)
+		pass  func(rig *idleRig)
+		act   store.PodReleaseAct
+		shows noReaderCase
+	}{
+		{name: "a_stop_row_names_the_pod", rig: liveRig, pod: readerPod, stop: stopRowNaming(readerPod), pass: idleRelease,
+			act: store.PodReleaseIdleRelease, shows: noReaderStopCovered},
+		{name: "a_stop_the_testers_machine_owes_names_the_pod", rig: liveRig, pod: stoppedReleasePod,
+			stop: func(t *testing.T, rig *idleRig) { owedStopDuringCheck(t, rig)() }, pass: idleRelease,
+			act: store.PodReleaseIdleRelease, shows: noReaderStopCovered},
+		{name: "control:_a_stop_row_names_another_pod", rig: liveRig, pod: readerPod, stop: stopRowNaming(readerOtherPod), pass: idleRelease,
+			act: store.PodReleaseIdleRelease, shows: noReaderRefused},
+		{name: "control:_no_stop", rig: liveRig, pod: readerPod, stop: func(*testing.T, *idleRig) {}, pass: idleRelease,
+			act: store.PodReleaseIdleRelease, shows: noReaderRefused},
+		{name: "a_left_pod_close_of_a_pod_a_stop_row_names", rig: leftPodCloseRig, pod: readerPod, stop: stopRowNaming(readerPod), pass: idlePasses,
+			act: store.PodReleaseLeftPodClose, shows: noReaderRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := tc.rig(t)
+			publisher := noticeRecipients(t, rig)
+			rig.rt.ScriptIssuePod(rig.issue.Key, tc.pod)
+			readsNoReader(rig.rt.Runtime, rig.issue.Key, tc.pod)
+			tc.stop(t, rig)
+			baseline := suspendedPods(rig)
+			tc.pass(rig)
+			rig.drain(t)
+			out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > baseline)
+			wantNoReaderKept(t, out, tc.pod, tc.act)
+			wantToldOnceEach(t, publisher.publishes(), rig.issue.Tree, rig.issue.Key, tc.pod, tc.act, tc.shows, out.records.Observations)
+		})
+	}
+}
+
 // Kept work comes before a shim's refusal (noReaderCaseOf): where the decline on record keeps
 // work that an earlier read found, each copy of the notice has a role push that work and asks no
 // person, whether or not a role's shim refused the later read. The store refuses every
 // confirmation of the pod while that decline keeps work (store.ErrPodReleaseNotNoReader, in
 // store/workspace_release.go), so the steps of a refusal would send a person to answer `Done`, and
-// the controller to confirm, for an act the store refuses. Each row holds the case and both copies'
-// steps (wantNoReaderSteps), so a swap of the two cases fails both the case and the text of a row
-// of kept work and a refusal.
+// the controller to confirm, for an act the store refuses. A stop of a project's pause that covers
+// the pod comes before both: no confirmation lets the idle release, an update round or a launch
+// take such a pod, so its copies ask no person while the issue is in the workflow, whatever the
+// read and the decline show. Each row holds the case and both copies' steps (wantNoReaderSteps),
+// so a swap of two cases fails both the case and the text of a row.
 func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
 	commits := store.DeclinedWork{Head: idleRigUnpushed.Head, Commits: 1}
 	changed := store.DeclinedWork{Head: idleRigUnpushed.Head, Changed: true}
 	for _, tc := range []struct {
-		name  string
-		kept  store.DeclinedWork
-		read  func(issue, pod string) *runtime.NoWorkspaceReaderError
-		shows noReaderCase
+		name    string
+		kept    store.DeclinedWork
+		read    func(issue, pod string) *runtime.NoWorkspaceReaderError
+		covered bool
+		shows   noReaderCase
 	}{
 		{name: "kept_commits_and_a_refusal", kept: commits, read: noReaderRead, shows: noReaderKeptWork},
 		{name: "a_kept_change_and_a_refusal", kept: changed, read: noReaderRead, shows: noReaderKeptWork},
 		{name: "kept_commits_and_no_shim_asked", kept: commits, read: launcherNoReaderRead, shows: noReaderKeptWork},
 		{name: "no_kept_work_and_a_refusal", read: noReaderRead, shows: noReaderRefused},
 		{name: "no_kept_work_and_no_shim_asked", read: launcherNoReaderRead, shows: noReaderUnasked},
+		{name: "a_covering_stop_and_a_refusal", read: noReaderRead, covered: true, shows: noReaderStopCovered},
+		{name: "a_covering_stop_and_no_shim_asked", read: launcherNoReaderRead, covered: true, shows: noReaderStopCovered},
+		{name: "a_covering_stop_and_kept_commits", kept: commits, read: noReaderRead, covered: true, shows: noReaderStopCovered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			noReader := tc.read(issue, readerPod)
-			if shows := noReaderCaseOf(noReader, tc.kept); shows != tc.shows {
-				t.Errorf("the case of a read with ShimRefused %t over a decline that keeps %+v = %d, want %d",
-					noReader.ShimRefused, tc.kept, shows, tc.shows)
+			if shows := noReaderCaseOf(noReader, tc.kept, tc.covered); shows != tc.shows {
+				t.Errorf("the case of a read with ShimRefused %t over a decline that keeps %+v, covered %t, = %d, want %d",
+					noReader.ShimRefused, tc.kept, tc.covered, shows, tc.shows)
 			}
-			architect, controller := noReaderNotice(issue, store.PodReleaseIdleRelease, noReader, tc.kept)
+			architect, controller := noReaderNotice(issue, store.PodReleaseIdleRelease, noReader, tc.kept, tc.covered)
 			wantNoReaderSteps(t, architect, controller, issue, readerPod, tc.shows)
 		})
 	}

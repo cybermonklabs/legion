@@ -860,6 +860,115 @@ func TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsR
 	ask("after the tester's turn", runtime.PauseStopReadEveryHead)
 }
 
+// A launch's keep of P over a read of every head of its disk that found no path of P that can read
+// it records the decline of a pod no path can read (recordPauseStopKept, noReaderDecline), as a
+// round's keep of such a pod does: reason workspace_no_reader, one record of the read, and its two
+// notices, to the architect and to the controller, queued once for P, so a second keep of P queues
+// none. Each copy names the launch and says that the stop covers P, so no person's confirmation
+// lets the idle release, an update round or a launch take it (noReaderStopCovered). No timer reads
+// P again: past pods.DeclineUnreadRetry the decline is due no retry, and the launch's next try still
+// keeps P with no read.
+//
+// control:_an_ordinary_failed_read: a read that could not be made keeps the silent decline,
+// workspace_unread, with no record of the read and no notice; past pods.DeclineUnreadRetry its
+// retry is due, and the launch's next try reads every head of P again.
+//
+// Where the launch's keep records the silent decline of a failed read for a read that found no
+// reader, nobody is told, and the next try past the hour reads P again.
+func TestALaunchsKeepOfAStoppedPodNoPathCanReadIsToldOnceAndReadOnNoTimer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{name: "no_path_can_read_the_pod", err: launcherNoReaderRead(podUpdateIssue, podUpdatePod), reason: pods.DeclineWorkspaceNoReader},
+		{name: "control:_an_ordinary_failed_read", err: errNotAffirmed, reason: pods.DeclineWorkspaceUnread},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const tester = claim.RoleTester
+			noReader := tc.reason == pods.DeclineWorkspaceNoReader
+			rig := newPodUpdateRig(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+			ask := func(what string) runtime.PauseStopAnswer {
+				t.Helper()
+				answer, err := rig.s.pauseStopCovers(rig.ctx, rig.tokens[tester], podUpdateIssue, podUpdatePod)
+				if err != nil {
+					t.Fatalf("the daemon's reading of the stops %s: %v", what, err)
+				}
+				return answer
+			}
+			keep := func() {
+				rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: rig.tokens[tester], Issue: podUpdateIssue, PodUID: podUpdatePod,
+					At: rig.clock.Now(), Err: tc.err})
+			}
+
+			keep()
+			if reason, pod := rig.keptReason(); reason != tc.reason || pod != podUpdatePod {
+				t.Fatalf("the decline row reads %q of pod %q after the launch's keep, want %s of P", reason, pod, tc.reason)
+			}
+			rig.clock.advance(podRoundRetry)
+			keep()
+			records, err := rig.st.WorkspaceReleaseRecords(rig.ctx, podUpdateProject, podUpdateIssue)
+			if err != nil {
+				t.Fatalf("read the records of %s: %v", podUpdateIssue, err)
+			}
+			architect := rig.architectNotices(record.WorkspaceNoReaderNotice)
+			var controller []record.ControllerNotice
+			for _, notice := range rig.notices() {
+				if notice.Kind == record.WorkspaceNoReaderNotice {
+					controller = append(controller, notice)
+				}
+			}
+			if !noReader {
+				if rows := noReaderRows(t, rig.pool, podUpdateIssue); rows != 0 || len(records.Observations) != 0 || len(architect) != 0 || len(controller) != 0 {
+					t.Fatalf("workspace-no-reader rows = %d, notices %+v to the architect and %+v to the controller, and records of reads that found no reader %+v; want none: the read could not be made",
+						rows, architect, controller, records.Observations)
+				}
+			} else {
+				if rows := noReaderRows(t, rig.pool, podUpdateIssue); rows != 2 {
+					t.Fatalf("workspace-no-reader rows after two keeps of P = %d, want the architect's and the controller's, queued once", rows)
+				}
+				observed := records.Observations
+				if len(observed) != 1 || observed[0].PodUID != podUpdatePod || observed[0].Operation != store.PodReleaseUpdateRound ||
+					observed[0].Architect.OutboxID == 0 || observed[0].Controller.OutboxID == 0 {
+					t.Fatalf("the records of reads that found no reader = %+v, want one of P by the update round's act, with both notices", observed)
+				}
+				if len(architect) != 1 || len(controller) != 1 {
+					t.Fatalf("workspace-no-reader notices queued = %d to the architect and %d to the controller, want one each", len(architect), len(controller))
+				}
+				wantNoReaderSteps(t, architect[0].Reason, controller[0].Reason, podUpdateIssue, podUpdatePod, noReaderStopCovered)
+				launch := "The launch of " + string(rig.tokens[tester])
+				for _, reason := range []string{architect[0].Reason, controller[0].Reason} {
+					if !strings.Contains(reason, launch) {
+						t.Errorf("the notice reads %q, want it to name the launch: %q", reason, launch)
+					}
+				}
+			}
+
+			if answer := ask("right after the keeps"); answer.Outcome != runtime.PauseStopKeepNow {
+				t.Fatalf("the daemon answered the launch %+v right after the keeps, want P kept now with no read", answer)
+			}
+			rig.clock.advance(pods.DeclineUnreadRetry + time.Minute)
+			if due := rig.issueDecline("past the retry").RetryDue(rig.clock.Now()); due == noReader {
+				t.Fatalf("the decline's retry is due = %t past %s, want %t", due, pods.DeclineUnreadRetry, !noReader)
+			}
+			answer := ask("past the hour a failed read waits")
+			if !noReader {
+				if answer.Outcome != runtime.PauseStopReadEveryHead {
+					t.Fatalf("the daemon answered the launch %+v past the retry, want a read of every head of P: the read could not be made", answer)
+				}
+				return
+			}
+			if answer.Outcome != runtime.PauseStopKeepNow || !strings.Contains(answer.Why, "no path could read its workspace") {
+				t.Fatalf("the daemon answered the launch %+v past the retry, want P kept now because no path could read it: no timer reads it again", answer)
+			}
+		})
+	}
+}
+
 // A turn of the tester that started before the launch's read of every head of P, and runs on after
 // it, can change P's disk after that read, so the launch's keep records the decline's moment before
 // that turn's start (keptMoment). While the turn still runs, the launch's next tries keep P now,

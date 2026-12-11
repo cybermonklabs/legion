@@ -719,7 +719,7 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		return declineOf(claim.RoleImplementer, "pod-1", at, runtime.WorkspaceWork{}, unread)
 	}
 	noReader := func(at time.Time) store.IdleReleaseDecline {
-		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
+		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{}, false)
 		if err != nil {
 			t.Fatal(err)
 		}

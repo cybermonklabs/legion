@@ -5361,12 +5361,18 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			}
 			unrecorded = err
 		}
-		read := teardownRead(scope, payload.PodUID)
+		read := teardownRead(scope, payload.PodUID, payload.ReadConfirmed)
 		switch {
 		case wrote && decision.SuspendsNoRole:
 			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
 				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
 					"sandbox", sandboxName, "claims", claims}, read...)...)
+		case wrote && payload.ReadConfirmed:
+			// The check found no path of the pod that can read the workspace, and a person's
+			// confirmation let the release go on (declineRelease): the line says so, and never that
+			// the read found nothing.
+			r.log.Info("outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake",
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation}, read...)...)
 		case wrote:
 			// The check before the role stops read the workspace and found no commit on a working
 			// copy or a local bookmark that origin does not hold and no working-copy change, or
@@ -5419,13 +5425,21 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 // teardownRead is the read the release's workspace check made before the teardown, as the release's
 // line names it in the words of the check's and the update round's lines (workspaceRead.attrs):
 // what it found, nothing that origin lacks, since a check that found work or failed cancelled the
-// release and the teardown waits for the check (store.IssueRelease); its scope (teardownScope,
+// release, but for a read that a person's confirmation let through (below), and the teardown waits
+// for the check (store.IssueRelease); its scope (teardownScope,
 // which releaseIssue reads once); and podUID, the pod it was made over, the pod the teardown takes
-// (record.IssueRelease.PodUID), "" for a role's read, which binds none. A release whose check read
-// no disk (scope "") names none.
-func teardownRead(scope, podUID string) []any {
-	if scope == "" {
+// (record.IssueRelease.PodUID), the pod the pass read the runtime holding, whoever made the read,
+// and "" where the runtime could not name it. A release whose check read no disk (scope "") names
+// none. A check that found no path of the pod that can read it and went on by a person's
+// confirmation (confirmed, record.IssueRelease.ReadConfirmed) made a read that failed, so the line
+// says so and that the confirmation let it through, never that the read found nothing.
+func teardownRead(scope, podUID string, confirmed bool) []any {
+	switch {
+	case scope == "":
 		return []any{"workspaceRead", "none"}
+	case confirmed:
+		return []any{"workspaceRead", "failed", "workspaceReadScope", scope, "workspaceReadPod", podUID,
+			"workspaceReadError", "no path of the pod could read its workspace", "workspaceReadConfirmed", true}
 	}
 	return []any{"workspaceRead", "found no work", "workspaceReadScope", scope, "workspaceReadPod", podUID}
 }

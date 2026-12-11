@@ -424,8 +424,10 @@ func (h podHolds) lacked(issue string, rt any) podHolds {
 // update-stalled notice (pods.IdleDecline.ControllerTold, recordPodKept), or the decline is of a
 // pod no path can read, whose observation queued its controller notice once (store's recordNoReader).
 // A person's confirmation that the workspace of such a pod can go, holding against the issue's
-// claims (view.Claims, pods.IdleDecline.Confirmed), ends that hold: the next round's read finds the
-// confirmation (roundConfirmed), without overriding a pause stop's clean-all-head requirement.
+// claims (view.Claims, pods.IdleDecline.Confirmed), ends that hold where no stop of a project's
+// pause covers the pod: the next round's read finds the confirmation (roundConfirmed). Over a pod a
+// stop covers, a confirmation ends nothing, since only a clean read of every head lets that pod go,
+// so the hold stands whatever confirmation holds.
 // A round over such a pod keeps it again (roundKeeps), and the launch still waits, so the sweep
 // opens no round over it while this holds (reconcileIssuePodUpdate). A round reopened at each sweep
 // would spend the project's round limits and a launcher's read for nothing. A row a silent keep
