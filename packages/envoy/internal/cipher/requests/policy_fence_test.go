@@ -1053,11 +1053,11 @@ func armedFetch(m *Machine, during func(ctx context.Context)) (arm func()) {
 // release of it (Values) each check its chain first, on the pool, under the set they captured; the
 // other replica commits a judge tag of 300 after that chain check has read the record and before
 // the operation's fenced transaction (armedFetch). The fence finds the head ahead of the set the
-// chain check read, so the operation runs once more under the new set: the reuse's ask, for 600
-// seconds, is then more than the new judge tag lets the judge grant, which Create refuses before it
-// looks for a live grant, and the release's chain check refuses the grant and ends it
-// (endJudgedGrant, under the new revision's fence). Neither decides under the set its first chain
-// check read: the reuse hands the grant back to nobody, and the release reads no value.
+// chain check read, so the operation runs once more under the new set. Both paths recheck and end
+// the old 600-second grant under the new revision's fence (endJudgedGrant). Create then refuses
+// the new 600-second request, which exceeds the new judge tag's 300 seconds. Neither decides under
+// the set its first chain check read: the reuse hands the grant back to nobody, and neither path
+// reads a value.
 func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"reuse", "values"} {
@@ -1083,13 +1083,16 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 				if moved != nil {
 					t.Fatalf("the commit after the chain check: %v", moved)
 				}
-				// The new set's judge tag lets the judge grant 300 seconds, and the ask runs once
-				// more under it: Create refuses the 600 it asks before any live grant is looked
-				// for, so the grant is handed back to nobody and stays as it was.
+				// Under the new set's 300-second judge tag, Create rechecks and ends the old
+				// 600-second grant under the head's fence before refusing the new 600-second
+				// request. No grant is handed back and no value is read.
 				if !errors.Is(err, ErrGrantRequiresLifetime) || got.ID != "" {
 					t.Fatalf("the reuse = %+v, %v; want no grant handed back and the new judge tag's refusal, ErrGrantRequiresLifetime", got, err)
 				}
-				requireGrantLive(t, m, dec.GrantID)
+				if got := reads.Load(); got != 0 {
+					t.Fatalf("the reuse read DEEL_API_KEY's value %d times; want none, since no set but the new one decided it", got)
+				}
+				requireEndedByTheHead(t, m, dec.GrantID)
 			} else {
 				release, err := m.Values(t.Context(), dec.GrantID, enr, ReleaseCall{})
 				if moved != nil {

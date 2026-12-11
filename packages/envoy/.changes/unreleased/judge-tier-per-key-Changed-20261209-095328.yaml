@@ -21,10 +21,18 @@ body: |-
   person decided), a `requesters` group not read in the last two hours, an approver group not read
   now or a failed Dispatch read. A release or reuse of
   a grant the judge decided ends it for good on that refusal of a key's tags, and pauses it for
-  any other name the policy does not serve. A key revoked while the request waited, or a final
-  aggregate record that does not verify, also leaves it pending with no grant until it ends
-  otherwise or expires. Each owner lists, revokes and dismisses only the judge's grants and expired
-  requests on its own keys. `envoy-broker profiles check --secrets-json` holds each listed secret
+  any other name the policy does not serve. A request re-checks every matching live grant of its
+  session at that grant's own accepted lifetime under one captured policy fence, even after a
+  newer candidate has selected the answer, and even when the request is then refused for an
+  unknown name, a value still waiting or a lifetime past a key's cap. Each ending refusal commits
+  before the answer, so restoring the tag or cap does not bring the grant back; a pause leaves
+  it live. Reuse keeps its newest-first target, GitHub-field and signed/default lifetime rules:
+  only a covering grant can be returned, a stop result permits no fallback to an older grant,
+  and a later pause cannot overrule a selected grant. A key revoked while the request waited, or
+  a final aggregate record that does not verify, also leaves the request pending with no grant
+  until it ends otherwise or expires. Each owner lists, revokes and dismisses only the judge's
+  grants and expired requests on its own keys.
+  `envoy-broker profiles check --secrets-json` holds each listed secret
   that has a `tier` tag to the load's tag rules at every tier, with `requesters` read by shape and
   no bound account's rule, so it exits 1 for a store that holds a secret they refuse, naming that
   secret and each profile made from it. `GET /v1/settings` adds `judge`; each `judge_keys` entry

@@ -867,7 +867,11 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // (profile_check.go) or ErrMixedApprovers (the evaluation's too). Each of them returns before
 // any end runs, since the main transaction ends requests only once the evaluation has answered
 // and the reuse path only once a live grant has: no request of that ask exists for the line to
-// name, and the session's next valid ask ends that request.
+// name, and the session's next valid ask ends that request. A live grant of the asked names is
+// another matter: an ask refused for a pending value, by the judge's pre-evaluation (an unknown
+// name, ErrMixedApprovers) or for a lifetime past a max-grant re-checks those grants first, under
+// the set it captured (reuseLiveGrant), so a grant whose authority ended for good ends before the
+// refusal is answered and restoring what took it away does not revive it; a pause leaves it live.
 //
 // An end takes the request's row lock after the advisory locks, which every Create takes in
 // sorted name order, and after the enrollment's lock for share. applyDecisionAttempt, which
@@ -1008,9 +1012,18 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	// A secret `agent-secrets secret create` made and has not yet filled is refused as such, never
 	// as unknown, which a caller takes as final: no request row, record or approver for it.
+	// requestErr is the first refusal of the new request before its transaction: such a name, the
+	// judge's pre-evaluation's refusal, or a lifetime past a max-grant. It is answered only after
+	// the reuse below has re-checked every live grant of these names under set, so the refusal
+	// never leaves standing a grant whose authority ended for good (an end of one name wins over
+	// another name's pause, as in a release). A read that fails before the reuse refuses the ask
+	// at once, with the earlier refusal where there is one: no re-check can be made without it,
+	// and the session's next ask or release makes one.
+	var requestErr error
 	for _, name := range names {
 		if m.Policy.PendingValue(set, name) {
-			return Request{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
+			requestErr = fmt.Errorf("%s %w", name, policy.ErrPendingValue)
+			break
 		}
 	}
 	// The target the request's signed locations name, which only a request for one name carries
@@ -1024,6 +1037,9 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// person's and the transaction's own.
 	facts, err := m.projectFacts(ctx, enr, names, set)
 	if err != nil {
+		if requestErr != nil {
+			return Request{}, requestErr
+		}
 		return Request{}, err
 	}
 	if narrowing != nil {
@@ -1035,10 +1051,16 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		// a request is refused policy.ErrNoProjectState, the case this choice exists to serve.
 		candidateFacts, err := m.projectFacts(ctx, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
 		if err != nil {
+			if requestErr != nil {
+				return Request{}, requestErr
+			}
 			return Request{}, err
 		}
 		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
+			if requestErr != nil {
+				return Request{}, requestErr
+			}
 			return Request{}, err
 		}
 		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
@@ -1053,22 +1075,27 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// a judge-tier key beside a human-tier key, or any request on a broker that runs no judge —
 	// keeps the ordinary lifetime rules.
 	var judged []SecretDecision
-	if m.Judge != nil && m.namesAJudgeKey(set, names) {
+	if requestErr == nil && m.Judge != nil && m.namesAJudgeKey(set, names) {
 		requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
 		if err != nil {
 			return Request{}, err
 		}
 		pre, err := m.evaluate(set, names, requester, obj.Reason)
-		if err != nil {
-			return Request{}, err
-		}
-		if pre.state == "pending" && m.judgeDecides(set, pre.decisions) {
+		switch {
+		case err != nil:
+			requestErr = err
+		case pre.state == "pending" && m.judgeDecides(set, pre.decisions):
 			judged = pre.decisions
 		}
 	}
-	lifetime, err := m.acceptedLifetime(set, names, judged, obj.LifetimeSeconds)
-	if err != nil {
-		return Request{}, err
+	// A refused request still re-checks its grants at the lifetime it asks for, or its default,
+	// which picks the candidates that can select the answer; none of them is handed back.
+	var lifetime *int
+	if requestErr == nil {
+		lifetime, requestErr = m.acceptedLifetime(set, names, judged, obj.LifetimeSeconds)
+	}
+	if requestErr != nil {
+		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 	}
 	sorted := sortedCopy(names)
 	// lifetime is the asked lifetime: the one the new request below is written with, after its
@@ -1077,9 +1104,16 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// covers it answers it too. One that names a lifetime (agent-secrets --ttl) takes the equal
 	// lifetime alone, since the deployed client ends or refuses a granted answer whose lifetime is
 	// not its --ttl (cmd/cipher's grantedLifetime).
-	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, obj.LifetimeSeconds != nil, set, target, facts, narrowing); err != nil {
+	existing, reused, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, obj.LifetimeSeconds != nil, set, target, facts, narrowing)
+	if err != nil {
 		return Request{}, err
-	} else if ok {
+	}
+	// Any grant end the re-check made has committed under set. A refused request is still
+	// refused: no grant answers an ask the policy would refuse.
+	if requestErr != nil {
+		return Request{}, requestErr
+	}
+	if reused {
 		if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
 			return Request{}, err
 		}

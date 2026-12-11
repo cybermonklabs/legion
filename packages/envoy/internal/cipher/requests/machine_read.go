@@ -297,7 +297,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 		return grantRelease{}, ErrGrantNotLive
 	}
 	if read.chain.err != nil && !errors.Is(read.chain.err, record.ErrApproverNotAdmittedNow) {
-		return grantRelease{}, m.chainVerdict(ctx, tx, set, grantID, read.enrollmentID, at, read.granted, read.chain)
+		return grantRelease{}, m.chainVerdict(ctx, tx, set, grantID, read.enrollmentID, at, read.granted, read.chain, true)
 	}
 	// The grant's names, once the grant is the caller's and its chain verifies, so a refusal of
 	// the release from here on names them (answer.Recorder.NoteSecrets).
@@ -321,7 +321,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 		return grantRelease{}, err
 	}
 	if read.chain.err != nil {
-		return grantRelease{}, m.chainVerdict(ctx, tx, set, grantID, read.enrollmentID, at, read.granted, read.chain)
+		return grantRelease{}, m.chainVerdict(ctx, tx, set, grantID, read.enrollmentID, at, read.granted, read.chain, true)
 	}
 	checked := read.grantRelease
 	checked.set = set
@@ -464,6 +464,8 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 // a database failure inside the check among them, writes nothing, since it is no failed chain. A
 // group approval whose decider the group does not admit now writes GrantApproverLapsedMessage
 // (noteLapsedApprover). It answers the chain's refusal, which each caller refuses or passes over.
+// report is false for reuse candidates checked after the answer was selected: their ending
+// refusals still apply, but they were not considered for reuse and write no refusal line.
 // ApplyDecision, which also answers ErrGrantChainInvalid, is a decision and no release, and does
 // not come through here.
 //
@@ -483,14 +485,16 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 // tolerating a name set does not serve), so no refusal of it reaches here, and the policy pass
 // that follows pauses or ends the grant; a paused one releases again once the key is served with a
 // tier and cap that admit it.
-func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Set, grantID, enrollmentID, at string, granted []requestedSecret, chain chainRead) error {
+func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Set, grantID, enrollmentID, at string, granted []requestedSecret, chain chainRead, report bool) error {
 	chainErr := chain.err
 	if errors.Is(chainErr, ErrGrantChainInvalid) {
 		var refusal record.JudgeTagRefusal
 		if errors.As(chainErr, &refusal) && set.Secrets[refusal.Name].PersonApprovesEveryRelease() {
 			return m.endGrant(ctx, tx, grantID, judgedAdminSecret(refusal.Name))
 		}
-		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", chain.recordID, "enrollment", enrollmentID, "at", at, "reason", chainErr.Error())
+		if report {
+			m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", chain.recordID, "enrollment", enrollmentID, "at", at, "reason", chainErr.Error())
+		}
 		if chain.keyed {
 			if ended := m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %s", ErrGrantNotLive, chainErr)); !errors.Is(ended, ErrGrantNotLive) {
 				return ended
@@ -499,7 +503,9 @@ func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Se
 			return ended
 		}
 	}
-	m.noteLapsedApprover(grantID, chain.recordID, at, granted, chainErr)
+	if report {
+		m.noteLapsedApprover(grantID, chain.recordID, at, granted, chainErr)
+	}
 	return chainErr
 }
 
@@ -1702,6 +1708,7 @@ type querier interface {
 type liveMatch struct {
 	requestID, grantID string
 	granted            []requestedSecret
+	coversLifetime     bool
 }
 
 // matchedName is one name's target and GitHub-field columns as reuseLookupQuery's scopes
@@ -1714,9 +1721,10 @@ type matchedName struct {
 }
 
 // matchingRequests runs query (whose rows are a request id, that request's own live grant's id,
-// that request's secret names and the target and GitHub-field columns of each of them the policy
-// did not deny, with $1 bound to enrollmentID, $2 to lifetime, the asked lifetime, and $3 to
-// named, whether the signed request names that lifetime) and answers every request whose names
+// that request's secret names, the target and GitHub-field columns of each name the policy did not
+// deny, and whether the grant answers the asked lifetime, with $1 bound to enrollmentID, $2 to
+// lifetime, the asked lifetime, and $3 to named, whether the signed request names that lifetime)
+// and answers every request whose names
 // are exactly sorted, each with the grant its row named, in the query's own order, or none. Names
 // are compared as sets of whole strings, never as one joined string, so a name containing a
 // separator cannot pass for two names. The grant's id is read beside the request's rather than
@@ -1737,7 +1745,7 @@ func matchingRequests(ctx context.Context, q querier, query, enrollmentID string
 		var match liveMatch
 		var names []string
 		var scopes []matchedName
-		if err := rows.Scan(&match.requestID, &match.grantID, &names, &scopes); err != nil {
+		if err := rows.Scan(&match.requestID, &match.grantID, &names, &scopes, &match.coversLifetime); err != nil {
 			return nil, err
 		}
 		sort.Strings(names)
@@ -1756,33 +1764,35 @@ func matchingRequests(ctx context.Context, q querier, query, enrollmentID string
 
 // reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
 // revoked, not expired) of enrollment $1, newest first, each with its request, where that request
-// is $1's too and is granted, and the grant answers the asked lifetime $2, and with that request's
-// secret names and the target and GitHub-field columns of each name the policy did not deny, as
-// requestedSecrets reads them. A grant answers $2 when its request asked for that very lifetime,
-// as a reuse always answered, however little of it is left. When the signed request names no
-// lifetime ($3 false, so $2 is Create's default), a grant that covers $2 answers it too: one with
-// no expiry, lasting until its session ends, or, where $2 is a lifetime, one that lasts at least
-// that long from now. So an ask for no lifetime (until the session ends) is covered only by a
-// grant with no expiry or by one whose request asked for no lifetime either. An ask whose signed
-// request names a lifetime (agent-secrets --ttl) is answered by the equal lifetime alone: the
-// answer is the grant's own request, whose lifetime the deployed client compares with its --ttl,
-// and it ends a grant whose lifetime differs, or refuses a reused one (cmd/cipher's
-// grantedLifetime), so a grant that covered such an ask would be ended or refused rather than
-// used. It reads the live grants alone (grantUnexpiredIndexed), then each grant's request by
-// requests' primary key, and that request's names by request_secrets'. A request with no
-// request_secrets row answers no row (n.names is not null), as a join of request_secrets would.
+// is $1's too and is granted, with that request's secret names and the target and GitHub-field
+// columns of each name the policy did not deny, as requestedSecrets reads them, and
+// covers_lifetime, whether the grant answers the asked lifetime $2. The lifetime chooses which
+// grant a reuse may hand back, never which grants are re-checked: Create re-checks each live grant
+// of the asked names, whatever its lifetime (reuseUnder). A grant answers $2 when its request
+// asked for that very lifetime, as a reuse always answered, however little of it is left. When
+// the signed request names no lifetime ($3 false, so $2 is Create's default), a grant that covers
+// $2 answers it too: one with no expiry, lasting until its session ends, or, where $2 is a lifetime,
+// one that lasts at least that long from now. So an ask for no lifetime (until the session ends)
+// is covered only by a grant with no expiry or by one whose request asked for no lifetime either.
+// An ask whose signed request names a lifetime (agent-secrets --ttl) is answered by the equal
+// lifetime alone: the answer is the grant's own request, whose lifetime the deployed client
+// compares with its --ttl and ends a grant whose lifetime differs, or refuses a reused one
+// (cmd/cipher's grantedLifetime). A grant that covered such an ask would be ended or refused
+// rather than used. It reads the live grants alone (grantUnexpiredIndexed), then each grant's
+// request by requests' primary key, and that request's names by request_secrets'. A request with
+// no request_secrets row answers no row (n.names is not null), as a join of request_secrets would.
 // It is built once, rather than on each call, since grantUnexpiredIndexed is spliced into it.
 //
 // The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
 // plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
 // every request of the enrollment through requests_enrollment and hashes them against the
 // grants, which is the read of every request this statement exists to avoid.
-var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes from grants g
+var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes, r.covers_lifetime from grants g
 	cross join lateral (
-		select r.id from requests r
-		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
+		select r.id, (
 			r.lifetime_seconds is not distinct from $2 or (not $3 and (g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2))))
-		)
+		) covers_lifetime from requests r
+		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted'
 		offset 0
 	) r
 	cross join lateral (select array_agg(s.name) names,
@@ -1812,25 +1822,31 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes from grants g
 // session (stillAllowed, the check Values makes, which holds a judged grant to the judge its
 // name's tags still give it, over the grant's own lifetime, and refuses one whose secret the
 // policy now tags as an administrator's), and its whole approval chain still verifies
-// (grantAuthority and chainVerdict, the check Values makes, the chain read first). A caller that already
-// holds a live grant for these exact names never re-asks a human who already approved it, a policy
-// tightened since then is never bypassed by reuse, and neither is a chain that no longer verifies.
-// Every exact match is a candidate, newest grant first, and each gets those checks in turn. A
-// candidate whose chain fails, or whose group approval has lapsed, is passed over for the next,
-// and logged (GrantChainInvalidMessage, GrantApproverLapsedMessage, at=reuse). A grant a
-// requesters group not read in the last two hours pauses (policy.ReasonRequesterGroupUnread)
-// answers no reusable grant and is not ended, as Values leaves it. A session's next enrollment
-// adopts its earlier enrollment's live grants (enroll.go, adopt), so a session that moved here
-// from a broker of another BROKER_PUBLIC_URL sharing this
-// database can hold that broker's grant, whose chain fails here ("aud does not match"), and,
-// after its first grant here, a newer one of this broker for the same names. Without the order,
-// Postgres may answer the old grant first on any call, which would ask a person or the judge
-// again on each until the old grant expired. Newest first,
-// the grant the session was given last is the one handed back, and an older one is checked, and
-// its failed chain logged, only when every newer one was passed over. Every other outcome stops
-// at that candidate, as with one: a policy end (below) answers no reusable grant, a grant no
-// longer live answers none, and any other error is returned. With no candidate left there is
-// none, and Create asks afresh.
+// (grantAuthority and chainVerdict, the check Values makes, the chain read first). A caller that
+// already holds a live grant for these exact names never re-asks a human who already approved it,
+// a policy tightened since then is never bypassed by reuse, and neither is a chain that no longer
+// verifies.
+//
+// Every exact match is a candidate, newest grant first, whatever its lifetime, and each gets
+// those checks in turn, under its own lifetime. Only a candidate whose grant answers the asked
+// lifetime can be handed back or stop answer selection. Every remaining candidate is still
+// re-checked, so a refusal that ends it ends it before Create answers, even when Create refuses
+// the new request (createChecked). A non-covering grant is never handed back.
+//
+// While selecting the answer, a candidate whose chain fails, or whose group approval has lapsed,
+// is passed over for the next and logged (GrantChainInvalidMessage, GrantApproverLapsedMessage,
+// at=reuse). A grant a requesters group not read in the last two hours pauses
+// (policy.ReasonRequesterGroupUnread) answers no reusable grant and is not ended, as Values leaves
+// it. A session's next enrollment adopts its earlier enrollment's live grants (enroll.go, adopt),
+// so a session that moved here from a broker of another BROKER_PUBLIC_URL sharing this database
+// can hold that broker's grant, whose chain fails here ("aud does not match"), and, after its first
+// grant here, a newer one of this broker for the same names. Newest first, the grant the session
+// was given last is the one handed back, and an older one's failed chain is logged only when
+// every newer one was passed over. Every other outcome of a candidate that answers the asked
+// lifetime fixes the answer, as with one: a policy end or a grant no longer live answers no
+// reusable grant, and a refusal answers that error. Later candidates cannot replace that answer
+// with an older grant or a pause. Operational failures still fail the call. With no candidate
+// selected there is none, and Create asks afresh.
 // A grant whose secret no longer lists this requester, and a judged grant of a secret a person now
 // approves every release of (an administrator's, or an Anthropic federation secret), are not
 // merely passed over: each is ended for good here, as
@@ -1874,17 +1890,17 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes from grants g
 // check always ran (grantAuthority), and decides nothing on its own; a candidate of another target or
 // field is passed over in the transaction before its chain's verdict (reuseUnder), so its chain is
 // never checked. Dispatch's answers (enr.Restricted, facts) came before it, in Create. Then one
-// fenced transaction (beginFenced) reads the head for share and
-// compares it with set before anything else, and holds that lock through the lookup, the
-// candidates' rows, the chain's verdict on each (chainVerdict) and every re-check, so every grant
-// end, a judge tier/cap end included, commits under it, and a reuse answers only under the committed
-// head. A grant the lookup finds there that the chain check did not read, one made in between, is
-// passed over, and the ask is answered as if it were not there. A reuse writes no request, record
-// or decision, and leaves the grant's request with the revision it was decided under. A head
-// that moved ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with nothing
-// committed (Create's fenced). The chain check reads set's effective judge tier and cap (grantAuthority), so the head
-// compare that finds the head equal to set holds the chain to the committed head too, and the
-// chain's verdict reads the set the chain read.
+// fenced transaction (beginFenced) reads the head for share and compares it with set before
+// anything else, and holds that lock through the lookup, the candidates' rows, the chain's
+// verdict on each (chainVerdict) and every re-check. Every grant end, a judge tier/cap end
+// included, commits under it, and a reuse answers only under the committed head. A grant the
+// lookup finds there that the chain check did not read, one made in between, is passed over, and
+// the ask is answered as if it were not there. A reuse writes no request, record or decision, and
+// leaves the grant's request with the revision it was decided under. A head that moved ahead of
+// set answers errPolicyBehind, or policy.ErrPolicyStale, with nothing committed (Create's fenced).
+// The chain check reads set's effective judge tier and cap (grantAuthority), so the head compare
+// that finds the head equal to set holds the chain to the committed head too, and the chain's
+// verdict reads the set the chain read.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
 	read, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, named, sorted)
 	if err != nil || len(read) == 0 {
@@ -1931,22 +1947,27 @@ type chainRead struct {
 	granted  []requestedSecret
 }
 
-// reuseUnder is reuseLiveGrant's checks in tx, its fenced transaction, over the candidates the
-// lookup finds there, newest first, each with the chain check chains read of it: the request the
-// first candidate that passes every check rests on, or "" where none does, with the grant ends the
-// checks made in tx.
+// reuseUnder checks reuseLiveGrant's candidates in tx, its fenced transaction, newest first,
+// using the chain checks read before tx. It keeps the first covering candidate's answer that
+// stops selection, whether a request id, no reusable grant or a refusal, while checking the
+// remaining grants for ending refusals at their own lifetimes. A non-covering grant is never
+// selected, and a later pause cannot change an answer already selected. An operational failure
+// still fails the call; tx.finish commits any grant ends only if the transaction can commit.
 func (m *Machine) reuseUnder(ctx context.Context, tx *fencedTx, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, chains map[string]chainRead) (string, error) {
 	matches, err := matchingRequests(ctx, tx, reuseLookupQuery, enr.ID, lifetime, named, sorted)
 	if err != nil {
 		return "", err
 	}
+	var selected string
+	var selectionErr error
+	selectionDone := false
 candidates:
 	for _, match := range matches {
 		if enr.Restricted {
 			if ended := m.endGrant(ctx, tx, match.grantID, restrictedMember()); !errors.Is(ended, ErrGrantNotLive) {
 				return "", ended
 			}
-			return "", nil
+			continue candidates
 		}
 		chain, read := chains[match.grantID]
 		if !read {
@@ -1970,7 +1991,7 @@ candidates:
 		// lapsed, is passed over for the next candidate, its lines written as a release writes
 		// them.
 		if chain.err != nil && !errors.Is(chain.err, record.ErrApproverNotAdmittedNow) {
-			err := m.chainVerdict(ctx, tx, set, match.grantID, enr.ID, "reuse", granted, chain)
+			err := m.chainVerdict(ctx, tx, set, match.grantID, enr.ID, "reuse", granted, chain, !selectionDone)
 			if errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) {
 				continue candidates
 			}
@@ -1992,29 +2013,47 @@ candidates:
 		}
 		if err := m.checkGrantedAuthority(ctx, tx, match.grantID, set, granted, grantLifetime, requester, recheck); err != nil {
 			// A lapsed group approval's line follows the record's group, as a release's does.
-			m.noteLapsedApprover(match.grantID, chain.recordID, "reuse", granted, lapseOf(chain, err))
-			if errors.Is(err, ErrGrantNotLive) {
-				return "", nil
+			if !selectionDone {
+				m.noteLapsedApprover(match.grantID, chain.recordID, "reuse", granted, lapseOf(chain, err))
 			}
-			return "", err
-		}
-		if chain.err != nil {
-			m.noteLapsedApprover(match.grantID, chain.recordID, "reuse", granted, chain.err)
+			// Only authority refusals are selection results. A failed end or another
+			// operational error must fail Create even after an answer was selected.
+			refused := errors.Is(err, ErrGrantNotLive) || errors.Is(err, ErrGrantChainInvalid)
+			if !refused && !errors.Is(err, ErrTargetRefused) {
+				return "", err
+			}
+			if selectionDone || (!match.coversLifetime && refused) {
+				continue candidates
+			}
+			selectionDone = true
+			if !errors.Is(err, ErrGrantNotLive) {
+				selectionErr = err
+			}
 			continue candidates
 		}
+		if chain.err != nil {
+			if !selectionDone {
+				m.noteLapsedApprover(match.grantID, chain.recordID, "reuse", granted, chain.err)
+			}
+			continue candidates
+		}
+		if selectionDone || !match.coversLifetime {
+			continue candidates
+		}
+		selectionDone = true
 		var live bool
 		if err := tx.QueryRow(ctx, `select `+grantAndEnrollmentLive("g", "e")+` from grants g join enrollments e on e.id=g.enrollment_id where g.id=$1 and g.enrollment_id=$2`, match.grantID, enr.ID).Scan(&live); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return "", nil
+				continue candidates
 			}
 			return "", err
 		}
 		if !live {
-			return "", nil
+			continue candidates
 		}
-		return match.requestID, nil
+		selected = match.requestID
 	}
-	return "", nil
+	return selected, selectionErr
 }
 
 // RecordKind reads a credential-request record's own kind ("agent_secret" or
