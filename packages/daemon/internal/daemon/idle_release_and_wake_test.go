@@ -456,6 +456,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		issue := rig.issue(idleRigRestart)
 		token := string(rig.token(issue))
 		session := rig.session(issue)
+		beforeResumes := len(rig.resumesOf(issue))
 		stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
 		if err != nil {
 			t.Fatalf("read the listener's notification stream: %v", err)
@@ -514,6 +515,9 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		// its sender has no second attempt to make.
 		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
 		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
+		if resumes := rig.resumesOf(issue); len(resumes) != beforeResumes+1 {
+			t.Fatalf("the replayed wakes left %d resume records for %s, want %d", len(resumes), issue.key, beforeResumes+1)
+		}
 		seen := rig.agents.role(issue.key, string(issue.role))
 		if seen.Registered != 2 || seen.Session != session {
 			t.Fatalf("the replayed wakes registered role %s %d times in session %q, want two registrations in %q",
