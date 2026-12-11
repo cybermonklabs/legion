@@ -5,6 +5,61 @@
   "type": "module",
   "private": true,
   "exports": {
+    "./components/Button": {
+      "types": "./src/components/Button.tsx",
+      "bun": "./src/components/Button.tsx",
+      "default": "./src/components/Button.tsx"
+    },
+    "./components/Field": {
+      "types": "./src/components/Field.tsx",
+      "bun": "./src/components/Field.tsx",
+      "default": "./src/components/Field.tsx"
+    },
+    "./components/FoundationChip": {
+      "types": "./src/components/FoundationChip.tsx",
+      "bun": "./src/components/FoundationChip.tsx",
+      "default": "./src/components/FoundationChip.tsx"
+    },
+    "./components/Checkbox": {
+      "types": "./src/components/Checkbox.tsx",
+      "bun": "./src/components/Checkbox.tsx",
+      "default": "./src/components/Checkbox.tsx"
+    },
+    "./components/Radio": {
+      "types": "./src/components/Radio.tsx",
+      "bun": "./src/components/Radio.tsx",
+      "default": "./src/components/Radio.tsx"
+    },
+    "./components/Switch": {
+      "types": "./src/components/Switch.tsx",
+      "bun": "./src/components/Switch.tsx",
+      "default": "./src/components/Switch.tsx"
+    },
+    "./components/FoundationTabs": {
+      "types": "./src/components/FoundationTabs.tsx",
+      "bun": "./src/components/FoundationTabs.tsx",
+      "default": "./src/components/FoundationTabs.tsx"
+    },
+    "./components/Segmented": {
+      "types": "./src/components/Segmented.tsx",
+      "bun": "./src/components/Segmented.tsx",
+      "default": "./src/components/Segmented.tsx"
+    },
+    "./components/Tooltip": {
+      "types": "./src/components/Tooltip.tsx",
+      "bun": "./src/components/Tooltip.tsx",
+      "default": "./src/components/Tooltip.tsx"
+    },
+    "./components/List": {
+      "types": "./src/components/List.tsx",
+      "bun": "./src/components/List.tsx",
+      "default": "./src/components/List.tsx"
+    },
+    "./components/Tree": {
+      "types": "./src/components/Tree.tsx",
+      "bun": "./src/components/Tree.tsx",
+      "default": "./src/components/Tree.tsx"
+    },
     "./components/recipes": {
       "types": "./src/components/recipes.ts",
       "bun": "./src/components/recipes.ts",
