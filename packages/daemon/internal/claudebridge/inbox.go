@@ -67,9 +67,10 @@ const (
 	codeLegacyUnknown = "legacy_unknown"
 	// codeSuperseded answers a line with no legacy UUID of its own that another attempt of its
 	// message came before: an exact line claimed its UUID as its legacy UUID (claimLegacy), as one
-	// queued before the transcript's first read does once that read ends, or the transcript
-	// records another attempt's row of the same message (superseded). It is never written, since
-	// that attempt's line writes the message, and the answer proves no write.
+	// queued before a read of the transcript first succeeds does once that read ends, unless it is
+	// refused at its bound first, which claims nothing, or the transcript records another
+	// attempt's row of the same message (superseded). It is never written, since that attempt's
+	// line writes the message, and the answer proves no write.
 	codeSuperseded = "superseded"
 	// codeTranscriptUnread answers a person's Send, a line that names its Dispatch message, that
 	// the bridge wrote to Claude Code and whose step ended without its echo, where no read of the

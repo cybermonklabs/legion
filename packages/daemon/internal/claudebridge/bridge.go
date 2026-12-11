@@ -142,6 +142,13 @@ type bridge struct {
 	// first covered of them are the ones the read under way answers (answerUnechoed).
 	unechoed []delivery
 	covered  int
+	// oldestBound is the first bound of a delivery in unechoed, nil where none has one, which
+	// unechoedBound answers; it holds only while oldestBoundKnown. Each change to unechoed clears
+	// oldestBoundKnown, and unechoedBound then scans unechoed again, once: Run asks for the bound
+	// at each input it takes, and the deliveries kept to be written, which have none, can be a long
+	// run at unechoed's head while reads fail.
+	oldestBound      <-chan time.Time
+	oldestBoundKnown bool
 	// arrivals is how many deliveries the loop has queued, the next one's seq.
 	arrivals uint64
 	// settling is the stops whose turn ended while what they withdraw waits for the transcript's
@@ -368,6 +375,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			answerAll(b.unechoed, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
 			b.taking, b.unechoed, b.covered, b.queue = nil, nil, 0, nil
+			b.oldestBoundKnown = false
 			b.dropStop("", errClaudeExited)
 			for _, p := range b.settling {
 				b.abandonStop(p, "", errClaudeExited)
@@ -624,30 +632,33 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // the turn the bridge starts when that one ends. It is answered once Claude Code has taken it
 // (echoed, or answerUnechoed where its step ended without its echo).
 //
-// A delivery with a native UUID is reconciled first: one the session's transcript records, or one
-// of a UUID already waiting, is answered and never queued, and one of a UUID whose step ended
-// without its echo joins the read that answers that one (answeredNatively). So is one of a UUID
-// refused because no read of the transcript decided it, which is refused the same way until a
-// read that covers the refused delivery succeeds, and for good where it was a person's Send the
-// bridge never wrote (refuseUnread). An exact line, one that names a legacy UUID, is checked
-// against the lines of that UUID there too, and where it claims the UUID, an unsent queued line of
-// it is superseded (supersedeQueued). The
+// Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
+// one the session's transcript records, or one of a UUID already waiting, is answered and never
+// queued, and one of a UUID whose step ended without its echo joins the read that answers that one
+// (answeredNatively). So is one of a UUID refused because no read of the transcript decided it,
+// which is refused the same way until a read that covers the refused delivery succeeds, and for
+// good where it was a person's Send the bridge never wrote (refuseUnread). An exact line, one that
+// names a legacy UUID, is checked against the lines of that UUID there too, and where it claims
+// the UUID, an unsent queued line of it is superseded (supersedeQueued). The
 // transcript is read apart from the loop at the first such delivery, again rereadDelay after a
 // read that failed while one waits, or at the next such delivery where that comes first, and
 // after each step that ended without the echo of one (readNative). Until a read succeeds, each
-// delivery with a UUID waits unread in its place in the queue, and each delivery behind one waits
-// behind it (sendable): a read that fails decides none of them, and reconciled answers them in
-// order once one succeeds. Each such delivery waits for it no longer than unreadBound from its
-// arrival on the bridge's clock, whether reads fail or one never ends (expireQueue): at its bound
-// a person's Send is refused codeTranscriptUnread, unwritten and never written afterwards, any
-// other delivery is refused and kept to be written once where a read that succeeds finds no row
-// of it, and a delivery with no UUID behind it goes on, while one with a UUID waits on, within its
-// own bound.
+// delivery with a UUID waits unread in its place in the queue, a delivery of a UUID already
+// refused at a bound included, and each delivery behind one waits behind it (sendable). A read
+// that fails refuses among them only those of a UUID already refused at a bound, the same way and
+// unwritten, and decides none of the rest; reconciled answers them in order once a read succeeds.
+// Each such delivery waits for it no longer than unreadBound from its arrival on the bridge's
+// clock, whether reads fail or one never ends (expireQueue): at its bound a person's Send is
+// refused codeTranscriptUnread, unwritten and never written afterwards, any other delivery is
+// refused and kept to be written once where a read that succeeds finds no row of it, and a
+// delivery with no UUID behind it goes on, while one with a UUID waits on, within its own bound.
 // A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
 // legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
 // its own answers it taken, a line of its own queued ahead of the exact line has it refused as
 // already waiting beside that line, and otherwise the exact line, which came first, has claimed its
-// UUID, so it is superseded.
+// UUID, so it is superseded. An exact line refused at its bound before the snapshot loaded has
+// claimed nothing, though: the snapshot decides the line as though that exact line had never come
+// (superseded).
 func (b *bridge) deliver(d delivery) {
 	if d.uuid != "" {
 		if b.native != nil {

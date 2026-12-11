@@ -206,10 +206,11 @@ func (b *bridge) takeWritten(p *turnStop) {
 // of the bridge's that ended by itself, a queue of such deliveries alone, which is a next step
 // only where one of them is unwritten. Until a read succeeds, every queued delivery with a native
 // UUID is one it has yet to reconcile, between a read that failed and the next too (rereadDelay):
-// an earlier process may have written it, so a read that fails decides none of them, and the stop
-// keeps waiting past it (reconciled). Once a snapshot is loaded, each queued delivery has been
-// checked against it (answeredNatively), as deliver took it or as the read that loaded it ended,
-// so the stop waits for no later read.
+// an earlier process may have written it, so a read that fails decides none of them but a
+// delivery of a UUID already refused at a bound, which it refuses the same way, unwritten, and the
+// stop keeps waiting past it (reconciled). Once a snapshot is loaded, each queued delivery has
+// been checked against it (answeredNatively), as deliver took it or as the read that loaded it
+// ended, so the stop waits for no later read.
 func (b *bridge) awaitsTranscript(p *turnStop) bool {
 	if p.readFrom != 0 {
 		return true

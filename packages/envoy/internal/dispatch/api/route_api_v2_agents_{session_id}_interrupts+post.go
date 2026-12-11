@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -39,7 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the row a session's reply locks while it decides, so of a reply and a Stop the first to commit is " +
 			"the Send's outcome. The session's stopped answer may name the attempt of each withdrawal in " +
 			"withdrawn_attempts, a list as long as its withdrawn whose i-th entry is the attempt of the i-th " +
-			"message: a whole number from 1 to 2147483647, or null where the session does not know which attempt " +
+			"message: a whole number from 1 to " + strconv.Itoa(contracts.AgentStreamWithdrawnAttemptMax) +
+			", or null where the session does not know which attempt " +
 			"of that message it withdrew. Any other value of withdrawn_attempts, a list of another length among " +
 			"them, makes the answer unreadable, and so does the field on either of the other two outcomes. With " +
 			"it, each new withdrawal marks exactly the named attempt, where that attempt is to that session and " +

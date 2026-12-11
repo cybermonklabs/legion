@@ -86,9 +86,9 @@ func (b *bridge) readNative() {
 // loaded, in the order they came, or else keeps its place in the queue; once that pass has ended,
 // each unsent queued line whose UUID an exact line claimed is superseded (supersedeQueued). Those
 // queued before the first snapshot loaded wait for a read that succeeds, each within the bound its
-// arrival started (expireQueue): a read that fails decides none of them, since an earlier process
-// may have written any of them. A redelivery of a UUID already refused at such a bound gets the
-// same refusal, unwritten (unread, refuseUnread).
+// arrival started (expireQueue). A read that fails refuses among them only a delivery of a UUID
+// already refused at such a bound, the same way and unwritten (unread, refuseUnread), and decides
+// none of the rest, since an earlier process may have written any of them.
 //
 // The stops whose turns ended while their withdrawals waited for a read are settled next, in
 // order, each unless its bound passed first (abandonStop). A stop whose step ended a delivery with
@@ -230,6 +230,7 @@ func (b *bridge) answerUnechoed(failed error) {
 	clear(b.unechoed[len(left):])
 	b.unechoed = left
 	b.covered = 0
+	b.oldestBoundKnown = false
 }
 
 // readAgain starts the read that a failed one put off by rereadDelay (reconciled), where a
@@ -272,17 +273,22 @@ func (b *bridge) boundReads(ds []delivery) {
 // of them errClaudeExited (Run). Each delivery's bound starts at its step's end (boundReads), they
 // join unechoed in that order, and a redelivery that joins one takes its bound
 // (answeredNatively), so the first delivery that has a bound has the oldest; one kept to be
-// written has none (rewrite).
+// written has none (rewrite). It looks for that delivery once after each change to unechoed and
+// answers what it found until the next (oldestBound), since Run asks at each input it takes.
 func (b *bridge) unechoedBound() <-chan time.Time {
 	if b.claudeExited {
 		return nil
 	}
-	for _, d := range b.unechoed {
-		if d.readBound != nil {
-			return d.readBound
+	if !b.oldestBoundKnown {
+		b.oldestBound, b.oldestBoundKnown = nil, true
+		for _, d := range b.unechoed {
+			if d.readBound != nil {
+				b.oldestBound = d.readBound
+				break
+			}
 		}
 	}
-	return nil
+	return b.oldestBound
 }
 
 // expireUnechoed refuses the deliveries in unechoed whose bound has passed (unechoedBound) before
@@ -333,7 +339,7 @@ func (b *bridge) expireUnechoed() {
 		}
 	}
 	clear(b.unechoed[len(left):])
-	b.unechoed, b.covered = left, covered
+	b.unechoed, b.covered, b.oldestBoundKnown = left, covered, false
 }
 
 // queueBound is the bound of the oldest delivery in the queue that waits for a read of the native
@@ -363,9 +369,10 @@ func (b *bridge) queueBound() <-chan time.Time {
 // Envoy delivers it again, and the bridge keeps it, owed no other answer, in unechoed to be
 // written once (delivery.rewrite): the first read that succeeds takes it where its row is and has
 // it written behind the queue where none is (answerUnechoed), the read under way included. Until
-// then each delivery of its UUID is refused unwritten. Envoy gives the frame up after a few
-// refusals, so only the bridge can still write it. A delivery behind it that needs no snapshot
-// goes on (sendable).
+// then each later delivery of its UUID waits in the queue, and a read that fails, or its own
+// bound, refuses it the same way, unwritten. Envoy gives the frame up after a few refusals, so
+// only the bridge can still write it. A delivery behind it that needs no snapshot goes on
+// (sendable). An exact line refused here has claimed nothing (superseded).
 func (b *bridge) expireQueue() {
 	bound := b.queueBound()
 	if bound == nil {
@@ -395,6 +402,7 @@ func (b *bridge) expireQueue() {
 		d.answer, d.readBound, d.rewrite = nil, nil, true
 		if b.reading == nil {
 			b.unechoed = append(b.unechoed, d)
+			b.oldestBoundKnown = false
 			return true
 		}
 		// No step of this bridge wrote it after the read started: the read under way can decide
@@ -403,6 +411,7 @@ func (b *bridge) expireQueue() {
 		b.unread[d.uuid] = b.reads
 		b.unechoed = slices.Insert(b.unechoed, b.covered, d)
 		b.covered++
+		b.oldestBoundKnown = false
 		return true
 	})
 	b.startQueued()
@@ -449,6 +458,7 @@ func (b *bridge) awaitUnechoed(d delivery) {
 	}
 	b.log.Printf("Envoy delivery %s waits for the native transcript: its step ended without its echo", d.id)
 	b.unechoed = append(b.unechoed, d)
+	b.oldestBoundKnown = false
 	if b.reading == nil {
 		b.readNative()
 	}
@@ -531,6 +541,7 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 		b.log.Printf("Envoy delivery %s joins the read of the native transcript its UUID waits for", d.id)
 		d.readBound = b.unechoed[last].readBound
 		b.unechoed = slices.Insert(b.unechoed, last+1, d)
+		b.oldestBoundKnown = false
 		if last < b.covered {
 			b.covered++
 		}
@@ -573,7 +584,13 @@ func (b *bridge) legacyWrite(m string, earlier []delivery) string {
 // came before the first snapshot loaded claimed it, or was refused, as the read that loaded it
 // ended, before any line behind it was decided (reconciled). So a line of uuid that came after an
 // exact line is superseded, and the exact line, which came first, is never left beside a write of
-// uuid.
+// uuid. An exact line refused at its bound before a read loaded the snapshot (expireQueue) is the
+// one exception: it left the queue having claimed nothing, so a line of uuid queued behind it
+// meanwhile is decided as though that exact line had never come. That exact line is still never
+// left beside a write of uuid: a person's Send refused so is never written (unread), and any other
+// comes back, kept to be written, behind the queue the read that loads the snapshot decides
+// (answerUnechoed), where a line of uuid that the snapshot records, that the bridge wrote or that
+// waits ahead of it keeps it unwritten (legacyWrite).
 func (b *bridge) superseded(uuid string) string {
 	if _, claimed := b.claimed[uuid]; claimed {
 		return "an attempt's line named " + uuid + " as its legacy UUID first"

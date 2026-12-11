@@ -2752,7 +2752,7 @@ For example, use `10s` and `30s`, with `ENVOY_SESSION_REAP_INTERVAL=1s` on both 
 These values change no production default.
 The first probe check is then due 30 seconds after acceptance, with three seconds between later checks.
 
-The served end-to-end proof's `codex-recovery` scenario (`scripts/e2e/README.md`, "Native Send stop, death and recovery proof") drives Codex's recovery against a running Dispatch.
+The served end-to-end proof's `codex-recovery` scenario (`scripts/e2e/docs/envoy-session-recovery.md`) drives Codex's recovery against a running Dispatch.
 It kills a Codex router child whose slash refusal is in flight and requires Dispatch's expiry, then one stored refusal from the resumed child.
 It kills one after Dispatch accepted a plain Send and requires the resumed child, whose admission hook is untrusted, to store its refusal once and post nothing on later heartbeats.
 

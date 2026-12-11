@@ -37,7 +37,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"session or to the one the message's route now reaches. A reply to attempt 1 from the role's live " +
 			"holder, or from a session that replaced attempt 1's session, is answered on attempt 1 where no Stop " +
 			"withdrew it. A body or an error on " +
-			"an attempt a Stop withdrew first posts nothing, stores no command outcome and answers 200 the attempt. " +
+			"an attempt a Stop withdrew first posts nothing, stores no command outcome, appends no event and answers " +
+			"200 the attempt. " +
 			"404 MESSAGE_NOT_FOUND " +
 			"for an id no message has, or an attempt of 1 or more it does not have; an attempt below 1 is 403 " +
 			"REPLY_FORBIDDEN. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),

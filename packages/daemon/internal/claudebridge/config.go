@@ -42,16 +42,18 @@
 // loop, so the daemon, a stop and Claude Code's output are served while it lasts; until a read
 // succeeds, each delivery with a UUID, and each delivery behind one, waits in its place in the
 // queue, each with a UUID for 30 s from its arrival at most (unreadBound), whether reads fail or
-// one never ends. A failed native read acknowledges and refuses nothing, and the bridge reads again
-// a second later on its clock (rereadDelay). At that bound a person's Send, a line that names its
-// Dispatch message, gets ok:false and code:"transcript_unread" with a reason that says the bridge
-// never wrote it, which proves no write, and the bridge never writes it afterwards; any other line
-// gets ok:false with the reason alone, and the bridge keeps it, owed no other answer: the first
-// read that succeeds acknowledges it where its row is and writes it once where none is, and until
-// then a later delivery of its UUID is refused the same way, unwritten. A delivery with no UUID
-// behind it goes on, while one with a UUID waits on within its own bound. An existing user row is
-// acknowledged without another turn; an unwritten UUID is still delivered. Claude Code preserves
-// the input UUID in its native user row and replayed user frame.
+// one never ends. A failed native read acknowledges none of them and decides none but a later
+// delivery of a UUID already refused at that bound, as below, which it refuses the same way; the
+// bridge reads again a second later on its clock (rereadDelay). At that bound a person's Send, a
+// line that names its Dispatch message, gets ok:false and code:"transcript_unread" with a reason
+// that says the bridge never wrote it, which proves no write, and the bridge never writes it
+// afterwards; any other line gets ok:false with the reason alone, and the bridge keeps it, owed
+// no other answer: the first read that succeeds takes it where its row is, sending no answer,
+// and writes it once where none is. Until then a later delivery of its UUID waits in the queue
+// too, and is refused the same way, unwritten, once a read fails or its own bound passes. A
+// delivery with no UUID behind it goes on, while one with a UUID waits on within its own bound.
+// An existing user row is acknowledged without another turn; an unwritten UUID is still
+// delivered. Claude Code preserves the input UUID in its native user row and replayed user frame.
 //
 // Claude Code writes some user messages to its transcript without echoing them: those that hold
 // `<local-command-stdout>` or `<bash-stdout>`. So a step that ends without the echo of a delivery
@@ -119,15 +121,17 @@
 // written, unless the transcript records its own row, which answers it taken as before, or a line
 // of its own uuid already waits, which it joins or is refused beside as before. So is such a line
 // that comes while an exact line naming its UUID waits for the transcript's first read, and one
-// that waits unsent in the queue when an exact line claims its UUID. Claims last the bridge's
-// life; across a restart the transcript decides. An attempt's uuid is the message's legacy UUID
-// with its low 31 bits XORed with the attempt's number, every other bit kept, so a line that names
-// no legacy_uuid, where the transcript records a row equal to its uuid in all but those 31 bits,
-// another attempt's row of the same message, is superseded too. Such a match needs a legacy side:
-// two attempts' exact UUIDs, which match each other, never stop one another, and each exact line
-// is decided by its own uuid and by its legacy UUID itself. A match is evidence of one message,
-// never proof of a write: a UUIDv4 message id keeps 91 random bits outside the low 31. An ID that
-// is not a UUID in its text form is matched by equality alone.
+// that waits unsent in the queue when an exact line claims its UUID. An exact line refused at its
+// 30 s bound before a read succeeds claims nothing, though: the first read that succeeds then
+// decides an older client's line of its legacy UUID queued meanwhile as though the exact line had
+// never come. Claims last the bridge's life; across a restart the transcript decides. An attempt's
+// uuid is the message's legacy UUID with its low 31 bits XORed with the attempt's number, every
+// other bit kept, so a line that names no legacy_uuid, where the transcript records a row equal to
+// its uuid in all but those 31 bits, another attempt's row of the same message, is superseded too.
+// Such a match needs a legacy side: two attempts' exact UUIDs, which match each other, never stop
+// one another, and each exact line is decided by its own uuid and by its legacy UUID itself. A
+// match is evidence of one message, never proof of a write: a UUIDv4 message id keeps 91 random
+// bits outside the low 31. An ID that is not a UUID in its text form is matched by equality alone.
 //
 // The shim's abort request is still refused.
 package claudebridge
