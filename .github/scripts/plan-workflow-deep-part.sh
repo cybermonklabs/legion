@@ -9,10 +9,9 @@
 # plan-workflow-tlc, plan-workflow-shards-0 and plan-workflow-shards-256 of .github/workflows/ci-job-models.yaml,
 # whose env sets:
 #   MATRIX   the leg's matrix, toJSON(matrix): {"part": "plan-workflow-<kind>-<rest>"} in plan-workflow-tlc, the
-#            <kind>-<rest> setups-approved, corpus-INFRA-<n>-normal-approved, equal-shard-approved-<n>,
-#            equal-corpus-INFRA-<n>-normal-approved or simulator-approved; or in a shard job {"first": <f>,
-#            "x": <x>, "y": <y>}, the leg of shard <f> + <x> + <y> of the family's 512, whose part is
-#            plan-workflow-shard-approved-<shard>;
+#            <kind>-<rest> setups-approved, corpus-INFRA-<n>-normal-approved, equal-shard-approved-<n> or
+#            simulator-approved; or in a shard job {"first": <f>, "x": <x>, "y": <y>}, the leg of shard
+#            <f> + <x> + <y> of the family's 512, whose part is plan-workflow-shard-approved-<shard>;
 #   TOOLS    the outcome of the part's install of the model tools;
 #   HOLDS    the hold properties, the fast run's HOLDS anchor.
 #
@@ -31,9 +30,9 @@
 #     $RUNNER_TEMP/compiled/family_data.tla; GEN, the arguments of the `bun tests/models/plan-workflow/gen/families.ts`
 #     that writes the part's data module; and DATA, that data module's path from tests/models/plan-workflow:
 #     a shard's plans for a shard part and the equality part of a shard, and the corpus plan alone for a corpus
-#     part, its equality part and the setups part's run of INFRA-1232 normal at the family's bounds;
-#   for an equality part, MODULE, the module whose own compile it compares with the data route, from
-#     tests/models/plan-workflow, and EQUAL, the prefix of its traces and logs under $RUNNER_TEMP/traces;
+#     part and the setups part's run of INFRA-1232 normal at the family's bounds;
+#   for the equality part of a shard, MODULE, the shard's main module, whose own compile it compares with the data
+#     route, from tests/models/plan-workflow, and EQUAL, the prefix of its traces and logs under $RUNNER_TEMP/traces;
 #   for a part that is no shard, each of the four keep lists of its text, which jq -e refuses, and
 #     so this script, where an object has no list of that text. A shard's checker step holds every
 #     property family_data.qnt declares instead.
@@ -62,16 +61,8 @@ case $kind in
   corpus) text=${rest##*-} plan=${rest%-*} && suffix=-$(corpus_suffix "$plan")-$text ;;
   setups) text=$rest plan=INFRA-1232-normal suffix=-$rest ;;
   equal)
-    rest=${rest#*-}
-    if [[ $part == plan-workflow-equal-shard-* ]]; then
-      shard=${rest##*-} text=${rest%-*} && suffix=-shard-$text-shard$shard module=shards/${text}_$shard.qnt
-      equal=equal-shard-$text-$shard
-    else
-      plan=${rest%-*} text=${rest##*-} && suffix=-corpus-$(corpus_suffix "$plan")-$text module=corpus_${plan//-/_}_$text.qnt
-      # INFRA-1232 normal is a plan of the family, and its module at the family's bounds is the family's.
-      [[ $plan != INFRA-1232-normal ]] || module=family_1232_$text.qnt
-      equal=equal-corpus-$plan-$text
-    fi
+    rest=${rest#*-} && shard=${rest##*-} text=${rest%-*}
+    suffix=-shard-$text-shard$shard module=shards/${text}_$shard.qnt equal=equal-shard-$text-$shard
     ;;
   *) text=$rest suffix=-$rest ;;
 esac

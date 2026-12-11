@@ -1717,8 +1717,14 @@ check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
 
 echo "case: formal-models-deep four-mode truth table (daily, weekly 7 0 * * 1, dispatch, dispatch+shards) and weekly schedule controls"
 daily_parts='["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved"]'
-weekly_parts='["plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]'
-all_parts='["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]'
+weekly_parts='["plan-workflow-equal-shard-approved-0"]'
+all_parts='["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0"]'
+
+# The three jobs of the INFRA-1232 equality part, in compile, data, comparison order.
+equality_jobs() {
+  printf '%s/%s/%s\n' "$(value "$1" plan-workflow-equal-1232-compile)" \
+    "$(value "$1" plan-workflow-equal-1232-data)" "$(value "$1" plan-workflow-equal-1232)"
+}
 
 # Daily schedule (default and explicit 37 16 * * *): every ordinary job, fixture/airlock + 5 daily plan-workflow parts, NO shards.
 for sched_args in "" "--schedule|37 16 * * *"; do
@@ -1736,11 +1742,13 @@ for sched_args in "" "--schedule|37 16 * * *"; do
     "$(is "$(value "$daily_models" formal-models-deep)/$(value "$daily_models" plan-workflow-compile)/$(value "$daily_models" plan-workflow-tlc)/$(value "$daily_models" plan-workflow-shards-0)/$(value "$daily_models" plan-workflow-shards-256)" "true/true/true/false/false")"
   check "daily (${sched_args:-default}): plan-workflow-tlc runs exactly the 5 daily parts (no equality)" \
     "$(is "$(value "$daily_models" plan-workflow-tlc.matrix.part)" "$daily_parts")"
+  check "daily (${sched_args:-default}): skips all three INFRA-1232 equality jobs" \
+    "$(is "$(equality_jobs "$daily_models")" false/false/false)"
 done
 
 # The weekly run (7 0 * * 1) starts the changes job and formal-models-deep alone: plan-workflow's compile, its two
-# equality parts and both shard jobs. No other job starts where the answer step answers false, answers true or
-# fails, or where the changes job fails.
+# logical equality parts (four jobs) and both shard jobs. No other job starts where the answer step answers false,
+# answers true or fails, or where the changes job fails.
 weekly_args=(--event schedule --schedule "7 0 * * 1")
 weekly_out=$(outputs "${weekly_args[@]}" --verdicts false)
 check "weekly: selects no ordinary output and no native fallback" "$(is "$(on_of "$weekly_out")" "")"
@@ -1765,34 +1773,73 @@ check "weekly (changes failure): only changes executes; no fail-open, always-run
 weekly_models=$(jobs_of "$ci" formal-models-deep "${weekly_args[@]}" --verdicts false)
 check "weekly: skips fixture/airlock and runs compile, tlc and both shard jobs" \
   "$(is "$(value "$weekly_models" formal-models-deep)/$(value "$weekly_models" plan-workflow-compile)/$(value "$weekly_models" plan-workflow-tlc)/$(value "$weekly_models" plan-workflow-shards-0)/$(value "$weekly_models" plan-workflow-shards-256)" "false/true/true/true/true")"
-check "weekly: plan-workflow-tlc runs exactly the 2 equality parts (no setups/corpus/simulator)" \
+check "weekly: plan-workflow-tlc runs only shard 0's equality part" \
   "$(is "$(value "$weekly_models" plan-workflow-tlc.matrix.part)" "$weekly_parts")"
+check "weekly: runs the three INFRA-1232 equality jobs" \
+  "$(is "$(equality_jobs "$weekly_models")" true/true/true)"
 
-# Deep dispatch default (formal-models-shards=false): 7 plan-workflow-tlc parts, NO shards; honors formal-models-models.
+# Deep dispatch default: six plan-workflow-tlc parts and the three INFRA-1232 equality jobs, no shards.
 disp_models=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --verdicts false)
 check "deep dispatch default (all models): fixture/airlock and compile+tlc run, shards skipped" \
   "$(is "$(value "$disp_models" formal-models-deep)/$(value "$disp_models" plan-workflow-compile)/$(value "$disp_models" plan-workflow-tlc)/$(value "$disp_models" plan-workflow-shards-0)/$(value "$disp_models" plan-workflow-shards-256)" "true/true/true/false/false")"
-check "deep dispatch default: plan-workflow-tlc runs all 7 parts (5 daily + 2 equality)" \
+check "deep dispatch default: plan-workflow-tlc runs six parts (five daily and shard 0 equality)" \
   "$(is "$(value "$disp_models" plan-workflow-tlc.matrix.part)" "$all_parts")"
+check "deep dispatch default: runs the three INFRA-1232 equality jobs" \
+  "$(is "$(equality_jobs "$disp_models")" true/true/true)"
 disp_pw=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-models=plan-workflow --verdicts false)
-check "deep dispatch default (models=plan-workflow): skips fixture/airlock, runs compile+tlc (7 parts), skips shards" \
+check "deep dispatch default (models=plan-workflow): skips fixture/airlock, runs compile+tlc (six parts), skips shards" \
   "$(is "$(value "$disp_pw" formal-models-deep)/$(value "$disp_pw" plan-workflow-compile)/$(value "$disp_pw" plan-workflow-tlc)/$(value "$disp_pw" plan-workflow-shards-0)/$(value "$disp_pw" plan-workflow-shards-256)" "false/true/true/false/false")"
+check "deep dispatch default (models=plan-workflow): runs the three INFRA-1232 equality jobs" \
+  "$(is "$(equality_jobs "$disp_pw")" true/true/true)"
 disp_fix=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-models=fixture --verdicts false)
 check "deep dispatch default (models=fixture): runs fixture/airlock only, skips plan-workflow jobs" \
   "$(is "$(value "$disp_fix" formal-models-deep)/$(value "$disp_fix" plan-workflow-compile)/$(value "$disp_fix" plan-workflow-tlc)/$(value "$disp_fix" plan-workflow-shards-0)/$(value "$disp_fix" plan-workflow-shards-256)" "true/false/false/false/false")"
+check "deep dispatch default (models=fixture): skips all three INFRA-1232 equality jobs" \
+  "$(is "$(equality_jobs "$disp_fix")" false/false/false)"
 
-# Deep dispatch with shards (formal-models-shards=true): 7 plan-workflow-tlc parts + BOTH shard jobs when plan-workflow is selected.
+# Deep dispatch with shards: six plan-workflow-tlc parts, three INFRA-1232 equality jobs and both shard jobs.
 shards_models=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-shards=true --verdicts false)
 check "deep dispatch+shards (all models): runs fixture/airlock, compile, tlc and both shard jobs" \
   "$(is "$(value "$shards_models" formal-models-deep)/$(value "$shards_models" plan-workflow-compile)/$(value "$shards_models" plan-workflow-tlc)/$(value "$shards_models" plan-workflow-shards-0)/$(value "$shards_models" plan-workflow-shards-256)" "true/true/true/true/true")"
-check "deep dispatch+shards: plan-workflow-tlc runs all 7 parts" \
+check "deep dispatch+shards: plan-workflow-tlc runs six parts" \
   "$(is "$(value "$shards_models" plan-workflow-tlc.matrix.part)" "$all_parts")"
+check "deep dispatch+shards: runs the three INFRA-1232 equality jobs" \
+  "$(is "$(equality_jobs "$shards_models")" true/true/true)"
 shards_pw=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-shards=true --input formal-models-models=plan-workflow --verdicts false)
 check "deep dispatch+shards (models=plan-workflow): skips fixture/airlock, runs compile+tlc+shards" \
   "$(is "$(value "$shards_pw" formal-models-deep)/$(value "$shards_pw" plan-workflow-compile)/$(value "$shards_pw" plan-workflow-tlc)/$(value "$shards_pw" plan-workflow-shards-0)/$(value "$shards_pw" plan-workflow-shards-256)" "false/true/true/true/true")"
+check "deep dispatch+shards (models=plan-workflow): runs the three INFRA-1232 equality jobs" \
+  "$(is "$(equality_jobs "$shards_pw")" true/true/true)"
 shards_air=$(jobs_of "$ci" formal-models-deep --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --input formal-models-shards=true --input formal-models-models=airlock --verdicts false)
 check "deep dispatch+shards (models=airlock): runs fixture/airlock only, skips compile/tlc/shards" \
   "$(is "$(value "$shards_air" formal-models-deep)/$(value "$shards_air" plan-workflow-compile)/$(value "$shards_air" plan-workflow-tlc)/$(value "$shards_air" plan-workflow-shards-0)/$(value "$shards_air" plan-workflow-shards-256)" "true/false/false/false/false")"
+check "deep dispatch+shards (models=airlock): skips all three INFRA-1232 equality jobs" \
+  "$(is "$(equality_jobs "$shards_air")" false/false/false)"
+
+# Exercise the parsed dependency graph, rather than pinning the YAML's spelling of needs.
+equality_ready() {
+  python3 - "$repo/.github/workflows/ci-job-models.yaml" "$@" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+finished = set(sys.argv[2:])
+ready = []
+for name in ("plan-workflow-equal-1232-compile", "plan-workflow-equal-1232-data", "plan-workflow-equal-1232"):
+    needs = jobs[name].get("needs", [])
+    needs = [needs] if isinstance(needs, str) else needs
+    ready.append(str(name not in finished and set(needs) <= finished).lower())
+print("/".join(ready))
+PY
+}
+check "INFRA-1232 compile starts without waiting for the family compile or the data route" \
+  "$(is "$(equality_ready)" true/false/false)"
+check "the data route can start as soon as the family compile ends, while the compile route runs" \
+  "$(is "$(equality_ready plan-workflow-compile)" true/true/false)"
+check "comparison still waits when only the compile route has ended" \
+  "$(is "$(equality_ready plan-workflow-compile plan-workflow-equal-1232-compile)" false/true/false)"
+check "comparison still waits when only the data route has ended" \
+  "$(is "$(equality_ready plan-workflow-compile plan-workflow-equal-1232-data)" true/false/false)"
+check "comparison starts once both routes have ended" \
+  "$(is "$(equality_ready plan-workflow-compile plan-workflow-equal-1232-compile plan-workflow-equal-1232-data)" false/false/true)"
 
 # Shard cardinality (512 legs, 0..511) and max-parallel sum <= 32, plus weekly schedule negative controls.
 shard_budget() {
@@ -1820,6 +1867,14 @@ broken=$(copy_with "$work/daily-admits-shards" ci-job-models.yaml \
 broken_daily=$(jobs_of "$broken" formal-models-deep --event schedule --schedule "37 16 * * *" --verdicts false)
 check "negative control: daily schedule admitting shards is caught" \
   "$(is "$(value "$broken_daily" plan-workflow-shards-0)/$(value "$broken_daily" plan-workflow-shards-256)" "true/true")"
+broken=$(copy_with "$work/daily-deep-scope-admits-shards" ci.yaml \
+  "(github.event.schedule == '7 0 * * 1' && 'weekly' || 'daily')" \
+  "(github.event.schedule == '7 0 * * 1' && 'weekly' || 'all')")
+broken_daily=$(jobs_of "$broken" formal-models-deep --event schedule --schedule "37 16 * * *" --verdicts false)
+check "negative control: the caller's daily deep-scope branch selecting shards is caught" \
+  "$(is "$(value "$broken_daily" plan-workflow-shards-0)/$(value "$broken_daily" plan-workflow-shards-256)" true/true)"
+check "negative control: that branch also incorrectly starts every INFRA-1232 equality job" \
+  "$(is "$(equality_jobs "$broken_daily")" true/true/true)"
 broken=$(copy_with "$work/shards-over-32" ci-job-models.yaml \
   "max-parallel: &shard-parallel 16" \
   "max-parallel: &shard-parallel 17")

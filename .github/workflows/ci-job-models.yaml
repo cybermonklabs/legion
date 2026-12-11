@@ -965,12 +965,14 @@ jobs:
       sha256: ${{ steps.compile.outputs.sha256 }}
     steps:
       - *fast-checkout
-      - name: Install the pinned model tools and the patched compile
+      - &patched-tools
+        name: Install the pinned model tools and the patched compile
         uses: ./.github/actions/install-model-tools
         with:
           java: 'true'
           patched-compile: 'true'
-      - name: Start the pinned Apalache server
+      - &start-apalache
+        name: Start the pinned Apalache server
         run: *apalache-server
       - id: compile
         name: Compile family_data.qnt
@@ -985,7 +987,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # The setups, the corpus plans, the simulator and the equality parts, 360 minutes each.
+  # The setups, the corpus plans, the simulator and shard 0's equality part, 360 minutes each.
   # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
   plan-workflow-tlc:
     needs: plan-workflow-compile
@@ -996,8 +998,8 @@ jobs:
       matrix:
         part: >-
           ${{ inputs.deep-scope == 'daily' && fromJSON('["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved"]')
-          || inputs.deep-scope == 'weekly' && fromJSON('["plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]')
-          || fromJSON('["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0","plan-workflow-equal-corpus-INFRA-1232-normal-approved"]') }}
+          || inputs.deep-scope == 'weekly' && fromJSON('["plan-workflow-equal-shard-approved-0"]')
+          || fromJSON('["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0"]') }}
     timeout-minutes: 360
     env: &tlc-env
       SHA256: ${{ needs.plan-workflow-compile.outputs.sha256 }}
@@ -1022,8 +1024,8 @@ jobs:
         uses: ./.github/actions/setup-bun
       - if: env.GEN != '' && env.KIND != ''
         name: Download the compiled module
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        uses: &download-artifact actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: &compiled-artifact
           name: plan-workflow-compiled
           path: ${{ runner.temp }}/compiled
       - if: ${{ !cancelled() && env.GEN != '' && env.KIND != '' }}
@@ -1102,3 +1104,74 @@ jobs:
     timeout-minutes: 360
     env: *tlc-env
     steps: *tlc-steps
+
+  # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
+  plan-workflow-equal-1232-compile:
+    if: &equal-1232 inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) && inputs.deep-scope != 'daily'
+    runs-on: *tlc-runner
+    timeout-minutes: 360
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - *patched-tools
+      - *start-apalache
+      - name: Hold all 33 on the compile route
+        run: ../../../.github/scripts/plan-workflow-equality.sh compile family_1232_approved.qnt "$RUNNER_TEMP/traces/equal-1232"
+      - &equal-route-log
+        name: Keep the route's log and traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ github.job }}
+          path: ${{ runner.temp }}/traces/
+          overwrite: true
+  plan-workflow-equal-1232-data:
+    needs: plan-workflow-compile
+    if: *equal-1232
+    runs-on: *tlc-runner
+    timeout-minutes: 240
+    env: *tlc-env
+    defaults: *fast-directory
+    steps:
+      - *fast-checkout
+      - name: Install the pinned model tools
+        uses: ./.github/actions/install-model-tools
+        with: {java: 'true'}
+      - uses: ./.github/actions/setup-bun
+      - name: Download the compiled module
+        uses: *download-artifact
+        with: *compiled-artifact
+      - name: Write INFRA-1232 normal's data module
+        run: bun gen/families.ts corpus INFRA-1232-normal
+      - name: Hold all 33 on the data route
+        run: ../../../.github/scripts/plan-workflow-equality.sh data shards/plans_data_INFRA_1232_normal.tla "$RUNNER_TEMP/compiled/family_data.tla" "$SHA256" "$RUNNER_TEMP/traces/equal-1232"
+      - *equal-route-log
+  plan-workflow-equal-1232:
+    needs: [plan-workflow-equal-1232-compile, plan-workflow-equal-1232-data]
+    if: ${{ always() && inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) && inputs.deep-scope != 'daily' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      OUTCOMES_MODEL: plan-workflow
+      OUTCOMES_JOB: plan-workflow-equal-1232
+      OUTCOMES_LEG: plan-workflow-equal
+      OUTCOMES_SUFFIX: -corpus-infra1232-normal-approved
+    steps:
+      - *fast-checkout
+      - *fast-go
+      - name: Download both route logs
+        uses: *download-artifact
+        with:
+          pattern: plan-workflow-equal-1232-*
+          path: ${{ runner.temp }}/traces
+          merge-multiple: true
+      - id: check-plan-workflow-equal
+        name: Compare both routes
+        if: always()
+        env:
+          ROUTES: ${{ needs.plan-workflow-equal-1232-compile.result }},${{ needs.plan-workflow-equal-1232-data.result }}
+        run: |
+          [[ $ROUTES == success,success ]] || { echo "::error::the route jobs ended $ROUTES (compile,data); both must succeed"; exit 1; }
+          .github/scripts/plan-workflow-equality.sh compare "$RUNNER_TEMP/traces/equal-1232-compile.log" "$RUNNER_TEMP/traces/equal-1232-data.log"
+      - *deep-outcomes
+      - *fast-results

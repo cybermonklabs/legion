@@ -12391,9 +12391,11 @@ procedure_text:
   - Download the compiled family module, which the compile job of the run compiled once from the family data module, with its SHA-256.
   - From the repository root, write shard 0 of 512 of the family, its main module and its data module, with the shards command of the family generator.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
-  - From the model's directory, run the shared equality script on the shard's main module, its data module, the compiled family module, its SHA-256 and a prefix for its traces and logs.
-  - The script holds all 33 properties twice and keeps each run's output in a log, once with the tlc kind of the shared Quint script on the shard's main module, which the patched compile compiles, and once in the data-binding mode of the shared Quint script on the compiled family module with the shard's data module.
-  - The check passes only when both runs pass and their logs agree in the states generated, the distinct states and the depth of a search that ended with no state left to check.
+  - Keep this equality part in one job. From the model's directory, run the shared equality script on the shard's main module, its data module, the compiled family module, its SHA-256 and a prefix for its traces and logs.
+  - The script holds all 33 properties twice, once on the shard's main module through the patched compile and once on the compiled family module with the shard's data module. Attempt the data route even if the compile route fails.
+  - Keep each route's output in a log with its property list and the real checker exit status. A failed checker must never receive a successful status.
+  - The check passes only when both logs name the same properties, record a zero checker exit status and a completed TLC verdict with no error, and agree in their positive generated and distinct state counts and their complete search depth, with no state left to check.
+  - Fail for a missing or incomplete log, missing properties or checker status, a nonzero status, no completed no-error verdict, missing counts or depth, zero states, a nonempty queue or any difference between the routes.
 failing_example:
   - A writer of the data module that gives a plan's needs other values than the compile of the same plan gives, so that the two runs count different states.
 ---
@@ -13566,17 +13568,18 @@ procedure: program
 test:
   runner: models
   selector: plan-workflow plan-workflow-equal-corpus-infra1232-normal-approved
-  job: formal-models-deep / plan-workflow-tlc
+  job: formal-models-deep / plan-workflow-equal-1232
 claim: TLC finds that all 33 properties that the family data module declares hold on INFRA-1232 normal alone in the approved text, at its family's bounds, both on the compile of its family module and on the compiled family module with that plan as data, and the two runs agree in their states generated, distinct states and depth.
 procedure_text:
-  - Run this check only in CI or in a build Job, since TLC needs Java.
-  - Install the pinned Quint, Java and Apalache and the patched compile, as the install action for model tools does with Java and its patched compile input.
-  - Install Bun as the setup action for Bun does.
-  - Download the compiled family module, which the compile job of the run compiled once from the family data module, with its SHA-256.
-  - From the repository root, write the data module of INFRA-1232 normal with the corpus command of the family generator.
-  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
-  - From the model's directory, run the shared equality script on the family module of INFRA-1232 normal in the approved text, the plan's data module, the compiled family module, its SHA-256 and a prefix for its traces and logs.
-  - The script holds all 33 properties twice and keeps each run's output in a log, once with the tlc kind of the shared Quint script on the family module of INFRA-1232 normal, which the patched compile compiles, and once in the data-binding mode of the shared Quint script on the compiled family module with the plan's data module.
-  - The check passes only when both runs pass and their logs agree in the states generated, the distinct states and the depth of a search that ended with no state left to check.
+  - Run these routes only in CI or in build Jobs, since TLC needs Java. Preserve all 33 properties and every family bound.
+  - Start the compile route without waiting for the family compile or the data route, with a limit of 360 minutes. Install the pinned Quint, Java and Apalache and the patched compile, and start the pinned Apalache server on port 8822.
+  - From the model's directory, use the shared equality script's compile mode to hold all 33 properties on the family module of INFRA-1232 normal in the approved text.
+  - Start the data route after the family compile, independently of the compile route, with a limit of 240 minutes. Install the pinned model tools with Java and install Bun.
+  - Download the compiled family module and its SHA-256. From the repository root, write the data module of INFRA-1232 normal with the corpus command of the family generator.
+  - From the model's directory, use the shared equality script's data mode to hold all 33 properties on the compiled family module with that data module. This route transpiles nothing and needs no Apalache server.
+  - Keep each route's output in its own artifact, including its property list and the real checker exit status. Replace that artifact on a rerun, with no attempt number in its name.
+  - After both routes end, download both logs and run the shared equality script's comparison mode in a separate job with a limit of 15 minutes. This job and its check step must run and fail after a route fails or is cancelled. A failed log download fails the job and must not skip the comparison step.
+  - The check passes only when both route jobs succeeded and both logs name the same properties, record a zero checker exit status and a completed TLC verdict with no error, and agree in their positive generated and distinct state counts and their complete search depth, with no state left to check.
+  - Fail for a missing or incomplete log, missing properties or checker status, a nonzero status, no completed no-error verdict, missing counts or depth, zero states, a nonempty queue or any difference between the routes. A cancelled route cannot pass even if it left a complete log.
 failing_example:
   - A writer of the data module that gives a field of the plan another value than its committed Quint value, so that the two runs count different states.

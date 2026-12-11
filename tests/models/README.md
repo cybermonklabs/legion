@@ -7,7 +7,7 @@ A model of a protocol across products lives under `tests/models/<protocol>/`, an
 | --- | --- | --- | --- | --- |
 | fixture | Quint | [`tests/models/fixture`](fixture/) | `model-fixture` | `fixture-simulate`, `fixture-tlc` |
 | airlock | Lean | [`packages/envoy/internal/cipher/proxyrules/lean`](../../packages/envoy/internal/cipher/proxyrules/lean/) | `model-airlock` | `airlock-fuzz` |
-| plan-workflow | Quint | [`tests/models/plan-workflow`](plan-workflow/) | `model-plan-workflow` | after one compile: approved setups, 512 approved shards, 3 approved corpus parts, approved simulator, 2 equality parts |
+| plan-workflow | Quint | [`tests/models/plan-workflow`](plan-workflow/) | `model-plan-workflow` | family compile, approved setups, 512 approved shards, 3 approved corpus parts, approved simulator, 2 equality parts in 4 jobs |
 
 ## The plan-workflow model
 
@@ -46,16 +46,21 @@ The Bun targets declare that filegroup, including their non-source reads of the 
 The steps target adds the tool installs, frozen Bun install inputs, report wrapper and upload, ci-ok reporting and shared model result reporting.
 The router reads the called jobs' Bazel metadata, with no model-specific path filter, and runs all five jobs where it reaches a target of the unit.
 
-The deep run keeps 519 approved-only parts after one compile of `family_data.qnt`: the setups (`deep.qnt`, and INFRA-1232 normal at the family's bounds), each of the 512 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, the simulator (`sim_deep.qnt`), and two equality parts on shard 0 and INFRA-1232 normal.
-Each part on the family's bounds runs TLC on the compiled module with its own plans as data; the setups part still compiles `deep.qnt` itself, because `family_data.qnt` binds no setups, and the equality parts compile their own modules on purpose (tests/models/plan-workflow/README.md, "The deep run's parts").
-The weekly schedule runs the compile, the 512 shard parts, at most 32 at once, and the two equality parts, so it makes three compiles; the daily schedule runs the compile, the setups part, the three corpus parts and the simulator part, so it makes two; a deep dispatch runs the daily parts and the two equality parts, and with `formal-models-shards=true` the 512 shard parts too.
+The deep run keeps 519 approved-only logical parts: the setups (`deep.qnt`, and INFRA-1232 normal at the family's bounds), each of the 512 shards, the normal corpus plans INFRA-4681, INFRA-3193 and INFRA-3585, the simulator (`sim_deep.qnt`), and two equality parts on shard 0 and INFRA-1232 normal.
+Data routes use one compile of `family_data.qnt`; the setups part still compiles `deep.qnt` itself, because `family_data.qnt` binds no setups, and the equality parts compile their own modules on purpose.
+The two equality parts use four jobs: shard 0 stays one job, and INFRA-1232 normal has independent compile and data routes followed by comparison.
+The compile route starts without dependencies, alongside the family compile; the data route needs only the family compile; comparison needs both routes.
+The weekly schedule runs the family compile, 512 shard parts at most 32 at once, and four equality jobs, so it still makes three compiles.
+The daily schedule runs the family compile and five daily parts, with no equality job, so it still makes two compiles.
+A deep dispatch runs the family compile, the five daily parts and four equality jobs, plus the other selected models; `formal-models-shards=true` adds the 512 shard parts.
 The simulator uses seed 0x6542, 2,000 samples and 60 steps.
 The approved-source deep procedures check all 33 properties on the setups, simulator, families, shards and standalone corpus modules.
 The latter three have no composition input, so no composition or disposition result rests on them; the independent role-defect notice property also applies outside compositions.
 The setups use TLC directly, and the simulator's one check runs in Quint's simulator alone.
-Only the exhaustive plan-workflow parts install Java and Apalache; the compile, the setups part and the equality parts also install the patched compile and start the shared server.
-The parts have provisional 360-minute limits, and the compile a limit of 283 minutes, twice its job's time on GitHub's runner (tests/models/plan-workflow/README.md, "The deep run's parts").
-The new whole-module results, exhaustive timings and the parts' runner budgets remain unmeasured.
+Only the exhaustive plan-workflow routes install Java and Apalache; the family compile, the setups part and the equality compile routes also install the patched compile and start the shared server.
+The equality data route transpiles nothing and starts no Apalache server; comparison needs Go for reporting, not Java or Quint.
+Matrix parts keep provisional 360-minute limits and the family compile keeps 283 minutes; INFRA-1232's compile route has 360 minutes, its data route 240 and its comparison 15.
+The [model README](plan-workflow/README.md#the-deep-runs-parts) gives the run that set these limits, the split's reason and the commands of the `run`, `compile`, `data` and `compare` modes.
 The model README retains the measured pre-v40 46-state finding and states the approved scope correction, owner-7 recovery witness and separate one-credit resume fixture without claiming a new pass.
 Old variant measurements do not prove these lists or limits.
 The family run at `81e94ca5` broke `onlyAllowedStarts` on fifteen shards, a model defect that commit `133718cd` fixes (the model's README, "Provisional v40 evidence before the final head").
@@ -138,14 +143,16 @@ Its `test: {runner: models, selector: "<id> <check id>", job: model-<id> / model
 The outcomes step, `id: outcomes` with `if: ${{ !cancelled() }}` and `env: STEPS: ${{ toJSON(steps) }}`, runs [`.github/scripts/model-outcomes.sh`](../../.github/scripts/model-outcomes.sh) `<id> 'model-<id> / model-<id>'`, or with a further job's own check-run name, whose header gives its rules: it writes one line, `<check id>=<outcome>`, for each check step, its outcome as GitHub gives it, and fails the job, after it writes them, where a check step that ran has no check there or a check there has no step.
 The results step, `Report the results of this job's spec checks`, runs [`.github/actions/dispatch-results`](../../.github/actions/dispatch-results/README.md) with `if: ${{ !cancelled() }}`, `continue-on-error: true` and `outcomes: ${{ steps.outcomes.outputs.outcomes }}`, so that Dispatch holds each check's result at the commit the job tested: a step's success is a pass, its failure a fail, and any other outcome, `skipped` and `cancelled` among them, a check that could not run.
 
-CI runs every model's deep parts under one job, `formal-models-deep` of `ci.yaml`, which calls `ci-job-models.yaml` with `job: formal-models-deep`, each part a leg of a matrix with a `timeout-minutes` of its own of 360 or less.
+CI runs every model's deep parts under one job, `formal-models-deep` of `ci.yaml`, which calls `ci-job-models.yaml` with `job: formal-models-deep`, with jobs and matrix legs whose limits are at most 360 minutes.
 The fixture's and the airlock's parts are the legs of that file's job `formal-models-deep`, each named `<id>-<part>`, whose check run is `formal-models-deep / formal-models-deep (<id>-<part>)`.
-Plan-workflow's parts are the legs of its jobs `plan-workflow-tlc`, `plan-workflow-shards-0` and `plan-workflow-shards-256`, after its job `plan-workflow-compile`, whose check runs are `formal-models-deep / plan-workflow-tlc (<part>)`, `formal-models-deep / plan-workflow-shards-0 (<first>, <x>, <y>)` for shards 0..255, and `formal-models-deep / plan-workflow-shards-256 (<first>, <x>, <y>)` for shards 256..511 (`tests/models/plan-workflow/README.md`, "The deep run's parts").
+Plan-workflow's matrix parts are in `plan-workflow-tlc`, `plan-workflow-shards-0` and `plan-workflow-shards-256`, after `plan-workflow-compile`.
+INFRA-1232 equality adds `plan-workflow-equal-1232-compile` with no dependency, `plan-workflow-equal-1232-data` after the family compile, and `plan-workflow-equal-1232` after both routes.
+Their check-run names start with `formal-models-deep / ` followed by the job id; only matrix jobs add a leg (`tests/models/plan-workflow/README.md`, "The deep run's parts").
 It runs in four ways, as [`.github/ci-notes/ci.md`](../../.github/ci-notes/ci.md#what-formal-models-deep-runs) gives them:
 
 - the daily schedule on `main` (`37 16 * * *`): the fixture's and the airlock's parts, and plan-workflow's compile, setups part, three corpus parts and simulator part, with no shard part and no equality part;
-- the weekly schedule on `main` (`7 0 * * 1`): plan-workflow's compile, its 512 shard parts, at most 32 at once, and its two equality parts, and no other part;
-- a deep dispatch of a branch, `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true`: the daily schedule's parts and plan-workflow's two equality parts, with `-f formal-models-models='<id> ...'` to run the parts of those models alone;
+- the weekly schedule on `main` (`7 0 * * 1`): plan-workflow's family compile, its 512 shard parts at most 32 at once, and four jobs for its two logical equality parts, and no other part;
+- a deep dispatch of a branch, `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true`: the family compile, five daily plan-workflow parts and four equality jobs, plus other selected models, with `-f formal-models-models='<id> ...'` to select models;
 - a deep dispatch with `-f formal-models-shards=true` too: those parts and plan-workflow's 512 shard parts.
 
 The bound of 32 shard parts at once is one run's: each of the two shard jobs runs at most 16 legs at once, so a weekly run and a dispatch with `formal-models-shards=true` that overlap can each run 32.
@@ -162,16 +169,21 @@ Each step prints the model, commit and bounds, and runs one checker command or o
 - a Quint model's TLC part: the `tlc` kind, TLC's own command, `java … tlc2.TLC`, on the module `quint compile --target=tlaplus` writes against the pinned `apalache-mc server` a step before it starts, with `-dumpTrace json` at the path the call names, such as `$RUNNER_TEMP/traces/<id>-hold-tlc.json`, since Quint's TLC path keeps no trace.
 - plan-workflow's compile and its TLC parts on the family's bounds: `plan-workflow-compile` runs the `compile` kind once on `family_data.qnt`, with the patched compile, and keeps the TLA+ module and its SHA-256 as an artifact of the run; each shard part, corpus part and the setups part's run of INFRA-1232 normal then runs the `tlc-data` kind, the data-binding TLC run on that module with the part's own plans as the TLA+ data module that `gen/families.ts` writes, bound by the configuration line `CONSTANT FAMILY_PLANS <- PlansData`, with no Quint, no transpile and no Apalache server.
   The kind refuses a module that is missing or whose SHA-256 is not the compile's, so a part whose compile or download failed fails and never passes.
-- plan-workflow's two equality parts: [`.github/scripts/plan-workflow-equality.sh`](../../.github/scripts/plan-workflow-equality.sh) holds every property twice on one part's plans, with the `tlc` kind on the compile of a module that holds them and with the `tlc-data` kind on the compiled module, and passes only where both pass and agree in their states generated, distinct states and depth.
+- plan-workflow's two equality parts: [`.github/scripts/plan-workflow-equality.sh`](../../.github/scripts/plan-workflow-equality.sh) holds every property twice on one part's plans, with the `tlc` kind on a compile that holds them and with `tlc-data` on the compiled family module.
+  Shard 0 uses `run` in one job; INFRA-1232 normal uses its `compile` and `data` modes in two jobs and then `compare` in a third, which reports the check and fails where a route failed, was cancelled or kept no log.
+  It passes only where both logs name the same properties, give the exit status 0, end a TLC search with no error and at least one distinct state, and agree in states generated, distinct states and depth.
 - a Go fuzz test: `go test -fuzz` for its deep fuzz time, from the committed seeds and the corpus the part restores and, on `main`, saves with `actions/cache`.
 
 A part that fails keeps its trace, or the input a fuzz test failed on, as an artifact of the run named by the model, the property or fuzz test, and the seed, and fails the run, which is the alert.
 
 Each fixture or airlock part's one check step has the id `check-<id>-<part>`, and is the check `<id>-<part>` of `.dispatch/spec/models.yaml`, in the same form, whose `job` is `formal-models-deep / formal-models-deep`, the check run's name with no leg.
-A plan-workflow part runs one or more check steps declared in `.dispatch/spec/plan-workflow.yaml`, whose `job` is `formal-models-deep / plan-workflow-shards` for a shard part and `formal-models-deep / plan-workflow-tlc` for every other part (`tests/models/plan-workflow/README.md`, "The deep run's parts").
-Each leg ends with the outcomes step and with the results step.
-The outcomes step runs the script through [`.github/scripts/formal-models-deep-outcomes.sh`](../../.github/scripts/formal-models-deep-outcomes.sh) with the leg's model and, for a fixture or airlock part, `--leg <id>-<part>`, so that it takes the leg's one check step alone and none of the other legs' steps, which the leg skips.
-For a plan-workflow part, it passes the leg and the suffix that the part's read step writes (`OUTCOMES_LEG` and `OUTCOMES_SUFFIX`, as `--leg` and `--suffix`), selecting that part's checker steps, and the check-run name of the part's job (`OUTCOMES_JOB`), whose declarations it reads.
+A plan-workflow part's check steps are declared in `.dispatch/spec/plan-workflow.yaml`.
+Shard jobs use `formal-models-deep / plan-workflow-shards-0` or `formal-models-deep / plan-workflow-shards-256`; INFRA-1232 equality uses `formal-models-deep / plan-workflow-equal-1232`; other parts use `formal-models-deep / plan-workflow-tlc`.
+The separate equality route jobs have no check steps or declarations.
+Each declared-check job ends with the outcomes step and the results step.
+The outcomes step runs [`.github/scripts/formal-models-deep-outcomes.sh`](../../.github/scripts/formal-models-deep-outcomes.sh) with the part's model and, for a fixture or airlock part, `--leg <id>-<part>`, taking that leg's check alone.
+For a matrix plan-workflow part, it reads `OUTCOMES_LEG`, `OUTCOMES_SUFFIX` and `OUTCOMES_JOB` from the part's read step.
+INFRA-1232 comparison sets them directly to `plan-workflow-equal`, `-corpus-infra1232-normal-approved` and `plan-workflow-equal-1232`, retaining its check id and selector.
 
 The model's README names its kind (Quint or Lean), protocol, owner issue, modeled code paths, properties and their kinds (hold, violate, witness or temporal), and planted faults or mutants.
 For each fault it names the property or theorem that must break, or documents the missing property or unnecessary rule, as plan-workflow does.
