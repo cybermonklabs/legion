@@ -46,6 +46,8 @@ body: |-
   A read-only token that carries a cut reaches each read named, answered at its cut where that
   single read answers one, or refused `403 AS_OF_TOKEN_NOT_SERVED` in that member where the single
   read is refused.
+  In the web app, query observer notifications queued together are delivered together in a later
+  task, so the titles one batch of reads answers do not each force a separate React commit.
 time: 2026-12-10T22:36:29Z
 custom:
     Issue: document-link-reads
