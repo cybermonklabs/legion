@@ -169,9 +169,12 @@ build_mode() (
 
 # The wrapper delegates only process ownership and wire observation to the test
 # adapter. It always runs the supplied broker executable, including controls.
+# dev-stack.sh runs `broker migrate` before it serves, with only PATH and the
+# database URL: that call runs the supplied broker's own migrate, not the adapter.
 make_broker_wrapper() {
 	{
 		printf '#!/usr/bin/env bash\nset -uo pipefail\n'
+		printf 'if [[ "${1:-}" == migrate ]]; then exec %q "$@"; fi\n' "$1"
 		cat <<'WRAPPER'
 export BROKER_DATABASE_URL="${BROKER_DATABASE_URL//pool_max_conns=10/}"
 BROKER_DATABASE_URL="${BROKER_DATABASE_URL%&}"; export BROKER_DATABASE_URL="${BROKER_DATABASE_URL%\?}"

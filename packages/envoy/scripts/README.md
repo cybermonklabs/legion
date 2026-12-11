@@ -116,6 +116,7 @@ bash packages/envoy/scripts/pending-cap-check.sh proof-control \
 
 Set `LEGION_TEST_PG_DSN` or `BROKER_TEST_DATABASE_URL` to a PostgreSQL 18 superuser on a literal loopback address with explicit `sslmode=disable` that may create databases.
 The broker wrapper starts the explicitly compiled test-binary adapter (`pending-cap-driver`, built with `go test -c` from `scripts/testdata/pending-cap-driver`) which runs `broker migrate`, owns the opt-in `pgrelay` wire-capture ledger and a transparent loopback HTTP forwarder, and starts the supplied unmodified head or mutant broker executable.
+`dev-stack.sh` runs `broker migrate` before it serves, with only `PATH` and the database URL; the wrapper runs the supplied broker's own `migrate` for that call and starts the adapter only for the serving broker.
 The wrapper also appends the seed launcher's service login and its worker-pod binding, which `requestseed` needs; `--audience` selects this stack's pod audience without changing the browser suite's default.
 Evidence hashes the actual broker executable, the capture adapter binary, and the capture source files separately.
 No server-wide or template-database setting changes, and no auto_explain log parsing is used for Page accounting.

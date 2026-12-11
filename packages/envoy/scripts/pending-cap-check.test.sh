@@ -344,6 +344,23 @@ boot_timeout() (
 	[[ -z "$STACK_PID" ]] && jq -e '.outcome=="readiness-timeout" and .exit_status==143 and .seconds>=180' "$EVIDENCE/stack-startup.json" >/dev/null
 )
 check 'a stack that stays unready is stopped, reaped and recorded as a timeout, not an exit' exit_is 0 boot_timeout
+# dev-stack.sh runs `broker migrate` with only PATH and the database URL before it
+# serves. The wrapper must run the supplied broker's own migrate there, and start
+# the capture adapter only when dev-stack starts the serving broker.
+wrapper_migrate() (
+	WORK="$work/wrapper-migrate"; BINARIES="$WORK/bin"
+	mkdir -p "$BINARIES"
+	printf '#!/usr/bin/env bash\nprintf "broker %%s\\n" "$*" >>%q\n' "$WORK/calls" >"$WORK/broker"
+	printf '#!/usr/bin/env bash\nprintf "adapter %%s\\n" "$*" >>%q\n' "$WORK/calls" >"$BINARIES/pending-cap-driver"
+	chmod 700 "$WORK/broker" "$BINARIES/pending-cap-driver"
+	make_broker_wrapper "$WORK/broker" || return 1
+	env -i PATH="$PATH" BROKER_DATABASE_URL='postgres://127.0.0.1/x' "$WORK/broker-wrapper" migrate || return 1
+	[[ "$(cat "$WORK/calls")" == 'broker migrate' ]] || return 1
+	: >"$WORK/calls"
+	env -i PATH="$PATH" BROKER_DATABASE_URL='postgres://127.0.0.1/x' "$WORK/broker-wrapper" || return 1
+	[[ "$(cat "$WORK/calls")" == "adapter -test.run ^TestPendingCapService\$ -test.timeout=0 -broker $WORK/broker "* ]]
+)
+check "the broker wrapper runs dev-stack's migrate on the supplied broker and serves through the adapter" exit_is 0 wrapper_migrate
 # shellcheck disable=SC2034 # Read by ancestry from the sourced harness.
 SOURCE_ROOT="$root"
 check 'identical commit ancestry uses real git' test "$(ancestry "$sha" "$sha")" = compatible
