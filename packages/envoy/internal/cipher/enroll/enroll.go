@@ -316,7 +316,6 @@ var errNoPendingEnder = errors.New("enroll: a Service ends an enrollment's pendi
 // package's PendingEnder where cmd/cipherd builds it. It refuses a nil pending
 // (errNoPendingEnder): every end of an enrollment that revokes what it holds cancels its pending
 // requests through it, so a Service without one is never built.
-// It initializes and returns the supplied service without copying its state.
 func New(s *Service, pending PendingEnder) (*Service, error) {
 	if pending == nil {
 		return nil, errNoPendingEnder
