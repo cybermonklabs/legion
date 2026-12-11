@@ -1,4 +1,5 @@
-// writers-report.ts - the report compare-writers.ts writes with --report <file>.
+// writers-report.ts - the report compare-writers.ts writes with --report <file>, and the types of
+// the run it reports on, which compare-writers.ts takes from here.
 //
 // With --report <file>, compare-writers.ts also writes to that file one JSON document of every
 // writing it compared: `base` and `head`, the paths of the two checkouts, and `fixtures`, an array
@@ -16,7 +17,31 @@
 // --report as without it.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import type { Class, Rendering, Unit, Writer } from "./compare-writers.ts";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
+
+/** A writer compare-writers.ts compares: pmdoc.Render (`go`), the Proof editor's headless engine
+ *  (`headless`) or its live editor (`live`). */
+export type Writer = "go" | "headless" | "live";
+
+/** One writer's writing of one document: the Markdown it wrote, or its refusal, the error it gave
+ *  for the document. */
+export type Rendering = { markdown: string } | { error: string };
+
+/** The class of a writing that differs between base and head: `span-content`, a change
+ *  compare-writers.ts lets the head make, or `other`, any other. */
+export type Class = "span-content" | "other";
+
+/** A document compare-writers.ts compares: an entry's whole document, or one of its blocks in a
+ *  document of its own (`block`, its index). One that holds a span mark also has, by their
+ *  indexes in the list of documents written, its neutralized copy (`neutral`) and its copies
+ *  without one span mark (`ownMarkOff`). */
+export type Unit = {
+  entry: string;
+  block: number | "whole";
+  doc: DocumentJSON;
+  neutral?: number;
+  ownMarkOff: number[];
+};
 
 /** What one writer's writings of one unit at base and head came to: the same Markdown, the same
  *  refusal, or a difference and its class. The report holds it as it stands. */

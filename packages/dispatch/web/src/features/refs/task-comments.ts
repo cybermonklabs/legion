@@ -21,7 +21,7 @@
  * hands to two drawings is judged in each by its own scope and place.
  */
 
-import type { Fragment, ProseMirrorNode } from "@legion/proof-editor/display";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   isTaskFormCommentParagraph,
   TASK_FORM_COMMENT,
@@ -72,83 +72,49 @@ function isComment(node: ProseMirrorNode): boolean {
   return node.type.name === "html" && node.attrs.value === TASK_FORM_COMMENT;
 }
 
-/** A drawing's pass over its tree in document order: its scope, and how many of the tree's
- *  `<!-- -->` nodes it has passed, which a cut's ordinals count. One per drawing. */
-interface TaskCommentWalk {
-  readonly scope: TaskCommentScope;
-  seen: number;
-}
-
-/** A pass for one drawing of a tree under `scope`. */
-function taskCommentWalk(scope: TaskCommentScope): TaskCommentWalk {
-  return { scope, seen: 0 };
-}
-
-/**
- * The inline content `textblock` draws on `walk`'s pass: its own content, unless the scope hides a
- * comment of it, and then that content without the comment - an empty fragment for the task
- * form's paragraph. `parent` and `index` are where the textblock stands (`null` for a node with no
- * parent). A drawing hands every textblock of its tree here once, in document order, so that a
- * cut's ordinals count its `<!-- -->` nodes as its producer counted them. The tree is not
- * changed: the content without the comment is a fragment of the drawing's own.
- */
-function drawnInline(
-  walk: TaskCommentWalk,
-  textblock: ProseMirrorNode,
-  parent: ProseMirrorNode | null,
-  index: number
-): Fragment {
-  const content = textblock.content;
-  if (walk.scope.kind === "whole") {
-    return isTaskFormCommentParagraph(textblock, parent, index) ? content.cut(0, 0) : content;
-  }
-  let drawn = content;
-  // Offsets into `drawn`, which loses each comment it drops before the next one is reached.
-  let removed = 0;
-  content.forEach((child, offset) => {
-    if (!cutHidesComment(walk, child)) return;
-    const at = offset - removed;
-    drawn = drawn.cut(0, at).append(drawn.cut(at + child.nodeSize));
-    removed += child.nodeSize;
-  });
-  return drawn;
-}
-
-/** Whether this inline child is hidden by the cut, counting exact comment atoms in document
- *  order. Whole-text classification belongs to the paragraph predicate in `drawnInline`. */
-function cutHidesComment(walk: TaskCommentWalk, node: ProseMirrorNode): boolean {
-  const { scope } = walk;
-  if (scope.kind === "whole" || !isComment(node)) return false;
-  const hidden = scope.eligible.includes(walk.seen);
-  walk.seen += 1;
-  return hidden;
-}
-
 /**
  * The tree a block drawing serializes for `doc` under `scope`: `doc` itself where the scope hides
  * none of its comments, which `EMPTY_CUT` answers with no pass over the tree; otherwise a copy for
- * this drawing alone, in which each hidden comment is gone from its textblock (`drawnInline`, at
- * the place the textblock stands in `doc`) and every node holding no hidden comment is `doc`'s own
- * node. A serializer drawing the copy whole, or a node of it on its own, so draws the task form's
- * paragraph empty however much of its item it has lost sight of. `doc` is not changed.
+ * this drawing alone, in which each hidden comment is gone from its textblock and every node
+ * holding no hidden comment is `doc`'s own node. `WHOLE_TEXT` hides the comment of each task
+ * form's paragraph (`isTaskFormCommentParagraph`, at the place the textblock stands in `doc`),
+ * whose content draws as an empty fragment. A cut hides each `<!-- -->` node whose ordinal it
+ * names: the one pass meets every textblock of `doc` once, in document order, so that it counts
+ * those nodes as the cut's producer counted them. A serializer drawing the copy whole, or a node
+ * of it on its own, so draws the task form's paragraph empty however much of its item it has lost
+ * sight of. `doc` is not changed: a textblock's content without a comment is a fragment of the
+ * copy's own.
  */
 export function drawnTree(doc: ProseMirrorNode, scope: TaskCommentScope): ProseMirrorNode {
   if (scope.kind === "cut" && scope.eligible.length === 0) return doc;
-  const walk = taskCommentWalk(scope);
+  // How many `<!-- -->` nodes the pass has met, which a cut's ordinals count.
+  let seen = 0;
   const drawn = (
     node: ProseMirrorNode,
     parent: ProseMirrorNode | null,
     index: number
   ): ProseMirrorNode => {
-    if (node.isTextblock) {
-      const content = drawnInline(walk, node, parent, index);
-      return content === node.content ? node : node.copy(content);
-    }
     let content = node.content;
-    node.forEach((child, _offset, at) => {
-      const shown = drawn(child, node, at);
-      if (shown !== child) content = content.replaceChild(at, shown);
-    });
+    if (!node.isTextblock) {
+      node.forEach((child, _offset, at) => {
+        const shown = drawn(child, node, at);
+        if (shown !== child) content = content.replaceChild(at, shown);
+      });
+    } else if (scope.kind === "whole") {
+      if (isTaskFormCommentParagraph(node, parent, index)) content = content.cut(0, 0);
+    } else {
+      // Offsets into `content`, which loses each comment it drops before the next one is reached.
+      let removed = 0;
+      node.forEach((child, offset) => {
+        if (!isComment(child)) return;
+        const hidden = scope.eligible.includes(seen);
+        seen += 1;
+        if (!hidden) return;
+        const at = offset - removed;
+        content = content.cut(0, at).append(content.cut(at + child.nodeSize));
+        removed += child.nodeSize;
+      });
+    }
     return content === node.content ? node : node.copy(content);
   };
   return drawn(doc, null, 0);

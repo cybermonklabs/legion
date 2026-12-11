@@ -113,7 +113,14 @@ import { Window } from "happy-dom";
 import type * as YProsemirror from "y-prosemirror";
 import type * as Yjs from "yjs";
 import { parseScriptArgs } from "./args.ts";
-import { type Verdict, writeReport } from "./writers-report.ts";
+import {
+  type Class,
+  type Rendering,
+  type Unit,
+  type Verdict,
+  type Writer,
+  writeReport,
+} from "./writers-report.ts";
 import {
   characters,
   holdsSpanMark,
@@ -139,9 +146,6 @@ if (values.base === undefined || values.head === undefined) {
 }
 const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 
-export type Rendering = { markdown: string } | { error: string };
-export type Writer = "go" | "headless" | "live";
-export type Class = "span-content" | "other";
 const writers: Writer[] = ["go", "headless", "live"];
 const classes: Class[] = ["span-content", "other"];
 /** The blocks whose writing the head may change, and the changes it may make to them, as the
@@ -691,13 +695,6 @@ const fixtures = fixturePaths.flatMap(readFixtures);
 // writing differs: a run writes about 3,000 documents at the base and 3,300 at the head, in under
 // a minute each, most of it in the live editor (a fresh editor for each), and each checkout's
 // `go test` takes 1.5 to 3 s with its build cached (9 s without).
-export type Unit = {
-  entry: string;
-  block: number | "whole";
-  doc: DocumentJSON;
-  neutral?: number;
-  ownMarkOff: number[];
-};
 const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
   { entry: name, block: "whole" as const, doc: pm_json, ownMarkOff: [] },
   ...(pm_json.content ?? []).map((block, index) => ({
