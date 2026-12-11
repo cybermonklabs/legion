@@ -38,8 +38,9 @@ import (
 // outboxLane is one issue's lane as the registry runs it: the goroutine that drains its due rows
 // (runLane) and the one-slot wake that tells it a row of its kinds was written or came due.
 type outboxLane struct {
-	key  record.LaneKey
-	wake chan struct{}
+	key    record.LaneKey
+	wake   chan struct{}
+	permit <-chan struct{}
 }
 
 // outboxHoldRecheck is how soon a row the test's hold put back (outbox.hold) is due again, and
@@ -66,6 +67,72 @@ func nudge(wake chan struct{}) {
 	}
 }
 
+func laneBound(pool *store.Pool) int {
+	return max(1, int(pool.Config().MaxConns)/2)
+}
+
+// lanePermits queues requests in wake order. A granted channel is closed under
+// mu; cancellation can therefore distinguish a queued request from a grant.
+type lanePermits struct {
+	mu          sync.Mutex
+	bound, held int
+	queue       []chan struct{}
+}
+
+func newLanePermits(bound int) *lanePermits {
+	return &lanePermits{bound: bound}
+}
+
+func (p *lanePermits) ask() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ch := make(chan struct{})
+	if p.held < p.bound {
+		p.held++
+		close(ch)
+	} else {
+		p.queue = append(p.queue, ch)
+	}
+	return ch
+}
+
+func (p *lanePermits) cancel(ask <-chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, ch := range p.queue {
+		if ch == ask {
+			copy(p.queue[i:], p.queue[i+1:])
+			p.queue[len(p.queue)-1] = nil
+			p.queue = p.queue[:len(p.queue)-1]
+			return
+		}
+	}
+	p.releaseLocked()
+}
+
+func (p *lanePermits) release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.releaseLocked()
+}
+
+func (p *lanePermits) releaseLocked() {
+	if len(p.queue) == 0 {
+		p.held--
+		return
+	}
+	next := p.queue[0]
+	p.queue[0] = nil
+	p.queue = p.queue[1:]
+	close(next)
+}
+
+func (p *lanePermits) running() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held
+}
+
 // Run runs the lanes until ctx ends. It opens the registry, sweeps at once — a restart recovers
 // every unfinished row, and the rows written while the outbox was not yet attached, without waiting
 // for a wake — and then sweeps every sweepInterval on the clock. A sweep whose read fails (a Postgres
@@ -80,6 +147,9 @@ func (r *outbox) Run(ctx context.Context) {
 		r.log = slog.Default()
 	}
 	r.mu.Lock()
+	if r.permits == nil {
+		r.permits = newLanePermits(laneBound(r.pool))
+	}
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
 		r.lanes = map[record.LaneKey]*outboxLane{}
@@ -174,7 +244,7 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 		nudge(lane.wake)
 		return
 	}
-	lane := &outboxLane{key: key, wake: make(chan struct{}, 1)}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permits.ask()}
 	r.lanes[key] = lane
 	nudge(lane.wake)
 	r.wg.Add(1)
@@ -210,6 +280,16 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		}
 	}()
 	for {
+		select {
+		case <-ctx.Done():
+			r.permits.cancel(lane.permit)
+			return
+		case <-lane.permit:
+		}
+		if ctx.Err() != nil {
+			r.permits.release()
+			return
+		}
 		// The wake that brought the lane here is spent before the list, not after: a row committed
 		// after the list sends another, which the lane sees, while one spent after the list would
 		// make a lane whose claim just failed look again at once rather than wait for the sweep.
@@ -219,6 +299,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		}
 		drained, now := r.drain(ctx, lane.key.Issue, kinds)
 		if ctx.Err() != nil {
+			r.permits.release()
 			return
 		}
 		if next != nil {
@@ -238,10 +319,12 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 				next = clock.AfterFunc(at.Sub(now), func() { nudge(lane.wake) })
 			}
 		}
+		r.permits.release()
 		if drained && !later {
 			r.mu.Lock()
 			select {
 			case <-lane.wake:
+				lane.permit = r.permits.ask()
 				r.mu.Unlock()
 				continue
 			default:
@@ -254,6 +337,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		case <-ctx.Done():
 			return
 		case <-lane.wake:
+			lane.permit = r.permits.ask()
 		}
 	}
 }

@@ -465,7 +465,7 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
 	}
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3 and lease_until is null and attempts = 0
+		where kind = $1 and project = $2 and payload->>'kind' = $3 and lease_until is null and attempts = 0
 		order by id limit 1 for update`, string(OutboxKindControllerNotice), project, string(IntakeGaveUpNotice)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))

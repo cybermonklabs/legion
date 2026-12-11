@@ -1059,7 +1059,7 @@ func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.Slo
 	if err != nil {
 		return record.SlotsReading{}, err
 	}
-	if in.Claims, err = a.store.HolderClaims(ctx, tx, project); err != nil {
+	if in.Claims, err = a.store.HolderClaims(ctx, tx, project, a.project); err != nil {
 		return record.SlotsReading{}, err
 	}
 	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {

@@ -612,7 +612,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/record Postgres.HolderClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.HolderClaims(ctx, tx, "alpha")
+			_, err := records.HolderClaims(ctx, tx, "alpha", "ALPHA")
 			return err
 		}),
 		"internal/record Postgres.StepAgentClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {

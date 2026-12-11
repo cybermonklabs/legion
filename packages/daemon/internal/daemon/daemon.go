@@ -4765,7 +4765,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// suspended or a retired claim stopped and what start of each claim is on its way: each start
 	// row the outbox holds that names the claim, and a released pod's wake of it
 	// (record.Store.HolderClaims).
-	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
+	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}

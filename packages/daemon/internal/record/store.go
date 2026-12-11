@@ -2748,22 +2748,22 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // (admit's tickRead, and the state route's read-only repeatable-read snapshot). The answer is
 // never nil, a project no slot holder of which has a claim or a start included.
 //
-// project is the claim project token, the spelling `claims.project` holds, which the caller
-// converts to (the interface's own doc).
+// project is the claim project token, and projectKey is the Dispatch project key stored on the
+// outbox's generated project column.
 //
 // The statement reads the slot holders' claims once, through claims_issue, in a materialized
 // common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
 // that names a claim with no row probes no claim a second time.
-func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
-	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)"),
-		project, string(OutboxKindSupervise))
+func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project, projectKey string) ([]HolderClaim, error) {
+	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)", "$3"),
+		project, string(OutboxKindSupervise), projectKey)
 }
 
 // HolderClaimsOfIssue is HolderClaims' statement for the one issue: its claims, through
 // claims_issue, and its start-only claims, where it holds a slot, and nothing where it holds none.
 func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error) {
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue = $3 and exists (select 1 from slots where issue = $3)",
-		"c.issue = $3 and exists (select 1 from slots where issue = $3)"), project, string(OutboxKindSupervise), issue)
+		"c.issue = $3 and exists (select 1 from slots where issue = $3)", "$4"), project, string(OutboxKindSupervise), issue, claim.ProjectOfKey(issue))
 }
 
 // holderClaimsStatement is HolderClaims' statement, with startsOf the issues whose outbox starts it
@@ -2775,13 +2775,13 @@ func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, 
 // The own-token expression below (coalesce over the start's claim) is a copy of store's
 // startOwnTokenSQL: this package cannot import store, so a no-claim start's own token is spelled
 // here once more, the way the claims table holds it.
-func holderClaimsStatement(startsOf, heldOf string) string {
+func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 	return `with starts as (
 			select o.issue,
 				coalesce(o.payload->>'claim', 'legion-' || lower(split_part(o.issue, '-', 1)) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
 				coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
 			from outbox o
-			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
+			where o.kind = $2 and o.payload->>'op' = 'start' and o.project = ` + projectArg + `
 				and ` + startsOf + `
 			group by 1, 2, 3),
 		held as materialized (
@@ -4465,7 +4465,7 @@ func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, p
 // (DesignStep.OrSpec).
 func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
 	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $3) from outbox
-		where kind = any($2) and split_part(issue, '-', 1) = $1`,
+		where kind = any($2) and project = $1`,
 		project, []string{string(OutboxKindGateSeed), string(OutboxKindPendingBasisSeed)}, string(DesignStepSpec))
 	if err != nil {
 		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
@@ -5156,7 +5156,7 @@ func (s *Postgres) queueSlotRelease(ctx context.Context, tx pgx.Tx, state *state
 }
 
 // keyProject is the Dispatch project of an issue key, the part before its hyphen, read as DueRows
-// reads a row's project (split_part(outbox.issue, '-', 1)). A slot names its issue by key alone,
+// reads a row's generated project column. A slot names its issue by key alone,
 // so its state change is queued on the lane of the project the key names.
 func keyProject(key string) string {
 	project, _, _ := strings.Cut(key, "-")
@@ -5310,7 +5310,7 @@ func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project str
 func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
 	var pending bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3
+		where kind = $1 and project = $2 and payload->>'kind' = $3
 		and ($4 = '' or issue = $4) and ($5 = '' or payload->>'role' = $5)
 		and (($5 = '' and $6 = '') or coalesce(payload->>'claim', '') = $6))`,
 		string(OutboxKindControllerNotice), project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
@@ -5335,7 +5335,7 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct issue from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 and payload->>'kind' = $3
+		where kind = $1 and project = $2 and payload->>'kind' = $3
 		and issue = any($4) and ($5 = '' or payload->>'role' = $5)`,
 		string(OutboxKindControllerNotice), project, string(kind), issues, string(role))
 	if err != nil {
@@ -5929,7 +5929,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
-		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
+		from outbox where kind = $1 and project = $2
 			and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 			and (lease_until is null or lease_until <= now())
 		order by created_at, id`, string(OutboxKindSupervise), project)
@@ -6072,7 +6072,7 @@ const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 
 //
 //	not ((outbox.kind in ('notice', 'hook_prompt', …) or (outbox.kind = 'supervise' and outbox.payload->>'op' = 'start'))
 //		and exists (select 1 from project_pauses pause
-//			where pause.project = split_part(outbox.issue, '-', 1) and pause.ended_at is null))
+//			where pause.project = outbox.project and pause.ended_at is null))
 //
 // A held row takes no lease, so it keeps its place, spends no attempt and holds none of its
 // issue's other rows back, as a start waiting for its slot does (outboxInOrder). A row a lane
@@ -6092,7 +6092,7 @@ func pauseFreeClause(holds []pauseHold) string {
 	held := append([]string{`outbox.kind in (` + strings.Join(kinds, ", ") + `)`}, shapes...)
 	return `not ((` + strings.Join(held, " or ") + `)
 			and exists (select 1 from project_pauses pause
-				where pause.project = split_part(outbox.issue, '-', 1) and pause.ended_at is null))`
+				where pause.project = outbox.project and pause.ended_at is null))`
 }
 
 // sqlText is s as an SQL string literal.
@@ -6132,8 +6132,8 @@ func kindNames(kinds []OutboxKind) []string {
 // kinds nil every kind. The database is shared by the daemons of several projects, and a row
 // belongs to its issue's project: an issue key is `<project>-<n>`, and a project key has no hyphen
 // (the configuration's projects keys, claim.IsIssueKey). A project-level row — the deployment's
-// gated-steps publish — carries that bare project key in place of an issue, and the same
-// split_part scopes it to its own daemon. The scope is in the select, and ClaimRow
+// gated-steps publish — carries that bare project key in place of an issue, and the generated
+// project column scopes it to its own daemon. The scope is in the select, and ClaimRow
 // claims only an id a list gave it, because a lease taken on another project's row is what would
 // take it from its own daemon.
 func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
@@ -6161,10 +6161,10 @@ func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string
 }
 
 // dueRowsHead is shared by both DueRows statements. Its project scope,
-// `split_part(outbox.issue, '-', 1) = $8`, keeps each daemon's reads in its own project
+// `outbox.project = $8`, keeps each daemon's reads in its own project
 // (claim.KeyOfProject); $9 selects kinds.
 var dueRowsHead builtSQL = `select ` + outboxColumns + ` from outbox
-		where split_part(outbox.issue, '-', 1) = $8
+		where outbox.project = $8
 		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
 		and ` + outboxClaimable
 
@@ -6361,7 +6361,7 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 // in the seconds before this daemon's check found that daemon holding the project — is left out:
 // this daemon has no executor for it either, and a daemon of the release that wrote it runs it.
 func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error) {
-	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where split_part(issue, '-', 1) = $1`, project)
+	rows, err := tx.Query(ctx, `select distinct issue, kind from outbox where project = $1`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the unfinished outbox lanes of %s: %w", project, err)
 	}
@@ -6445,7 +6445,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), awaits_pod_since from outbox
-		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
+		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -6489,7 +6489,7 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 // outboxLaneFree).
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
 			where running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1) as waits_on
-		from outbox where split_part(outbox.issue, '-', 1) = $8 and ($9::text = '' or outbox.issue = $9::text)
+		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
 		and outbox.kind = any($5::text[])
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`
@@ -6550,7 +6550,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // pauseHeld is the rows of the project $2 that its open pause holds at $1 and that are due and
 // under no live lease: the outbox's own rules (outboxUnleasedDue, outboxPauseFree), the pause's
 // negated, which PauseHeldRows lists and MarkPauseHeldRows marks.
-var pauseHeld builtSQL = `split_part(outbox.issue, '-', 1) = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
+var pauseHeld builtSQL = `outbox.project = $2 and ` + outboxUnleasedDue + ` and not ` + outboxPauseFree
 
 // pauseHeldRowsSQL is PauseHeldRows' statement, and markPauseHeldRowsSQL MarkPauseHeldRows', which
 // writes the pause $3 on each row it answers; both are built once from the rows a pause holds
@@ -6605,7 +6605,7 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and next_at > $2 and split_part(issue, '-', 1) = $3 order by id`, string(OutboxKindNotice), now, project)
+		where kind = $1 and next_at > $2 and project = $3 order by id`, string(OutboxKindNotice), now, project)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}
@@ -7311,7 +7311,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 // (outboxInOrder).
 func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and split_part(issue, '-', 1) = $2 order by id`, string(OutboxKindDispatchStatus), project)
+		where kind = $1 and project = $2 order by id`, string(OutboxKindDispatchStatus), project)
 	if err != nil {
 		return nil, fmt.Errorf("list pending Dispatch status writes: %w", err)
 	}

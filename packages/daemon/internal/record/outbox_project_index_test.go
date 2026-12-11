@@ -1,0 +1,128 @@
+package record
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+)
+
+func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	_, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select 'dispatch_message', (array['LEGION','OTHR','THIRD','FOURTH','FIFTH'])[1 + i % 5] || '-' || i,
+		'{}'::jsonb, 0, now() - interval '1 hour', '' from generate_series(1, 50000) i;
+		analyze outbox`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore()
+	for _, tc := range []struct {
+		name string
+		call func(pgx.Tx) error
+	}{
+		{"unfinished", func(tx pgx.Tx) error { _, err := s.UnfinishedLanes(ctx, tx, "LEGION"); return err }},
+		{"due-project", func(tx pgx.Tx) error { _, err := s.DueRows(ctx, tx, "LEGION", "", nil, time.Now()); return err }},
+		{"due-issue", func(tx pgx.Tx) error { _, err := s.DueRows(ctx, tx, "LEGION", "LEGION-5", nil, time.Now()); return err }},
+		{"queued-seeds", func(tx pgx.Tx) error { _, err := s.QueuedSeedSteps(ctx, tx, "LEGION"); return err }},
+		{"controller-notice", func(tx pgx.Tx) error {
+			_, err := s.ControllerNoticePending(ctx, tx, "LEGION", TickNotice, "", "", "")
+			return err
+		}},
+		{"controller-notices", func(tx pgx.Tx) error {
+			_, err := s.ControllerNoticesPending(ctx, tx, "LEGION", TickNotice, []string{"LEGION-5"}, "")
+			return err
+		}},
+		{"owed-starts", func(tx pgx.Tx) error { _, err := s.OwedStarts(ctx, tx, "LEGION"); return err }},
+		{"pod-waits", func(tx pgx.Tx) error { _, err := s.StartsWaitingForPodSince(ctx, tx, "LEGION"); return err }},
+		{"held", func(tx pgx.Tx) error { _, err := s.HeldRows(ctx, tx, "LEGION", "", time.Now()); return err }},
+		{"pause-held", func(tx pgx.Tx) error { _, err := s.PauseHeldRows(ctx, tx, "LEGION", time.Now()); return err }},
+		{"waiting-notices", func(tx pgx.Tx) error { _, err := s.WaitingNotices(ctx, tx, "LEGION", time.Now()); return err }},
+		{"status-writes", func(tx pgx.Tx) error { _, err := s.PendingStatusWrites(ctx, tx, "LEGION"); return err }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meter := pgplan.New(t, "outbox")
+			inTx(t, st, func(tx pgx.Tx) {
+				if err := tc.call(meter.Tx(tx)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			statements := meter.Statements()
+			if len(statements) != 1 {
+				t.Fatalf("got %d statements, want one", len(statements))
+			}
+			for _, plan := range statements[0].Measured {
+				if len(pgplan.IndexScans(t, plan.Plan, "outbox")) == 0 {
+					t.Errorf("%s: no outbox index scan", plan.Form)
+				}
+			}
+			pgplan.Require(t, tc.name, statements[0], "outbox", pgplan.Bound{Scans: []pgplan.Scan{
+				{Index: "outbox_project_kind", Key: []string{"project"}, Rows: 1000000},
+				{Index: "outbox_issue", Key: []string{"issue"}, Rows: 1000000},
+				{Index: "outbox_state_seq_unique", Key: []string{"issue"}, Rows: 1000000},
+			}})
+		})
+	}
+}
+
+func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	s := NewStore()
+	now := time.Now().UTC()
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, s.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}, now))
+		row, err := NewOutboxRow("LEGION", StateChange{Project: "LEGION", Run: stateRun, Issue: "LEGION-1", Changes: []StateFieldChange{
+			{Field: StateFieldPhase, Old: []byte(`null`), New: []byte(`"planning"`)},
+		}}, now)
+		must(t, err)
+		must(t, s.Enqueue(ctx, tx, row))
+	})
+	for _, project := range []string{"LEGION", "OTHR"} {
+		inTx(t, st, func(tx pgx.Tx) {
+			rows, err := s.DueRows(ctx, tx, project, "", nil, now.Add(time.Second))
+			must(t, err)
+			if project == "LEGION" {
+				if len(rows) != 2 || rows[0].Issue != "LEGION" || rows[1].Issue != "LEGION" {
+					t.Fatalf("%s rows = %+v, want both bare-project rows", project, rows)
+				}
+			} else if len(rows) != 0 {
+				t.Fatalf("%s rows = %+v, want no rows from LEGION", project, rows)
+			}
+		})
+	}
+}
+
+func TestHolderClaimsReadsTheStartsOfItsOwnProjectByTheIndex(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	_, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values
+		('LEGION-1', 1, now()), ('OTHR-1', 2, now());
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select 'supervise', (array['LEGION','OTHR','THIRD','FOURTH','FIFTH'])[1 + i % 5] || '-' || i,
+			'{"op":"start","role":"architect"}'::jsonb, 0, now(), '' from generate_series(1, 50000) i;
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'LEGION-1', '{"op":"start","role":"architect"}', 0, now(), ''),
+		       ('supervise', 'OTHR-1', '{"op":"start","role":"architect"}', 0, now(), '');
+		analyze outbox; analyze slots`)
+	must(t, err)
+	meter := pgplan.New(t, "outbox")
+	inTx(t, st, func(tx pgx.Tx) {
+		claims, err := NewStore().HolderClaims(ctx, meter.Tx(tx), "legion", "LEGION")
+		must(t, err)
+		if len(claims) != 1 || claims[0].Issue != "LEGION-1" {
+			t.Fatalf("holder claims = %+v, want LEGION-1 alone", claims)
+		}
+	})
+	statements := meter.Statements()
+	if len(statements) != 1 {
+		t.Fatalf("got %d outbox statements, want one", len(statements))
+	}
+	pgplan.Require(t, "holder claims", statements[0], "outbox", pgplan.Bound{Scans: []pgplan.Scan{
+		{Index: "outbox_project_kind", Key: []string{"project"}, Rows: 1000000},
+		{Index: "outbox_issue", Key: []string{"issue"}, Rows: 1000000},
+	}})
+}

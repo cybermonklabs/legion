@@ -166,7 +166,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			},
 		},
 		recordOne("internal/record Postgres.HolderClaims 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.HolderClaims(ctx, tx, "legion")
+			_, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
 			return err
 		}),
 		recordOne("internal/record Postgres.HolderClaimsOfIssue 1", scansOf(issueScan(5)), func(ctx context.Context, tx pgx.Tx) error {
@@ -470,7 +470,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 				t.Errorf("IssueClaims(legion, LEGION-41) = %+v, want both implementers, %+v", claims, want)
 			}
 			byToken := func(a, b HolderClaim) int { return strings.Compare(string(a.Token), string(b.Token)) }
-			slotted, err := s.HolderClaims(ctx, tx, "legion")
+			slotted, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
 			must(t, err)
 			slices.SortFunc(slotted, byToken)
 			var tokens []claim.Token

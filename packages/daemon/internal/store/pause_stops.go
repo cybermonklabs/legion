@@ -392,7 +392,7 @@ const (
 // caller wakes the lifecycle lane of each key once the transaction commits.
 func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role, at time.Time) ([]string, error) {
 	rows, err := tx.Query(ctx, `update outbox set next_at = $4
-		where `+pauseStopRows+` and split_part(issue, '-', 1) = $1 and (issue = $2 or payload->>'issue' = $2)
+		where `+pauseStopRows+` and project = $1 and (issue = $2 or payload->>'issue' = $2)
 		and payload->>'role' = $3 and next_at > $4 returning issue`,
 		project, issue, string(role), at)
 	if err != nil {

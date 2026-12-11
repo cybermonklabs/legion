@@ -65,7 +65,7 @@ func putSlotsReadingClaim(t *testing.T, st *Store, role claim.Role, state superv
 	var claims []record.HolderClaim
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme"); err != nil {
+		if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme", "ACME"); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `select updated_at from claims where token = $1`, string(token)).Scan(&written)
@@ -187,7 +187,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		if len(slots) != 1 || slots[0].WaitsSince != nil {
 			t.Errorf("the slots after the roll-forward read %+v, want the one slot with no wait time", slots)
 		}
-		claims, err := records.HolderClaims(ctx, tx, "acme")
+		claims, err := records.HolderClaims(ctx, tx, "acme", "ACME")
 		if err != nil {
 			return err
 		}

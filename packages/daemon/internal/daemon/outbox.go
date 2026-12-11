@@ -315,6 +315,7 @@ type outbox struct {
 	running bool
 	laneCtx context.Context
 	lanes   map[record.LaneKey]*outboxLane
+	permits *lanePermits
 	wg      sync.WaitGroup
 }
 

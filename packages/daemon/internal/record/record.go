@@ -3464,7 +3464,7 @@ type OutboxRow struct {
 	// Issue is the issue the effect belongs to. A project-level row carries the bare project key
 	// instead — the deployment's gated-steps publish, which belongs to no issue, and a project
 	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same
-	// split_part(issue, '-', 1) that scopes an issue's row to its own daemon answers that key
+	// generated project column that scopes an issue's row to its own daemon answers that key
 	// itself, since a project key holds no hyphen.
 	Issue      string
 	Payload    json.RawMessage
@@ -4135,9 +4135,9 @@ type Store interface {
 	// of that no claim of the project is on. It is what the admission pass reads for the slots
 	// reading of the tick notice, and what the daemon's state source reads for its projection,
 	// so the two read a holder's roles through one statement. The slots are the ones the
-	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
-	// ProjectClaims takes it.
-	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
+	// caller's transaction holds. projectToken is the claim project token; project is the
+	// Dispatch project key used by the outbox.
+	HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, project string) ([]HolderClaim, error)
 	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
 	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
 	// route), so it reads no claim of another slot holder.
