@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The shadow report gives a proposed bot group a run's verdict only when its ordered members
-  and their heads exactly match the tested GitHub group. Otherwise `bot_verdict` is
-  `not_tested`. The actual run keeps its own conclusion and recorded cause, and outcome
-  comparisons do not infer a result for an untested proposal.
-time: 2026-12-08T08:43:30Z
-custom:
-  Issue: merge-bot-shadow

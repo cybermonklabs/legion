@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The shadow report's lower comparison bound is the removal that ended the previous entry at
-  that head, not the most recent empty-queue poll. A first entry has no lower bound, so a ready
-  proposal can remain in effect through hours of absent reads. A read with an unnamed entry
-  proves no absence and neither splits the current entry nor ends its predecessor.
-time: 2026-12-08T21:08:16Z
-custom:
-  Issue: merge-bot-shadow

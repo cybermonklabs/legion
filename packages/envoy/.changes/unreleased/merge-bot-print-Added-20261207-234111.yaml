@@ -1,19 +1,25 @@
 kind: Added
 body: |-
-  The merge bot runs print-only. `DISPATCH_MERGE_BOT_MODES` (`owner/name=<mode>`, each a
-  repository of `DISPATCH_MERGE_WINDOW_REPOS`, each mode `off` or `print`) gives a repository its
-  mode, and the `gcp:Dispatch` input `mergeBotModes` renders it; a repository with no entry is off.
-  `DISPATCH_MERGE_BOT_GROUP_SIZES` and the component's `mergeBotGroupSizes` set each
-  print-mode repository's fixed maximum N, 4 for cybermonklabs/legion. A missing N refuses boot.
-  The bot follows the shared delivery rank with no urgency jump, and neither GitHub's capacity
-  nor failed groups changes N.
-  In `print` the merge window's evaluator hands each pass that judges the repository to the bot,
-  which only keeps it, and the bot's own loop records the group of ready pull requests it would
-  build where it differs from the last one, its issue results the gate's own answer at each head,
-  and how each pull-request head that leaves the merge queue ended: landed, left on its own failure
-  where the cause of its merge group's failed run names it alone, with that run and test, or left
-  for another reason, and nothing for a cancelled run. The bot reads GitHub with reads alone and
-  writes nothing to it.
+  The merge bot runs print-only. DISPATCH_MERGE_BOT_MODES gives each repository of
+  DISPATCH_MERGE_WINDOW_REPOS an off or print mode, rendered by the gcp:Dispatch
+  mergeBotModes input; repositories with no entry remain off. DISPATCH_MERGE_BOT_GROUP_SIZES
+  and mergeBotGroupSizes supply each print repository's fixed maximum N, 4 for
+  cybermonklabs/legion. Missing N refuses boot. Shared delivery rank determines the
+  compatible ready group, with no urgency jump or change of N after failures or a
+  GitHub capacity change.
+  The evaluator hands judged passes to the bot without waiting for its GitHub reads.
+  Its own loop records changed proposals, the issue readiness facts at each head,
+  and immutable outcomes for heads that leave the queue. An exact-head merge is landed.
+  Only an exact failed-check removal and its unique preceding failed CI attempt permit
+  own-failure blame; other proved removals remain left_other, including a removal whose
+  run was cancelled. Failed attempts retain causes independently of head outcomes.
+  Unexplained, missing, action_required, stale, startup_failure and unrecognized job
+  results keep a cause unknown. Success, neutral and skipped are passed work; ci-ok
+  aggregate-failure and fail-fast cancellation retain their own rules.
+  Print evaluators require fresh current-head/base mergeability evidence. Reconcile
+  holders repair against the newest live print cutoff even when their own repositories
+  are off. With no process cutoff or live print barrier, no targeted GitHub read runs.
+  The bot reads GitHub without writing to it.
 time: 2026-12-07T23:41:11Z
 custom:
     Issue: merge-bot-print
