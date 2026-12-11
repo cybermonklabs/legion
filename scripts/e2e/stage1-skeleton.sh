@@ -57,6 +57,11 @@ cleanup() {
   if [ -n "${second_keeper_pid:-}" ]; then kill -TERM "$second_keeper_pid" 2>/dev/null || true; fi
   docker rm -f -v "$container" >/dev/null 2>&1 || true
   if [ -n "${ok:-}" ]; then
+    for log in "$work"/logs/*.log; do
+      [ -s "$log" ] || continue
+      echo "--- $log"
+      cat "$log"
+    done
     rm -rf "$work"
   else
     for log in "$work"/logs/*.log; do
