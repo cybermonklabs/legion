@@ -38,38 +38,8 @@ import (
 // rows commit, applies two revisions of one head one after the other, acknowledges, counts and logs
 // a message that is no revision and writes nothing of it, and logs its counts each hour. Each test
 // runs on a NATS account and a database of its own, with the stream and the durable made as the
-// declaration makes them (declaredCIRevisions), and publishes each revision as intake does: its
-// recorded bytes or the contract's own text (cievidence.EncodeRevision) on the head's subject.
-
-// declaredCIRevisions is the revisions stream and Dispatch's durable on it as the topology table
-// declares them, every setting a test's stream and durable are made with. It is an interim fixture
-// of that declaration, not a second source: the table's one source, topology.Declared() of
-// github.com/sjawhar/envoy/topology, is not on this change's base, and whichever of this change and
-// that package merges second replaces this helper with topology.Declared() and removes these
-// values. The stream: every head's subject, interest retention, so a revision stays until each of
-// its consumers acknowledges it, file storage, DiscardNew, so a full stream refuses a publication
-// rather than drop a stored revision, no age limit, a two-minute duplicate window and a finite byte
-// limit. The durable: explicit acknowledgement on every head's subject, a two-minute
-// acknowledgement wait and no redelivery limit. Replicas are 1, all the test's one server holds.
-func declaredCIRevisions() (natsgo.StreamConfig, natsgo.ConsumerConfig) {
-	return natsgo.StreamConfig{
-		Name:       cievidence.RevisionsStream,
-		Subjects:   []string{cievidence.RevisionsSubjects},
-		Retention:  natsgo.InterestPolicy,
-		Storage:    natsgo.FileStorage,
-		Discard:    natsgo.DiscardNew,
-		MaxAge:     0,
-		Duplicates: 2 * time.Minute,
-		MaxBytes:   64 << 20,
-		Replicas:   1,
-	}, natsgo.ConsumerConfig{
-		Durable:       cievidence.DispatchDurable,
-		AckPolicy:     natsgo.AckExplicitPolicy,
-		DeliverPolicy: natsgo.DeliverAllPolicy,
-		FilterSubject: cievidence.RevisionsSubjects,
-		AckWait:       2 * time.Minute,
-	}
-}
+// declaration makes them (testnats.CIRevisionsInterim), and publishes each revision as intake does:
+// its recorded bytes or the contract's own text (cievidence.EncodeRevision) on the head's subject.
 
 // ciRevisionsRig is one test's revisions stream, on the test's own NATS account, its database, and
 // the test's own JetStream context, which makes the stream and durables, publishes and reads them.
@@ -81,7 +51,7 @@ type ciRevisionsRig struct {
 	js   natsgo.JetStreamContext
 }
 
-// newCIRevisionsStream makes the declared stream (declaredCIRevisions) and no durable.
+// newCIRevisionsStream makes the declared stream (testnats.CIRevisionsInterim) and no durable.
 func newCIRevisionsStream(t *testing.T) *ciRevisionsRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -92,14 +62,15 @@ func newCIRevisionsStream(t *testing.T) *ciRevisionsRig {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	stream, _ := declaredCIRevisions()
+	stream, _ := testnats.CIRevisionsInterim()
 	if _, err := js.AddStream(&stream); err != nil {
 		t.Fatalf("make the revisions stream: %v", err)
 	}
 	return &ciRevisionsRig{pool: pool, ctx: ctx, url: url, conn: conn, js: js}
 }
 
-// newCIRevisionsRig makes the declared stream and Dispatch's durable on it (declaredCIRevisions).
+// newCIRevisionsRig makes the declared stream and Dispatch's durable on it
+// (testnats.CIRevisionsInterim).
 func newCIRevisionsRig(t *testing.T) *ciRevisionsRig {
 	t.Helper()
 	rig := newCIRevisionsStream(t)
@@ -110,7 +81,7 @@ func newCIRevisionsRig(t *testing.T) *ciRevisionsRig {
 // addDurable makes a durable named name in the declared shape, as provisioning makes Dispatch's.
 func (rig *ciRevisionsRig) addDurable(t *testing.T, name string) {
 	t.Helper()
-	_, durable := declaredCIRevisions()
+	_, durable := testnats.CIRevisionsInterim()
 	durable.Durable = name
 	if _, err := rig.js.AddConsumer(cievidence.RevisionsStream, &durable); err != nil {
 		t.Fatalf("make the durable %s: %v", name, err)

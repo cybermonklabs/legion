@@ -61,37 +61,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// declaredCIRevisions is intake's CI evidence revisions stream (cievidence.RevisionsStream) and
-// Dispatch's durable on it (cievidence.DispatchDurable) as the topology table declares them, every
-// setting the rows make the stream and each durable with: the stream every head's subject, interest
-// retention, so a revision stays until each of its consumers acknowledges it, file storage,
-// DiscardNew, no age limit, a two-minute duplicate window and a finite byte limit; the durable
-// explicit acknowledgement on every head's subject, a two-minute acknowledgement wait and no
-// redelivery limit; one replica, all the test's one server holds. It is the interim copy of that
-// declaration, the values internal/dispatch/delivery's and natsgrant's declaredCIRevisions hold, not
-// a second source: the table's one source, topology.Declared() of github.com/sjawhar/envoy/topology,
-// is not on this change's base, and the second of INFRA-7399 and INFRA-8492 to merge replaces this
-// copy with topology.Declared() and removes these values.
-func declaredCIRevisions() (natsgo.StreamConfig, natsgo.ConsumerConfig) {
-	return natsgo.StreamConfig{
-		Name:       cievidence.RevisionsStream,
-		Subjects:   []string{cievidence.RevisionsSubjects},
-		Retention:  natsgo.InterestPolicy,
-		Storage:    natsgo.FileStorage,
-		Discard:    natsgo.DiscardNew,
-		MaxAge:     0,
-		Duplicates: 2 * time.Minute,
-		MaxBytes:   64 << 20,
-		Replicas:   1,
-	}, natsgo.ConsumerConfig{
-		Durable:       cievidence.DispatchDurable,
-		AckPolicy:     natsgo.AckExplicitPolicy,
-		DeliverPolicy: natsgo.DeliverAllPolicy,
-		FilterSubject: cievidence.RevisionsSubjects,
-		AckWait:       2 * time.Minute,
-	}
-}
-
 // revisionsMachine is the machine id of the rows' grants: Dispatch's (natsgrant.Dispatch) names the
 // listener beside envoy-dispatch by it, and the host user's (testnats.HostGrant) is that machine's.
 const revisionsMachine = "box-a"
@@ -289,7 +258,7 @@ func startRevisionsRig(t *testing.T, replacements ...string) *revisionsRig {
 	if err != nil {
 		t.Fatalf("open the admin's JetStream: %v", err)
 	}
-	stream, _ := declaredCIRevisions()
+	stream, _ := testnats.CIRevisionsInterim()
 	if _, err := admin.AddStream(&stream); err != nil {
 		t.Fatalf("make the revisions stream: %v", err)
 	}
@@ -359,7 +328,7 @@ func (rig *revisionsRig) selectDurable(t *testing.T, name string) {
 // the stream sequence from on, or from the stream's start where from is 0.
 func (rig *revisionsRig) addDurable(t *testing.T, name string, from uint64) {
 	t.Helper()
-	_, durable := declaredCIRevisions()
+	_, durable := testnats.CIRevisionsInterim()
 	durable.Durable = name
 	if from > 0 {
 		durable.DeliverPolicy = natsgo.DeliverByStartSequencePolicy
