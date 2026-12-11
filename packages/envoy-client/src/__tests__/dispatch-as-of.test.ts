@@ -672,6 +672,11 @@ const ABSENT_FIELDS = join(
   "../../../envoy/internal/dispatch/asof/testdata/absent-fields.json"
 );
 
+/** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
+ *  reader ships first, so the clients already deployed can read that server's answers. Remove a
+ *  key once `AbsentFields` names it; the roster test fails until then. */
+const READER_FIRST_WORDS = ["snippet_tree_task_comments"];
+
 describe("the words of the Left out at line", () => {
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
@@ -692,8 +697,11 @@ describe("the words of the Left out at line", () => {
         "/results/*/href",
       ].filter((pointer) => !pointers.includes(pointer)),
       withoutWords: pointers.filter((pointer) => absentFieldWords(pointer) === pointer),
-      wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter((end) => !namesAField(end)),
-    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [] });
+      wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter(
+        (end) => !READER_FIRST_WORDS.includes(end) && !namesAField(end)
+      ),
+      readerFirstNamed: READER_FIRST_WORDS.filter(namesAField),
+    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [], readerFirstNamed: [] });
   });
 
   test("word a version token and an option id by their own field, keep a whole pointer and a block token, and name a pointer of no field as itself", () => {

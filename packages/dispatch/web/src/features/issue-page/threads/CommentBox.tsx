@@ -5,7 +5,6 @@ import { myRepliesKey } from "../../../api/queries";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
-import { saveCommentEdit } from "../../conversation/send-request";
 import { useReachedAgents } from "../../dashboard/ThreadItem";
 
 /** Nothing to do where the composer would close: a box of Threads goes by its host's state. */
@@ -94,11 +93,11 @@ export function CommentBox({
 /**
  * The reader's own comment opened to edit (R9): a `MentionComposer` over its words, in the new
  * page's palette (`palette="page"`) as `CommentBox`'s, which saves them with
- * `PATCH /api/v1/comments/{id}` (`saveCommentEdit`), as part L's edit line does
- * (`IssueComposer.tsx`'s `EditLine`), under this part's own box id (`threads-comment-edit` in
- * `DISPATCH_WRITING_BOXES`). Once the save lands, the issue's comment reads (and, for a comment
- * inside an ask thread, its ask reads) are read again, which Threads' pages stand under, and the
- * box goes.
+ * `PUT /api/v2/comments/{id}/body` held to the body its editor read (`commentEditRequest`), as
+ * part L's edit line does (`IssueComposer.tsx`'s `EditLine`), under this part's own box id
+ * (`threads-comment-edit` in `DISPATCH_WRITING_BOXES`). Once the save lands, the issue's comment
+ * reads (and, for a comment inside an ask thread, its ask reads) are read again, which Threads'
+ * pages stand under, and the box goes.
  */
 export function CommentEditBox({
   body,
@@ -129,8 +128,8 @@ export function CommentEditBox({
       onSent={onLeave}
       owner={owner}
       palette="page"
-      saveEdit={async (comment, words, carried, bounds) => {
-        const saved = await saveCommentEdit(comment, words, carried, bounds);
+      saveEdit={async (_comment, save) => {
+        const saved = await save();
         await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
         if (inAsk) await queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
         return saved;

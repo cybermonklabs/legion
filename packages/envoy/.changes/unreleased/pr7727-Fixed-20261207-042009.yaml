@@ -15,7 +15,7 @@ body: |-
   out its `role` and its `approval` where they have them, and name the `token` of each version
   that stores a SHA256, and the issue read and the inbox leave that `approval` out of the line of
   the issue's approval gate that copies it too. The read finds the upload's `artifact.created` by
-  the document's id through a new index of `events`, `events_artifact_created` (migration
+  the document's id through a new index of `events`, `events_artifact_created_at` (migration
   `20261207095716`), which the server builds concurrently as it starts, so a document that has no
   such event costs no read of its issue's other events. A read at a time after the upload, or
   with no `as_of`, answers as before.

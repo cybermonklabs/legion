@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,41 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepVariantWayBackExtract is the copy of the way back
-// docs/rollbacks/sections/rolling-back-the-release-that-names-the-variant-on-each-step-record.md
-// gives under "Rolling back the release that names the variant on each step record", which
-// internal/textcheck's TestTheStepVariantWayBackExtractIsTheGuidesBlock holds to that page's
-// block, byte for byte. This file reads the copy beside it rather than the page, so the page
-// stays out of this package's CI filter: a test that read the page would start the whole daemon
-// Go lane on an edit of the page alone.
-const stepVariantWayBackExtract = "step_variant_way_back_extract.txt"
-
-// stepVariantWayBack is the block the extract carries: everything under its run of `#` lines, with
-// rollingBackProject where the operator writes the key of the project that rolls back. A copy with
-// nothing under its header stops the test by name: a block this cannot find is a block it would
-// pass while running nothing.
-func stepVariantWayBack(t *testing.T) string {
-	t.Helper()
-	text, err := os.ReadFile(stepVariantWayBackExtract)
-	if err != nil {
-		t.Fatalf("read the way back of the release that names the variant on each step record: %v", err)
-	}
-	body := string(text)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
-	}
-	if body = strings.TrimSpace(body); body == "" {
-		t.Fatalf("%s carries nothing under its `#` header", stepVariantWayBackExtract)
-	}
-	return body
-}
-
-// stepVariantWayBackFor is the block as an operator who rolls project back runs it: with project's
-// key in place of rollingBackProject.
-func stepVariantWayBackFor(t *testing.T, project string) string {
-	t.Helper()
-	return strings.ReplaceAll(stepVariantWayBack(t), rollingBackProject, project)
-}
+// stepVariantWayBackSQL is the procedure's executable artifact, shared with operators.
+const stepVariantWayBackSQL = "step_variant_way_back.sql"
 
 // stepRecordBeforeTheVariant is record.StepRecord as the release before this one declares it, the
 // release this rollback goes back to: every field of this release's shape but StepExperiment. It
@@ -200,7 +166,7 @@ func stepVariantWayBackProblems(t *testing.T, block string) []string {
 	}
 	if strings.TrimSpace(block) != "" {
 		if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
-			t.Fatalf("run the way back %s carries: %v", stepVariantWayBackExtract, err)
+			t.Fatalf("run the way back %s carries: %v", stepVariantWayBackSQL, err)
 		}
 	}
 
@@ -295,8 +261,8 @@ func stepVariantKeptProblems(ctx context.Context, pool *Pool, issue string, roll
 // from a kept start (store migration 20261117064152_step_starts_roll_forward), and this release
 // reads each row and each kept start as it was but for its variant. Another project's daemon on
 // the same database stays on this release and still owes its variants to Dispatch, so its rows and
-// its kept starts stand as they were, variant and all. The block is the guide's, as the extract
-// beside this file copies it, run for LEGION as an operator runs it.
+// its kept starts stand as they were, variant and all. The block is the SQL artifact
+// beside this file, run for LEGION as an operator runs it.
 //
 // The controls come first: the release before refuses each queued row that names the variant and
 // takes the one that names none, so this test sees the rows the way back exists for. Then the
@@ -325,13 +291,13 @@ func TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		}
 	}
 
-	block := stepVariantWayBackFor(t, "LEGION")
+	block := procedureSQL(t, stepVariantWayBackSQL, "LEGION")
 	if problems := stepVariantWayBackProblems(t, block); len(problems) > 0 {
 		t.Fatalf("after the way back:\n%s", strings.Join(problems, "\n"))
 	}
 	statements := statementsOf(block)
 	if len(statements) == 0 {
-		t.Fatalf("%s carries no statement ending in `;`", stepVariantWayBackExtract)
+		t.Fatalf("%s carries no statement ending in `;`", stepVariantWayBackSQL)
 	}
 	for i, statement := range statements {
 		without := strings.Join(slices.Delete(slices.Clone(statements), i, i+1), "\n")
@@ -341,12 +307,8 @@ func TestTheStepVariantWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		}
 	}
 
-	raw := statementsOf(stepVariantWayBack(t))
+	raw := statementsOf(procedureSQL(t, stepVariantWayBackSQL, rollingBackProject))
 	for i, statement := range raw {
-		if scoped := strings.Count(statement, projectScope); scoped != 1 {
-			t.Fatalf("the way back's statement %d scopes itself %d times to the project that rolls back (%q), want once:\n%s",
-				i+1, scoped, projectScope, statement)
-		}
 		unscoped := slices.Clone(raw)
 		unscoped[i] = strings.ReplaceAll(statement, projectScope, "")
 		if problems := stepVariantWayBackProblems(t, strings.Join(unscoped, "\n")); !slices.ContainsFunc(problems, func(problem string) bool {

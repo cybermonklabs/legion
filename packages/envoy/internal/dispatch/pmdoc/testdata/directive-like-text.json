@@ -1,0 +1,746 @@
+{
+  "contexts": {
+    "top": "PLACE\n",
+    "list item": "- PLACE\n",
+    "quote": "> PLACE\n",
+    "table cell": "| h |\n| :- |\n| PLACE |\n",
+    "footnote": "t[^1]\n\n[^1]: PLACE\n",
+    "after a hard break": "a\\\nPLACE\n",
+    "quote, after a hard break": "> a\\\n> PLACE\n",
+    "before a bold word": "PLACE **b**\n",
+    "before a code span": "PLACE `{x}`\n",
+    "setext heading": "PLACE\\\nb\n===\n",
+    "task item": "- [ ] PLACE\n",
+    "checked task item": "- [x] PLACE\n",
+    "task item, after a hard break": "- [ ] a\\\n  PLACE\n",
+    "task item, second paragraph": "- [ ] a\n\n  PLACE\n"
+  },
+  "rows": [
+    {
+      "context": "top",
+      "text": ":0{x}",
+      "browser": "\\:0{x}\n",
+      "go": "\\:0{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":9{x}",
+      "browser": "\\:9{x}\n",
+      "go": "\\:9{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":a{x}",
+      "browser": "\\:a{x}\n",
+      "go": "\\:a{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":_{x}",
+      "browser": ":\\_{x}\n",
+      "go": "\\:_{x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":-{x}",
+      "browser": "\\:-{x}\n",
+      "go": "\\:-{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "a :0{x} b",
+      "browser": "a :0{x} b\n",
+      "go": "a :0{x} b\n"
+    },
+    {
+      "context": "list item",
+      "text": ":0{x}",
+      "browser": "* \\:0{x}\n",
+      "go": "- \\:0{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":9{x}",
+      "browser": "* \\:9{x}\n",
+      "go": "- \\:9{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":a{x}",
+      "browser": "* \\:a{x}\n",
+      "go": "- \\:a{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":_{x}",
+      "browser": "* :\\_{x}\n",
+      "go": "- \\:_{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":-{x}",
+      "browser": "* \\:-{x}\n",
+      "go": "- \\:-{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": "a :0{x} b",
+      "browser": "* a :0{x} b\n",
+      "go": "- a :0{x} b\n"
+    },
+    {
+      "context": "quote",
+      "text": ":0{x}",
+      "browser": "> \\:0{x}\n",
+      "go": "> \\:0{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":9{x}",
+      "browser": "> \\:9{x}\n",
+      "go": "> \\:9{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":a{x}",
+      "browser": "> \\:a{x}\n",
+      "go": "> \\:a{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":_{x}",
+      "browser": "> :\\_{x}\n",
+      "go": "> \\:_{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": ":-{x}",
+      "browser": "> \\:-{x}\n",
+      "go": "> \\:-{x}\n"
+    },
+    {
+      "context": "quote",
+      "text": "a :0{x} b",
+      "browser": "> a :0{x} b\n",
+      "go": "> a :0{x} b\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":0{x}",
+      "browser": "| h     |\n| :---- |\n| :0{x} |\n",
+      "go": "| h |\n| :--- |\n| :0{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":9{x}",
+      "browser": "| h     |\n| :---- |\n| :9{x} |\n",
+      "go": "| h |\n| :--- |\n| :9{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":a{x}",
+      "browser": "| h     |\n| :---- |\n| :a{x} |\n",
+      "go": "| h |\n| :--- |\n| :a{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":_{x}",
+      "browser": "| h      |\n| :----- |\n| :\\_{x} |\n",
+      "go": "| h |\n| :--- |\n| :_{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": ":-{x}",
+      "browser": "| h     |\n| :---- |\n| :-{x} |\n",
+      "go": "| h |\n| :--- |\n| :-{x} |\n"
+    },
+    {
+      "context": "table cell",
+      "text": "a :0{x} b",
+      "browser": "| h         |\n| :-------- |\n| a :0{x} b |\n",
+      "go": "| h |\n| :--- |\n| a :0{x} b |\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":0{x}",
+      "browser": "t[^1]\n\n[^1]: \\:0{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:0{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":9{x}",
+      "browser": "t[^1]\n\n[^1]: \\:9{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:9{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":a{x}",
+      "browser": "t[^1]\n\n[^1]: \\:a{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:a{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":_{x}",
+      "browser": "t[^1]\n\n[^1]: :\\_{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:_{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": ":-{x}",
+      "browser": "t[^1]\n\n[^1]: \\:-{x}\n",
+      "go": "t[^1]\n\n[^1]: \\:-{x}\n"
+    },
+    {
+      "context": "footnote",
+      "text": "a :0{x} b",
+      "browser": "t[^1]\n\n[^1]: a :0{x} b\n",
+      "go": "t[^1]\n\n[^1]: a :0{x} b\n"
+    },
+    {
+      "context": "top",
+      "text": "10:30",
+      "browser": "10:30\n",
+      "go": "10:30\n"
+    },
+    {
+      "context": "top",
+      "text": "ratio 3:2",
+      "browser": "ratio 3:2\n",
+      "go": "ratio 3:2\n"
+    },
+    {
+      "context": "top",
+      "text": "at 10:30 {x}",
+      "browser": "at 10:30 {x}\n",
+      "go": "at 10:30 {x}\n"
+    },
+    {
+      "context": "top",
+      "text": ":30 min",
+      "browser": ":30 min\n",
+      "go": ":30 min\n"
+    },
+    {
+      "context": "list item",
+      "text": "10:30",
+      "browser": "* 10:30\n",
+      "go": "- 10:30\n"
+    },
+    {
+      "context": "list item",
+      "text": "ratio 3:2",
+      "browser": "* ratio 3:2\n",
+      "go": "- ratio 3:2\n"
+    },
+    {
+      "context": "list item",
+      "text": "at 10:30 {x}",
+      "browser": "* at 10:30 {x}\n",
+      "go": "- at 10:30 {x}\n"
+    },
+    {
+      "context": "list item",
+      "text": ":30 min",
+      "browser": "* :30 min\n",
+      "go": "- :30 min\n"
+    },
+    {
+      "context": "after a hard break",
+      "text": ":0{x}",
+      "browser": "a\\\n\\:0{x}\n",
+      "go": "a\\\n\\:0{x}\n"
+    },
+    {
+      "context": "after a hard break",
+      "text": ":a{x}",
+      "browser": "a\\\n\\:a{x}\n",
+      "go": "a\\\n\\:a{x}\n"
+    },
+    {
+      "context": "after a hard break",
+      "text": ":30 min",
+      "browser": "a\\\n:30 min\n",
+      "go": "a\\\n:30 min\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:0{x}",
+      "browser": "\u00a0\\:0{x}\n",
+      "go": "\u00a0\\:0{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:-{x}",
+      "browser": "\u00a0\\:-{x}\n",
+      "go": "\u00a0\\:-{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:a{x}",
+      "browser": "\u00a0\\:a{x}\n",
+      "go": "\u00a0\\:a{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:_{x}",
+      "browser": "\u00a0:\\_{x}\n",
+      "go": "\u00a0\\:_{x}\n"
+    },
+    {
+      "context": "list item",
+      "text": "\u00a0:0{x}",
+      "browser": "* \u00a0\\:0{x}\n",
+      "go": "- \u00a0\\:0{x}\n"
+    },
+    {
+      "context": "before a bold word",
+      "text": ":0{x}",
+      "browser": "\\:0{x} **b**\n",
+      "go": "\\:0{x} **b**\n"
+    },
+    {
+      "context": "before a bold word",
+      "text": ":a{x}",
+      "browser": "\\:a{x} **b**\n",
+      "go": "\\:a{x} **b**\n"
+    },
+    {
+      "context": "before a bold word",
+      "text": ":30 min",
+      "browser": ":30 min **b**\n",
+      "go": ":30 min **b**\n"
+    },
+    {
+      "context": "before a code span",
+      "text": ":0",
+      "browser": "\\:0 `{x}`\n",
+      "go": "\\:0 `{x}`\n"
+    },
+    {
+      "context": "quote, after a hard break",
+      "text": ":0{x}",
+      "browser": "> a\\\n> \\:0{x}\n",
+      "go": "> a\\\n> \\:0{x}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0::a",
+      "browser": "\u00a0\\::a\n",
+      "go": "\u00a0\\::a\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0::::a{x=\"1\"}",
+      "browser": "\u00a0\\::::a{x=\"1\"}\n",
+      "go": "\u00a0\\::::a{x=\"1\"}\n"
+    },
+    {
+      "context": "top",
+      "text": "\u00a0:::a{x=1}",
+      "browser": "\u00a0:::a{x=1}\n",
+      "go": "\u00a0:::a{x=1}\n"
+    },
+    {
+      "context": "quote, after a hard break",
+      "text": "\u00a0:0{x}",
+      "browser": "> a\\\n> \u00a0:0{x}\n",
+      "go": "> a\\\n> \u00a0:0{x}\n"
+    },
+    {
+      "context": "setext heading",
+      "text": ":0{x}",
+      "browser": "\\:0{x}\\\nb\n=\n",
+      "go": "\\:0{x}\\\nb\n===\n"
+    },
+    {
+      "context": "setext heading",
+      "text": "\u00a0:0{x}",
+      "browser": "\u00a0:0{x}\\\nb\n=\n",
+      "go": "\u00a0:0{x}\\\nb\n===\n"
+    },
+    {
+      "context": "setext heading",
+      "text": ":30 min",
+      "browser": ":30 min\\\nb\n=\n",
+      "go": ":30 min\\\nb\n===\n"
+    },
+    {
+      "context": "task item",
+      "text": ":0{x}",
+      "browser": "* [ ] :0{x}\n",
+      "go": "- [ ] :0{x}\n"
+    },
+    {
+      "context": "task item",
+      "text": ":a{x}",
+      "browser": "* [ ] \\:a{x}\n",
+      "go": "- [ ] :a{x}\n"
+    },
+    {
+      "context": "task item",
+      "text": "\u00a0:0{x}",
+      "browser": "* [ ] \u00a0:0{x}\n",
+      "go": "- [ ] \u00a0:0{x}\n"
+    },
+    {
+      "context": "task item",
+      "text": "::1 answers on port 80",
+      "browser": "* [ ] \\::1 answers on port 80\n",
+      "go": "- [ ] ::1 answers on port 80\n"
+    },
+    {
+      "context": "checked task item",
+      "text": ":0{x}",
+      "browser": "* [x] :0{x}\n",
+      "go": "- [x] :0{x}\n"
+    },
+    {
+      "context": "checked task item",
+      "text": ":a{x}",
+      "browser": "* [x] \\:a{x}\n",
+      "go": "- [x] :a{x}\n"
+    },
+    {
+      "context": "checked task item",
+      "text": "\u00a0:0{x}",
+      "browser": "* [x] \u00a0:0{x}\n",
+      "go": "- [x] \u00a0:0{x}\n"
+    },
+    {
+      "context": "checked task item",
+      "text": "::1 answers on port 80",
+      "browser": "* [x] \\::1 answers on port 80\n",
+      "go": "- [x] ::1 answers on port 80\n"
+    },
+    {
+      "context": "task item, after a hard break",
+      "text": ":0{x}",
+      "browser": "* [ ] a\\\n  \\:0{x}\n",
+      "go": "- [ ] a\\\n  \\:0{x}\n"
+    },
+    {
+      "context": "task item, second paragraph",
+      "text": ":0{x}",
+      "browser": "* [ ] a\n\n  \\:0{x}\n",
+      "go": "- [ ] a\n\n  \\:0{x}\n"
+    }
+  ],
+  "readings": [
+    {
+      "markdown": "- [ ] \n  :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [x]\n  ::1 answers on port 80\n",
+      "refused": true
+    },
+    {
+      "markdown": "1. [x]\n   :9{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]\n  :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]\n  :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]\n  \u00a0:0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "- [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "- [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>   :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>   \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ]\n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - a\n>   - [ ]\n>     :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - a\n>   - [ ]\n>     \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - a\n>   - [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ]\n> >   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]\n> >   :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]\n> >   \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ] :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ] :a{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> > - [ ] \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [x]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>   ::1 answers on port 80\n",
+      "refused": true
+    },
+    {
+      "markdown": "> 1. [ ]\n>    :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ] \n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]  \n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]   \n>   :a{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]  \n> >   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - a\n>   - [ ]  \n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> 1. [x]  \n>    ::1 answers on port 80\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\t \n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ] \t\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]  \n  :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]  \r\n>   :0{x}\r\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]  \n>   \u00a0:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]  \n>       :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\n>       :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\n>   \\:0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\n:0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n> :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   - [ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> > - [ ]\n>     :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": ">\t- [ ]\n>\t  :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\n>\t:0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> -\t[ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> -\t[ ]\n>       :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": ">  - [ ]\n>    :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   - [ ]\n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">    - [ ]\n>       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": ">    - [ ]\n>          :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "> -\n>   [ ]\n>   :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - - [ ]\n>     :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - - [ ]\n>         :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "t[^1]\n\n[^1]: - [ ]\n       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]: - [ ]\n>       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]: - [ ]\n>          :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]: - [ ]\n>           :0{x}\n",
+      "refused": false
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]:\t- [ ]\n>         :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "t[^1]\n\n> [^1]:\n>     - [ ]\n>       :0{x}\n",
+      "refused": true
+    },
+    {
+      "markdown": "> :::callout{}\n> - [ ]\n>   :0{x}\n> :::\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   :::callout{}\n>   - [ ]\n>     :0{x}\n>   :::\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   :::callout{}\n> - [ ]\n>       :0{x}\n>   :::\n",
+      "refused": true
+    },
+    {
+      "markdown": ">   :::callout{}\n> - [ ]\n>         :0{x}\n>   :::\n",
+      "refused": false
+    },
+    {
+      "markdown": "> - [ ]\r\n>   :0{x}\r\n",
+      "refused": true
+    },
+    {
+      "markdown": "> - [ ]\r>   :0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]  \r\u00a0:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]  \r  \u00a0:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "- [x]  \r  \u00a0::1 answers on port 80\r",
+      "refused": true
+    },
+    {
+      "markdown": "- [ ]  \r      :0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "1. [ ]  \r       :a{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "a\r\u00a0:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "a\r:0{x}\r",
+      "refused": true
+    },
+    {
+      "markdown": "a\r10:30\r",
+      "refused": false
+    }
+  ]
+}

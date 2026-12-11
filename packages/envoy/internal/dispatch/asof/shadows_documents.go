@@ -137,7 +137,7 @@ func kindEvidence(cut string) string {
 // created_at is the transaction's start, and the row's is a moment later in the same transaction
 // (graphstore.StatementTime). So the event is the artifact's newest artifact.created on the issue
 // at or before the row's created_at. The read takes it by the artifact's id through
-// events_artifact_created (migration 20261207095716).
+// events_artifact_created_at (migration 20261207095716).
 const createdKind = `(select c.payload->'artifact'->>'kind' from public.events c
 				where c.issue_key = a.issue_key and c.type = 'artifact.created'
 					and c.payload->'artifact'->>'id' = a.id::text and c.created_at <= a.created_at

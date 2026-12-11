@@ -1,8 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/agent-stream-stop.json TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession
-//ci:reads packages/contracts/fixtures/agent-interrupt-no-answer.json stopNoAnswerCause
-
 import (
 	"context"
 	"encoding/json"
@@ -35,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -274,7 +272,7 @@ func awaitStopWork(t *testing.T, s *server) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.detached.wait()
+		s.detached.Wait()
 	}()
 	testwait.Receive(t, "the Stop background work to finish", done)
 }
@@ -305,7 +303,7 @@ func stopControlSubscription(t *testing.T, uri, seed string) *natsgo.Subscriptio
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(session.Close)
+	testcleanup.Add(t, session.Close)
 	control, err := session.SubscribeSync(contracts.AgentStreamControlSubject(interruptTestSession))
 	if err != nil {
 		t.Fatal(err)
@@ -338,7 +336,7 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(conn.Close)
+	testcleanup.Add(t, conn.Close)
 	relay := agentstream.NewNATS(conn)
 	type lockResult struct {
 		release func()
@@ -1148,7 +1146,7 @@ func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T)
 	if got := readWithdrawnMessage(t, handler, other.ID).Deliveries[0].WithdrawnAt; got != nil {
 		t.Fatalf("attempt to another session was withdrawn at %v", got)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 1 || !strings.Contains(lines[0], "withdrawn_recorded=0 withdrawn_skipped=3") {
 		t.Fatalf("stop logs = %v, want zero recorded and three skipped", lines)
@@ -1386,16 +1384,16 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	testwait.Receive(t, "the Stop handler to return while the registry GET is held", returned)
 	expectInterrupt(t, personResponse, "person-turn", agentstream.Stopped, []string{message.ID}, "")
 	release()
-	served.detached.wait()
+	served.detached.Wait()
 	request := brokerRequest(t, http.MethodPost, "/api/v2"+interruptTestPath+"?session=acting-session", agentInterruptInput{TurnID: "agent-turn"}, "Bearer "+token, "")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	expectInterrupt(t, response, "agent-turn", agentstream.Stopped, []string{message.ID}, "")
-	served.detached.wait()
+	served.detached.Wait()
 	registryDown.Store(true)
 	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":2,"outcome":"stopped"}`))
 	expectStopRefusal(t, postInterrupt(t, handler, "bad-answer"), apicode.AgentNoAnswer, "invalid stop answer")
-	served.detached.wait()
+	served.detached.Wait()
 	registryDown.Store(false)
 	seedExec(t, database, "an attempt that refuses its withdrawal update", `
 		alter table message_deliveries add constraint test_withdrawal_refused
@@ -1408,7 +1406,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "refused-turn"}, ""); response.Code < 400 {
 		t.Fatalf("unauthenticated stop reached the relay: %d %s", response.Code, response.Body)
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 4 || strings.Contains(logs.String(), message.Body) || strings.Contains(logs.String(), "private registry diagnostic") {
 		t.Fatalf("expected four stop lines without message or registry bodies: %v", lines)

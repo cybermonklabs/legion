@@ -45,9 +45,10 @@
 # `copy … to program '…'`, which runs as the server process — in the roles container's own
 # namespace, where every role's tokens live. CREATEROLE is there because this repository's own
 # suites create a login role and connect as it (packages/envoy/internal/cipher/store/iam_test.go,
-# packages/envoy/internal/dispatch/store/census_test.go), and a test that passes in CI and fails in
-# the pod is what sends an agent to the deployment's sessions database; measured on 18, a CREATEROLE
-# non-superuser can neither make a superuser, nor grant itself one, nor grant pg_execute_server_program.
+# packages/envoy/internal/dispatch/store/storetest/server_template_rows_test.go), and a test that
+# passes in CI and fails in the pod is what sends an agent to the deployment's sessions database;
+# measured on 18, a CREATEROLE non-superuser can neither make a superuser, nor grant itself one,
+# nor grant pg_execute_server_program.
 # The role is also granted pg_signal_backend, which a `drop database … with (force)` of its own
 # throwaway database needs: the clause ends every backend still attached to that database, its
 # autovacuum worker among them, and ending another role's backend needs that right. A plain
@@ -92,11 +93,16 @@ log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
 # max_connections is what the server allows: testlimits.ServerConnections
-# (packages/envoy/internal/dispatch/testlimits), what a Dispatch test suite needs beyond the
-# superuser reserve, plus the 3 slots Postgres reserves for superusers by default, since this
-# script leaves superuser_reserved_connections at its default. A shell script cannot read the Go
-# constant, so it holds the sum, and packages/envoy/internal/dispatch/testlimits/testlimits_test.go
-# fails when the two differ.
+# (packages/envoy/internal/dispatch/testlimits), eight Dispatch processes at production's pool
+# sizes and the suite's own clients, plus the 3 slots Postgres reserves for superusers by default,
+# since this script leaves superuser_reserved_connections at its default. A shell script cannot
+# read the Go constant, so it holds the sum, and
+# packages/envoy/internal/dispatch/testlimits/testlimits_test.go fails when the two differ.
+# A test process also holds the test hooks' listener, so this is less than
+# testlimits.FullSizeServerConnections plus the reserve: here requireConnectionCeiling
+# (packages/envoy/cmd/dispatch/connection_ceiling_test.go) answers each start a connection budget
+# (testlimits.PoolBudget), and the rows that need production's pool sizes refuse by name
+# (requireProductionPools).
 max_connections=1015
 
 # printf, not echo: dash's echo reads a backslash sequence in its text, and a message may name a

@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
-import { focusOnDocument } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
@@ -61,8 +61,8 @@ export function BlockedByControl({
   draft: string;
   /** Whether the editor is open. */
   editing: boolean;
-  /** Where the focus goes as the editor closes when the row holds nothing that takes it: on a
-   *  closed issue that waits on none, the row draws no control and no issue. */
+  /** Where a focus the editor held as it closed goes when the row holds nothing that takes it:
+   *  on a closed issue that waits on none, the row draws no control and no issue. */
   focusFallback?: RefObject<HTMLElement | null>;
   issue: IssueDetails;
   onDraft: (draft: string) => void;
@@ -76,32 +76,33 @@ export function BlockedByControl({
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
-  // Whether the editor was open at the last commit, so that its close - by Cancel, by Escape or
-  // by a save that lands - is told apart from the row's first draw, with the editor closed.
-  const wasEditing = useRef(editing);
   const isClosed = issue.closed_at !== null;
   // The editor opens with the issue's own list in it, and the focus in the box: the control
   // that opened it is still on the page, so a reader on the keyboard would otherwise have to
-  // find the box themselves. It closes with the focus back on that control, where the focus
-  // fell to the document with the box, the one focus the page takes back (`shell/roving.ts`).
-  // It passes over a control that takes no press (`usableControl`): on a closed issue the row
-  // draws no control, so the focus goes to the first issue the row waits on, and where it waits
-  // on none, to `focusFallback`.
+  // find the box themselves.
   useEffect(() => {
-    const closed = wasEditing.current && !editing;
-    wasEditing.current = editing;
-    if (closed) {
-      if (focusOnDocument()) {
-        firstUsable(
-          control.current,
-          row.current?.querySelector<HTMLElement>("a[href]"),
-          focusFallback?.current
-        )?.focus();
-      }
-      return;
-    }
     if (editing) input.current?.focus();
-  }, [editing, focusFallback]);
+  }, [editing]);
+  // The reader's own act closes the editor - Cancel, Escape, or a save of theirs that lands - and
+  // the focus goes back to that control where it was inside the editor as it closed, or after a
+  // press of the reader's in the editor, where Safari's pointer press of Cancel or Save leaves it:
+  // on the page's body at a desktop width, where Details stands in the margin and nothing above
+  // the editor takes a mouse focus, and on Details' sheet on a phone (`useFormFocusHandOff`).
+  // While the save is out Save and Cancel are held (`aria-disabled`), never disabled, so the focus
+  // stays where the press left it until it lands unless the reader moves it. A focus that the
+  // reader has moved out of the editor by then stays where it is: one on another control, and one
+  // on the page's body that a live update left there after taking away the control they moved to,
+  // which no act of theirs caused.
+  // The hand-on passes over a control that takes no press (`usableControl`), read once the close
+  // is drawn: on a closed issue the row draws no control, so the focus goes to the first issue the
+  // row waits on, and where it waits on none, to `focusFallback`.
+  const editorLeft = useFormFocusHandOff(() =>
+    firstUsable(
+      control.current,
+      row.current?.querySelector<HTMLElement>("a[href]"),
+      focusFallback?.current
+    )
+  );
   const open = () => {
     write.forgetRefusal();
     onDraft(blockers.join(" "));
@@ -167,6 +168,7 @@ export function BlockedByControl({
             close();
           }}
           onSubmit={save}
+          ref={editorLeft}
         >
           <input
             aria-describedby="issue-blocked-by-help"

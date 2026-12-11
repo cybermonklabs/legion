@@ -1,4 +1,4 @@
-# The pinned pgvector image with pg_textsearch 1.3.1 preloaded: the Postgres of every CI service
+# The pinned pgvector image with pg_textsearch 1.5.1 preloaded: the Postgres of every CI service
 # and test container (.github/ci-images.yaml's pgvector-textsearch row). The
 # pgvector-textsearch-image job in ci.yaml calls ci-image-build.yaml to publish it, for linux/amd64
 # and linux/arm64, since CI's jobs run on runners of both. The base is a multi-platform index,
@@ -23,9 +23,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
-# v1.3.1. Fetch the commit directly so a moved tag cannot change the source.
+# v1.5.1, the commit its annotated tag points to. Fetch the commit directly so a moved tag cannot
+# change the source.
 RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git 578ff529894992fb9e67cae4c69424e65c84868e \
+    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config install with_llvm=no DESTDIR=/install
@@ -44,8 +45,8 @@ sample=/usr/share/postgresql/18/postgresql.conf.sample
 preload="shared_preload_libraries = 'pg_textsearch'"
 printf '\n%s\n' "$preload" >> "$sample"
 
-grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]3[.]1'[[:space:]]*$" /usr/share/postgresql/18/extension/pg_textsearch.control \
-    || { echo 'pg_textsearch.control: expected default_version 1.3.1' >&2; exit 1; }
+grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*$" /usr/share/postgresql/18/extension/pg_textsearch.control \
+    || { echo 'pg_textsearch.control: expected default_version 1.5.1' >&2; exit 1; }
 test -f /usr/lib/postgresql/18/lib/pg_textsearch.so \
     || { echo 'pg_textsearch.so: missing from pkglibdir' >&2; exit 1; }
 grep -Fxq "$preload" "$sample" \
@@ -65,8 +66,8 @@ loaded=$(query 'SHOW shared_preload_libraries')
 [ "$loaded" = pg_textsearch ] \
     || { echo "shared_preload_libraries: expected pg_textsearch, got '$loaded'" >&2; exit 1; }
 version=$(query "SELECT default_version FROM pg_available_extensions WHERE name = 'pg_textsearch'")
-[ "$version" = 1.3.1 ] \
-    || { echo "pg_available_extensions: expected pg_textsearch 1.3.1, got '$version'" >&2; exit 1; }
+[ "$version" = 1.5.1 ] \
+    || { echo "pg_available_extensions: expected pg_textsearch 1.5.1, got '$version'" >&2; exit 1; }
 query 'CREATE EXTENSION pg_textsearch'
 gosu postgres pg_ctl -D "$scratch/data" -m fast -w stop
 rm -rf "$scratch"

@@ -1,8 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/daemon-api/* TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (testgolden.Check, paths from apifixture.Path)
-//ci:reads packages/daemon/internal/api/state_golden_test.go apiSettings (stringConstant parses apiGoldenFile, ../api/state_golden_test.go, for its settingsFixtureFile and minimalSettingsFile)
-
 import (
 	"bytes"
 	"context"
@@ -245,9 +242,8 @@ func (s *seeding) served(c composition) []byte {
 	s.must("the project token of "+cfg.Project, err)
 	// What the boot reads of the store before it serves (openSupervision): the project's claims,
 	// each restored to a machine of its own, and its sessions' capability reports.
-	claims, err := s.st.Claims(s.ctx)
+	claims, err := s.st.EveryClaimOfProject(s.ctx, projectToken)
 	s.must("the claims", err)
-	claims = ofProject(claims, projectToken)
 	reports, err := s.st.CapabilityReports(s.ctx)
 	s.must("the capability reports", err)
 	clock := &heldClock{at: c.now}
@@ -290,7 +286,7 @@ func (s *seeding) served(c composition) []byte {
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission.ArchitectStallArms, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {

@@ -15,7 +15,11 @@ body: |-
     no longer delays the other sessions: every consumer create waited for that read, so one read
     lost for 5 s made every registration behind it run past its 3.5 s budget and answer 503. The
     next read now starts once the lost one has been out 250 ms, and the creates that arrive
-    together still share one read. The client writes the lines of its connection's events on a
+    together still share one read. Requests in one more place now end at the reconnect too.
+    Dispatch's intakes, taking over from a process that died, could lose one answer the same way
+    and take the work over past the 17 s they promise; a take-over's request lost with its
+    connection now ends at the reconnect and is sent again at once, within the take-over's bounds.
+    The client writes the lines of its connection's events on a
     goroutine of their own, so a lost request's failure waits for no log write of a disconnect or
     a reconnect. A line that an event's own work writes can come before that event's line: the
     reconnect's work before `envoy nats reconnected`, the disconnect hooks before `envoy nats

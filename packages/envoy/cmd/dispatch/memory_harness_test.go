@@ -271,7 +271,9 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	// count fall (requireConnectionCeiling, cmdtest.StartThen); its slot goes back with it.
 	// StartThen closes the test's copy of the held socket once the server has started, so the
 	// server releases the port when it exits.
-	releaseConnections := requireConnectionCeiling(t, databaseURL)
+	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, "")
+	requireProductionPools(t, budget, "a memory row measures one Dispatch process's resident memory against a "+
+		"bound stated for production's process, whose pools hold production's connections")
 	startCPU := readHostCPUTicks()
 	startedAt := time.Now()
 	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {

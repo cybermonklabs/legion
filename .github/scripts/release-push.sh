@@ -232,9 +232,8 @@
 #            check-legion-release-paths.sh, a pull request's release path
 #            check; release.yaml's publish job, which names the archives it
 #            checks after them; and go-release-notices.sh, which writes each
-#            target's notices in lint and in ci-caches.yaml. ci_job_reads.py,
-#            CI's model of the go commands those run, reads the list as data
-#            and holds no rule of it: a list this refuses fails lint's notices
+#            target's notices in lint and in ci-caches.yaml. No other reader
+#            holds a rule of the list: a list this refuses fails lint's notices
 #            step and its release path check, which a change to the list
 #            runs. Each entry must
 #            be two names of lower-case letters and digits on each side of

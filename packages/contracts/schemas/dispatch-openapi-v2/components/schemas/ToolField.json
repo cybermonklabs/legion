@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "type": "string"
+    },
+    "fields": {
+      "items": {
+        "$ref": "#/components/schemas/ToolField"
+      },
+      "type": "array"
+    },
+    "item": {
+      "$ref": "#/components/schemas/ToolField"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "max": {
+      "type": "number"
+    },
+    "min": {
+      "type": "number"
+    },
+    "name": {
+      "type": "string"
+    },
+    "nullable": {
+      "type": "boolean"
+    },
+    "required": {
+      "type": "boolean"
+    },
+    "values": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "kind"
+  ],
+  "type": "object"
+}

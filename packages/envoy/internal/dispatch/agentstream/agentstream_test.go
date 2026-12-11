@@ -1,7 +1,5 @@
 package agentstream_test
 
-//ci:reads packages/contracts/fixtures/agent-stream-stop.json TestTheStopShapesAreTheContractsFixtures
-
 import (
 	"context"
 	"encoding/json"

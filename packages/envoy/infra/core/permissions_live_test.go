@@ -2,8 +2,6 @@
 
 package core_test
 
-//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener buildEnvoyCommand builds . in ../../cmd/<dispatch|listener> (packages/envoy/go.work)
-
 import (
 	"context"
 	"encoding/json"
@@ -35,8 +33,9 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // The live tests of the host grant: one nkey user holding HostPermissions, on the plain image and on
 // the hub's, each run with the hub's own server arguments. This branch's listener connects as that
-// user with the environment host:Listener gives it, and a session connects as the same user, as
-// every session on a host does.
+// user with the environment host:Listener gives it (ENVOY_LISTENER_ROLE=host among it, so it reads
+// no cutover marker its user may not read), and a session connects as the same user, as every
+// session on a host does.
 
 const (
 	liveMachineID = "example-host-a"
@@ -72,7 +71,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				held := cmdtest.HoldPort(t)
 				port := held.Port
 				process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
-					MachineID: liveMachineID,
+					MachineID: liveMachineID, HostListener: true,
 				})
 				t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, liveHealthWindow, listenerHealthy))
 
@@ -134,8 +133,9 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				require.Len(t, grant.Publish.Allow, held-1, "the grant does not hold %s", removed)
 
 				seed, server, uri := startGrantServer(t, image.Ref, grant)
-				process, port := startListener(t, listener, uri, seed)
-				requireFailedExitNeverHealthy(t, process, port)
+				served := cmdtest.HoldPort(t)
+				process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
+				requireFailedExitNeverHealthy(t, process, served.Port)
 				output := process.Output.String()
 				// The durable-refused alarm pages on this line (cmd/listener's durableRefusedLine).
 				require.Contains(t, output, "subscribe refused, shutting down")
@@ -473,7 +473,7 @@ func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (
 }
 
 // buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
-// the workspace of packages/envoy/go.work, and returns the binary envoy-<name>.
+// the workspace of the repository's root go.work, and returns the binary envoy-<name>.
 func buildEnvoyCommand(t *testing.T, name string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
@@ -497,8 +497,8 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions) (strin
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment
-// host:Listener gives its container and the user's seed, on a held loopback port, and returns it
-// with its port.
+// a listener of no role renders (a hub's, whose user no session shares) and the user's seed, on a
+// held loopback port, and returns it with its port.
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -757,7 +757,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				TraceID:        "trace-evt-session-consumer",
 			}
 			require.NoError(t, owner.Publish(item))
-			pull, err := consumers.Pull(ctx, liveSession)
+			pull, err := consumers.Pull(ctx, liveSession, start.Name)
 			require.NoError(t, err)
 			msg, err := pull.Next(ctx)
 			require.NoError(t, err)
@@ -779,7 +779,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 			unacked.SourceEventID = unacked.EventID
 			unacked.DedupeKey = "permissions-live-test." + unacked.EventID
 			require.NoError(t, owner.Publish(unacked))
-			pull, err = consumers.Pull(ctx, liveSession)
+			pull, err = consumers.Pull(ctx, liveSession, restarted.Name)
 			require.NoError(t, err)
 			held, err := pull.Next(ctx)
 			require.NoError(t, err)

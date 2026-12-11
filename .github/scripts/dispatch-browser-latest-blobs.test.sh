@@ -284,9 +284,9 @@ check "and the output holds one file per leg per directory" \
   "$(is "$(find "$root/out" -type f | wc -l)" 4)"
 
 echo "case: the pull-request caller's artifacts read under its own id"
-# ci.yaml calls dispatch-browser.yaml three times, and one run of a pull request can run several
-# of those callers, so every artifact name starts with the caller's id: the pull-request lane's
-# merge job reads dispatch-browser-pr-blob-<leg>-<attempt>.
+# ci.yaml calls dispatch-browser.yaml from two jobs of a pull request's run, one at a time, and
+# every artifact name starts with the caller's id: the pull-request lane's merge job reads
+# dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 leg "$root" shard-1 1 first-attempt
@@ -335,13 +335,14 @@ check "its blob lands under its own name" \
 check "and its rows travel with it" \
   "$(is "$(held "$root" 'rows/alone-chromium hidpi.txt')" spaced)"
 
-echo "case: the references caller reads its own blobs and refuses the pull-request caller's"
-# ci.yaml's dispatch-browser-pr and dispatch-references jobs both call dispatch-browser.yaml on a
-# pull request that changes what the reference rows test, and an artifact name is unique within a
-# run, so the references lane's blobs are named under its caller's id and its merge job passes
-# that id here. A blob of the pull-request caller in its download directory is a download pattern
-# that took another lane's rows, which fails rather than merging them into this lane's report.
-caller=dispatch-references
+echo "case: the reference rows' merge job reads its own blobs and refuses the pull-request lane's"
+# The pull-request job's shard legs run the reference rows after their own, and an artifact name is
+# unique within a run, so the reference rows' blobs are named under the caller's id and
+# `references`, and their merge job passes that as <job>. A blob of the pull-request lane's own in
+# its download directory is a download pattern that took another selection's rows, which fails
+# rather than merging them into this report, and the pull-request lane's merge job refuses these
+# blobs the same way.
+caller=dispatch-browser-pr-references
 root=$(fixture references-caller)
 leg "$root" shard-1 1 references-first
 leg "$root" shard-1 2 references-second
@@ -356,10 +357,18 @@ root=$(fixture references-caller-pull-request-blob)
 leg "$root" shard-1 1 references-blob
 caller=dispatch-browser-pr leg "$root" shard-1 1 pull-request-blob
 run_select "$root"
-check "a blob of the pull-request caller fails" "$(is "$status" 1)"
+check "a blob of the pull-request lane fails" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-blob-shard-1-1 is not a leg')"
-check "and the name it must have" "$(contains "$out" 'dispatch-references-blob-<leg>-<attempt>')"
+check "and the name it must have" "$(contains "$out" 'dispatch-browser-pr-references-blob-<leg>-<attempt>')"
 check "and merges nothing" "$(is "$(grep -rl references-blob "$root/out" | wc -l)" 0)"
+
+root=$(fixture pull-request-caller-references-blob)
+caller=dispatch-browser-pr-references leg "$root" shard-1 1 references-blob
+caller=dispatch-browser-pr
+run_select "$root"
+check "the pull-request lane's merge job refuses a reference rows' blob" "$(is "$status" 1)"
+check "naming it" "$(contains "$out" 'down/dispatch-browser-pr-references-blob-shard-1-1 is not a leg')"
+check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
 caller=dispatch-browser
 
 echo "case: a call that names no directories"

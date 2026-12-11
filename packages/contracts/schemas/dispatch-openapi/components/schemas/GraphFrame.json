@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "data": {
+      "additionalProperties": {},
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "sequence": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "sequence",
+    "name",
+    "data"
+  ],
+  "type": "object"
+}

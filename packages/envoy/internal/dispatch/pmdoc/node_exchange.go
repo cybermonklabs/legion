@@ -248,9 +248,13 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 		}
 		// The paragraph is written against the labels its document defines, so a call of one of
 		// them is written as a call and text shaped like one is escaped, as the document's own
-		// rendering writes them.
+		// rendering writes them. Every inline body, a heading's included, is written as a
+		// paragraph and read back as one (ParseExchange), so the HTML after a hard break is
+		// written as a paragraph's is (htmlOnBreakLines). The body holds the written tree's
+		// nodes (RenderExchange), where a line feed in text is a hard break, so the HTML after it
+		// is written so too.
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, false, 0, false)
+		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false)
 		if r.err != nil {
 			return "", r.err
 		}

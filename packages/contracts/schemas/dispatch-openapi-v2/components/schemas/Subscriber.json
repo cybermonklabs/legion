@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "last_seen": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "live": {
+      "type": "boolean"
+    },
+    "removable": {
+      "type": "boolean"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "topics": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "via": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "title",
+    "live",
+    "last_seen",
+    "topics",
+    "removable"
+  ],
+  "type": "object"
+}

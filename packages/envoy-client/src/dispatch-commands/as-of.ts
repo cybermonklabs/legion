@@ -86,7 +86,8 @@ export function resultsAtACutProblem(cut: string): string {
  * (`/open_asks/*\/referenced_by_count` ends in `referenced_by_count`). The longest match wins, and
  * a pointer that matches none is named as the pointer itself. The fields are each pointer that
  * `AbsentFields` in `packages/envoy/internal/dispatch/asof/absent.go` names, which is the only
- * table a route names absent fields from.
+ * table a route names absent fields from, and a few that a later server leaves out, which this
+ * reader words before that server is released.
  */
 export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   route_status: "the route's state now",
@@ -156,6 +157,8 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   href: "the link of each ask hit whose document changed since",
   snippet: "the snippet of each ask hit whose wording a restore changed",
   snippet_tree: "the snippet tree of each ask hit whose wording a restore changed",
+  snippet_tree_task_comments:
+    "the task-comment drawing context of each ask hit whose wording a restore changed",
 };
 
 /** A field an answer named absent, in words (`ABSENT_FIELD_WORDS`): each array index of the

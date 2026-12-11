@@ -52,7 +52,7 @@ gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | selec
 
 To measure a new spec before it merges, run the full lane on its pull request and read that run's report with the same commands.
 Add the label `lane:dispatch_browser` to the pull request.
-The label takes effect at the next push, or when you close and reopen the pull request, and each later push runs the full lane again, so take the label off once the run passes (`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`).
+The label takes effect at the next push, or when you close and reopen the pull request, and each later push runs the full lane again, so take the label off once the run passes (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 Then set `run` to the passed ci.yaml run of the pull request's head, and run the commands above from the `attempt=` line on:
 
 ```bash

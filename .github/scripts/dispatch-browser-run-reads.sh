@@ -9,12 +9,12 @@
 #   .github/scripts/dispatch-browser-run-reads.sh blobs-refused
 #
 # `jobs` reads this run's own attempt's jobs and writes <out-file>: the array of
-# {id, name, conclusion, leg} that the merge job's two readings consume - reading one for the
+# {id, name, conclusion, leg} that the merge jobs' readings consume - reading one for the
 # legs that owed a blob report, reading three for the legs that did not succeed. <job> is the id
-# of the job that calls dispatch-browser.yaml, the merge job's `${{ inputs.job }}`: GitHub names
+# of the job that calls dispatch-browser.yaml, the merge jobs' `${{ inputs.job }}`: GitHub names
 # each job of a called workflow `<caller> / <job>`, and `<outer> / <caller> / <job>` where ci.yaml
-# is itself called, as `.github/workflows/large-pr-lanes.yaml#approval` calls it; one run of a pull
-# request can run several of ci.yaml's three callers of this workflow, so only the jobs named under
+# is itself called, as `.github/workflows/large-pr-lanes.yaml#approval` calls it; one run holds
+# the jobs of ci.yaml's other callers and of the outer workflow too, so only the jobs named under
 # this caller are this lane's.
 #
 # `blobs-refused` writes no file and makes no request. It prints the one `::error::` line for a
@@ -80,7 +80,7 @@
 #
 # Everything it reads comes from the process environment - GH_TOKEN, GITHUB_REPOSITORY,
 # GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, as Actions sets them and as the step "Reading one, the
-# rows" sets GH_TOKEN in its `env:`, a key ci_filter_coverage.py's ENV_ALLOWED holds - and never
+# rows" sets GH_TOKEN in its `env:` - and never
 # from an argument, which every process of the runner can read on the command line.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, or
@@ -284,25 +284,24 @@ case "$mode" in
     # Only the jobs named under this caller are this lane's: `<caller> / <job>`, or
     # `<outer> / <caller> / <job>` where ci.yaml is itself a called workflow.
     # `.github/workflows/large-pr-lanes.yaml#approval` calls ci.yaml, so the legs of an
-    # approval-time run are named `approval / dispatch-browser / shard (1)` and the like, and a
+    # approval-time run are named `approval / dispatch-browser / shard-share (1)` and the like, and a
     # filter that held the name to start with `<caller> / ` would keep none of them: the merge job
     # would find no shard or alone leg and fail ci-ok. So the caller is read as a segment of the
     # name, the text between two ` / `: the name's first segment, or its second under one outer
     # job's name, and it must equal <job> whole. A name holding the caller deeper than that is not
     # this lane's.
     #
-    # The jobs API lists every job of the run, including other callers of this workflow, such as
-    # dispatch-references beside dispatch-browser-pr when a pull request changes the reference
-    # rows' inputs. Their legs have the same names after their own caller segment
-    # (`dispatch-references / shard (1)` and `dispatch-browser-pr / shard (1)`, under an outer
-    # job's name or not). Without that segment, a read could attribute another caller's red legs
-    # to this lane or count rows no blob of this lane holds. A segment that merely starts with
-    # the caller's id is another caller's,
+    # The jobs API lists every job of the run, ci.yaml's own and an outer workflow's among them.
+    # The two callers' legs carry the same names after their caller segment
+    # (`dispatch-browser / shard-share (1)` and `dispatch-browser-pr / shard-share (1)`, under an
+    # outer job's name or not), so the caller is read as a whole segment. A segment that merely
+    # starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
-    # name must be one of this workflow's nine jobs, with a matrix leg in brackets after it, and
-    # the leg is read from that rest, so it is the same in both forms.
+    # name must be one of this workflow's nine reported jobs, with a complete anchored suffix.
+    # `merge-references` reads the pull-request lane's reference rows separately and is not one
+    # of them: its legs are the shard legs, which the `shard-share` name already holds.
     #
-    # `shard (3)` becomes `shard-3` and `alone (webkit-alone)` becomes `alone-webkit-alone`.
+    # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
     # `binaries`, `dashboard`, `merge`, `multiprocess`, `embedder`, `ask-card` and `visual` are
     # this workflow's other seven jobs: they pass the name filter and get a null leg, so reading
     # one passes them over and reading three names them as holding no row. `binaries` and
@@ -327,11 +326,11 @@ case "$mode" in
         | select($segments[$at] == $caller) | $segments[$at + 1:] | join(" / ");
       [.[].jobs[]
         | first(.name | after_caller
-            | select(test("^(binaries|dashboard|shard|alone|multiprocess|embedder|ask-card|visual|merge)( \\(|$)")))
+            | select(test("^(binaries|dashboard|multiprocess|embedder|ask-card|visual|merge|shard-share \\([0-9]+\\)|alone-share \\([^)]*\\))$")))
           as $job
         | {id, name, conclusion,
-            leg: (($job | capture("^shard \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
-              // ($job | capture("^alone \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
+            leg: (($job | capture("^shard-share \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
+              // ($job | capture("^alone-share \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
               // null)}]' "$pages" > "$out_file"
     ;;
   blobs-refused)

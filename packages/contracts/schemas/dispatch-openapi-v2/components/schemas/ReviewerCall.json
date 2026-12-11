@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempts": {
+      "type": "integer"
+    },
+    "cache_read_tokens": {
+      "type": "integer"
+    },
+    "cache_write_tokens": {
+      "type": "integer"
+    },
+    "deployment": {
+      "type": "string"
+    },
+    "fault": {
+      "type": "string"
+    },
+    "input_tokens": {
+      "type": "integer"
+    },
+    "output_tokens": {
+      "type": "integer"
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "served": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "purpose",
+    "deployment",
+    "served",
+    "input_tokens",
+    "output_tokens",
+    "cache_write_tokens",
+    "cache_read_tokens"
+  ],
+  "type": "object"
+}

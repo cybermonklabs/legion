@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	gcpsdk "github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp"
 	randomsdk "github.com/pulumi/pulumi-random/sdk/v4/go/random"
@@ -473,6 +474,12 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
 		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
 		{name: "an empty database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("") }, err: []string{"databaseVersion", "empty"}},
+		{name: "a database version below PostgreSQL 17", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_16") }, err: []string{`databaseVersion "POSTGRES_16"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a PostgreSQL database version with a minor version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_9_6") }, err: []string{`databaseVersion "POSTGRES_9_6"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a non-PostgreSQL database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("MYSQL_8_0") }, err: []string{`databaseVersion "MYSQL_8_0"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with an extra suffix", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_17_1") }, err: []string{`databaseVersion "POSTGRES_17_1"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a signed major", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_+17") }, err: []string{`databaseVersion "POSTGRES_+17"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a leading zero", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_017") }, err: []string{`databaseVersion "POSTGRES_017"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
 		{name: "an empty database tier", input: "databaseTier", edit: func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef("") }, err: []string{"databaseTier is empty", "leave it unset for db-custom-4-15360"}},
 		{name: "an invalid namespace", input: "namespace", edit: func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef("Dispatch") }, err: []string{"namespace", "DNS label"}},
 		{name: "an invalid allowed namespace", input: "allowedNamespaces", edit: func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy", "Legion"} }, err: []string{"allowedNamespaces[1]", "DNS label"}},
@@ -2603,6 +2610,44 @@ func podProbes(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]
 	return containers
 }
 
+// requireAppAwaitCoversItsStart checks the app Deployment's Create and Update timeouts against the
+// rendered grace and startup probes, with the provider's ten minutes beside them, and requires its
+// Delete timeout unset, so a delete keeps the provider's default. Every other Deployment keeps the
+// provider's timeouts. No Deployment's own metadata and no pod template carries the timeout
+// annotation, which would stretch the delete's wait too and, on a pod template, roll the pods.
+func requireAppAwaitCoversItsStart(t *testing.T, m *pulumitest.Mocks) {
+	t.Helper()
+	const timeoutAnnotation = "pulumi.com/timeoutSeconds"
+	containers := podProbes(t, m, "example-dispatch")
+	startup := func(container string) float64 {
+		probe := containers[container]["startupProbe"].(map[string]any)
+		return max(probe["periodSeconds"].(float64), probe["timeoutSeconds"].(float64)) * probe["failureThreshold"].(float64)
+	}
+	grace, _ := appDrain(t, m)
+	budget := grace + startup("cloud-sql-proxy") + startup("envoy-dispatch") + 10*60
+	for _, r := range registrationsOf(m, deploymentType) {
+		timeouts := r.RPC.GetCustomTimeouts()
+		if r.Name == "example-dispatch" {
+			for op, value := range map[string]string{"create": timeouts.GetCreate(), "update": timeouts.GetUpdate()} {
+				wait, err := time.ParseDuration(value)
+				require.NoError(t, err, "the app Deployment's %s timeout", op)
+				require.GreaterOrEqual(t, wait.Seconds(), budget,
+					"the app's %s wait covers the old pod's grace, both startup windows and the provider's ten minutes", op)
+			}
+			require.Empty(t, timeouts.GetDelete(), "a delete of the app keeps the provider's timeout")
+		} else {
+			for _, value := range []string{timeouts.GetCreate(), timeouts.GetUpdate(), timeouts.GetDelete()} {
+				require.Empty(t, value, "%s keeps the provider's timeouts", r.Name)
+			}
+		}
+		metadata := normalizedProperty(r.Inputs["metadata"]).(map[string]any)
+		annotations, _ := metadata["annotations"].(map[string]any)
+		require.NotContains(t, annotations, timeoutAnnotation, r.Name)
+		templateAnnotations, _ := deploymentPodTemplate(t, m, r.Name)["metadata"].(map[string]any)["annotations"].(map[string]any)
+		require.NotContains(t, templateAnnotations, timeoutAnnotation, "%s's pod template", r.Name)
+	}
+}
+
 // A liveness probe restarts a container, so it fails only when the process does not answer at
 // all: Dispatch's /healthz answers 503 while Postgres is down and the listener's while NATS is, and run
 // those checks on every call, so a liveness or startup probe failing on that, or waiting on it,
@@ -2610,12 +2655,16 @@ func podProbes(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]
 // startup command passes curl -f (any short-option cluster holding f, or --fail), none is an
 // httpGet on /healthz, and none of the app's or the listener's commands names /healthz: they ask
 // /livez, which runs no check. Every serving container of the app and the listener has both
-// probes; the listener's readiness allows the 6 s its /healthz may take to answer; and the app's
+// probes; the listener's readiness allows the 6 s its /healthz may take to answer; the app's
 // startup probe allows 30 minutes, since envoy-dispatch migrates the database before it listens
-// and nothing bounds a migration's run time.
+// and nothing bounds a migration's run time; and the apply waits for the app's Deployment longer
+// than its pod may take to start (requireAppAwaitCoversItsStart), where the provider's default
+// ten minutes would fail a pod its startup probe still waits for.
 func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	m, err := runDispatch(t, dispatchArgs(), true)
+	args := dispatchArgs()
+	args.MergeWindowImage = dispatchMergeWindowImage
+	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
 	for _, workload := range dispatchWorkloads {
@@ -2666,6 +2715,7 @@ func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
 	proxy := podProbes(t, m, "example-dispatch")["cloud-sql-proxy"]
 	require.Subset(t, proxy["args"], []any{"--health-check", "--http-address=0.0.0.0", "--http-port=9801"},
 		"the proxy serves the endpoints its probes call")
+	requireAppAwaitCoversItsStart(t, m)
 }
 
 // Pulumi's deletionProtection stops only a Pulumi delete; the instance's own setting stops the API
@@ -2698,7 +2748,8 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 		want    string
 	}{
 		{"unset", nil, "POSTGRES_18"},
-		{"POSTGRES_16", pulumi.StringRef("POSTGRES_16"), "POSTGRES_16"},
+		{"POSTGRES_17", pulumi.StringRef("POSTGRES_17"), "POSTGRES_17"},
+		{"POSTGRES_19", pulumi.StringRef("POSTGRES_19"), "POSTGRES_19"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()

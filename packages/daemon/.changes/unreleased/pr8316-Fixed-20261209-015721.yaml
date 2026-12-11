@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A suspended or failed claim no longer keeps the task of a production check look that ended.
+    When a look ends while a turn holds its task, the look's retirement leaves the task for that
+    turn's end. A suspension or failure that let the process go at that end took back a
+    confirmation in doubt (one the question a daemon restart asks made on the agent's word, or one
+    a restart found with no result recorded), and a death took its task back, so the task stayed
+    pending and unconfirmed and nothing retired it. The claim now retires such a task once the look
+    fence says its look ended, at the decision that left it so or at the next one. A look that still
+    holds, a send of the task in flight, and a working, idle or ready claim keep the task as before.
+    A failed read of the look fence keeps the task and fails that decision, and the next decision
+    reads the fence again.
+time: 2026-12-09T01:57:21Z
+custom:
+    Issue: pr8316

@@ -1,0 +1,37 @@
+-- pgmigrate:non-transactional
+-- 20261207095716_events_artifact_created_at.up.sql
+--
+-- Serves the read of an issue's document's artifact.created that the artifacts shadow takes for
+-- the document's kind at a cut (internal/dispatch/asof, createdKind): the kind the event records,
+-- by the document's id in payload->'artifact'->>'id', at or before the row's created_at. The event
+-- names the issue as its owner and not the document (events_one_owner), so without an index keyed
+-- by the document's id the read reads the issue's events. Where no artifact.created names the
+-- document (an artifact whose bytes no event says were a file or an image), it reads every event
+-- of the issue made before the document, once for the shadow's kind, once for its role and once for
+-- asof.ArtifactKindsNotGivenStatement. With it, the read probes the document's id, reads its
+-- event and stops, and reads no entry where no event names the document; the read's answer and
+-- the event it reads do not change.
+--
+-- The predicate is the read's one type: the planner uses a partial index only when it can prove
+-- that the read's condition implies the predicate, and the read's c.type = 'artifact.created'
+-- does. The key (id, created_at) bounds the read to the events at or before the row's created_at
+-- exactly: c.created_at <= a.created_at is a range of the second key column under the first's
+-- equality, which a backward scan reads newest first.
+--
+-- The size of the index was not measured on production. On the database cmd/dispatch-seed writes
+-- at --scale 1 (1,342,000 events, none of them artifact.created), its build took 0.4 to 0.5 s in
+-- three builds and the index holds 8 kB, one empty page.
+-- It holds one entry for each artifact.created event, which each creation of a document, a file
+-- or an image that records an event appends once. Each such insert adds one index entry, and the
+-- outbox's publish update writes a second entry for the event's new row version until vacuum
+-- removes the dead version.
+--
+-- The first-line marker lets the runner build this non-unique index concurrently outside a
+-- transaction, under its session-level migration lock through the separate version insert.
+-- The build takes SHARE UPDATE EXCLUSIVE, which holds off no ordinary read or write of events.
+-- A failed build leaves an INVALID index of this name on events, which the runner drops with
+-- DROP INDEX CONCURRENTLY and builds again on the next attempt. Reads at a cut stay correct
+-- until then, and slower.
+create index concurrently if not exists events_artifact_created_at
+    on events ((payload->'artifact'->>'id'), created_at)
+    where type = 'artifact.created';

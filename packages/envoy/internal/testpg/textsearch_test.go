@@ -83,8 +83,8 @@ func checkTextsearch(t *testing.T, explicit bool, command ...string) {
 	if err := db.QueryRow(ctx, "select default_version from pg_available_extensions where name = 'pg_textsearch'").Scan(&version); err != nil {
 		t.Fatalf("read available pg_textsearch version: %v", err)
 	}
-	if version != "1.3.1" {
-		t.Fatalf("available pg_textsearch version = %q, want 1.3.1", version)
+	if version != "1.5.1" {
+		t.Fatalf("available pg_textsearch version = %q, want 1.5.1", version)
 	}
 	if _, err := db.Exec(ctx, "create extension pg_textsearch"); err != nil {
 		t.Fatalf("create pg_textsearch: %v", err)

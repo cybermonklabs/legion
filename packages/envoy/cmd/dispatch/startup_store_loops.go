@@ -2,7 +2,6 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -10,32 +9,15 @@ import (
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, embedder, decisionStep, appCtx := startup.boot, startup.embedder, startup.decisionStep, startup.appCtx
+	boot, decisionStep, appCtx := startup.boot, startup.decisionStep, startup.appCtx
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
-	embeddingsWake, schemaWake := wakes.embeddings, wakes.schema
+	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	textTreeFillLeases := leases.textTreeFill
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
-	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
-	// to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped (embedder, the
-	// Embedder option configureRuntime gives BuildAppContext): the queue is the only embedqueue
-	// caller, and pacing only its calls - never a live search request's own query embedding, which
-	// always goes straight through the unwrapped client - is what keeps saturating background work
-	// from taking live search down with it (LEGION-549 round 5; embed.RateLimitedEmbedder's own doc
-	// comment has the AIMD mechanism and the headroom this leaves). Deps.Paced makes the wrapper
-	// and keeps it as the queue's pace, so the pace's wait renews the queue's claim on the rows it
-	// waits to embed, and a canary that meets an outage backs the pace off. A nil embedder (meaning
-	// search off) stays nil rather than becoming a non-nil wrapper around nothing, which
-	// embedqueue.Run's own nil check depends on. The queue starts before this process registers in
-	// serve; it embeds and drops only while its embedder's identity is the active one, which every
-	// process decides from the live registry rows (embedqueue, active.go), so a process configured
-	// with another embedder than the fleet's leaves the vectors as they are.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -118,6 +100,11 @@ func (startup *startupState) startStoreLoops() {
 	// fields from the table once `priority_members_fields_fill.done` reads true
 	// (api.RunPriorityMembersFieldsFill).
 	go api.RunPriorityMembersFieldsFill(ctx, database)
+	// The rank and the creation time priority_members stores on each row (migrations
+	// 20261206095642 to 20261206095644), which a page of one priority's issue list reads its order
+	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
+	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
+	go api.RunPriorityMembersOrderFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -174,11 +161,11 @@ func (startup *startupState) startStoreLoops() {
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions
 	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
-	// for the text stored before it), and each one the release before indexed without the
-	// reference forms of this release's node kinds (refs_store_forms_owed). A loop of its own under a
-	// lease of its own, on the block index's interval: a period a process of the previous release
-	// served under the block index's lease would otherwise drain none of it, and a document's row
-	// is settled only by this build's own index of the document.
+	// for the text stored before it), and each one an older build indexed without the
+	// reference forms of the store's node kinds (refs_store_forms_owed) or of a check result
+	// (refs_result_forms_owed). A loop of its own under a lease of its own, on the block index's
+	// interval: a period a process of the previous release served under the block index's lease
+	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, the catch-up of what a process of another build

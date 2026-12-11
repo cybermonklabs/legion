@@ -99,6 +99,7 @@ type listenerAPIAuth struct {
 	// warning window hands a clocktest.Fake here, reads the budget armed on it as the request
 	// arrives or moves the fake across the minute, rather than waiting on the machine's own
 	// clock.
+	// A verifier given WithWaitArm uses that arm for the identity budget instead.
 	clock clock.Clock
 }
 
@@ -233,8 +234,9 @@ var listenerDiscoveryOptions = []oidc.LazyOption{
 // oidc.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
 // whose context ends is oidc.ErrCancelled, which is a 401, while a key read cut short by the keys
 // deadline is oidc.ErrIssuerUnavailable, the 503.
+// A verifier given WithWaitArm replaces identityBudget with its arm's end.
 func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
-	budget, release := clk.WithTimeout(r.Context(), identityBudget)
+	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
 	defer release()
 	if !verifier.Discovered() {
 		if err := verifier.Discover(budget); err != nil {
@@ -255,17 +257,19 @@ func identityRefusal(err error, reason string) error {
 
 // refuseIdentityToken answers an identity token this listener did not admit. A token the verifier
 // reached no verdict on, because the issuer's discovery or key set could not be read
-// (oidc.ErrIssuerUnavailable), is the 503 with Retry-After: 1 a broker token the broker could not
-// be asked about gets (refuseBrokerToken): the listener could not run the check, which is its own
-// failure rather than the token's. A 401 would tell Dispatch's client its account token was
-// refused, and that client makes a refused call again on the shared token with no role mark
-// (cmd/dispatch's listener client), so an issuer outage would send Dispatch's role-route messages
-// unmarked, where no takeover copies them for the role's next holder. Every other outcome is the
-// 401 every other refused credential gets here.
+// (oidc.ErrIssuerUnavailable), gets a 503 with Retry-After: 1: the listener could not run the
+// check, which is its own failure rather than the token's. A 401 would tell Dispatch's client
+// that its identity token was refused (internal/dispatch/envoy, Client.do). The 503 carries
+// listenerwire.CodeIdentityUnchecked, which tells Dispatch's client that nothing was done and
+// that it may make the call again after the Retry-After, where that wait ends within the call's
+// window counted from its first try (Client.do). Every other outcome is a 401.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
-		writeJSONError(w, http.StatusServiceUnavailable, "this identity token could not be checked; try again in a minute")
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+			Code:  listenerwire.CodeIdentityUnchecked,
+			Error: "this identity token could not be checked; try again in a minute",
+		})
 		return
 	}
 	writeJSONError(w, http.StatusUnauthorized, "unauthorized")

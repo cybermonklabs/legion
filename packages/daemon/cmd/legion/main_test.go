@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -78,6 +79,21 @@ const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 // these tests make that names none: a path with no directory, which no keep writes under, so no
 // run reaches the pod's real /var/run/legion/state (TestMain, legionBuild).
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
+
+// noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
+// script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
+// (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
+// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the
+// image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+const (
+	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
+	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
+)
+
+// builtPrepushRepositoriesFile and builtPrepushCheckPath are prepushRepositoriesFile and
+// prepushCheckPath as this binary was built, read before TestMain moves them, so a test can hold
+// the paths the `legion` binary reads.
+var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
 
 // testRoleStateEnv names, to this package's test binary run as `legion` (TestMain), the role
 // state volume base directory (ghRoleStateBase) the leak guard keeps private and internal
@@ -165,6 +181,9 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
+		// No run as `legion` reads the pod's trusted list or execs the image's push step
+		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
+		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
 		// variables; the legion binary has no such hook, and its bounds stay 100,000 and
@@ -350,8 +369,9 @@ func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.
 type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
-// their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
-// removes both afterwards. The removal is deferred, so it also runs when the setup below panics.
+// their own, a directory for the one `legion` the command-line tests build (legionBuild) and a role
+// state directory, and removes each afterwards. The removal is deferred, so it also runs when the
+// setup below panics.
 // A run killed by a signal still keeps the directories, which nothing here can help.
 func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	// Every test below starts isolated from the operator's own jj configuration — in particular
@@ -386,6 +406,13 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
+	// The push step's trusted list and script of every in-process test are the paths of no
+	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
+	// real /var/run/legion/gh/prepush-repositories.txt or execs the image's
+	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
+	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
+	// links its own (prepushLegion).
+	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return m.Run()
 }
 
@@ -830,6 +857,7 @@ func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	binary := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-ldflags", "-X main.revision="+commit+" -X main.release=v9.9.9", "-o", binary, ".")
+	build.Dir = testcheckout.Dir(t)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -912,6 +940,7 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	stamped, refused := filepath.Join(t.TempDir(), "legion"), filepath.Join(t.TempDir(), "legion")
 	for binary, linked := range map[string]string{stamped: stamp, refused: strayStamp} {
 		build := exec.Command("go", "build", "-ldflags", "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+linked, "-o", binary, ".")
+		build.Dir = testcheckout.Dir(t)
 		if built, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("go build stamped %q: %v\n%s", linked, err, built)
 		}
@@ -2686,6 +2715,10 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 //   - a merge state and no read time -> `GitHub said <state>, read time not recorded`
 //   - a read time and no merge state -> `read <time> with no merge state`
 //   - no merge state and no read time -> `no read recorded for this head`
+//
+// and names the pull request of the issue's set whose head the wait is on, with its repository
+// when that is not the repository of the issue's `pullRequest`, so the line never names one pull
+// request's number beside another's head.
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the issues alone, and an issue at reviewing or
@@ -2731,6 +2764,19 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
 	// An issue whose record holds no `mergeWait`.
 	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
+	// LEGION-215's `pullRequest` is its own acme/widgets#1310 and its set holds that one and
+	// acme/deploy#77, which it links in Dispatch. `pullRequest` stays the own pull request
+	// whichever of the two the round waits on (projection's Project), while `mergeWait` is the
+	// round of the newest open pull request of the set (mergeWaitView), so its head may be either.
+	ownHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	linkedSet := `"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequest":{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
+		`"pullRequests":[{"repo":"acme/deploy","number":77,"head":"` + linkedHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","linked":true},` +
+		`{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],`
+	waitsOnLinked := linkedSet + `"mergeWait":{"waitsOn":"` + linkedHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
+	waitsOnOwn := linkedSet + `"mergeWait":{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2768,6 +2814,16 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			name:   "a read time with no merge state names the read and says it carried no merge state",
 			issues: `{` + oldest + `,` + stampNoState + `}`,
 			want:   "merge waits: 2; the oldest head, LEGION-214 #646, head a7b8c9d, read 2026-10-19T09:30:00Z with no merge state\n",
+		},
+		{
+			name:   "a wait on a linked pull request of another repository names that pull request with its repository",
+			issues: `{` + waitsOnLinked + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 acme/deploy#77, head bbbbbbb, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "a wait on the issue's own pull request names its number alone",
+			issues: `{` + waitsOnOwn + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-215 #1310, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
@@ -2856,11 +2912,8 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // The operator's guide prints this line as its sample, with the `P0:` line under `admission:`, and
 // says what the count is, so the sample is built here from the state the guide describes and read
 // back out of awaiting_summary_extract.txt, the copy of those lines committed beside this package.
-// It is read there and never in the guide itself: a test that reads the guide puts the guide in
-// this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the guide
-// is internal/textcheck's TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample, in the job
-// whose subject is a file's words (INFRA-1413). That the guide also names the words of the wait
+// What holds the copy to the guide is internal/textcheck's
+// TestTheAwaitingSummaryExtractIsTheGuidesWaitingLineSample. That the guide also names the words of the wait
 // itself is one rule held in one place, workflow's TestTheShippedWordsNameTheWaitingLineBand,
 // which reads each out of the source that declares it. (INFRA-1100.)
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
@@ -2933,11 +2986,8 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 // two lines the block takes instead — nothing waiting, and a daemon that served this caller no
 // sentence at all. A reader of the guide meets all four.
 //
-// They are read there and never in the guide itself: a test that reads the guide puts the guide
-// in this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the
-// guide is internal/textcheck's TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock, in
-// the job whose subject is a file's words (INFRA-1413). That copy is its own file rather than
+// What holds the copy to the guide is internal/textcheck's
+// TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock. That copy is its own file rather than
 // more lines of awaiting_summary_extract.txt, which quotes the same sample, because the guide
 // keeps these two passages thirty lines apart and one quotation of one contiguous passage
 // cannot hold both; its header says the rest.

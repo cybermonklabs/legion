@@ -3,9 +3,9 @@
 // The waits this package's tests share. A test waits for a fact it expects: a line on a terminal,
 // a process's end, a file, a request a fake saw. Such a wait has one bound, the moment every such
 // wait gives up (waitsGaveUp, testwait.UntilGiveUp), and no span of its own. A row whose claim is
-// that code honours a deadline of its own, or waits for nothing, times that code against its
-// deadline instead, allowing for the time this process was held up meanwhile (requireOnTime,
-// endsByItsDeadline, over testwait.StallMeter).
+// that code in this process honours a deadline of its own, or waits for nothing, times that code
+// against its deadline instead, allowing for the time this process was held up meanwhile
+// (requireOnTime, endsByItsDeadline, over testwait.StallMeter).
 package main
 
 import (
@@ -20,11 +20,8 @@ import (
 // that comes ends its wait at once. A fact that never comes fails the test at that moment, with
 // the wait's own text, which says what it waited for.
 //
-// No wait has a span of its own, because a span only says how fast this machine was at that
-// moment. On a dev box at a load average of 800 to 1,100 on 288 processors, a 10 s wait for a
-// terminal line failed 2 runs of the prompt job family in 25, and one of those tests took 270 s;
-// a minute counted from the gaps between polls failed too, when the test process ran and the
-// process it waited for was starved.
+// No wait has a span of its own: that would measure how fast the machine runs the process being
+// waited for, not whether the expected fact comes.
 //
 // 30 s is the time a wait that gave up leaves for what must still run before go test's alarm panics
 // the binary: the failing test's cleanups (a kill of what it started, and the wait for it), each
@@ -45,36 +42,23 @@ func waitsGaveUp(t *testing.T) bool {
 	return true
 }
 
-// commandLateSlack is testwait.LateSlack for a command in another process (an agent-secrets binary
-// the test runs, a helper subprocess): it also starts a process, ends it and drains its pipes, and
-// the meter counts only the time this process was held up, not the time the machine starved that
-// one.
-const commandLateSlack = 5 * time.Second
-
-// endsByItsDeadline is testwait.EndsByItsDeadline under this package's own name, for the reason
-// onTimeWithin is: serialscan's -bound flag names both.
+// endsByItsDeadline waits for in-process code and checks its own deadline, through
+// testwait.EndsByItsDeadline.
 func endsByItsDeadline[T any](t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration, ch <-chan T) T {
 	t.Helper()
 	return testwait.EndsByItsDeadline(t, meter, what, start, deadline, ch)
 }
 
 // requireOnTime is onTimeWithin for code in this process (testwait.LateSlack).
+//
+// A command in another process is not timed this way: the machine can starve it without holding
+// this process up, which the meter cannot count.
 func requireOnTime(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
 	t.Helper()
 	return onTimeWithin(t, meter, what, start, deadline, testwait.LateSlack)
 }
 
-// requireCommandOnTime is onTimeWithin for a command in another process (commandLateSlack).
-func requireCommandOnTime(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
-	t.Helper()
-	return onTimeWithin(t, meter, what, start, deadline, commandLateSlack)
-}
-
-// onTimeWithin is testwait.OnTimeWithin under this package's own name: serialscan, which writes
-// each test's "Not parallel" line, reads a test as holding code to a wall-clock bound only where it
-// calls a function of this package that its -bound flag names, and that flag names this one and
-// endsByItsDeadline (-bound onTimeWithin,endsByItsDeadline), so a test that times code against a
-// deadline stays serial.
+// onTimeWithin checks an in-process operation's deadline through testwait.OnTimeWithin.
 func onTimeWithin(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
 	return testwait.OnTimeWithin(t, meter, what, start, deadline, slack)

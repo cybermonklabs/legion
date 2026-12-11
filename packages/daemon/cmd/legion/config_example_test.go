@@ -1,7 +1,5 @@
 package main
 
-//ci:reads deploy/kubernetes/daemon/legion.yaml.example stageShippedExample reads it from the repository root (runtime.Caller + ../../../..)
-
 import (
 	"bytes"
 	"context"
@@ -14,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 )
 
@@ -536,7 +535,7 @@ func stageShippedExample(t *testing.T, edit func(string) string) string {
 	if !ok {
 		t.Fatal("locate command test source")
 	}
-	example, err := os.ReadFile(filepath.Join(filepath.Dir(source), "../../../../deploy/kubernetes/daemon/legion.yaml.example"))
+	example, err := os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "../../../../deploy/kubernetes/daemon/legion.yaml.example"))
 	if err != nil {
 		t.Fatal(err)
 	}

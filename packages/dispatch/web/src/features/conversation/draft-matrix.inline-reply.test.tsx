@@ -1,16 +1,14 @@
 /**
- * The draft matrix, inline reply row (INFRA-1503).
+ * The draft matrix, inline reply row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. An inline reply has no other composer for its own controls to carry
- * the draft to, so its Cancel reply and Escape end the reply and keep the draft for the thread,
- * which the closed card says (`keptReply`). Each cell writes a draft in one state, typed and
- * never sent, refused by Dispatch, or stopped by the reader, makes one move, and asserts where
- * the text ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. An inline reply has no other composer
+ * for its own controls to carry the draft to, so its Cancel reply and Escape end the reply and keep
+ * the draft for the thread, which the closed card says (`keptReply`). Each cell writes a draft in
+ * one state, typed and never sent, refused by Dispatch, or stopped by the reader, makes one move,
+ * and asserts where the text ends.
  *
  * Host: a comment thread card's own reply composer in the Conversation (`ThreadCard`'s inline
  * reply under `CommentTurn`), whose thread the Conversation's Expand thread and Collapse thread

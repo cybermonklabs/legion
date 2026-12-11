@@ -10,17 +10,15 @@ package main
 // The two-build suite's stored-document half reads this tree's side of what each build holds
 // (documentSides, whose tree is ../../internal/dispatch); the previous build's side is the copy
 // packages/envoy/scripts/build-dispatch-build.sh writes outside the checkout.
-//ci:reads packages/envoy/internal/dispatch/pmdoc/schema/blocks.json documentSides readManifest (os.ReadFile) of the current build's block manifest
-//ci:reads packages/envoy/internal/dispatch/pmdoc/testdata/corpus/*.md documentSides the current build's corpus: corpusFiles os.ReadDir, and requireCorpusCrossesBuilds os.ReadFile of each .md file it lists
-//ci:reads packages/envoy/internal/dispatch/text/testdata/dispatch-text-references.json documentSides the current build's reference fixtures, read by referencesMarkdown and readsTabAddresses through readReferenceTables and readFixture os.ReadFile
-//ci:reads packages/envoy/internal/dispatch/text/testdata/dispatch-href-references.json documentSides the current build's reference fixtures, read by referencesMarkdown through readReferenceTables and by hrefsReadApart, each through hrefTable and readFixture os.ReadFile
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -653,6 +651,34 @@ func corpusSkips(file string, markdown []byte) bool {
 	return bytes.ContainsRune(markdown, 0)
 }
 
+// corpusSkippedWhereTheReaderLacksTheFix are the corpus files this row leaves out only where this
+// build writes and the previous build reads, and only while the previous build's own corpus does
+// not hold the file, each with why. A previous build whose corpus holds the file carries the fix
+// the file tests, so the next release's run writes the file through both builds again, with no
+// edit here.
+var corpusSkippedWhereTheReaderLacksTheFix = map[string]string{
+	"hard-breaks-before-inline-html.md": "the previous build writes a hard break before HTML that opens a block at the start of a line in a form that Go's reader refuses, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
+}
+
+// skipsWhereTheReaderLacksTheFix is the reason this row leaves file out of the pairing of writer
+// and reader (corpusSkippedWhereTheReaderLacksTheFix), and whether it does.
+func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, reader documentSide, file string) (string, bool) {
+	t.Helper()
+	reason, listed := corpusSkippedWhereTheReaderLacksTheFix[file]
+	if !listed || writer.process != builds.current() {
+		return "", false
+	}
+	switch _, err := os.Stat(filepath.Join(reader.corpus, file)); {
+	case err == nil:
+		return "", false
+	case errors.Is(err, fs.ErrNotExist):
+		return reason, true
+	default:
+		t.Fatalf("read %s in the %s's corpus: %v", file, reader.name, err)
+		return "", false
+	}
+}
+
 // requireCorpusCrossesBuilds creates every corpus document of the writer's on the writer, then
 // waits for each to settle before any build reads it: while two builds serve, an ask block's state
 // reaches its markdown at its document's settlement alone, which keeps it in step with the ask's
@@ -673,6 +699,10 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			t.Fatalf("read %s: %v", file, err)
 		}
 		if corpusSkips(file, markdown) {
+			continue
+		}
+		if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
+			t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
 			continue
 		}
 		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))

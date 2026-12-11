@@ -27,7 +27,7 @@ import (
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
 // their renames through events_artifact_renamed, an issue's document its artifact.created through
-// events_artifact_created, and the role of one retired after the cut and its retirement at the cut
+// events_artifact_created_at, and the role of one retired after the cut and its retirement at the cut
 // from its owner's events, by the owner's key; the projects and their delivery-rank settings
 // (project_rank_orders) read their settings through events_project_setting.
 // An issue's children and the issues it blocks take their candidates at the cut through
@@ -167,12 +167,12 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		{
 			// Which issue documents' kind no record gives at the cut (api's documentsAtTheCut): each
 			// document's versions through an index that leads with artifact_id, and its
-			// artifact.created through events_artifact_created, by the document's id (createdKind).
+			// artifact.created through events_artifact_created_at, by the document's id (createdKind).
 			name:          "the documents whose kind no record gives",
 			statement:     asof.ArtifactKindsNotGivenStatement,
 			arguments:     []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
 			index:         explaintest.AnyIndex,
-			eventsThrough: []string{"events_artifact_created"},
+			eventsThrough: []string{"events_artifact_created_at"},
 			keyedBy:       map[string]string{"artifact_versions": "artifact_id"},
 		},
 		{
@@ -182,7 +182,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement:     `select a.kind from artifacts a where a.issue_key = $1 and a.slug = $2`,
 			arguments:     []any{"IDX-7", "plan-md"},
 			index:         explaintest.AnyIndex,
-			eventsThrough: []string{"events_artifact_created"},
+			eventsThrough: []string{"events_artifact_created_at"},
 			keyedBy:       map[string]string{"artifact_versions": "artifact_id"},
 		},
 		{
@@ -322,13 +322,16 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 
 	// The kind at a cut of an issue's document whose artifact.created no event holds, IDX-401's
 	// verification.md, made after the issue's 500 comments and after 100 artifact.created events of
-	// its other files (seedKindEvidence): each read of the kind probes events_artifact_created under
+	// its other files (seedKindEvidence): each read of the kind probes events_artifact_created_at under
 	// the document's id, and reads no row of events, since no event names the document. The
 	// shadow's kind and role read it twice, and the statement that names the kinds no record gives
 	// once. The document reads as the file it was, with no role, and that statement names it.
 	//
-	// Control: the reads with events_artifact_created dropped in their own transaction read the
-	// issue's events instead, each of them made before the document, and the bound fails them.
+	// Controls use the planner's default settings. First drop only events_artifact_created_at in a
+	// transaction of its own and record the plan, probes and rows, since another create-event index
+	// may still serve the document's id. Then drop both create-event indexes in another transaction:
+	// the reads take the issue's events instead, each made before the document, and the bound fails
+	// them.
 	const document = "a document whose artifact.created no event holds"
 	const name = "the kind at the cut of " + document
 	const kindCut = "2026-11-01T02:30:00Z"
@@ -363,17 +366,34 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			{"the kinds no record gives", asof.ArtifactKindsNotGivenStatement, []any{[]string{id}, at.Time()}},
 		} {
 			subject := read.name + " at the cut of " + document
-			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, read.statement, read.arguments...)
-			keys.RequireIndexKeyed(t, plan, "events_artifact_created", subject, explaintest.CondRequired)
-			probes, events := kindEventReads(t, plan)
+			report := func(state string, plan json.RawMessage) {
+				probes, events := kindEventReads(t, plan)
+				t.Logf("%s %s reads %v rows of events over %v probes of events_artifact_created_at:\n%s",
+					subject, state, events, probes, plan)
+				for _, scan := range explaintest.ScanReads(t, plan) {
+					if scan.Relation == "events" {
+						t.Logf("%s %s: %s over %v loops", subject, state, scan, scan.Node.Loops)
+					}
+				}
+			}
+			plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement, nil, read.arguments...)
+			report("with events_artifact_created_at", plan)
+			keys.RequireIndexKeyed(t, plan, "events_artifact_created_at", subject, explaintest.CondRequired)
+			requireEventsReadThrough(t, keys, plan, subject, "events_artifact_created_at")
+			probes, _ := kindEventReads(t, plan)
 			if probes == 0 {
-				t.Errorf("%s runs no probe of events_artifact_created:\n%s", subject, text)
+				t.Errorf("%s runs no probe of events_artifact_created_at:\n%s", subject, plan)
 			}
 			checkKindRead(t, subject, plan)
-			t.Logf("%s reads %v rows of events over %v probes of events_artifact_created", subject, events, probes)
+			ownDropped := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement,
+				[]string{"drop index events_artifact_created_at"}, read.arguments...)
+			report("with only events_artifact_created_at dropped", ownDropped)
+			// The sibling's events_artifact_created leads with the same artifact-id expression.
+			// It can mask the first drop when both migrations have been applied.
 			control := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement,
-				[]string{"set local enable_seqscan = off", "drop index events_artifact_created"}, read.arguments...)
-			explaintest.RequireControlFails(t, subject+" with events_artifact_created dropped", "the control",
+				[]string{"drop index events_artifact_created_at", "drop index if exists events_artifact_created"}, read.arguments...)
+			report("with all artifact-id create-event indexes dropped", control)
+			explaintest.RequireControlFails(t, subject+" with all artifact-id create-event indexes dropped", "the control",
 				"a read of the document's own artifact.created from a read of every event of its issue", control,
 				func(tb testing.TB) { checkKindRead(tb, subject, control) })
 		}
@@ -402,7 +422,7 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 }
 
 // kindEventReads is what plan, an analyzed plan of a read that takes createdKind, read of events:
-// how many times its scans of events_artifact_created ran, and the rows it read of events through
+// how many times its scans of events_artifact_created_at ran, and the rows it read of events through
 // every scan but a Bitmap Index Scan, whose rows its bitmap heap scan reads again
 // (explaintest.ScanReads).
 func kindEventReads(tb testing.TB, plan json.RawMessage) (probes, read float64) {
@@ -411,7 +431,7 @@ func kindEventReads(tb testing.TB, plan json.RawMessage) (probes, read float64) 
 		if scan.Relation != "events" {
 			continue
 		}
-		if scan.Node.Index == "events_artifact_created" {
+		if scan.Node.Index == "events_artifact_created_at" {
 			probes += scan.Node.Loops
 		}
 		if scan.Node.Type != "Bitmap Index Scan" {
@@ -422,13 +442,13 @@ func kindEventReads(tb testing.TB, plan json.RawMessage) (probes, read float64) 
 }
 
 // checkKindRead fails tb where plan, an analyzed plan of subject, a read that takes createdKind of
-// a document no event names, reads any row of events: each probe of events_artifact_created under
+// a document no event names, reads any row of events: each probe of events_artifact_created_at under
 // the document's id finds no entry, and the read reads no other event. It reports through Errorf,
 // so that RequireControlFails can hold a control's plan to it.
 func checkKindRead(tb testing.TB, subject string, plan json.RawMessage) {
 	tb.Helper()
 	if probes, read := kindEventReads(tb, plan); read > 0 {
-		tb.Errorf("%s reads %v rows of events over %v probes of events_artifact_created, want none: no event names the document:\n%s",
+		tb.Errorf("%s reads %v rows of events over %v probes of events_artifact_created_at, want none: no event names the document:\n%s",
 			subject, read, probes, plan)
 	}
 }
@@ -668,9 +688,9 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 	}
 }
 
-// requireEventsReadThrough holds every scan of events in plan to one of indexes, keyed by its
-// first key column (requireScansKeyed, throughIndexes), and fails t naming subject, the read under
-// test, where an index of indexes is one that no scan of the plan reads.
+// requireEventsReadThrough holds every executed scan of events in plan to one of indexes, keyed
+// by its first key column (requireScansKeyed, throughIndexes), and fails t naming subject, the
+// read under test, where an index of indexes is one that no executed scan of the plan reads.
 func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
 	want := strings.Join(indexes, " or ") + " keyed by its first key column"
@@ -693,11 +713,11 @@ func requireReadKeyedBy(t *testing.T, keys *explaintest.IndexKeys, plan json.Raw
 	}
 }
 
-// requireScansKeyed is the one walk of plan's reads of relation: each index scan of relation, and
-// each Bitmap Index Scan that builds the bitmap of a bitmap heap scan of relation, must pass keyed,
-// and each such bitmap heap scan must build its bitmap from at least one scan. Any other read of
-// relation, through an index keyed rejects or through none, fails t naming subject, the read under
-// test, and want, the reads keyed takes. It answers the scans that passed keyed.
+// requireScansKeyed is the one walk of plan's executed reads of relation: each index scan of
+// relation, and each Bitmap Index Scan that builds the bitmap of a bitmap heap scan of relation,
+// must pass keyed, and each such bitmap heap scan must build its bitmap from at least one scan.
+// Any other executed read of relation, through an index keyed rejects or through none, fails t
+// naming subject, the read under test, and want. It answers the executed scans that passed keyed.
 func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, want string, keyed func(explaintest.Node) bool) []explaintest.Node {
 	t.Helper()
 	var read []explaintest.Node
@@ -709,7 +729,7 @@ func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, wa
 		return true
 	}
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != relation || node.Type == "Bitmap Heap Scan" {
+		if node.Loops <= 0 || node.Relation != relation || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
 		if !pass(node) {
@@ -717,10 +737,16 @@ func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, wa
 		}
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
+		if scan.Scan.Loops <= 0 {
+			continue
+		}
+		if !slices.ContainsFunc(scan.BitmapIndexScans, func(bitmap explaintest.Node) bool { return bitmap.Loops > 0 }) {
+			t.Errorf("%s reads %s by %s through no executed Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
 		}
 		for _, bitmap := range scan.BitmapIndexScans {
+			if bitmap.Loops <= 0 {
+				continue
+			}
 			if !pass(bitmap) {
 				t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by %s:\n%s", subject, relation, bitmap, bitmap.IndexCond, want, plan)
 			}
@@ -1031,10 +1057,10 @@ func seedKindEvidence(t *testing.T, w world) {
 	w.convertToDocument(long, verification, "verification.md", model.ArtifactRoleVerification, 2, when(t, "2026-11-01T03:00:00Z"))
 }
 
-// planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its
-// own with sequential scans off. The seed is far smaller than production's event log, and a
-// table this small is read fastest whole however a statement is written; with sequential scans
-// off, the plan shows which index the statement's shape lets the planner read.
+// planWithoutSequentialScans is the analyzed plan PostgreSQL makes for statement in a transaction
+// of its own with sequential scans off. The seed is far smaller than production's event log, and
+// a table this small is read fastest whole however a statement is written; with sequential scans
+// off, the plan shows which index the statement's shape lets the planner read and its actual loops.
 func planWithoutSequentialScans(t *testing.T, w world, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -1047,7 +1073,7 @@ func planWithoutSequentialScans(t *testing.T, w world, statement string, argumen
 		t.Fatalf("disable sequential scans: %v", err)
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %q: %v", statement, err)
 	}
 	return explaintest.OnePlan(t, raw)

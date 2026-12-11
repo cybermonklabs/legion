@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "leakguardtest",
+    srcs = [
+        "leakguardtest.go",
+        "nocurl.go",
+        "rules.go",
+        "tarball.go",
+        "visibility.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/execfile"],
+)

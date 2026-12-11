@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "yamlerr",
+    srcs = ["yamlerr.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/yamlerr",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)
+
+go_test(
+    name = "yamlerr_test",
+    srcs = ["yamlerr_test.go"],
+    embed = [":yamlerr"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)

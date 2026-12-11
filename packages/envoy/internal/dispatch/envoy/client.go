@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -559,7 +561,14 @@ func (b windowedBody) Close() error {
 // the shared token, and nothing of such a call needs Dispatch's identity. A 401 is answered before
 // the listener's route runs (cmd/listener, apiAuth), so a try it answered did nothing and the next
 // is no repeat.
-func (c *Client) do(route string, identityAlone bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+//
+// A try the listener answered 503 with listenerwire.CodeIdentityUnchecked, which says it could not
+// check the identity token, is made again on Dispatch's identity after that answer's Retry-After,
+// while the client's window (CallWindow, WithTimeout), counted from the call's start, holds the
+// wait (identityUnchecked). That 503 is given before any route runs too, so the next try is no
+// repeat, and it is no refusal of the token, so it never sends the call to the shared token.
+func (c *Client) do(ctx context.Context, route string, identityAlone bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+	began := c.clock.Now()
 	try := func(shared bool) (*http.Response, error) {
 		request, err := build()
 		if err != nil {
@@ -574,13 +583,32 @@ func (c *Client) do(route string, identityAlone bool, build func() (*http.Reques
 		}
 		return response, nil
 	}
-	response, err := try(false)
+	// tryIdentity makes the call once, and, for a client that presents Dispatch's identity, again
+	// while the listener answers that it could not check the token and the call's window holds
+	// the wait it names.
+	tryIdentity := func() (*http.Response, error) {
+		for {
+			response, err := try(false)
+			if !c.presentsIdentity() {
+				return response, err
+			}
+			wait, unchecked := identityUnchecked(response, err)
+			if !unchecked || wait >= c.window-c.clock.Now().Sub(began) {
+				return response, err
+			}
+			if c.clock.Sleep(ctx, wait) != nil {
+				return response, err
+			}
+			closeBody(response)
+		}
+	}
+	response, err := tryIdentity()
 	if !c.presentsIdentity() || !identityNotTaken(response, err) {
 		return response, err
 	}
 	closeBody(response)
 	c.identity.forget()
-	if response, err = try(false); !identityNotTaken(response, err) {
+	if response, err = tryIdentity(); !identityNotTaken(response, err) {
 		return response, err
 	}
 	if identityAlone || c.apiToken == "" {
@@ -593,6 +621,46 @@ func (c *Client) do(route string, identityAlone bool, build func() (*http.Reques
 		"route", route, "refusal", identityRefusal(response, err))
 	return try(true)
 }
+
+// identityUncheckedBodyLimit bounds what identityUnchecked reads of a 503's body: the listener's
+// answer is one short JSON object (listenerwire.APIError).
+const identityUncheckedBodyLimit = 64 << 10
+
+// identityUnchecked reports whether a try was answered 503 with listenerwire.CodeIdentityUnchecked
+// and a Retry-After that strconv.Atoi reads as one second or more, and that wait, capped at the
+// longest time.Duration so it cannot wrap round to a short one. It reads the body of a 503 with
+// such a Retry-After, up to identityUncheckedBodyLimit, and puts back what it read; when that read
+// fails it reports false, and the body put back ends in the read's error, as the one it replaced did.
+func identityUnchecked(response *http.Response, err error) (time.Duration, bool) {
+	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
+		return 0, false
+	}
+	seconds, parseErr := strconv.Atoi(response.Header.Get("Retry-After"))
+	if parseErr != nil || seconds < 1 {
+		return 0, false
+	}
+	read, readErr := io.ReadAll(io.LimitReader(response.Body, identityUncheckedBodyLimit))
+	_ = response.Body.Close()
+	if readErr != nil {
+		response.Body = io.NopCloser(io.MultiReader(bytes.NewReader(read), failedRead{err: readErr}))
+		return 0, false
+	}
+	response.Body = io.NopCloser(bytes.NewReader(read))
+	var body listenerwire.APIError
+	if json.Unmarshal(read, &body) != nil || body.Code != listenerwire.CodeIdentityUnchecked {
+		return 0, false
+	}
+	if int64(seconds) > math.MaxInt64/int64(time.Second) {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
+// failedRead is a reader whose every read fails with err: identityUnchecked puts it back after
+// the bytes of a body whose read failed.
+type failedRead struct{ err error }
+
+func (r failedRead) Read([]byte) (int, error) { return 0, r.err }
 
 // transportCause is err, a call's failure roundTrip answered, as do hands it to transport:
 // redact.Cause of it over the base URL, and where the client's window ended the call
@@ -731,7 +799,7 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 		return nil, fmt.Errorf("encode POST /v1/interests/unsubscribe body: %w", err)
 	}
 	const route = "POST /v1/interests/unsubscribe"
-	response, err := c.do(route, false, func() (*http.Request, error) {
+	response, err := c.do(ctx, route, false, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(
 			ctx, http.MethodPost, c.baseURL+"/v1/interests/unsubscribe", bytes.NewReader(body),
 		)
@@ -959,7 +1027,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 // reads alike however it was asked. A transport failure is ErrUnavailable and ErrUnreachable
 // both: no listener answered it (unreachable).
 func (c *Client) get(ctx context.Context, route, query string) (*http.Response, error) {
-	return c.do("GET "+route, false, func() (*http.Request, error) {
+	return c.do(ctx, "GET "+route, false, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+route+query, nil)
 		if err != nil {
 			return nil, fmt.Errorf("%w: build GET %s request: %v", ErrUnavailable, route, err)
@@ -1055,13 +1123,14 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	// written records that this client finished putting the request on the wire, which is what
 	// separates a listener that went quiet (the envelope may be published) from a connection
 	// that never came up (nothing was). Both surface as the same client-timeout error. It is
-	// cleared as each request is built, so a second try after a 401 is judged by its own write:
-	// the 401 came from the listener's authentication, before any route ran.
+	// cleared as each request is built, so a try after a 401 or after an identity_unchecked 503 is
+	// judged by its own write: either answer came from the listener's authentication, before any
+	// route ran.
 	var written atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
 	})
-	response, err := c.do("POST /v1/messages/send", true, func() (*http.Request, error) {
+	response, err := c.do(ctx, "POST /v1/messages/send", true, func() (*http.Request, error) {
 		written.Store(false)
 		request, err := http.NewRequestWithContext(
 			ctx, http.MethodPost, c.baseURL+"/v1/messages/send", bytes.NewReader(encoded),

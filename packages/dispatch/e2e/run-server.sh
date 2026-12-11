@@ -248,17 +248,33 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
   )
 fi
 
-# The stand-in model, read before the sweep below: FAKE_MODEL_PORT names e2e/fake-model.ts, which
-# the harness starts beside the fake Envoy (e2e/harness-listeners.ts), and the server takes it as
-# DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so every model group a run sets
-# calls it, over plain HTTP and with no credential. The one group set here is Rewrite and
-# Define's, which a person chooses to use and which answers 503 with no group:
+# Rewrite and Define's model group, read before the sweep below. A caller that sets
+# DISPATCH_REWRITE_DEFINE_MODEL_KIND gives the server its own group: every
+# DISPATCH_REWRITE_DEFINE_MODEL_* variable it set reaches the server as it set it (a relative
+# DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE made absolute against the caller's directory, since this
+# script changes directory below), and the server gets no stand-in, so Rewrite and Define call the
+# caller's model. That holds for an anthropic group, whose key file is its credential; an azure
+# group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
+# server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
+# e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
+# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
+# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
+# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
 # its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
 # script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
-# Define. A caller that starts no stand-in (an acceptance script, the skill-scenarios rig) sets no
-# FAKE_MODEL_PORT, and its server has neither the stand-in nor the group, so it calls no model.
+# Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
+# server no group, so it calls no model.
 model_env=()
-if [ -n "${FAKE_MODEL_PORT:-}" ]; then
+if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+  mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
+  for name in "${model_names[@]}"; do
+    value="${!name}"
+    if [ "$name" = DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE ] && [ -n "$value" ] && [[ "$value" != /* ]]; then
+      value="$PWD/$value"
+    fi
+    model_env+=("$name=$value")
+  done
+elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
@@ -334,6 +350,15 @@ unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 # A caller that set the variable itself keeps its own value, as it does for the settle delay
 # above.
 listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
+
+# How long an idle Postgres connection stays open in the server's pools before pgxpool closes it,
+# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 15s in place of
+# DATABASE_URL's idle time, else pgxpool's 30 minutes, retires idle backends across a long browser
+# shard while leaving active connections pooled and pool sizes unchanged. No colon, as for
+# DISPATCH_E2E_SPEC_ROOTS above, so empty and unset differ: a caller that set the variable keeps
+# its value, and an empty value keeps DATABASE_URL's idle time and health-check period, else
+# pgxpool's 30m and 1m.
+pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
 # How often the delivery reconcile pass runs, read before the sweep below and passed under the
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
@@ -515,6 +540,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
+  DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
