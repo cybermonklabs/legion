@@ -29,7 +29,8 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
 The wrapper is not a global setting.
 The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
-A part never inherits its base target's tool activation; it names its own `tools`.
+A part that names no `tools` inherits neither its base target's tool activation nor the data the macro added for those tools; it keeps every label its base target's own `data` lists.
+A part that names its own `tools` keeps its base target's data and activates only the tools it names.
 A browser or shell suite can use the same interface without changing the Go macros.
 The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
@@ -47,7 +48,7 @@ The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
-  A target that runs host Go also declares `//:go_work` and its source inputs.
+  It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.

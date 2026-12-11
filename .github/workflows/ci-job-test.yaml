@@ -284,7 +284,8 @@ jobs:
         run: .github/scripts/check-go-work-sum.sh
 
       # These regression suites test the replacement selector and shared workflow/cache rules.
-      # They run whole; this setup does not execute any deferred Bazel port.
+      # They run whole and execute no Bazel build or test action: the selector harness builds its
+      # runtime-inputs helper with setup-go's go above, so the disk cache stays unrestored.
       - name: Set up Bazel for the selector harnesses
         uses: ./.github/actions/setup-bazel
         with:
