@@ -787,6 +787,19 @@ Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
+The edit the engine makes for a text inserted in one piece, as an input method's commit or
+autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
+see whole, and which this engine makes of a line break in it unless the editor puts the text in:
+`whole-text-input`'s eighteen rows of words put in as one inserted text - the three rows at its
+three places, the rows of `**Zed**` and a line break inside a paragraph and at the end of one, the
+rows of `x **Zed**`, `**Zed**More` and `d**` after `x **Ze`, the rows of a line break at the end of a
+heading, in the middle of one, in a table cell and in a code block, the rows of words that end in a
+line break at the end of a paragraph and in the outer item of `- - Bravo`, the rows of words that end
+in two line breaks at the end of a list item and of a quote, and the rows of a line break over a
+selection across two paragraphs and over the whole document.
+The keydown the engine dispatches for Escape in the document editor with no composition in
+progress, which the editor's route for the Escape that ends a cancelled composition leaves alone:
+`whole-text-input`'s row of Escape with no composition in progress.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
 The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
@@ -977,6 +990,19 @@ Column widths and scroll containment in each host: `markdown-table-width`'s each
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
+The edit the engine makes for a text inserted in one piece, as an input method's commit or
+autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
+see whole, and which this engine makes of a line break in it unless the editor puts the text in:
+`whole-text-input`'s eighteen rows of words put in as one inserted text - the three rows at its
+three places, the rows of `**Zed**` and a line break inside a paragraph and at the end of one, the
+rows of `x **Zed**`, `**Zed**More` and `d**` after `x **Ze`, the rows of a line break at the end of a
+heading, in the middle of one, in a table cell and in a code block, the rows of words that end in a
+line break at the end of a paragraph and in the outer item of `- - Bravo`, the rows of words that end
+in two line breaks at the end of a list item and of a quote, and the rows of a line break over a
+selection across two paragraphs and over the whole document.
+The keydown the engine dispatches for Escape in the document editor with no composition in
+progress, which the editor's route for the Escape that ends a cancelled composition leaves alone:
+`whole-text-input`'s row of Escape with no composition in progress.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
 editing host rather than the link: `picture-link-click`'s one row.
 A closed select's `change` dispatched inside the key's own task, which the live header
