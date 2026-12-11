@@ -24,6 +24,7 @@ go_library(
         "heads.go",
         "held_document_blocks.go",
         "interaction_nodes.go",
+        "issue_backlink_counts.go",
         "issues.go",
         "item_block_nodes.go",
         "item_blocks.go",
@@ -72,6 +73,8 @@ go_test(
         "ask_anchor_spelling_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
+        "backlink_comment_blocks_cost_test.go",
+        "backlink_comment_cost_test.go",
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "backlink_reasoning_test.go",
@@ -145,8 +148,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":refs"],
-    # It reads the job's Postgres through DISPATCH_TEST_DATABASE_URL, so Bazel never serves its
-    # result from a cache (external).
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",

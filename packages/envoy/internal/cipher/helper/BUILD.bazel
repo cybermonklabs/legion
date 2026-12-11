@@ -74,6 +74,7 @@ go_test(
         "identitywake_test.go",
         "lapse_test.go",
         "login_poll_test.go",
+        "machinefile_broker_linux_test.go",
         "machinefile_test.go",
         "membership_held_test.go",
         "nocredential_test.go",
@@ -104,8 +105,8 @@ go_test(
         "urlcredential_test.go",
     ],
     embed = [":helper"],
-    # It reads the job's Postgres through BROKER_TEST_DATABASE_URL, so Bazel never serves its result
-    # from a cache (external).
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/proof",

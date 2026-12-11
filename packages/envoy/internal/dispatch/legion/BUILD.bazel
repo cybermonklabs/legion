@@ -71,8 +71,8 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
     ],
     embed = [":legion"],
-    # It reads the job's Postgres through DISPATCH_TEST_DATABASE_URL, so Bazel never serves its
-    # result from a cache (external).
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
