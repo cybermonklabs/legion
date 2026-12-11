@@ -166,6 +166,11 @@ var pendingReaderContracts = []callerRow{
 		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the same-database complete in-process reader and authoritative SQL order across all state filters, and verifies the typed unready-generation refusal, zero unready anchor reads and same-process activation",
 	},
 	{
+		files: []string{"packages/envoy/cmd/cipherd/membership_process_fixture_test.go"},
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdPageAccountingProcess")},
+		why:   "tagged shared in-process complete reader (brokerOracleMachine) that the membership-migrate and page-accounting process drivers compare their explicit pages with; it calls Machine.PendingForApprover on the scenario's own database and reads no route",
+	},
+	{
 		files: []string{"packages/envoy/cmd/cipherd/README.md"},
 		tests: []namedTest{
 			goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"),
