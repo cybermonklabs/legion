@@ -80,6 +80,7 @@ go_test(
     embed = [":session"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",

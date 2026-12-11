@@ -14,6 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 // watchingKV is a legacy wrapper whose write faults have a jetstream twin: watching wraps the
@@ -191,52 +193,26 @@ func (p *bucketWriteProbe) watching(inner jetstream.KeyValue) jetstream.KeyValue
 
 // bucketWriteProbeJS is bucketWriteProbe's jetstream twin: each put, create, update and delete is
 // counted, held and preceded as the wrapper's are (bucketWriteProbe.write), its answer named as the
-// legacy handle names it (legacyNamed), so the probe tells a key nats.go refuses before sending and
-// a refused compare-and-swap from a sent write through either handle alike.
+// legacy handle names it (bustest.LegacyNamed), so the probe tells a key nats.go refuses before
+// sending and a refused compare-and-swap from a sent write through either handle alike.
 type bucketWriteProbeJS struct {
 	jetstream.KeyValue
 	p *bucketWriteProbe
 }
 
 func (j *bucketWriteProbeJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
-	return j.p.write("Put", key, value, func() (uint64, error) { return legacyNamed(j.KeyValue.Put(ctx, key, value)) })
+	return j.p.write("Put", key, value, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Put(ctx, key, value)) })
 }
 
 func (j *bucketWriteProbeJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	return j.p.write("Create", key, value, func() (uint64, error) { return legacyNamed(j.KeyValue.Create(ctx, key, value, opts...)) })
+	return j.p.write("Create", key, value, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Create(ctx, key, value, opts...)) })
 }
 
 func (j *bucketWriteProbeJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	return j.p.write("Update", key, value, func() (uint64, error) { return legacyNamed(j.KeyValue.Update(ctx, key, value, revision)) })
+	return j.p.write("Update", key, value, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Update(ctx, key, value, revision)) })
 }
 
 func (j *bucketWriteProbeJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	_, err := j.p.write("Delete", key, nil, func() (uint64, error) { return legacyNamed(0, j.KeyValue.Delete(ctx, key, opts...)) })
+	_, err := j.p.write("Delete", key, nil, func() (uint64, error) { return bustest.LegacyNamed(0, j.KeyValue.Delete(ctx, key, opts...)) })
 	return err
 }
-
-// legacyNamed answers revision, and err, an answer of the bucket's jetstream handle, beside the
-// names the legacy handle gives the same answer: a refusal the server sent (a *jetstream.APIError)
-// is also a *nats.APIError of the same status, code and description, which bus.IsCASConflict
-// matches by its code, and the jetstream package's refusal of a key outside nats.go's alphabet,
-// made before anything is sent, is also nats.ErrInvalidKey. Its text is err's own, and err stays
-// in its chain, so bus.KeyValue reads the answer as it reads err.
-func legacyNamed(revision uint64, err error) (uint64, error) {
-	errs := []error{err}
-	if api, ok := errors.AsType[*jetstream.APIError](err); ok {
-		errs = append(errs, &nats.APIError{Code: api.Code, ErrorCode: nats.ErrorCode(api.ErrorCode), Description: api.Description})
-	}
-	if errors.Is(err, jetstream.ErrInvalidKey) {
-		errs = append(errs, nats.ErrInvalidKey)
-	}
-	if len(errs) == 1 {
-		return revision, err
-	}
-	return revision, legacyNamedAnswer{errs: errs}
-}
-
-// legacyNamedAnswer is a jetstream answer, errs[0], beside the legacy errors it is (legacyNamed).
-type legacyNamedAnswer struct{ errs []error }
-
-func (e legacyNamedAnswer) Error() string   { return e.errs[0].Error() }
-func (e legacyNamedAnswer) Unwrap() []error { return e.errs }

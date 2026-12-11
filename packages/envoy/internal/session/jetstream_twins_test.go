@@ -10,10 +10,11 @@ package session
 
 import (
 	"context"
-	"errors"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 // watchingKV is a legacy wrapper whose write faults have a jetstream twin: watching wraps the
@@ -251,7 +252,7 @@ func (kv *lateSessionWrite) watching(inner jetstream.KeyValue) jetstream.KeyValu
 // never sent: the write that lands late is one already on the wire when its caller gave up. So the
 // first write of key, the one late overtakes, is sent under a context its caller's end does not
 // end (context.WithoutCancel), and each answer is named as the legacy handle names it
-// (legacyNamed), as bus.KeyValue reads it for its callers.
+// (bustest.LegacyNamed), as bus.KeyValue reads it for its callers.
 type lateSessionWriteJS struct {
 	jetstream.KeyValue
 	kv *lateSessionWrite
@@ -259,17 +260,17 @@ type lateSessionWriteJS struct {
 
 func (j *lateSessionWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
 	sent := j.sent(ctx, key)
-	return j.kv.wrote(key, func() (uint64, error) { return legacyNamed(j.KeyValue.Put(sent, key, value)) })
+	return j.kv.wrote(key, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Put(sent, key, value)) })
 }
 
 func (j *lateSessionWriteJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
 	sent := j.sent(ctx, key)
-	return j.kv.wrote(key, func() (uint64, error) { return legacyNamed(j.KeyValue.Create(sent, key, value, opts...)) })
+	return j.kv.wrote(key, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Create(sent, key, value, opts...)) })
 }
 
 func (j *lateSessionWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	sent := j.sent(ctx, key)
-	return j.kv.wrote(key, func() (uint64, error) { return legacyNamed(j.KeyValue.Update(sent, key, value, revision)) })
+	return j.kv.wrote(key, func() (uint64, error) { return bustest.LegacyNamed(j.KeyValue.Update(sent, key, value, revision)) })
 }
 
 // sent is the context a write of key is sent under: ctx, but for the first write of the wrapper's
@@ -280,21 +281,3 @@ func (j *lateSessionWriteJS) sent(ctx context.Context, key string) context.Conte
 	}
 	return ctx
 }
-
-// legacyNamed answers revision, and err, an answer of the bucket's jetstream handle, as the legacy
-// handle names it beside err itself: a refusal the server sent (a *jetstream.APIError) is also a
-// *nats.APIError of the same status, code and description, which nats.ErrKeyExists matches by its
-// code, as bus.KeyValue reads a jetstream answer for its callers. Its text is err's own.
-func legacyNamed(revision uint64, err error) (uint64, error) {
-	api, ok := errors.AsType[*jetstream.APIError](err)
-	if !ok {
-		return revision, err
-	}
-	return revision, legacyNamedAnswer{errs: []error{err, &natsgo.APIError{Code: api.Code, ErrorCode: natsgo.ErrorCode(api.ErrorCode), Description: api.Description}}}
-}
-
-// legacyNamedAnswer is a jetstream answer, errs[0], beside the legacy error it is (legacyNamed).
-type legacyNamedAnswer struct{ errs []error }
-
-func (e legacyNamedAnswer) Error() string   { return e.errs[0].Error() }
-func (e legacyNamedAnswer) Unwrap() []error { return e.errs }
