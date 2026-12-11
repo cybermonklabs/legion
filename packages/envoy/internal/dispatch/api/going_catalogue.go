@@ -8,10 +8,8 @@ package api
 // The catalogue holds every write tool of goingWriteTools (going_tools.go), each carried whole
 // through contracts.DispatchTools from its spec in packages/contracts/src/dispatch-tools.ts: its
 // own curated description, which is what a model chooses on, and its own argument schema. The
-// actions it serves and the answer run's decision offers (Actions) are the nineteen tools the
-// table marks Proposed. That list is read whole: nothing searches it, and no second schema is
-// authored per route. How a model's choice among the actions holds up as the list grows is
-// unmeasured.
+// list of actions is read whole: nothing searches it, and no second schema is authored per route.
+// How a model's choice among the actions holds up as the list grows is unmeasured.
 // dispatch_review and dispatch_answer are no actions of them, on purpose: a review records an
 // approval or a changes request in a person's name, an answer records a person's answer to an ask
 // in their name, and the decision that proposes operations on Dispatch's graph must never propose
