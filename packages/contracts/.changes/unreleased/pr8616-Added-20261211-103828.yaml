@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add bazel_targets and bazel_selection report arguments to dispatch_result, and ci_target,
+  ci_test and ci_config selectors to Verification check schemas. CI answers include target
+  evidence, selection bases, source commits, execution kinds and reporting-job identities,
+  with shared target-source text for CLI and web readers.
+time: 2026-12-11T10:38:28Z
+custom:
+  Issue: pr8616
