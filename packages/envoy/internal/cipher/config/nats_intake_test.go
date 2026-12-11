@@ -35,7 +35,6 @@ func TestParseNATSServicesRefusesAnIntakeEntryWithAMachineIDOrANarrowerScope(t *
 }
 
 func TestAnIntakeReceiverServiceTakesNoMachineAndAllProjects(t *testing.T) {
-	t.Parallel()
 	const account = "system:serviceaccount:example-ns:intake-receiver"
 	services, err := ParseNATSServices("intake-receiver/-/*="+account, noIssuers)
 	require.NoError(t, err)

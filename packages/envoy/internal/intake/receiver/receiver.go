@@ -260,8 +260,8 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
 	if route == delivery.Slack {
-		// Map lookup is case-sensitive and permits every JSON value for event_id.
-		var payload map[string]any
+		// Validate every value without allocating maps and slices for nested objects.
+		var payload map[string]json.RawMessage
 		err := json.Unmarshal(body, &payload)
 		if err != nil || payload == nil {
 			identity, _ := delivery.NewIdentity(route, "", digest)
@@ -269,18 +269,17 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			refuse(BadRequest, errors.New("the signed Slack body is not a JSON object"))
 			return
 		}
-		event, _ = payload["type"].(string)
+		event = stringField(payload, "type")
 		if event == "url_verification" {
 			if ctx.Err() != nil {
 				refuse(StoreTimeout, ctx.Err())
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			challenge, _ := payload["challenge"].(string)
-			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": challenge})
+			_ = json.NewEncoder(w).Encode(map[string]json.RawMessage{"challenge": payload["challenge"]})
 			return
 		}
-		sender, _ = payload["event_id"].(string)
+		sender = stringField(payload, "event_id")
 	}
 	identity, err := delivery.NewIdentity(route, sender, digest)
 	if err != nil {
@@ -368,6 +367,17 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
+}
+
+// stringField reads an exact-case string field; absent, null and other values are empty.
+func stringField(payload map[string]json.RawMessage, key string) string {
+	raw := payload[key]
+	if len(raw) == 0 || raw[0] != '"' {
+		return ""
+	}
+	var value string
+	_ = json.Unmarshal(raw, &value) // The complete payload has already passed JSON validation.
+	return value
 }
 
 func ambiguous(ctx context.Context, err error) bool {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,8 +52,7 @@ func TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain(t *te
 		change  func(*natsgo.ConsumerConfig)
 	}{
 		{"filter_subject", func(c *natsgo.ConsumerConfig) {
-			identity, err := delivery.NewIdentity(delivery.GitHub, "sender", strings.Repeat("a", 64))
-			require.NoError(t, err)
+			identity := intaketest.Identity(t, delivery.GitHub, "sender", strings.Repeat("a", 64))
 			c.FilterSubject = delivery.Subject(identity, "attempt")
 		}},
 		{"inactive_threshold", func(c *natsgo.ConsumerConfig) { c.InactiveThreshold = time.Hour }},

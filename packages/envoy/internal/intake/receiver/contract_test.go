@@ -219,6 +219,21 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 func TestNeitherProgramMakesADurableOrAConsumerOnTheDeliveryStream(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil, intaketest.DeliveriesMessages(3))
+	const unrelatedStream = "UNRELATED"
+	testnats.CreateStreamOn(t, rig.Conn, nats.StreamConfig{Name: unrelatedStream, Subjects: []string{"unrelated.>"}, Storage: nats.MemoryStorage})
+	_, err := rig.JS.AddConsumer(unrelatedStream, &nats.ConsumerConfig{Durable: "unrelated-reader", AckPolicy: nats.AckExplicitPolicy})
+	require.NoError(t, err)
+	inventory := func() map[string]map[string]nats.ConsumerConfig {
+		consumers := make(map[string]map[string]nats.ConsumerConfig)
+		for stream := range rig.JS.StreamNames() {
+			consumers[stream] = make(map[string]nats.ConsumerConfig)
+			for info := range rig.JS.ConsumersInfo(stream) {
+				consumers[stream][info.Name] = info.Config
+			}
+		}
+		return consumers
+	}
+	before := inventory()
 	advisories, err := rig.Conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.CREATED.>")
 	require.NoError(t, err)
 	defer advisories.Unsubscribe()
@@ -253,17 +268,20 @@ func TestNeitherProgramMakesADurableOrAConsumerOnTheDeliveryStream(t *testing.T)
 		require.Empty(t, info.Config.Durable)
 		require.EqualValues(t, 1, info.Config.Replicas)
 	}
-	for stream := range rig.JS.StreamNames() {
-		var names []string
-		for info := range rig.JS.ConsumersInfo(stream) {
-			names = append(names, info.Name)
-			if stream != bus.IntakeDeliveriesStream {
-				require.Empty(t, info.Config.Durable)
-			}
-		}
-		if stream == bus.IntakeDeliveriesStream {
-			slices.Sort(names)
-			require.Equal(t, []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable}, names)
+	after := inventory()
+	bodyStream := "OBJ_" + bus.IntakeBodiesBucket
+	for name, config := range after[bodyStream] {
+		if _, existed := before[bodyStream][name]; !existed {
+			require.Empty(t, config.Durable)
+			require.EqualValues(t, 1, config.Replicas)
+			delete(after[bodyStream], name)
 		}
 	}
+	var names []string
+	for name := range after[bus.IntakeDeliveriesStream] {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	require.Equal(t, []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable}, names)
+	require.Equal(t, before, after, "receiver changed the preprovisioned consumer inventory")
 }

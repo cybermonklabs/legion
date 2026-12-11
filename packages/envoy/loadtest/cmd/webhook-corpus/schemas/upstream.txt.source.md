@@ -10,6 +10,7 @@ The `common` line includes shared schemas, not webhook pairs.
 - Source response sha256: `1c4a20386b613f95bc2325dd384ef18f503a2dd3d10bd01d05ef9b97e6c0c0b2`.
 - Inventory sha256: `31289a12332a7b25d28b661cef283d2d2277c36414a7535e79ce2af3de615ccb`.
 - Redactions: none.
+- License: [MIT](LICENSE), copied from the same octokit/webhooks commit.
 
 The inventory was extracted from the complete tree response with:
 

@@ -86,14 +86,25 @@ A GitHub noreply email, including `<digits>+<login>[bot]@users.noreply.github.co
 login's number without its numeric prefix or `[bot]` suffix.
 Each number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or
 `*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`. The same input value takes the same output value
-everywhere in one body; every other value is kept as it was, a number inside a URL or a text
-included.
+everywhere in one body. An id value also maps as a whole numeric token in a string, including URL
+paths and queries, `org-<digits>@` users and noreply address users; known id forms without a field get a
+new fixed value, and a whole string equal to a node id takes that node id's value. Issue, pull
+request, milestone and attempt URL numbers, avatar versions, ports, diff hunk headers and the SPDX
+slug's version in a repository's `license.url` (`/licenses/gpl-3.0`) stay; in other text, every number
+equal to no id stays too. SHA letter-and-digit runs and the hex references in a
+`compare/<hex>...<hex>` URL keep their bytes, even an all-digit SHA reference.
+A workflow job's whole `GitHub Actions <n>` runner name is also an id form when <n> equals that
+job's `runner_id`; its number takes the runner id's fixed value.
 
 It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
 error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP address, a
-`<user>@<host>:` address whose user is neither `git` nor `org-<digits>`, and a host left outside a
-URL or an email (`github.com/octocat` in a text). An input that is not one JSON object also exits 1,
-and a usage error exits 2. It needs jq 1.7 or later.
+`<user>@<host>:` address whose user is neither `git` nor `org-<digits>`, a host left outside a URL or
+an email (`github.com/octocat` in a text), a digits-only URL path segment or query value outside a
+known id or non-id context whose number equals no id in the body, and an id-equal numeric token
+outside a recognized id form in a field a consumer reads. Field paths match case-insensitively for
+ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
+rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
+a usage error exits 2. It needs jq 1.7 or later.
 
 `scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
 payload-examples through it and compares the output with the expected body byte for byte, reads the

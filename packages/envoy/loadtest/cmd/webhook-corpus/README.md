@@ -103,7 +103,9 @@ field (a jq path) and what it found:
   in a public suffix outside them, or an IP address;
 - a string shaped as a credential its issuer marks (a GitHub, Slack, Google, AWS, OpenAI,
   Dispatch, Datadog, GitLab or npm token, or a PEM private key), named by its kind and never
-  printed;
+  printed; no refusal prints a URL's userinfo;
+- a URL that carries userinfo, but for the `git@` of an `ssh://git@<host>` URL, named without its
+  user or password;
 - a login the scrub did not write: a `login` or `username` value, an email's local part or a
   `@mention` that is not `scrubbed-login-<n>`;
 - a pair with no recorded payload and no derivation, a derived payload that fails its schema
@@ -129,8 +131,8 @@ A mix file must use these labels: `parseMix` refuses, naming the pair, an empty 
 An excluded pair is held to the same labels, except that an excluded Slack event may be a kind the generator has no body for.
 `recordedName`, `schemaPath` and `hasUpstreamSchema` read the action `none` as the event's payload and schema with no action: `push.json` and `push/event.schema.json`.
 
-The generator's Slack rule, app_mention to `mention` and every other event to `message` (`slackKind` in `slack.go`), follows `contracts.SlackKind` in [`packages/envoy/internal/contracts/normalize.go` at `da67df11d1d53b299ca696c978749a0efdb5b539`](https://github.com/cybermonklabs/legion/blob/da67df11d1d53b299ca696c978749a0efdb5b539/packages/envoy/internal/contracts/normalize.go).
-This checkout has no `contracts.SlackKind`, so the generator keeps its own copy of the rule.
+The generator's Slack rule, app_mention to `mention` and every other event to `message` (`slackKind` in `slack.go`), follows the listener classification pinned at [`packages/envoy/internal/contracts/normalize.go` at `da67df11d1d53b299ca696c978749a0efdb5b539`](https://github.com/cybermonklabs/legion/blob/da67df11d1d53b299ca696c978749a0efdb5b539/packages/envoy/internal/contracts/normalize.go).
+`packages/envoy/internal/contracts/normalize.go` holds the rule as the unexported `slackKind`; the generator keeps a local copy for its ordered JSON representation.
 
 ## Derived payloads
 
@@ -502,7 +504,7 @@ GOMAXPROCS=2 go test -count=1 -p=1 -parallel=1 -run '^TestTheCorpusHoldsItsLarge
 ```
 
 Use the same flags with each name below.
-The tests generate large corpora in temporary directories and remove them through `TestMain`.
+The tests generate large corpora in temporary directories and remove them through `TestMain` or `t.TempDir`.
 Several tests generate another full corpus, so allow several GB of scratch space.
 Whole-package suites run in CI, not an issue pod.
 
@@ -524,6 +526,8 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheGeneratorRefusesARealHost` | Refuse unsanitized hosts. |
 | `TestTheGitHubPayloadMatchesItsActionLabel` | The action `none` requires an absent payload `action`, not `none`, an empty string or null; other actions must be present and equal the label. |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
+| `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, including a port and a URL in a login field. |
+| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs surrounded by parentheses, commas and semicolons, plus SSH URLs and git addresses. |
 | `TestTheGeneratorRefusesAnUnscrubbedLogin` | Refuse unsanitized logins. |
 | `TestADerivedPayloadThatFailsItsSchemaIsRefused` | Validate derivations and reject missing required fields or absent upstream schemas. |
 | `TestTheManifestNamesEachDerivedPayload` | Source hashes, exact transformations and schema validation for all eight derivations. |

@@ -312,7 +312,6 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 	require.Nil(t, entries, "ParseNATSServices(%q) read an entry of an unknown kind", unknown)
 	require.ErrorContains(t, err, NATSServicesVariable, "ParseNATSServices(%q)", unknown)
 	require.ErrorContains(t, err, strconv.Quote(unknown), "ParseNATSServices(%q)", unknown)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, intake-processor, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id

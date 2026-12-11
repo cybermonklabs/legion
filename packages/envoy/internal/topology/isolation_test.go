@@ -182,6 +182,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	switch kind {
 	case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener:
 		machine = "isolation-" + string(kind)
+	case config.NATSIntakeReceiver:
+		inbox = bus.IntakeReceiverInbox
 	case config.NATSEdgeListener:
 		machine, scope = "isolation-edge", "PRIV"
 		inbox = natsgrant.EdgeInboxPrefix(machine)
