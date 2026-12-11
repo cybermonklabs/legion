@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tokenAnswered is what one row of TestEachAnswerToAPersonalTokenCarriesItsExpiry reads of an
@@ -91,7 +92,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	}
 
 	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	// upgrade is the GET /ws/live upgrade with the token, read as the 101 the dial was answered.
 	upgrade := func(t *testing.T, token string) tokenAnswered {
 		t.Helper()
@@ -103,7 +104,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			}
 			t.Fatalf("open GET /ws/live with a token: %v (%s)", err, status)
 		}
-		t.Cleanup(func() { _ = conn.Close() })
+		testcleanup.Add(t, func() { _ = conn.Close() })
 		return tokenAnswered{status: response.StatusCode, header: response.Header}
 	}
 	issueBody := map[string]any{"project": "EXP", "title": "Filed with a token that expires", "actor": sessionActor()}

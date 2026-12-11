@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -181,7 +182,7 @@ func standingDatabaseClock(t *testing.T, database *store.Store, at time.Time) *s
 func documentsFor(t *testing.T, database *store.Store, broker *events.Broker, person identity.Identity) *docs.Service {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -205,7 +206,7 @@ func newAPIProcess(t *testing.T, off bool, raw *store.Store, person func(*cacheP
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
 	process.handler = mux
 	return process
 }
@@ -607,7 +608,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 		t.Fatalf("build the router: %v", err)
 	}
 	handler, background := routes.New(appCtx)
-	t.Cleanup(background.Wait)
+	testcleanup.Add(t, background.Wait)
 	process.handler = handler
 	return &revocationProcess{cacheProcess: process, issuer: issuer}
 }

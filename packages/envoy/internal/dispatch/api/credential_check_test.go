@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -112,7 +113,7 @@ func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *
 	}}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: traced, Events: broker, Identity: person, Settle: time.Hour})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: traced, Identity: person, IdentityCache: cache, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker, CredentialCheck: check, Clock: fake,
@@ -124,10 +125,10 @@ func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.serve(mux.ServeHTTP))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return &checkProcess{
 		database: traced, counter: counter, sessions: sessions, people: people, cache: cache, clock: fake, reads: reads,
 		documents: documents, handler: mux, server: server, sockets: sockets,
@@ -175,7 +176,7 @@ func (p *checkProcess) openDocument(t *testing.T, artifactID string, credential 
 	t.Helper()
 	peer := &syncedPeer{wsURL: p.wsURL("/ws/doc/" + artifactID), sockets: p.sockets, headers: credential, artifactID: artifactID, doc: crdt.New()}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 
@@ -790,7 +791,7 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 		}
 	})
 	release := sync.OnceFunc(func() { close(letGo) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	caller := newBrokerCaller(t)
 	const token = "a-token-whose-check-joins-a-refused-request"
 	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
@@ -899,7 +900,7 @@ type pickHold struct {
 
 func newPickHold(t *testing.T) *pickHold {
 	hold := &pickHold{held: make(chan pickState), resume: make(chan struct{}), done: make(chan struct{})}
-	t.Cleanup(func() { close(hold.done) })
+	testcleanup.Add(t, func() { close(hold.done) })
 	return hold
 }
 
@@ -1127,7 +1128,7 @@ func (tr *slowIntrospectTransport) hold(t *testing.T) (started <-chan struct{}, 
 		tr.mu.Unlock()
 		close(rel)
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return ch, release
 }
 
@@ -1191,7 +1192,7 @@ func dialHeld(t *testing.T, url string, header http.Header) *heldUpgrade {
 		defer close(upgrade.answered)
 		upgrade.conn, upgrade.response, upgrade.err = dialer.DialContext(ctx, url, header)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		testwait.Receive(t, "the held upgrade's dial to return once the test ended", upgrade.answered)
 	})
