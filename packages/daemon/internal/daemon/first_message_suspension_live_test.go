@@ -77,6 +77,11 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 				t.Fatal(err)
 			}
 			firstMessageAwaitNextWakeAck(t, r, tester, sequence)
+			firstMessageSuspendAction(t, r, controller, source, issue, tester, "resume")
+			r.await("the control's planted resume to leave the held state", 3*time.Minute, func() bool {
+				c, found := firstMessageRecordedClaim(t, r, tester)
+				return found && c.State != supervise.StateSuspended
+			})
 			stored, exists := firstMessageRecordedClaim(t, r, tester)
 			if !exists || stored.State != supervise.StateSuspended || string(stored.SuspendedBy) != source || stored.Session != before.Session {
 				t.Fatalf("held tester after wake = %+v, found %t; want same session suspended by %s", stored, exists, source)
