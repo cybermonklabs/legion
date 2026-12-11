@@ -168,7 +168,7 @@ async function startSharedAppServer(
   // The stand-in `codex`. Each call reserves a directory of its own under `queuedDirectory`,
   // writes its arguments there, each followed by a NUL, under a temporary name, and then renames
   // that file to `args`. So two calls at once never write into one file, and since a rename is
-  // atomic, the reader sees a call's whole record or nothing of it.
+  // atomic, the reader sees all of a call's arguments or none of them.
   const queuedDirectory = join(root, "queued")
   mkdirSync(queuedDirectory)
   const codex = join(root, "codex")
@@ -279,21 +279,21 @@ async function startSharedAppServer(
     )
   /**
    * Each `codex queue` call's arguments, one entry per call, in the order of the call directories'
-   * random names. A call whose record is not yet renamed to `args` is left out, so no entry is
-   * ever part of a record.
+   * random names. A call whose arguments are not yet renamed to `args` is left out, so no entry
+   * ever holds part of a call's arguments.
    */
   const queued = (): string[][] =>
     readdirSync(queuedDirectory)
       .sort()
       .flatMap((call) => {
-        let record: string
+        let args: string
         try {
-          record = readFileSync(join(queuedDirectory, call, "args"), "utf8")
+          args = readFileSync(join(queuedDirectory, call, "args"), "utf8")
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
           throw error
         }
-        return [record.split("\0").slice(0, -1)]
+        return [args.split("\0").slice(0, -1)]
       })
   /** The pids of the plugin servers in their order of publication: the first is the owner. */
   const serversInOrder = (): number[] => {
