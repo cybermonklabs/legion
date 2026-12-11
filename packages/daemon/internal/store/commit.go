@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/puddle/v2"
 
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -271,6 +272,31 @@ func OnCommit(ctx context.Context, fn func()) {
 func CommitScoped(ctx context.Context) bool {
 	scope := scopeOf(ctx)
 	return scope != nil && scope.writing.Load()
+}
+
+// init installs the store's wait for a commit in noticelog (logOnCommit), before any transaction
+// opens: internal/record queues notices too and cannot import this package, so it reaches the wait
+// through noticelog.
+func init() {
+	noticelog.Install(logOnCommit)
+}
+
+// logOnCommit hands write the logger of ctx's transaction once that transaction commits
+// (OnCommit). The logger is the one logStartWithoutDetail picks: that of the pool the transaction
+// is open on (logOf), and the process's default logger for a context no transaction scopes. A
+// write outside a commit scope, or after its scope's write returned (CommitScoped), has no commit
+// to wait for, so write runs at once; the daemon opens every transaction in TransactWith, so only
+// a bare transaction of a test takes that branch.
+func logOnCommit(ctx context.Context, write func(log *slog.Logger)) {
+	log := slog.Default()
+	if scope := scopeOf(ctx); scope != nil {
+		log = logOf(scope.pool)
+	}
+	if !CommitScoped(ctx) {
+		write(log)
+		return
+	}
+	OnCommit(ctx, func() { write(log) })
 }
 
 // Transact is TransactWith with pgx's default options: a read-write transaction that reads its id
