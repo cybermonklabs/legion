@@ -1,1 +1,85 @@
-{"total_count":4,"artifacts":[{"id":15739467512,"node_id":"MDg6QXJ0aWZhY3QxNTczOTQ2NzUxMg==","name":"legion-envoy-binaries-pr","size_in_bytes":22026876,"url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739467512","archive_download_url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739467512/zip","expired":false,"digest":"sha256:1eb6ac5918b987dadb64e8bf31f814e6349a8f6ed5996054c4d5d5c28dfb266f","created_at":"2026-12-03T15:12:17Z","updated_at":"2026-12-03T15:12:17Z","expires_at":"2027-03-03T14:49:38Z","workflow_run":{"id":47131170834,"repository_id":1146927990,"head_repository_id":1146927990,"head_branch":"gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4","head_sha":"8ac1072a284d9854628b15acebfe583c355291dc"}},{"id":15739200974,"node_id":"MDg6QXJ0aWZhY3QxNTczOTIwMDk3NA==","name":"dispatch-browser-binaries","size_in_bytes":61186935,"url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739200974","archive_download_url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739200974/zip","expired":false,"digest":"sha256:41fdcf40ec1280c2ebc78bd6987d4820285b030f70546c4cd5123c94a3c42c5b","created_at":"2026-12-03T15:02:52Z","updated_at":"2026-12-03T15:02:52Z","expires_at":"2027-03-03T14:49:38Z","workflow_run":{"id":47131170834,"repository_id":1146927990,"head_repository_id":1146927990,"head_branch":"gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4","head_sha":"8ac1072a284d9854628b15acebfe583c355291dc"}},{"id":15739174038,"node_id":"MDg6QXJ0aWZhY3QxNTczOTE3NDAzOA==","name":"dispatch-browser-visual-1","size_in_bytes":7914210,"url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739174038","archive_download_url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739174038/zip","expired":false,"digest":"sha256:e227154b1758af1c4a6ebf5d0ec33718cf23bc75774aca0596ab0bda4d9caa60","created_at":"2026-12-03T15:13:27Z","updated_at":"2026-12-03T15:13:27Z","expires_at":"2027-03-03T14:49:38Z","workflow_run":{"id":47131170834,"repository_id":1146927990,"head_repository_id":1146927990,"head_branch":"gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4","head_sha":"8ac1072a284d9854628b15acebfe583c355291dc"}},{"id":15738791194,"node_id":"MDg6QXJ0aWZhY3QxNTczODc5MTE5NA==","name":"dispatch-browser-dashboard","size_in_bytes":6999254,"url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15738791194","archive_download_url":"https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15738791194/zip","expired":false,"digest":"sha256:a6a83dd337cf50c2f5b69b063a7f9aa7e037358ecc9d9f196ede2017296be199","created_at":"2026-12-03T15:03:46Z","updated_at":"2026-12-03T15:03:46Z","expires_at":"2027-03-03T14:49:38Z","workflow_run":{"id":47131170834,"repository_id":1146927990,"head_repository_id":1146927990,"head_branch":"gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4","head_sha":"8ac1072a284d9854628b15acebfe583c355291dc"}}]}
+{
+  "total_count": 4,
+  "artifacts": [
+    {
+      "id": 15739467512,
+      "node_id": "MDg6QXJ0aWZhY3QxNTczOTQ2NzUxMg==",
+      "name": "legion-envoy-binaries-pr",
+      "size_in_bytes": 22026876,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739467512",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739467512/zip",
+      "expired": false,
+      "digest": "sha256:1eb6ac5918b987dadb64e8bf31f814e6349a8f6ed5996054c4d5d5c28dfb266f",
+      "created_at": "2026-12-03T15:12:17Z",
+      "updated_at": "2026-12-03T15:12:17Z",
+      "expires_at": "2027-03-03T14:49:38Z",
+      "workflow_run": {
+        "id": 47131170834,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4",
+        "head_sha": "8ac1072a284d9854628b15acebfe583c355291dc"
+      }
+    },
+    {
+      "id": 15739200974,
+      "node_id": "MDg6QXJ0aWZhY3QxNTczOTIwMDk3NA==",
+      "name": "dispatch-browser-binaries",
+      "size_in_bytes": 61186935,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739200974",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739200974/zip",
+      "expired": false,
+      "digest": "sha256:41fdcf40ec1280c2ebc78bd6987d4820285b030f70546c4cd5123c94a3c42c5b",
+      "created_at": "2026-12-03T15:02:52Z",
+      "updated_at": "2026-12-03T15:02:52Z",
+      "expires_at": "2027-03-03T14:49:38Z",
+      "workflow_run": {
+        "id": 47131170834,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4",
+        "head_sha": "8ac1072a284d9854628b15acebfe583c355291dc"
+      }
+    },
+    {
+      "id": 15739174038,
+      "node_id": "MDg6QXJ0aWZhY3QxNTczOTE3NDAzOA==",
+      "name": "dispatch-browser-visual-1",
+      "size_in_bytes": 7914210,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739174038",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15739174038/zip",
+      "expired": false,
+      "digest": "sha256:e227154b1758af1c4a6ebf5d0ec33718cf23bc75774aca0596ab0bda4d9caa60",
+      "created_at": "2026-12-03T15:13:27Z",
+      "updated_at": "2026-12-03T15:13:27Z",
+      "expires_at": "2027-03-03T14:49:38Z",
+      "workflow_run": {
+        "id": 47131170834,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4",
+        "head_sha": "8ac1072a284d9854628b15acebfe583c355291dc"
+      }
+    },
+    {
+      "id": 15738791194,
+      "node_id": "MDg6QXJ0aWZhY3QxNTczODc5MTE5NA==",
+      "name": "dispatch-browser-dashboard",
+      "size_in_bytes": 6999254,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15738791194",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15738791194/zip",
+      "expired": false,
+      "digest": "sha256:a6a83dd337cf50c2f5b69b063a7f9aa7e037358ecc9d9f196ede2017296be199",
+      "created_at": "2026-12-03T15:03:46Z",
+      "updated_at": "2026-12-03T15:03:46Z",
+      "expires_at": "2027-03-03T14:49:38Z",
+      "workflow_run": {
+        "id": 47131170834,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6810-217f9a1d21f3b1342025dd8c393d03aadfe45ae4",
+        "head_sha": "8ac1072a284d9854628b15acebfe583c355291dc"
+      }
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 GitHub's own answers, read from cybermonklabs/legion with the read-only commands below on 2026-12-04 and 2026-12-05.
 `.github/scripts/wait-in-place-stand-in.py` serves them, and `.github/scripts/wait-in-place.test.sh` builds its rows from them.
-Every JSON file is one line, as `gh api` prints it, with a newline at its end.
+Each JSON file holds what `gh api` printed, laid out by the repository's Biome formatter (`biome format`), which changes no value.
 A list read with `--paginate` is kept as one object: its pages' `jobs` (or `artifacts`) in their order, under the first page's `total_count`.
 
 The test's fake clock counts from second 0 at 2026-12-05T10:00:00Z (epoch 1796464800), the wait's entry in every row.

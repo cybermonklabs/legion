@@ -1,1 +1,25 @@
-{"id":140956701409,"run_id":46137393215,"workflow_name":"CI","head_branch":"gh-readonly-queue/main/pr-6023-599bec07589aec0a99fcde9bb43889ef16fd6101","run_url":"https://api.github.com/repos/cybermonklabs/legion/actions/runs/46137393215","run_attempt":1,"node_id":"CR_kwDORFy7ds8AAAAg0ayS4Q","head_sha":"ca34c48741d93a87cc9362607ca911556eb5b35f","url":"https://api.github.com/repos/cybermonklabs/legion/actions/jobs/140956701409","html_url":"https://github.com/cybermonklabs/legion/actions/runs/46137393215/job/140956701409","status":"completed","conclusion":"failure","created_at":"2026-11-28T10:59:38Z","started_at":"2026-11-28T11:01:25Z","completed_at":"2026-11-28T11:46:26Z","name":"daemon-go / daemon-go-race (leg 4)","steps":[],"check_run_url":"https://api.github.com/repos/cybermonklabs/legion/check-runs/140956701409","labels":["ubuntu-24.04"],"runner_id":1001201176,"runner_name":"GitHub Actions 1001201176","runner_group_id":0,"runner_group_name":"GitHub Actions"}
+{
+  "id": 140956701409,
+  "run_id": 46137393215,
+  "workflow_name": "CI",
+  "head_branch": "gh-readonly-queue/main/pr-6023-599bec07589aec0a99fcde9bb43889ef16fd6101",
+  "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/46137393215",
+  "run_attempt": 1,
+  "node_id": "CR_kwDORFy7ds8AAAAg0ayS4Q",
+  "head_sha": "ca34c48741d93a87cc9362607ca911556eb5b35f",
+  "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/140956701409",
+  "html_url": "https://github.com/cybermonklabs/legion/actions/runs/46137393215/job/140956701409",
+  "status": "completed",
+  "conclusion": "failure",
+  "created_at": "2026-11-28T10:59:38Z",
+  "started_at": "2026-11-28T11:01:25Z",
+  "completed_at": "2026-11-28T11:46:26Z",
+  "name": "daemon-go / daemon-go-race (leg 4)",
+  "steps": [],
+  "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/140956701409",
+  "labels": ["ubuntu-24.04"],
+  "runner_id": 1001201176,
+  "runner_name": "GitHub Actions 1001201176",
+  "runner_group_id": 0,
+  "runner_group_name": "GitHub Actions"
+}

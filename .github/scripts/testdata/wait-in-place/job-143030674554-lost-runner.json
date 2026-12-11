@@ -1,1 +1,218 @@
-{"id":143030674554,"run_id":46755306161,"workflow_name":"CI","head_branch":"gh-readonly-queue/main/pr-6057-e4cb76f8041b48d737748b80f7872211e12c720b","run_url":"https://api.github.com/repos/cybermonklabs/legion/actions/runs/46755306161","run_attempt":1,"node_id":"CR_kwDORFy7ds8AAAAhTUrkeg","head_sha":"570fcc253a89202b1de00cfd8ce5f4261c09ea5f","url":"https://api.github.com/repos/cybermonklabs/legion/actions/jobs/143030674554","html_url":"https://github.com/cybermonklabs/legion/actions/runs/46755306161/job/143030674554","status":"completed","conclusion":"failure","created_at":"2026-12-01T22:04:04Z","started_at":"2026-12-01T22:04:06Z","completed_at":"2026-12-01T22:04:11Z","name":"dispatch-browser / shard (3)","steps":[{"name":"Set up job","status":"completed","conclusion":"success","number":1,"started_at":"2026-12-01T22:04:07Z","completed_at":"2026-12-01T22:04:08Z"},{"name":"Initialize containers","status":"completed","conclusion":"cancelled","number":2,"started_at":"2026-12-01T22:04:08Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","status":"completed","conclusion":"skipped","number":3,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c","status":"completed","conclusion":"skipped","number":4,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Download the binaries again, after a first attempt that did not complete","status":"completed","conclusion":"skipped","number":5,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Place the binaries of the attempt that completed","status":"completed","conclusion":"skipped","number":6,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Make the downloaded binaries executable","status":"completed","conclusion":"skipped","number":7,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run ./.github/actions/setup-bun","status":"completed","conclusion":"skipped","number":8,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run bun install --frozen-lockfile","status":"completed","conclusion":"skipped","number":9,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Build contracts for dispatch e2e","status":"completed","conclusion":"skipped","number":10,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c","status":"completed","conclusion":"skipped","number":11,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Download the dashboard again, after a first attempt that did not complete","status":"completed","conclusion":"skipped","number":12,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Place the dashboard of the attempt that completed","status":"completed","conclusion":"skipped","number":13,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Read the lanes' PostgreSQL and time its provider","status":"completed","conclusion":"skipped","number":14,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Start an S3-compatible server for uploaded files","status":"completed","conclusion":"skipped","number":15,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Wait for the S3-compatible server","status":"completed","conclusion":"skipped","number":16,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Browser-test dispatch dashboard (shard 3 of 6)","status":"completed","conclusion":"skipped","number":17,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Check that no write grew the file store","status":"completed","conclusion":"skipped","number":18,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a","status":"completed","conclusion":"skipped","number":19,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"What the run left behind","status":"completed","conclusion":"skipped","number":20,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a","status":"completed","conclusion":"skipped","number":21,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a","status":"completed","conclusion":"skipped","number":22,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Stop containers","status":"completed","conclusion":"skipped","number":44,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:10Z"},{"name":"Complete job","status":"completed","conclusion":"success","number":45,"started_at":"2026-12-01T22:04:10Z","completed_at":"2026-12-01T22:04:11Z"}],"check_run_url":"https://api.github.com/repos/cybermonklabs/legion/check-runs/143030674554","labels":["ubuntu-24.04"],"runner_id":1001575384,"runner_name":"GitHub Actions 1001575384","runner_group_id":0,"runner_group_name":"GitHub Actions"}
+{
+  "id": 143030674554,
+  "run_id": 46755306161,
+  "workflow_name": "CI",
+  "head_branch": "gh-readonly-queue/main/pr-6057-e4cb76f8041b48d737748b80f7872211e12c720b",
+  "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/46755306161",
+  "run_attempt": 1,
+  "node_id": "CR_kwDORFy7ds8AAAAhTUrkeg",
+  "head_sha": "570fcc253a89202b1de00cfd8ce5f4261c09ea5f",
+  "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/143030674554",
+  "html_url": "https://github.com/cybermonklabs/legion/actions/runs/46755306161/job/143030674554",
+  "status": "completed",
+  "conclusion": "failure",
+  "created_at": "2026-12-01T22:04:04Z",
+  "started_at": "2026-12-01T22:04:06Z",
+  "completed_at": "2026-12-01T22:04:11Z",
+  "name": "dispatch-browser / shard (3)",
+  "steps": [
+    {
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 1,
+      "started_at": "2026-12-01T22:04:07Z",
+      "completed_at": "2026-12-01T22:04:08Z"
+    },
+    {
+      "name": "Initialize containers",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "number": 2,
+      "started_at": "2026-12-01T22:04:08Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 3,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 4,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Download the binaries again, after a first attempt that did not complete",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 5,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Place the binaries of the attempt that completed",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 6,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Make the downloaded binaries executable",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 7,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run ./.github/actions/setup-bun",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 8,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run bun install --frozen-lockfile",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 9,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Build contracts for dispatch e2e",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 10,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 11,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Download the dashboard again, after a first attempt that did not complete",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 12,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Place the dashboard of the attempt that completed",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 13,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Read the lanes' PostgreSQL and time its provider",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 14,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Start an S3-compatible server for uploaded files",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 15,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Wait for the S3-compatible server",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 16,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Browser-test dispatch dashboard (shard 3 of 6)",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 17,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Check that no write grew the file store",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 18,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 19,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "What the run left behind",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 20,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 21,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 22,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Stop containers",
+      "status": "completed",
+      "conclusion": "skipped",
+      "number": 44,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:10Z"
+    },
+    {
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 45,
+      "started_at": "2026-12-01T22:04:10Z",
+      "completed_at": "2026-12-01T22:04:11Z"
+    }
+  ],
+  "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/143030674554",
+  "labels": ["ubuntu-24.04"],
+  "runner_id": 1001575384,
+  "runner_name": "GitHub Actions 1001575384",
+  "runner_group_id": 0,
+  "runner_group_name": "GitHub Actions"
+}
