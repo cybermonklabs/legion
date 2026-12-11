@@ -1306,6 +1306,7 @@ exports_files(
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "prove-carry-native-clock.sh",
         "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",

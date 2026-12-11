@@ -78,6 +78,8 @@ jobs:
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
         //.github/ci/jobs:envoy-infra-go_steps
+      BAZEL_UNIT_2: envoy-infra-go/native-clock
+      BAZEL_TARGETS_2: //.github/ci/jobs:legion_carry_native_clock
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,6 +105,7 @@ jobs:
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
       - name: Pull the NATS and Postgres test container images
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -118,12 +121,14 @@ jobs:
       # under -race, so the filter comes from go-tagged-tests.sh at run time.
       - name: List the natslive-tagged tests to run
         id: tagged-tests
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
         run: |
           f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/core)
           f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
           echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
       - name: Live tests of envoy-infra against nats-server (natslive)
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['envoy-infra-go'] != null
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
@@ -132,6 +137,43 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+      # Keep native compilation serial with the live work above, with no infra-only test filter.
+      # why: .github/ci-notes/ci.md#the-native-clock-build-in-the-slow-infra-job
+      - name: Bound native clock work by the remaining job budget
+        id: native-clock-budget
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null
+        run: |
+          source .github/scripts/gh-read.sh
+          if ! limit=$(_gh_read_deadline); then
+            echo "::error::native clock requires the job deadline: $limit" >&2
+            exit 1
+          fi
+          now=$(date +%s)
+          # Leave 60 seconds for the action's evidence upload and ci-ok report.
+          deadline=$((${limit%% *} - 60))
+          timeout=$((deadline - now))
+          if [ "$timeout" -gt 1500 ]; then
+            timeout=1500
+            deadline=$((now + timeout))
+          fi
+          if [ "$timeout" -le 60 ]; then
+            echo "::error::native clock requires remaining job budget: ${timeout}s cannot cover its 60s evidence margin and a positive Go timeout" >&2
+            exit 1
+          fi
+          printf 'deadline=%s\ntimeout=%s\n' "$deadline" "$timeout" >> "$GITHUB_OUTPUT"
+      - name: Build the complete transformed clock closure
+        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-go']['native-clock'] != null
+        env:
+          CARRY_NATIVE_CLOCK_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          CARRY_NATIVE_CLOCK_DEADLINE: ${{ steps.native-clock-budget.outputs.deadline }}
+          TMPDIR: ${{ runner.temp }}
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-infra-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: native-clock
+          flags: --test_timeout=${{ steps.native-clock-budget.outputs.timeout }} --test_env=HOME --test_env=TMPDIR --test_env=CARRY_NATIVE_CLOCK_HEAD_SHA --test_env=CARRY_NATIVE_CLOCK_DEADLINE
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

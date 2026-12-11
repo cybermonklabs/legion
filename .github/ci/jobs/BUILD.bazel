@@ -1,5 +1,5 @@
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/sh:defs.bzl", "job_steps_test")
+load("//bazel/sh:defs.bzl", "job_steps_test", "step_test")
 
 # The step files of each selected caller in ci.yaml, including native fallbacks.
 # Modelled units name their caller's _steps target in BAZEL_TARGETS, so a step-input change
@@ -930,6 +930,7 @@ job_steps_test(
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
+        "//.github/scripts:gh-read.sh",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
@@ -941,6 +942,42 @@ job_steps_test(
         "//packages/envoy/internal/testpg:testpg.go",
         "//tools:go.mod",
         "//tools:go.sum",
+    ],
+)
+
+# A separate slow unit: its host-Go named scenario builds the complete transformed clock
+# closure, including compute-bearing infra importers. Its source, tool and configuration inputs
+# are ordinary Bazel data edges; the native fixture's repository configuration comes only from
+# its pinned commit.
+step_test(
+    name = "legion_carry_native_clock",
+    timeout = "long",
+    command = [
+        "bash",
+        ".github/scripts/prove-carry-native-clock.sh",
+    ],
+    data = [
+        ":action_bazel_test",
+        ":action_setup_bazel",
+        "//:.github/workflows/ci-job-envoy-infra-go.yaml",
+        "//.github/scripts:prove-carry-native-clock.sh",
+        "//:go_work",
+        "//packages/envoy/infra:tree",
+        "//tools:all_files",
+        "//tools/moves/cmd/legion-carry:all_files",
+        "//tools/moves/cmd/legion-carry:legion-carry_native_clock_srcs",
+    ],
+    # The runner's HOME (its .bazelrc caches) and bazelisk's download cache. The backend digest
+    # setup-bazel verified for this checkout's .bazelversion is not passed: the fixture's own
+    # .bazelversion selects the native backend, which the scenario records.
+    env_inherit = [
+        "BAZELISK_HOME",
+        "HOME",
+    ],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

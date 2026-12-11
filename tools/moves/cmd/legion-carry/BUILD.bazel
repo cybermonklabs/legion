@@ -84,3 +84,14 @@ go_srcs(
     visibility = ["//tools/moves/internal/carry:__pkg__"],
     deps = [":legion-carry_lib"],
 )
+
+# Host Go compiles the fixed nativeclock scenario, not a second rules_go test target: these are
+# the sources of the test's packages, and the tagged file, which Gazelle leaves out of the test's
+# srcs, reaches the step through this package's all_files.
+# keep
+go_srcs(
+    name = "legion-carry_native_clock_srcs",
+    testonly = True,
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [":legion-carry_test"],
+)

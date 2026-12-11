@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# One fixed nativeclock scenario in envoy-infra-go's slow unit. No command or ref dispatch input.
+# --record is used only by the private PATH shims below: preserve each child's complete streams
+# and status, including the tools the real CLI starts. Both stream writers must complete and
+# report success before the call can succeed. No environment or process listing is printed.
+set -euo pipefail
+
+if [ "${1:-}" = --record ]; then
+  shift
+  tool=${1:?missing recorded tool}
+  shift
+  case "$tool" in git|go|bazel|buildozer|buildifier|legion-carry|native-go|sha256sum) ;; *) exit 2 ;; esac
+  real=$(cat "${CARRY_NATIVE_CLOCK_TOOLS:?}/$tool")
+  command_dir=$(mktemp -d "${CARRY_NATIVE_CLOCK_OUTPUTS:?}/commands/$tool.XXXXXX")
+  args=("$@")
+  if [ "$tool" = bazel ]; then
+    args=("--bazelrc=${CARRY_NATIVE_CLOCK_POLICY:?}" "${args[@]}")
+  fi
+  jq -n --arg cwd "$PWD" --arg started "$(date -u +%FT%TZ)" \
+    '{cwd: $cwd, started: $started, argv: $ARGS.positional,
+      policy: {GOMAXPROCS: env.GOMAXPROCS, GOFLAGS: env.GOFLAGS, GOTOOLCHAIN: env.GOTOOLCHAIN,
+        GOWORK: env.GOWORK, GOENV: env.GOENV, GOPROXY: env.GOPROXY, GOSUMDB: env.GOSUMDB,
+        GOROOT: env.GOROOT, GOCACHE: env.GOCACHE, GOMODCACHE: env.GOMODCACHE,
+        HOME: env.HOME, BAZELISK_HOME: env.BAZELISK_HOME}}' \
+    --args -- "$real" "${args[@]}" > "$command_dir/command.json" || exit 125
+  mkfifo "$command_dir/stdout.pipe" "$command_dir/stderr.pipe" || exit 125
+  tee "$command_dir/stdout" < "$command_dir/stdout.pipe" &
+  stdout_pid=$!
+  tee "$command_dir/stderr" < "$command_dir/stderr.pipe" >&2 &
+  stderr_pid=$!
+  status=0
+  "$real" "${args[@]}" > "$command_dir/stdout.pipe" 2> "$command_dir/stderr.pipe" || status=$?
+  stdout_status=0
+  stderr_status=0
+  wait "$stdout_pid" || stdout_status=$?
+  wait "$stderr_pid" || stderr_status=$?
+  # Keep receipt failures distinct from the missing-fixture control's expected test exit 1.
+  printf '%s\n' "$status" > "$command_dir/exit" || exit 125
+  printf '%s\n' "$stdout_status" > "$command_dir/stdout.exit" || exit 125
+  printf '%s\n' "$stderr_status" > "$command_dir/stderr.exit" || exit 125
+  date -u +%FT%TZ > "$command_dir/finished" || exit 125
+  rm -- "$command_dir/stdout.pipe" "$command_dir/stderr.pipe" || exit 125
+  if [ "$stdout_status" -ne 0 ] || [ "$stderr_status" -ne 0 ]; then
+    echo "native clock could not retain complete child streams: $command_dir" >&2
+    exit 125
+  fi
+  exit "$status"
+fi
+
+[ "$#" -eq 0 ] || { echo 'prove-carry-native-clock.sh takes no arguments' >&2; exit 2; }
+: "${TEST_UNDECLARED_OUTPUTS_DIR:?run through the fixed Bazel native-clock unit}"
+: "${TMPDIR:?set TMPDIR to runner scratch}"
+: "${HOME:?preserve the runner HOME and its native Bazel caches}"
+: "${BAZELISK_HOME:?native clock requires the setup-bazel launcher cache}"
+: "${CARRY_NATIVE_CLOCK_HEAD_SHA:?pass the exact event head SHA}"
+[[ $CARRY_NATIVE_CLOCK_HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo 'native clock head must be 40 lowercase hex digits' >&2; exit 2; }
+[[ ${TEST_TIMEOUT:-} =~ ^[0-9]+$ ]] || { echo 'native clock requires the Bazel test budget TEST_TIMEOUT in seconds' >&2; exit 2; }
+[[ ${CARRY_NATIVE_CLOCK_DEADLINE:-} =~ ^[1-9][0-9]*$ ]] || { echo 'native clock requires CARRY_NATIVE_CLOCK_DEADLINE: fixed workflow deadline in epoch seconds' >&2; exit 2; }
+[ "$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s)))" -gt 60 ] || { echo 'native clock requires remaining job budget: fixed deadline is expired or leaves no positive Go timeout after the 60s evidence margin' >&2; exit 1; }
+for tool in git go bazel jq sha256sum tee mkfifo; do
+  command -v "$tool" >/dev/null || { echo "native clock requires $tool on PATH" >&2; exit 2; }
+done
+
+self=$(readlink -f "$0")
+export CARRY_NATIVE_CLOCK_OUTPUTS="$TEST_UNDECLARED_OUTPUTS_DIR/native-clock"
+mkdir "$CARRY_NATIVE_CLOCK_OUTPUTS"
+mkdir "$CARRY_NATIVE_CLOCK_OUTPUTS/commands"
+scratch=$(mktemp -d "$TMPDIR/carry-native-clock.XXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir "$scratch/bin" "$scratch/real-tools" "$scratch/wrappers" "$scratch/source" "$scratch/tmp" "$scratch/bazel"
+export CARRY_NATIVE_CLOCK_TOOLS="$scratch/real-tools"
+export CARRY_NATIVE_CLOCK_POLICY="$scratch/native.bazelrc"
+export CARRY_NATIVE_CLOCK_RECORDER="$scratch/wrappers/legion-carry"
+printf 'build --jobs=2\n' > "$CARRY_NATIVE_CLOCK_POLICY"
+cp "$CARRY_NATIVE_CLOCK_POLICY" "$CARRY_NATIVE_CLOCK_OUTPUTS/native.bazelrc"
+cp "$self" "$CARRY_NATIVE_CLOCK_OUTPUTS/setup.sh"
+# The runner's HOME remains intact. The scenario requires its cache configuration and publishes
+# only that file's hash and the two cache lines, never the whole file (which could hold
+# authentication options) or the process environment.
+export GOWORK=off GOTOOLCHAIN=local GOENV=off GOMAXPROCS=2 GOFLAGS=-p=2
+for name in GOMAXPROCS GOFLAGS GOTOOLCHAIN GOWORK GOENV; do
+  printf '%s=%s\n' "$name" "${!name}"
+done > "$CARRY_NATIVE_CLOCK_OUTPUTS/compile-policy.txt"
+export GOPROXY='https://proxy.golang.org|direct' GOSUMDB=sum.golang.org
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+export TMPDIR="$scratch/tmp"
+# Nested Bazel's output root belongs to this scratch run, not the outer server running it.
+export TEST_TMPDIR="$scratch/bazel"
+# The outer checkout's verified backend digest must not constrain another graph's Bazel pin.
+unset GOTMPDIR BAZELISK_VERIFY_SHA256
+for tool in git go bazel sha256sum; do
+  command -v "$tool" > "$scratch/real-tools/$tool"
+done
+for tool in git go bazel buildozer buildifier legion-carry native-go sha256sum; do
+  # These fixed PATH shims are receipt glue, not a second implementation of the scenario.
+  printf '#!/usr/bin/env bash\nexec bash %q --record %q "$@"\n' "$self" "$tool" > "$scratch/wrappers/$tool"
+  chmod +x "$scratch/wrappers/$tool"
+done
+export PATH="$scratch/wrappers:$PATH"
+
+git -C "$scratch/source" init -q
+git -C "$scratch/source" remote add origin https://github.com/cybermonklabs/legion.git
+git -C "$scratch/source" config remote.origin.promisor true
+git -C "$scratch/source" config remote.origin.partialclonefilter blob:none
+git -C "$scratch/source" sparse-checkout set tools
+git -C "$scratch/source" fetch --depth=1 --filter=blob:none --no-tags origin "$CARRY_NATIVE_CLOCK_HEAD_SHA"
+git -C "$scratch/source" checkout -q --detach FETCH_HEAD
+git -C "$scratch/source" rev-parse HEAD 'HEAD^{tree}' > "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-source.txt"
+[ "$(git -C "$scratch/source" rev-parse HEAD)" = "$CARRY_NATIVE_CLOCK_HEAD_SHA" ]
+git -C "$scratch/source" diff --exit-code "$CARRY_NATIVE_CLOCK_HEAD_SHA" --
+go version > "$CARRY_NATIVE_CLOCK_OUTPUTS/go-version.txt"
+go env -json GOVERSION GOROOT GOTOOLCHAIN GOOS GOARCH GOFLAGS GOWORK GOPROXY GOSUMDB GOCACHE GOMODCACHE GOPATH \
+  > "$CARRY_NATIVE_CLOCK_OUTPUTS/go-policy.json"
+# Only the launcher is the job's: it selects the native backend from the frozen fixture's own
+# .bazelversion, which the scenario records (native-bazel.txt) and requires.
+sha256sum "$(go env GOROOT)/bin/go" "$(cat "$scratch/real-tools/bazel")" \
+  > "$CARRY_NATIVE_CLOCK_OUTPUTS/launcher-sdk.sha256"
+cp "$scratch/source/tools/go.mod" "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-tools.go.mod"
+cp "$scratch/source/tools/go.sum" "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-tools.go.sum"
+go -C "$scratch/source/tools" mod download
+GOPROXY=off GOSUMDB=off go -C "$scratch/source/tools" build -o "$scratch/bin/" tool
+for tool in buildozer buildifier; do
+  printf '%s\n' "$scratch/bin/$tool" > "$scratch/real-tools/$tool"
+  go version -m "$scratch/bin/$tool" > "$CARRY_NATIVE_CLOCK_OUTPUTS/$tool.buildinfo"
+  sha256sum "$scratch/bin/$tool" > "$CARRY_NATIVE_CLOCK_OUTPUTS/$tool.sha256"
+done
+package=github.com/sjawhar/legion/tools/moves/cmd/legion-carry
+test_dir="$scratch/source/tools/moves/cmd/legion-carry"
+(cd "$test_dir" && go test -tags=nativeclock -c -o "$scratch/carry-native.test" .)
+go version -m "$scratch/carry-native.test" > "$CARRY_NATIVE_CLOCK_OUTPUTS/test.buildinfo"
+sha256sum "$scratch/carry-native.test" > "$CARRY_NATIVE_CLOCK_OUTPUTS/test.sha256"
+test_args=(-test.v=test2json '-test.run=^TestNativeClockBuild$' -test.count=1)
+export LEGION_TEST_BAZEL_GRAPH=https://github.com/cybermonklabs/legion.git
+controls="$CARRY_NATIVE_CLOCK_OUTPUTS/controls"
+mkdir "$controls" "$scratch/controls" "$scratch/controls/home"
+
+# control_path <tool>: a PATH that holds every native program but <tool>, and the programs the
+# recorder runs. The control proves its own premise before it runs.
+control_path() {
+  local missing=$1 dir="$scratch/controls/without-$1" tool path
+  mkdir "$dir"
+  for tool in git go bazel buildozer buildifier; do
+    [ "$tool" = "$missing" ] || cp "$scratch/wrappers/$tool" "$dir/$tool"
+  done
+  path="$dir:/usr/bin:/bin"
+  for tool in git go bazel buildozer buildifier bash env jq mktemp date cat tee mkfifo rm; do
+    if [ "$tool" = "$missing" ]; then
+      if (PATH=$path && command -v "$tool" >/dev/null); then
+        echo "native clock control: $tool is still on $path" >&2
+        exit 1
+      fi
+    elif ! (PATH=$path && command -v "$tool" >/dev/null); then
+      echo "native clock control: $tool is not on $path" >&2
+      exit 1
+    fi
+  done
+  printf '%s' "$path"
+}
+
+# control <name> <message> <assignment>...: one quick missing-input case. The compiled scenario
+# runs with the assignments, which take away exactly one required prerequisite and leave every
+# other one in place, and must fail before any build naming that prerequisite and no other.
+# A pass, a skip, a launch or setup failure, or another named prerequisite does not stand in.
+control() {
+  local name=$1 expected=$2 status=0
+  shift 2
+  (cd "$test_dir" && env "$@" go tool test2json -p "$package" -t \
+    "$scratch/carry-native.test" "${test_args[@]}" -test.timeout=1m) \
+    > "$controls/$name.jsonl" 2> "$controls/$name.stderr" || status=$?
+  printf '%s\n' "$status" > "$controls/$name.exit"
+  if [ "$status" -ne 1 ] || ! jq -se --arg expected "$expected" '
+    ([.[] | select(.Action == "run") | .Test] == ["TestNativeClockBuild"]) and
+    ([.[] | select(.Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip")) |
+      {test: .Test, action: .Action}] == [{test: "TestNativeClockBuild", action: "fail"}]) and
+    ([.[] | select(.Test == null and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action] == ["fail"]) and
+    ([.[] | select(.Output != null) | .Output | select(contains("native clock requires "))] as $named |
+      ($named | length) == 1 and ($named[0] | contains($expected)))
+    ' "$controls/$name.jsonl" > "$controls/$name.accepted.json"; then
+    echo "native clock control without $name did not fail naming that prerequisite alone (exit $status); it named:" >&2
+    jq -r 'select(.Output != null) | .Output | select(contains("native clock requires "))' "$controls/$name.jsonl" >&2 || true
+    exit 1
+  fi
+}
+
+for tool in buildozer buildifier bazel; do
+  path=$(control_path "$tool")
+  control "$tool" "native clock requires $tool on PATH" "PATH=$path"
+done
+control fixture-source 'native clock requires LEGION_TEST_BAZEL_GRAPH: fixture source is not set' LEGION_TEST_BAZEL_GRAPH=
+control cache-configuration 'native clock requires cache configuration: ' "HOME=$scratch/controls/home"
+# Native Go events must prove the one named scenario executed, rather than accepting a
+# successful package build, an empty selection or a prerequisite skip. Use the smaller of
+# the remaining target budget and the fixed workflow deadline, less 60 seconds for events
+# and receipts. The workflow deadline already leaves another 60 seconds for upload/report.
+remaining=$((CARRY_NATIVE_CLOCK_DEADLINE - $(date +%s)))
+budget=$((TEST_TIMEOUT - SECONDS))
+[ "$budget" -le "$remaining" ] || budget=$remaining
+budget=$((budget - 60))
+[ "$budget" -gt 0 ] || { echo 'native clock requires remaining job/target budget: setup and controls left no positive Go timeout after the 60s evidence margin' >&2; exit 1; }
+status=0
+(cd "$test_dir" && go tool test2json -p "$package" -t \
+  "$scratch/carry-native.test" "${test_args[@]}" "-test.timeout=${budget}s") \
+  > "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.jsonl" 2> "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.stderr" || status=$?
+printf '%s\n' "$status" > "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.exit"
+if [ "$status" -ne 0 ] || ! jq -se '
+  ([.[] | select(.Action == "run") | .Test] == ["TestNativeClockBuild"]) and
+  ([.[] | select(.Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip")) |
+    {test: .Test, action: .Action}] == [{test: "TestNativeClockBuild", action: "pass"}]) and
+  ([.[] | select(.Test == null and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action] == ["pass"])
+  ' "$CARRY_NATIVE_CLOCK_OUTPUTS/native-events.jsonl" > "$CARRY_NATIVE_CLOCK_OUTPUTS/events-accepted.json"; then
+  echo 'native clock failed: inspect native-clock/native-events.* and commands/ in undeclared outputs' >&2
+  exit 1
+fi
+git -C "$scratch/source" diff --exit-code "$CARRY_NATIVE_CLOCK_HEAD_SHA" --
+echo 'native clock: TestNativeClockBuild passed; child receipts are in native-clock/'

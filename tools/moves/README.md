@@ -574,6 +574,93 @@ Run at most two build steps concurrently, through that runner's standard Bazel r
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
 
+### Native clock build in CI
+
+`TestNativeClockBuild`, behind the `nativeclock` Go build tag, is the complete clock-closure compile scenario.
+It calls the same `newNative` and `rootModule` helpers, then moves clock, testwait and logtest together with one actual `file_rename` map and `bazel_format`.
+Root preparation uses the kind-only `module_merge` and records its configuration diff.
+The actual root output then comes from a composed `module_merge` plus full-index patch CLI apply, without root `bazel_format`, matching the frozen clock proof.
+It checks target names, root-internal visibility, unchanged model visibility and whole-tree native Gazelle parity.
+Ordinary formatter tests and the default test target do not acquire this compile.
+
+The existing slow `envoy-infra-go / envoy-infra-go-share` job runs the separate `envoy-infra-go/native-clock` Bazel unit after its existing live work, serially.
+The image pulls and natslive-tag listing use the live unit's own selection condition, including fail-open execution when the changes job did not succeed, so a clock-only selection runs neither.
+On a pull request, the normal Bazel selection must reach this unit and `lane:envoy_infra_go` must admit the job.
+The unit's fixed target is `//.github/ci/jobs:legion_carry_native_clock`, outside text-checks' `//tools/...` patterns.
+Its data edges cover the carry's test and transitive Go sources, including the tagged test file, the native setup/tool/configuration inputs and the infra source tree.
+There is no extra path selector or command/ref workflow input.
+
+The workflow supplies `CARRY_NATIVE_CLOCK_HEAD_SHA` from the event's pull-request head, merge-group head or tested commit, and `TMPDIR` from runner scratch.
+The script requires a 40-character lowercase hexadecimal SHA and shallow-fetches that exact public source commit.
+The test and the real CLI it builds come from that source, not a pull request's synthetic merge-only checkout.
+The old infra tests still use their usual checkout.
+Buildozer and buildifier use that source's `tools/go.mod` tool directives through the standard `go mod download` and offline `go build ... tool` route.
+The transformed fixture is always the complete pinned `e1d913cca477f8dc94e99aa99fec09691b0d4e78` tree with its actual module merge and full-index configuration patch.
+`LEGION_TEST_BAZEL_GRAPH` names the public HTTPS repository; `newNative` owns the frozen SHA and fetches it once through the recorded Git shim.
+No current-checkout repository configuration or standalone Gazelle is substituted.
+
+The unit preserves the runner's `HOME`, `BAZELISK_HOME`, pinned Bazelisk launcher and standard Go/Bazel caches from setup-bazel.
+It does not inherit the outer checkout's `BAZELISK_VERIFY_SHA256`.
+Bazelisk selects and, if needed, acquires the native backend through its normal path from the frozen fixture's own `.bazelversion`.
+The scenario records that backend's reported release and install identity, checks its release against the fixture pin, and records its binary SHA256 against Bazelisk's native version/platform download metadata.
+Missing programs, fixture source, receipt setup or required repository-cache/disk-cache configuration fail rather than skip, and the failure names each missing input.
+An additional native Bazel rc sets `build --jobs=2`; host Go uses `GOMAXPROCS=2` and `GOFLAGS=-p=2`.
+It stops only the test fixture's own Bazel servers, never the outer unit's server.
+After the selected live work, the workflow calls `_gh_read_deadline` from `.github/scripts/gh-read.sh` in its own shell, where the actual `Runner.Worker` ancestry is available.
+It leaves 60 seconds before the whole-job deadline for the action's evidence upload and ci-ok report, then caps the remaining allowance at 1,500 seconds.
+It passes that fixed absolute deadline as `CARRY_NATIVE_CLOCK_DEADLINE` and the corresponding allowance as the outer target's `timeout`, including setup, all five controls and the positive scenario.
+An unreadable deadline or an allowance of at most 60 seconds fails by name, rather than skipping the unit or starting a fresh 1,500-second budget.
+The expanded outer invocation uses that computed `timeout`:
+
+```bash
+bazel test --config=ci --test_timeout="$timeout" \
+  --test_env=HOME --test_env=TMPDIR --test_env=CARRY_NATIVE_CLOCK_HEAD_SHA --test_env=CARRY_NATIVE_CLOCK_DEADLINE \
+  //.github/ci/jobs:legion_carry_native_clock
+```
+
+The setup script, `.github/scripts/prove-carry-native-clock.sh`, compiles the tagged Go test binary once.
+Before the positive run, it runs that same binary once for each required prerequisite with that one input taken away and every other one present: buildozer, buildifier and Bazel (each absent from a PATH that holds the other native programs), the fixture source (`LEGION_TEST_BAZEL_GRAPH` empty) and the cache configuration (a `HOME` without the runner's `.bazelrc`).
+Each quick control must execute `TestNativeClockBuild`, fail before any build, and name exactly its missing prerequisite (`native clock requires <tool> on PATH`, `native clock requires LEGION_TEST_BAZEL_GRAPH: fixture source is not set` or `native clock requires cache configuration: …`), with no skip.
+A pass, a skip, a tool-launch error, an empty event stream, an unrelated setup failure or another named prerequisite is not accepted as a control.
+The positive native invocation is `go tool test2json -p github.com/sjawhar/legion/tools/moves/cmd/legion-carry -t <binary> -test.v=test2json -test.run=^TestNativeClockBuild$ -test.count=1 -test.timeout=<budget>s`.
+Its `<budget>` is the smaller of Bazel's remaining `TEST_TIMEOUT` after setup and the controls, and the seconds left until `CARRY_NATIVE_CLOCK_DEADLINE`, less 60 seconds for event checks and receipts.
+The script requires the fixed deadline at startup and fails by name if either bound leaves no positive Go timeout.
+Go's timeout is below both the outer target and whole-job deadlines, allowing time for its goroutine dump and events; GitHub cancellation or work that overruns the reserved margins can still interrupt capture or upload.
+Its event reader requires exactly that named scenario to run and pass, with no skipped, failed, extra or absent test result.
+
+The native query is the original one-deep reverse dependencies union changed Go directories, excluding the moved packages.
+For both the moved packages plus model and every importer package, it queries all `go_library`, `go_test` and `go_binary` rules.
+The two complete target sets are derived from this transformed pinned tree by that native query, not read from a list: the moved packages plus untouched `model`, and every importer package.
+A failed query, an empty set or a moved package or `model` with no Go target fails the scenario.
+The frozen clock proof recorded 10 moved/model targets and 300 importer targets on the same pinned tree; those counts are a historical baseline kept beside each derived count in `targets/derivation.json`, not a gate.
+Each derived set is saved and built whole with `bazel build --keep_going --target_pattern_file=<saved-derived-file>`, keeping its native BEP.
+The build's own events must report each derived base target completed successfully with an empty aspect; an aspect-only completion cannot satisfy it.
+Immediately before each actual build, after its queries, `states/before-build-<group>/` binds HEAD, index, full working diff and current configuration to that invocation; `states/after-build-<group>/` retains any changes the build generates.
+A missing query/build result or nonzero child exit cannot pass.
+
+The existing bazel-test action uploads `bazel-bep-envoy-infra-go-native-clock-1`.
+Under the target's undeclared outputs, `native-clock/` holds:
+
+- `commands/<tool>.<id>/command.json`, `stdout`, `stderr`, `exit`, `stdout.exit`, `stderr.exit` and `finished` for recorded CLI, Git, Go, Bazel and buildtools children, including children the real CLI starts.
+  Both stream writers are waited on by PID and must succeed; a failed evidence write cannot return command success.
+  Commands retain their complete argv, cwd, times and allowlisted effective policy, not a full environment or process listing.
+
+- `controls/<prerequisite>.jsonl`, `.stderr`, `.exit` and `.accepted.json` for each missing-prerequisite control, and `native-events.*` and `events-accepted.json` for the positive scenario.
+
+- `maps/` and `states/<stage>/` for actual maps and patches, commit/index/tree identities, status, full generated diffs and original/native-generated module and Bazel configuration states.
+
+- `targets/clock-build-*.txt` and `clock-build-*.bep.json` for each complete derived set and its build, with `targets/derivation.json` (derived counts, targets by package and the historical baseline) and the derivation's inputs, `targets/importer-rdeps.txt`, `changed-go-directories.txt`, `emptied-go-directories.txt` and `importer-packages.txt`.
+
+- Source identity, selected tool/module pins, actual tool build information and binary/SDK hashes, plus explicit compile/cache policy.
+  `compile-policy.txt` records the actual exported `GOMAXPROCS`, `GOFLAGS`, `GOTOOLCHAIN`, `GOWORK` and `GOENV` values, not an environment dump.
+  `native-bazel.txt`, `native-bazel-metadata.txt` and `native-bazel.sha256` identify the fixture-selected backend independently of the outer checkout's backend.
+  The runner's own `.bazelrc` is hashed (`runner-bazelrc.sha256`), not copied, and only its two cache lines are kept (`cache-policy.txt`), so authentication configuration is not published.
+
+The job still has its existing runner and 32-minute whole-job ceiling; the clock target's allowance is at most 1,500 seconds and shrinks with time already spent in the job.
+Whether the complete positive proof plus the existing work fits is unmeasured.
+Only a first permitted CI execution can establish that; source inspection and earlier native build timings do not.
+Run this compute-bearing scenario in CI only, never in an issue pod or a builds Job.
+
 
 ## Make a move
 
