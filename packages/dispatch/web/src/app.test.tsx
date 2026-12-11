@@ -22,7 +22,7 @@ import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
 import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
-import { answerOpenAsks } from "./features/inbox/inbox-fixture";
+import { answerOneRead, answerOpenAsks } from "./features/inbox/inbox-fixture";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
@@ -1013,7 +1013,7 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOneRead({}),
     spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
@@ -1136,7 +1136,7 @@ function loadOwnedCommentUnderAnotherKey() {
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOneRead({}),
     spyOn(api, "getIssue").mockImplementation(async (key) => {
       if (key !== OWNER_ISSUE.key) return ADDRESSED_ISSUE;
       await owner.promise;

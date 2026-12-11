@@ -649,7 +649,7 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
 test("at 390 px x on a control of the reading strip moves the focus to the same control in the selection bar, and x there moves it back to the strip", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const listOpenAsks = mockInboxReads(SNOOZED_ROWS);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -689,7 +689,7 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
     disarm();
     restoreViewport();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -700,7 +700,7 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
 // bars, so the bar that hides Inbox options takes the focus on its first control.
 test("at 390 px a click on a row's mark that leaves the focus on Inbox options hands it to the selection bar's first control", async () => {
   const restoreViewport = phoneViewport();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const listOpenAsks = mockInboxReads(SNOOZED_ROWS);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox("/?group=none");
@@ -718,7 +718,7 @@ test("at 390 px a click on a row's mark that leaves the focus on Inbox options h
     disarm();
     restoreViewport();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -732,7 +732,7 @@ test("at 390 px a refetch that takes the marked row off the list takes the bar f
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
   let served: readonly InboxRow[] = SNOOZED_ROWS;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
+  const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
   const scrolls: WatchedScroll[] = [];
@@ -755,7 +755,7 @@ test("at 390 px a refetch that takes the marked row off the list takes the bar f
 
     served = SNOOZED_ROWS.filter((row) => row.id !== "ask-a");
     await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await refetchInboxReads(queryClient);
     });
     await waitFor(() =>
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
@@ -777,7 +777,7 @@ test("at 390 px a refetch that takes the marked row off the list takes the bar f
     stopWatching();
     restoreViewport();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1595,7 +1595,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     snoozed_until: soon(),
   });
   let served: InboxRow[] = [open, decision];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([open, decision]);
   const getIssue = mockIssueReads();
   const documentRead = Promise.withResolvers<never>();
@@ -1629,7 +1629,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     act(() => unsnooze.focus());
     served = [open, { ...decision, snoozed_until: null }];
     await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await refetchInboxReads(queryClient);
     });
     expect(within(view).queryByRole("button", { name: /^Un-snooze / })).toBeNull();
     expect(document.activeElement).toBe(document.body);
@@ -1647,7 +1647,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     getArtifactText.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
   }
 });

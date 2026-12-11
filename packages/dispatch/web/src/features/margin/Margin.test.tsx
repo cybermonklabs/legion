@@ -27,7 +27,7 @@ import type { Ask, AskRead, Comment, InboxRow, IssueAskRow, IssueDetails } from 
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
-import { answerOpenAsks, issueAsk } from "../inbox/inbox-fixture";
+import { answerOneRead, answerOpenAsks, issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
@@ -2782,7 +2782,7 @@ test("a held compose whose threads come in after the reader acted elsewhere open
   const threads = Promise.withResolvers<Comment[]>();
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOneRead({}),
     spyOn(api, "listComments").mockImplementation(() => threads.promise),
   ];
   const restoreCompose = await holdRefusedCompose(queryClient);
@@ -2838,7 +2838,7 @@ test("a held compose whose composer appears at the column's width after the read
   const issueRead = Promise.withResolvers<IssueDetails>();
   const reads = [
     spyOn(api, "getIssue").mockImplementation(() => issueRead.promise),
-    spyOn(api, "getInbox").mockResolvedValue([]),
+    answerOneRead({}),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
   const restoreCompose = await holdRefusedCompose(queryClient);
@@ -2883,7 +2883,7 @@ test.each(["a compact viewport", "the column's width"] as const)(
     const queryClient = marginClient([]);
     const reads = [
       spyOn(api, "getIssue").mockResolvedValue(issue),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOneRead({}),
       spyOn(api, "listComments").mockResolvedValue([]),
     ];
     const compact = at === "a compact viewport";
@@ -2929,7 +2929,7 @@ test.each(["compact panel", "column rail", "compact Comments tab", "column Comme
     const read = Promise.withResolvers<IssueDetails>();
     const reads = [
       spyOn(api, "getIssue").mockImplementation(() => read.promise),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOneRead({}),
       spyOn(api, "listComments").mockResolvedValue([]),
     ];
     const restoreCompose = await holdRefusedCompose(client);
@@ -3031,7 +3031,7 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
     const read = Promise.withResolvers<IssueDetails>();
     const reads = [
       spyOn(api, "getIssue").mockImplementation(() => read.promise),
-      spyOn(api, "getInbox").mockResolvedValue([]),
+      answerOneRead({}),
       spyOn(api, "listComments").mockResolvedValue([]),
     ];
     const compact = loss === "own compact dialog";

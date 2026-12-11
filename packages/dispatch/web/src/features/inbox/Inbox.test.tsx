@@ -9468,7 +9468,7 @@ test("in the reading column, a question withdrawn under the reader's focus while
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
   let served = [first, second];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   const scrolls: WatchedScroll[] = [];
@@ -9502,7 +9502,7 @@ test("in the reading column, a question withdrawn under the reader's focus while
     served = [second];
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await refetchInboxReads(queryClient);
     });
     expect(rowIds()).toEqual(["ask-b"]);
     await waitFor(() =>
@@ -9519,7 +9519,7 @@ test("in the reading column, a question withdrawn under the reader's focus while
     narrow();
     stopWatching();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -9534,7 +9534,7 @@ test("in the reading column, an address that moves the column to another questio
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const listOpenAsks = mockInboxReads([first, second]);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   const scrolls: WatchedScroll[] = [];
@@ -9567,7 +9567,7 @@ test("in the reading column, an address that moves the column to another questio
     narrow();
     stopWatching();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
   }
 });
