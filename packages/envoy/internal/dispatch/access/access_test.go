@@ -235,10 +235,12 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"PersonSeesProjectSQL":       store.PersonSeesProjectSQL("$1", "$2", "p"),
 		"VisibleProjectsSQL":         VisibleProjectsSQL(),
 		"ProjectClause":              ProjectClause("p.key", "$1"),
+		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
 		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
+		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
 		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
@@ -252,6 +254,48 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
 		}
+	}
+}
+
+func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	var keys []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(key order by key) from public.projects`).Scan(&keys); err != nil {
+		t.Fatalf("list projects: %v", err)
+	}
+	if len(keys) < 2 {
+		t.Fatalf("seed has %d projects, want at least two", len(keys))
+	}
+	for _, tc := range []struct {
+		name   string
+		viewer model.Viewer
+		want   bool
+	}{
+		{"all projects", model.Viewer{Sees: keys}, true},
+		{"one project missing", model.Viewer{Sees: keys[:len(keys)-1]}, false},
+		{"no projects", model.Viewer{}, false},
+		{"server", *model.ServerViewer, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got bool
+			sql := `with projects as (select 'not-a-present-project'::text as key) select ` + EveryProjectClause("$1")
+			if err := database.Pool.QueryRow(ctx, sql, viewerArg(t, tc.viewer)).Scan(&got); err != nil {
+				t.Fatalf("query: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("EveryProjectClause = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	var placeholder string
+	var all bool
+	if err := database.Pool.QueryRow(ctx, `select $1::text, `+EveryProjectClause("$2"),
+		"first", viewerArg(t, model.Viewer{Sees: keys})).Scan(&placeholder, &all); err != nil {
+		t.Fatalf("query with viewer at $2: %v", err)
+	}
+	if placeholder != "first" || !all {
+		t.Errorf("viewer at $2: got %q, %v; want first, true", placeholder, all)
 	}
 }
 
