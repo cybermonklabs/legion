@@ -21,7 +21,9 @@ A generation move alone, a child still running, a completed marker or a read err
 These arms test background-work survival and the service an old plugin receives while its refresh waits.
 The unit mutants remove the same parts from production code, and the unit tests must fail each mutant.
 
-Before the first arm the script takes the merge base's tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <merge base> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
+Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
+It validates both numeric contracts and both stamps before any build.
+It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
 `.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs are no part of a label run or the nightly pass.
@@ -36,7 +38,7 @@ The arms run in this order.
 
 | arm | its fixed side | must fail at |
 | :--- | :--- | :--- |
-| `unfixed` | the merge base's tree with only the contract entries `HEAD` adds (`--fixed-tree`, below): the code from before the fix at `HEAD`'s contract | `boot-hold`: no hold line is written, and the claim that takes the free credit at boot is relaunched at once, its child, where it has one, ended before its marker |
+| `unfixed` | the selected pre-repair tree with only the contract entries `HEAD` adds (`--fixed-tree`, below): the code from before the fix at `HEAD`'s contract | `boot-hold`: no hold line is written, and the claim that takes the free credit at boot is relaunched at once, its child, where it has one, ended before its marker |
 | `m-sweep` | the lane's decision (`supervise.Machine.refreshPlugin`) reads no replacement hold and holds a stale claim for its turn alone, as before the fix; the re-registration's hold and the wake's recheck are kept | `boot-hold`: no hold line with `trigger=boot` is written, and the claim that takes the free credit is relaunched at once, where no wake's recheck reaches it |
 | `m-register` | a stale re-registration (`staleRegistration` from `reregister`) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
 | `m-wake` | a parked wake's recheck (`staleReplacementOverturned`) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's parked wake replaces R, and the original child R is observed ended before its marker and before teardown, with the interruption witness below |
@@ -63,9 +65,12 @@ Why the checks before each arm's own still pass:
 
 ## The unfixed tree
 
-The script fetches the history of `HEAD` and of `main` with no blobs, as the main script does, and takes the merge base of `HEAD` with `origin/main`, the main script's old side.
-It takes that commit's tree with `git archive` into its own directory under `TMPDIR`, and copies in from `HEAD` each daemon API contract entry `HEAD` adds over the merge base, `packages/daemon/internal/api/contract_<id>_<slug>.go`, with its fixture `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
-An entry with no fixture at `HEAD`, or no entry at all, fails the `history` check.
+The script fetches the history of `HEAD` and of `main` with no blobs, as the main script does, and uses their shared selector.
+It keeps a distinct supported lower-contract merge base only when it precedes the repair.
+Otherwise the baseline is the first parent of the stale-plugin-drain entry's introduction on main's first-parent history held by `HEAD`, not the entry's parent on its feature branch and not a later unrelated contract's parent.
+It takes the selected commit's tree with `git archive` into its own directory under `TMPDIR`, and copies in from `HEAD` each daemon API contract entry `HEAD` adds over that baseline, `packages/daemon/internal/api/contract_<id>_<slug>.go`, with its fixture `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
+An entry with no fixture at `HEAD`, no entry at all or a failed Git diff fails the `history` check.
+The shared old tree and the unfixed tree use that same selected SHA; no arm selects its own baseline.
 The tree then speaks `HEAD`'s contract (`scripts/daemon-contract.sh` counts the fixtures, and `HEAD`'s stamp names the entries), so the old plugin is stale on it, with the code from before the fix.
 The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s stamp, which numbers `HEAD`'s entries, and the script removes it once the arm has run.
 

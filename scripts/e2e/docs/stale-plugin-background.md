@@ -12,14 +12,20 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   bash scripts/e2e/stale-plugin-background.sh     # → "stale plugin background e2e: PASS (main pass read-fault pass) in <n>s", exit 0
 bash scripts/e2e/stale-plugin-background.sh --part main          # the main run alone
 bash scripts/e2e/stale-plugin-background.sh --part read-fault    # the failed-read run alone
-bash scripts/e2e/stale-plugin-background.sh --old-commit <rev>   # another old side than the merge base
+bash scripts/e2e/stale-plugin-background.sh --old-commit <rev>   # exactly this old commit; no automatic substitution
 bash scripts/e2e/stale-plugin-background.sh --old-release legion-v<x.y.z> --fixed-release legion-v<x.y.z>
 ```
 
 ## The two sides
 
-The old side is the merge base of `HEAD` with `origin/main`, or the commit `--old-commit` names, and the fixed side is `HEAD`.
+The fixed side is `HEAD`.
+[`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh) keeps the merge base with `origin/main` only when it is distinct, speaks a supported lower numeric contract and precedes the repair.
+Otherwise it selects the first parent of the stale-plugin-drain entry's introduction on main's first-parent history held by `HEAD`.
+That boundary stays before the repair even after main adds other contract entries.
+`--old-commit <rev>` instead resolves exactly that revision; an invalid revision, `HEAD` itself, an equal contract or a contract below 48 is refused without substitution.
 The script first fetches the history of `HEAD` and of `main` with no blobs (`fetch_head_and_main` of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)), as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does, since each side's stamp reads both.
+Before any build, the selector reads both numeric contracts with `scripts/daemon-contract.sh` and both stamps with `scripts/daemon-contract-order.sh --stamp`.
+Missing history, an unsuitable baseline or a failed contract or stamp read refuses the run.
 Each side's tree is a `git archive` of its commit in the run's own directory.
 `.github/scripts/release-build-legion.sh` builds each side's `legion` there, with that commit's stamp (`scripts/daemon-contract-order.sh --stamp`), which is the build the release makes.
 A stamp is the merge order that numbers a commit's contract entries, so a build speaks the contract its stamp gives the entries its tree holds.
@@ -33,6 +39,7 @@ Both profiles live under one home made by [`lib/omp-home.sh`](./lib/omp-home.md#
 `--old-release <tag> --fixed-release <tag>` take both sides from published releases instead, each tag `legion-v<version>`.
 Each side is the release's `legion-linux-<arch>.tar.gz`, held to the release's `SHA256SUMS`, and the `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` versions that binary's `legion version` names on its second line, packed from npm and held to the integrity npm records.
 A published release takes no fault overlay, so those flags make the main run alone and print `read-fault: not run on a published build`.
+Release-pair mode bypasses the history selector and retains the published-build preflight below.
 The optional failed-read build path starts empty and is set only when that build is made, so main-only and published-release runs probe no inherited failed-read executable.
 
 ## Preflight
@@ -146,7 +153,7 @@ The sweep's own claim read and every store write keep the tree's code.
 
 ## For the control arms
 
-[`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main`, `--old-commit <merge base> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
+[`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main`, `--old-commit <baseline> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
 `--control-patch <file.patch>` builds the fixed side from a `git archive` of `HEAD` with that patch applied by `git apply`: a unified diff of the repository, in `git diff`'s form, of files under `packages/daemon/` alone, renaming and copying none.
 A patch that breaks that rule is refused with exit 2, naming why ([`lib/stale-plugin-control-patch.sh`](./lib/stale-plugin-control-patch.md#libstale-plugin-control-patchsh)), since the fixed side's plugins are packed from the checkout and a hunk anywhere else would never reach the run; so is a patch that does not apply cleanly to that tree, naming the patch and git's words.
 The patch is applied to the archive's files with `GIT_CEILING_DIRECTORIES` at the tree's parent, so git finds no repository above the tree, where `git apply` would skip every path outside the directory it runs in and still succeed.

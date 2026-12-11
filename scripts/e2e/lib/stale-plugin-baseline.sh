@@ -1,0 +1,153 @@
+# shellcheck shell=bash disable=SC2034 # head_sha, old_sha, stamp and old_stamp are the caller's outputs
+# Sourced by the stale-plugin proof and its controls. No fetch, build or process lifecycle here.
+# stale_plugin_baseline ROOT [OLD_REV] sets head_sha, old_sha, stamp and old_stamp on success.
+# An explicit OLD_REV is resolved exactly. Otherwise keep a distinct, supported, lower-contract
+# merge base only when it precedes the repair on main's history held by HEAD; fall back to the
+# first parent of that history's stale-plugin-drain introduction. See docs/lib/stale-plugin-baseline.md.
+
+stale_plugin_baseline_error() {
+  printf 'stale-plugin baseline: %s\n' "$*" >&2
+  return 1
+}
+
+# Read the same numeric projection as plugin packing, not the stamp's list of entry ids.
+stale_plugin_baseline_contract() {
+  local baseline_number
+  baseline_number=$(bash "$1/scripts/daemon-contract.sh" "$2") || {
+    stale_plugin_baseline_error "cannot read the numeric contract of $2"
+    return 1
+  }
+  [[ "$baseline_number" =~ ^[0-9]+$ ]] || {
+    stale_plugin_baseline_error "the numeric contract of $2 is not an integer: '$baseline_number'"
+    return 1
+  }
+  printf '%s\n' "$baseline_number"
+}
+
+stale_plugin_baseline() {
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
+    stale_plugin_baseline_error 'usage: stale_plugin_baseline ROOT [OLD_REV]'
+    return 1
+  fi
+  if [ "$#" -eq 2 ] && [ -z "$2" ]; then
+    stale_plugin_baseline_error 'OLD_REV must not be empty'
+    return 1
+  fi
+  local baseline_root=$1 baseline_head baseline_old baseline_head_contract baseline_old_contract
+  local baseline_main baseline_merge baseline_line baseline_held='' baseline_commit baseline_status
+  local baseline_added baseline_intro baseline_before='' baseline_stamp baseline_old_stamp baseline_shallow
+  local baseline_entry=packages/daemon/internal/api/contract_20261210095826_stale-plugin-drain.go
+  baseline_head=$(git -C "$baseline_root" rev-parse --verify --end-of-options 'HEAD^{commit}') || {
+    stale_plugin_baseline_error 'HEAD names no commit of this repository'
+    return 1
+  }
+  baseline_shallow=$(git -C "$baseline_root" rev-parse --is-shallow-repository) || {
+    stale_plugin_baseline_error 'cannot read whether this repository is shallow'
+    return 1
+  }
+  if [ "$baseline_shallow" != false ]; then
+    stale_plugin_baseline_error 'history is shallow; fetch the complete history of HEAD and main before selecting the old side'
+    return 1
+  fi
+  baseline_head_contract=$(stale_plugin_baseline_contract "$baseline_root" "$baseline_head") || return 1
+  if [ "$#" -eq 2 ]; then
+    baseline_old=$(git -C "$baseline_root" rev-parse --verify --end-of-options "$2^{commit}" 2>/dev/null) || {
+      stale_plugin_baseline_error "--old-commit '$2' names no commit of this repository"
+      return 1
+    }
+    [ "$baseline_old" != "$baseline_head" ] || {
+      stale_plugin_baseline_error "the old side $baseline_old is HEAD itself: name an older commit with --old-commit"
+      return 1
+    }
+    baseline_old_contract=$(stale_plugin_baseline_contract "$baseline_root" "$baseline_old") || return 1
+  else
+    baseline_main=$(git -C "$baseline_root" rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || {
+      stale_plugin_baseline_error 'origin/main names no commit; fetch the history of HEAD and main'
+      return 1
+    }
+    baseline_merge=$(git -C "$baseline_root" merge-base "$baseline_head" "$baseline_main") || {
+      stale_plugin_baseline_error 'HEAD and origin/main have no merge base, or Git could not read it'
+      return 1
+    }
+    baseline_old_contract=$(stale_plugin_baseline_contract "$baseline_root" "$baseline_merge") || return 1
+    # As daemon-contract-order.sh does, find the newest main first-parent commit HEAD holds.
+    # Main may already be ahead of this PR: its newer repair is not a boundary HEAD holds.
+    baseline_line=$(git -C "$baseline_root" rev-list --first-parent "$baseline_main") || {
+      stale_plugin_baseline_error 'cannot read main first-parent history'
+      return 1
+    }
+    for baseline_commit in $baseline_line; do
+      if git -C "$baseline_root" merge-base --is-ancestor "$baseline_commit" "$baseline_head"; then
+        baseline_held=$baseline_commit
+        break
+      else
+        baseline_status=$?
+        [ "$baseline_status" -eq 1 ] || {
+          stale_plugin_baseline_error "cannot read whether HEAD holds main commit $baseline_commit"
+          return 1
+        }
+      fi
+    done
+    [ -n "$baseline_held" ] || {
+      stale_plugin_baseline_error "HEAD holds no commit of main's first-parent history"
+      return 1
+    }
+    # A two-parent merge introduces the entry against MAIN's parent, not the branch's entry parent,
+    # which may already contain the implementation. Later unrelated entries do not move this boundary.
+    baseline_added=$(git -C "$baseline_root" log --first-parent --diff-merges=first-parent \
+      --diff-filter=A --reverse --format=%H "$baseline_held" -- "$baseline_entry") || {
+      stale_plugin_baseline_error "cannot read the first-parent introduction of $baseline_entry"
+      return 1
+    }
+    baseline_intro=${baseline_added%%$'\n'*}
+    if [ -n "$baseline_intro" ]; then
+      baseline_before=$(git -C "$baseline_root" rev-parse --verify "$baseline_intro^1" 2>/dev/null) || {
+        stale_plugin_baseline_error "the first-parent introduction $baseline_intro has no first parent for a pre-repair baseline"
+        return 1
+      }
+    fi
+    baseline_old=''
+    if [ "$baseline_merge" != "$baseline_head" ] &&
+      [ "$baseline_old_contract" -ge 48 ] && [ "$baseline_old_contract" -lt "$baseline_head_contract" ]; then
+      if git -C "$baseline_root" merge-base --is-ancestor "$baseline_merge" "${baseline_before:-$baseline_held}"; then
+        baseline_old=$baseline_merge
+      else
+        baseline_status=$?
+        [ "$baseline_status" -eq 1 ] || {
+          stale_plugin_baseline_error "cannot check whether merge base $baseline_merge is pre-repair"
+          return 1
+        }
+      fi
+    fi
+    if [ -z "$baseline_old" ]; then
+      [ -n "$baseline_before" ] || {
+        stale_plugin_baseline_error "no pre-repair baseline: the merge base is not a distinct supported lower-contract pre-repair commit, and main's history held by HEAD has no introduction of $baseline_entry"
+        return 1
+      }
+      baseline_old=$baseline_before
+      baseline_old_contract=$(stale_plugin_baseline_contract "$baseline_root" "$baseline_old") || return 1
+    fi
+    [ "$baseline_old_contract" -lt "$baseline_head_contract" ] || {
+      stale_plugin_baseline_error "baseline $baseline_old contract $baseline_old_contract is not below HEAD's contract $baseline_head_contract"
+      return 1
+    }
+  fi
+  [ "$baseline_old_contract" -ge 48 ] || {
+    stale_plugin_baseline_error "the old side speaks contract $baseline_old_contract, below 48, the contract the activity route arrived at"
+    return 1
+  }
+  [ "$baseline_old_contract" != "$baseline_head_contract" ] || {
+    stale_plugin_baseline_error "both sides speak contract $baseline_old_contract, so no claim of the old side is stale"
+    return 1
+  }
+  # Both stamps must be readable before either caller builds a daemon, driver or plugin.
+  baseline_stamp=$(cd "$baseline_root" && bash scripts/daemon-contract-order.sh --stamp "$baseline_head") || {
+    stale_plugin_baseline_error "cannot read the contract stamp of HEAD $baseline_head"
+    return 1
+  }
+  baseline_old_stamp=$(cd "$baseline_root" && bash scripts/daemon-contract-order.sh --stamp "$baseline_old") || {
+    stale_plugin_baseline_error "cannot read the contract stamp of the old side $baseline_old"
+    return 1
+  }
+  head_sha=$baseline_head old_sha=$baseline_old stamp=$baseline_stamp old_stamp=$baseline_old_stamp
+}

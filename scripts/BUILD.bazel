@@ -184,6 +184,7 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
@@ -226,6 +227,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 

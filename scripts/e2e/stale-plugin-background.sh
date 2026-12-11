@@ -50,10 +50,10 @@
 # stand-in's requests and scripted answers), sessions/ (every Oh My Pi session file of the run) and
 # panes/ (each tmux pane's screen).
 #
-# The sides. By default the old side is the merge base of HEAD with origin/main, and the fixed side
-# is the checkout's HEAD; --old-commit <rev> names the old side. The script first fetches the
-# history of HEAD and of main with no blobs (lib/live-daemon-proof.sh's fetch_head_and_main), as
-# owner-steps-client.sh does, since the stamps read both. Each side's tree is a `git archive` of
+# The sides. lib/stale-plugin-baseline.sh selects a pre-repair old side with a lower supported
+# numeric contract; --old-commit <rev> instead names exactly the old side. The fixed side is HEAD.
+# The script first fetches HEAD and main with no blobs (fetch_head_and_main), since selection and
+# both stamps read their history. Each side's tree is a `git archive` of
 # its commit in the run's own directory, where .github/scripts/release-build-legion.sh builds its
 # `legion` with that commit's stamp (scripts/daemon-contract-order.sh --stamp), the build the
 # release makes. A stamp is the merge order that numbers a commit's contract entries, so a build
@@ -118,6 +118,8 @@ setup_refuse() {
 # which the argument check below reads of --control-patch. It needs nothing of this file's.
 # shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-control-patch.sh
 . "$root/scripts/e2e/lib/stale-plugin-control-patch.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-baseline.sh
+. "$root/scripts/e2e/lib/stale-plugin-baseline.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
     --old-commit | --old-release | --fixed-release | --control-patch | --fixed-tree | --old-tree | --part)
@@ -311,17 +313,11 @@ if [ "$releases" = false ]; then
   # The stamp reads the history of HEAD and of main, which a shallow clone (CI's checkout) lacks:
   # both are fetched with no blobs, as owner-steps-client.sh fetches them.
   fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; the stamps and the old side read both"
-  head_sha=$(git -C "$root" rev-parse HEAD)
   if [ -n "$old_commit" ]; then
-    old_sha=$(git -C "$root" rev-parse --verify --end-of-options "$old_commit^{commit}" 2>/dev/null) ||
-      refuse "--old-commit '$old_commit' names no commit of this repository"
+    stale_plugin_baseline "$root" "$old_commit" || refuse "the explicit old side or its contract stamps could not be read; see the baseline diagnostic above"
   else
-    old_sha=$(git -C "$root" merge-base HEAD refs/remotes/origin/main) || fail "HEAD and origin/main have no merge base"
+    stale_plugin_baseline "$root" || refuse "no suitable default old side or contract stamps; see the baseline diagnostic above"
   fi
-  [ "$old_sha" != "$head_sha" ] || refuse "the old side $old_sha is HEAD itself: name an older commit with --old-commit"
-  stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp HEAD) || fail "scripts/daemon-contract-order.sh --stamp HEAD failed"
-  old_stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp "$old_sha") ||
-    fail "scripts/daemon-contract-order.sh --stamp $old_sha failed"
   note "old side $old_sha, fixed side HEAD $head_sha"
   echo "old side: commit $old_sha, stamp $old_stamp${old_tree:+, its tree prepared in $old_tree}" >>"$bindings"
   pass

@@ -1,0 +1,352 @@
+import { beforeAll, expect } from "bun:test";
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
+
+const programs = [
+  "bash",
+  "git",
+  "jq",
+  "awk",
+  "sed",
+  "sort",
+  "uniq",
+  "comm",
+  "cut",
+  "paste",
+  "grep",
+  "cat",
+  "mktemp",
+  "rm",
+  "dirname",
+];
+const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
+const { missing, test } = hostGate({ programs });
+const scratch = temporaryDirectories("stale-plugin-baseline");
+const gitDirectory = temporaryDirectory("stale-plugin-baseline-git");
+const lib = join(import.meta.dir, "stale-plugin-baseline.sh");
+const scripts = join(import.meta.dir, "../..");
+const api = "packages/daemon/internal/api";
+const fixtures = "packages/contracts/fixtures/daemon-api";
+const repair = "20261210095826_stale-plugin-drain";
+const later = "20261211090000_later";
+
+beforeAll(async () => {
+  if (missing) return;
+  const inheritedGit = Object.keys(process.env).filter((name) => name.startsWith("GIT_"));
+  const restore = captureEnvironment(inheritedGit);
+  try {
+    for (const name of inheritedGit) delete process.env[name];
+    found.set("git", await gitBinary(gitDirectory));
+  } finally {
+    restore();
+  }
+});
+
+/** A real repository, real contract readers, and a PATH and home with no pod configuration. */
+function repository(released = 275) {
+  const dir = scratch();
+  const root = join(dir, "checkout");
+  const bin = join(dir, "bin");
+  mkdirSync(root);
+  mkdirSync(bin);
+  for (const [name, path] of found) {
+    if (path !== null) symlinkSync(path, join(bin, name));
+  }
+  const env = {
+    ...versionControlEnvironment(join(dir, "home")),
+    PATH: bin,
+    TMPDIR: dir,
+    LC_ALL: "C",
+    GIT_AUTHOR_NAME: "Fixture",
+    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+  };
+  function run(program: string, args: string[]) {
+    return Bun.spawnSync([join(bin, program), ...args], { cwd: root, env });
+  }
+  function git(...args: string[]) {
+    const result = run("git", args);
+    expect({ args, code: result.exitCode, err: result.stderr.toString() }).toEqual({
+      args,
+      code: 0,
+      err: "",
+    });
+    return result.stdout.toString().trim();
+  }
+  function write(path: string, text: string) {
+    const target = join(root, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, text);
+  }
+  function commit(name: string) {
+    git("add", ".");
+    git("commit", "-q", "--allow-empty", "-m", name);
+    return git("rev-parse", "HEAD");
+  }
+  function entry(id: string) {
+    write(`${api}/contract_${id}.go`, "package api\n");
+    write(`${fixtures}/contracts/${id}.json`, "{}\n");
+  }
+  function main(sha = git("rev-parse", "HEAD")) {
+    git("update-ref", "refs/remotes/origin/main", sha);
+  }
+  function select(...old: string[]) {
+    const result = run("bash", [
+      "-c",
+      'set -euo pipefail; . "$1"; shift; stale_plugin_baseline "$@"; printf "%s\\n" "$old_sha" "$head_sha" "$old_stamp" "$stamp"',
+      "bash",
+      lib,
+      root,
+      ...old,
+    ]);
+    return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+  }
+  function selected(want: string, ...old: string[]) {
+    const result = select(...old);
+    expect({ code: result.code, err: result.err }).toEqual({ code: 0, err: "" });
+    const lines = result.out.trimEnd().split("\n");
+    expect(lines[0]).toBe(want);
+    expect(lines[1]).toBe(git("rev-parse", "HEAD"));
+    expect(lines).toHaveLength(4);
+    return lines;
+  }
+  git("init", "-q", "-b", "main");
+  mkdirSync(join(root, "scripts"));
+  for (const script of ["daemon-contract.sh", "daemon-contract-order.sh"]) {
+    copyFileSync(join(scripts, script), join(root, "scripts", script));
+  }
+  write(`${fixtures}/released-contracts.json`, `[${released}]\n`);
+  write("implementation.txt", "unrepaired\n");
+  const initial = commit("supported old build");
+  main();
+  return { root, git, run, write, commit, entry, main, select, selected, initial };
+}
+
+function repairedMain() {
+  const repo = repository();
+  repo.write("before.txt", "main immediately before the repair\n");
+  const boundary = repo.commit("last pre-repair main commit");
+  repo.entry(repair);
+  repo.write("implementation.txt", "repaired\n");
+  const introduction = repo.commit("repair reaches main");
+  repo.main();
+  return { ...repo, boundary, introduction };
+}
+
+interface BaselineFixture {
+  select(...old: string[]): { code: number; out: string; err: string };
+}
+
+function refused(repo: BaselineFixture, why: string, ...old: string[]) {
+  const result = repo.select(...old);
+  expect(result.code).toBe(1);
+  expect(result.out).toBe("");
+  expect(result.err).toContain(why);
+}
+
+test("nightly main and its unchanged-contract descendants select the last pre-repair main tree", () => {
+  const repo = repairedMain();
+  for (const descendant of [false, true]) {
+    if (descendant) {
+      repo.commit("no contract change");
+      repo.main();
+    }
+    const lines = repo.selected(repo.boundary);
+    expect(lines.slice(2)).toEqual(["v1:", "v1:20261210095826"]);
+    expect(repo.git("show", `${lines[0]}:implementation.txt`)).toBe("unrepaired");
+  }
+});
+
+test("an ordinary same-contract PR uses the same baseline as nightly main", () => {
+  const repo = repairedMain();
+  repo.git("checkout", "-q", "-b", "feature");
+  repo.commit("ordinary feature, unchanged contract");
+  repo.selected(repo.boundary);
+});
+
+test("a pre-repair feature PR keeps its distinct supported lower-contract merge base", () => {
+  const repo = repository();
+  repo.entry(repair);
+  repo.write("implementation.txt", "repaired\n");
+  repo.commit("main already has a repair this feature does not hold");
+  repo.main();
+  repo.git("checkout", "-q", "-b", "feature", repo.initial);
+  repo.write("implementation.txt", "repaired\n");
+  repo.commit("implementation before the entry");
+  repo.entry(repair);
+  repo.commit("feature contract entry");
+  repo.selected(repo.initial);
+});
+
+test("later contracts never turn a lower-contract repaired merge base into the unfixed arm", () => {
+  const repo = repairedMain();
+  repo.git("checkout", "-q", "-b", "feature");
+  repo.entry(later);
+  repo.commit("later API contract on feature");
+  repo.selected(repo.boundary);
+  repo.main();
+  repo.selected(repo.boundary);
+});
+
+test("the boundary is main's first-parent introduction, not the repair branch's entry parent", () => {
+  const repo = repository();
+  repo.git("checkout", "-q", "-b", "repair");
+  repo.write("implementation.txt", "repaired\n");
+  const implementation = repo.commit("implementation precedes contract entry");
+  repo.entry(repair);
+  repo.commit("entry on repair branch");
+  repo.git("checkout", "-q", "main");
+  repo.write("main-only.txt", "main advanced\n");
+  const boundary = repo.commit("last unrepaired main");
+  repo.git(
+    "merge",
+    "--quiet",
+    "--no-ff",
+    "repair",
+    "-m",
+    "repair reaches main in a two-parent merge"
+  );
+  repo.main();
+  repo.selected(boundary);
+  // A branch based on implementation alone has a distinct lower contract but is already repaired.
+  repo.git("checkout", "-q", "-b", "feature", implementation);
+  repo.entry(repair);
+  repo.entry(later);
+  repo.commit("feature adds entries after the earlier implementation");
+  // Hold main's merged repair too, without changing this branch's first parent.
+  repo.git("merge", "--quiet", "--no-ff", "main", "-m", "bring main into feature");
+  repo.selected(boundary);
+});
+
+test("numeric fixture counts, not different stamps, determine whether contracts differ", () => {
+  const repo = repairedMain();
+  repo.git("checkout", "-q", "-b", "feature");
+  repo.git("rm", "-q", `${api}/contract_${repair}.go`, `${fixtures}/contracts/${repair}.json`);
+  repo.entry(later);
+  repo.commit("different entry id, same number of fixtures");
+  const lines = repo.selected(repo.boundary);
+  expect(lines[3]).toBe("v1:20261211090000");
+});
+
+test("explicit revisions select exactly their commit, without the default's repair substitution", () => {
+  const repo = repairedMain();
+  repo.entry(later);
+  repo.commit("newer contract");
+  repo.main();
+  repo.git("tag", "named-old", repo.introduction);
+  repo.selected(repo.introduction, "named-old");
+  repo.selected(repo.initial, repo.initial);
+});
+
+test("explicit HEAD, equal-contract and invalid inputs refuse instead of falling back", () => {
+  const repo = repairedMain();
+  repo.commit("same-contract head");
+  repo.main();
+  refused(repo, "is HEAD itself", "HEAD");
+  refused(repo, "both sides speak contract 276", repo.introduction);
+  refused(repo, "names no commit", "missing-revision");
+  refused(repo, "OLD_REV must not be empty", "");
+  refused(repo, "names no commit", "--not-a-revision");
+  refused(repo, "usage:", "HEAD", "extra");
+  for (const args of [[], [""]]) {
+    const result = repo.run("bash", [
+      "-c",
+      'set -euo pipefail; . "$1"; shift; stale_plugin_baseline "$@"',
+      "bash",
+      lib,
+      ...args,
+    ]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).toContain("usage:");
+  }
+});
+
+test("a head before the repair entry has no automatic fallback", () => {
+  const repo = repository();
+  refused(repo, "no pre-repair baseline");
+});
+
+test("a root introduction cannot provide a parent baseline", () => {
+  const repo = repository();
+  repo.entry(repair);
+  repo.git("add", ".");
+  repo.git("commit", "-q", "--amend", "--no-edit");
+  repo.main();
+  refused(repo, "has no first parent");
+});
+
+test("unsupported and non-lower fallback contracts refuse", () => {
+  const unsupported = repository(47);
+  unsupported.entry(repair);
+  unsupported.commit("repair");
+  unsupported.main();
+  refused(unsupported, "below 48");
+  refused(unsupported, "below 48", unsupported.initial);
+
+  const equal = repairedMain();
+  equal.write(`${fixtures}/released-contracts.json`, "[274]\n");
+  equal.commit("fixture count no longer makes the repair contract higher");
+  equal.main();
+  refused(equal, "not below HEAD's contract");
+});
+
+test("missing main, unrelated history and shallow history refuse before selecting a commit", () => {
+  const repo = repairedMain();
+  repo.git("update-ref", "-d", "refs/remotes/origin/main");
+  refused(repo, "origin/main");
+  repo.git("checkout", "-q", "--orphan", "unrelated");
+  repo.git("rm", "-q", "-rf", ".");
+  const other = repo.commit("unrelated root");
+  repo.git("checkout", "-q", "main");
+  repo.main(other);
+  refused(repo, "no merge base");
+  repo.main();
+  writeFileSync(join(repo.root, ".git", "shallow"), `${repo.git("rev-parse", "HEAD")}\n`);
+  refused(repo, "shallow");
+});
+
+test("contract and stamp readers' failures are not treated as permission to use another commit", () => {
+  const malformed = repairedMain();
+  malformed.write(`${fixtures}/released-contracts.json`, "not JSON\n");
+  malformed.commit("unreadable contract");
+  malformed.main();
+  refused(malformed, "cannot read the numeric contract");
+
+  const badOld = repairedMain();
+  badOld.git("checkout", "-q", "-b", "bad-old", badOld.initial);
+  badOld.write(`${fixtures}/released-contracts.json`, "not JSON\n");
+  const old = badOld.commit("old contract read fails");
+  badOld.git("checkout", "-q", "main");
+  refused(badOld, "cannot read the numeric contract", old);
+
+  const stamp = repairedMain();
+  stamp.entry("20261210095826_duplicate-id");
+  stamp.commit("two entries cannot have one stamped id");
+  stamp.main();
+  refused(stamp, "cannot read the contract stamp");
+
+  const oldStamp = repairedMain();
+  oldStamp.entry("20261210095826_duplicate-id");
+  const duplicate = oldStamp.commit("old side has an invalid stamp");
+  oldStamp.git(
+    "rm",
+    "-q",
+    `${api}/contract_20261210095826_duplicate-id.go`,
+    `${fixtures}/contracts/20261210095826_duplicate-id.json`
+  );
+  oldStamp.entry(later);
+  oldStamp.entry("20261211100000_another");
+  oldStamp.commit("head has valid entries at a higher contract");
+  oldStamp.main();
+  refused(oldStamp, "cannot read the contract stamp of the old side", duplicate);
+});

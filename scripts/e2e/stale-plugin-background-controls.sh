@@ -8,7 +8,7 @@
 # does.
 #
 # The arms, in the order they run, and the check each must fail at:
-#   unfixed       boot-hold            the merge base's code at HEAD's contract: no part of the fix
+#   unfixed       boot-hold            the pre-repair baseline at HEAD's contract: no part of the fix
 #   m-sweep       boot-hold            the stale-plugin lane's decision reads no hold
 #   m-register    host-register        a stale re-registration reads no hold
 #   m-wake        race-child-alive     a parked wake's recheck reads no activity
@@ -19,8 +19,8 @@
 #   d-bypass      host-grant-refused   no claim is stale to any route
 #   d-generation  host-old-generation  claims/activity takes a secret of an earlier launch
 # unfixed's fixed side is a tree this script prepares and hands the main script as
-# `--fixed-tree <dir>`: a `git archive` of the merge base of HEAD with origin/main, the main
-# script's old side, with only the daemon API contract entries HEAD adds copied in from HEAD, each
+# `--fixed-tree <dir>`: a `git archive` of lib/stale-plugin-baseline.sh's pre-repair old side,
+# shared with the main script, with only the daemon API contract entries HEAD adds copied from HEAD, each
 # packages/daemon/internal/api/contract_<id>_<slug>.go with its fixture
 # packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json. So it speaks HEAD's contract
 # with the code from before the fix, built with HEAD's stamp as the main script builds it. Every
@@ -53,10 +53,10 @@
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/stale-plugin-background-controls.sh
-# It fetches the history of HEAD and of main with no blobs, as the main script does, for the merge
-# base (lib/live-daemon-proof.sh's fetch_head_and_main). Before the first arm it takes the merge
-# base's tree into this run's own directory once and builds the driver once, with HEAD's stamp,
-# and hands both to every arm's run: `--old-commit <merge base> --old-tree <dir>` and
+# It fetches HEAD and main with no blobs, then uses the main script's shared baseline selector.
+# Before the first arm it takes the selected pre-repair tree into this run's own directory once
+# and builds the driver once, with HEAD's stamp,
+# and hands both to every arm's run: `--old-commit <baseline> --old-tree <dir>` and
 # STALE_PLUGIN_BACKGROUND_DRIVER. So the old side is built and packed in that one tree, at one path,
 # and every arm after the first finds Go's build cache and node_modules there; only each arm's fixed
 # side is built afresh. STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR (default a fresh directory
@@ -104,6 +104,8 @@ entry_name='^contract_([0-9]{14})_([a-z0-9]+(-[a-z0-9]+)*)[.]go$'
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-control-patch.sh
 . "$root/scripts/e2e/lib/stale-plugin-control-patch.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-baseline.sh
+. "$root/scripts/e2e/lib/stale-plugin-baseline.sh"
 
 evidence_dir=${STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-stale-plugin-background-controls-evidence.XXXXXXXX")}
 mkdir -p "$evidence_dir"
@@ -161,37 +163,36 @@ done
 pass
 
 begin history
-# The merge base is the main script's old side: its history is fetched as that script fetches it,
-# with no blobs, unshallowing a shallow clone (CI's checkout).
-fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; the unfixed arm's tree and the old side are the merge base of HEAD with main"
-head_sha=$(git -C "$root" rev-parse HEAD)
-base_sha=$(git -C "$root" merge-base HEAD refs/remotes/origin/main) || fail "HEAD and origin/main have no merge base"
-[ "$base_sha" != "$head_sha" ] || fail "HEAD $head_sha is its own merge base with origin/main, so no code before the fix stands apart from it"
-# The contract entries HEAD adds over the merge base, each with its fixture.
+# Selection and both stamps precede every build, using the same rule as the main script.
+fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; baseline selection and stamps read both"
+stale_plugin_baseline "$root" || refuse "no suitable default old side or contract stamps; see the baseline diagnostic above"
+base_sha=$old_sha
+note "old side $base_sha; HEAD $head_sha; old stamp $old_stamp; HEAD stamp $stamp"
+# Read Git's status here, not in a process substitution whose failure the loop would miss.
+entry_changes=$(git -C "$root" diff --name-only --diff-filter=A "$base_sha" HEAD -- "$entry_dir") || fail "could not read the contract entries HEAD adds"
 entries=()
 while IFS= read -r path; do
   [[ "${path##*/}" =~ $entry_name ]] || continue
   fixture=$fixture_dir/${BASH_REMATCH[1]}_${BASH_REMATCH[2]}.json
   git -C "$root" cat-file -e "HEAD:$fixture" 2>/dev/null || fail "HEAD's contract entry $path has no fixture $fixture"
   entries+=("$path" "$fixture")
-done < <(git -C "$root" diff --name-only --diff-filter=A "$base_sha" HEAD -- "$entry_dir")
-[ "${#entries[@]}" -gt 0 ] || fail "HEAD adds no contract entry under $entry_dir over $base_sha, so the merge base's tree speaks HEAD's contract as it stands"
-note "merge base $base_sha; HEAD $head_sha adds ${entries[*]}"
+done <<<"$entry_changes"
+[ "${#entries[@]}" -gt 0 ] || fail "HEAD adds no contract entry under $entry_dir over $base_sha, so the baseline tree cannot be raised to HEAD's contract"
+note "baseline $base_sha; HEAD $head_sha adds ${entries[*]}"
 pass
 
 begin shared
-# The old side and the driver every arm's main run takes: the merge base's tree, which the first
-# arm's run builds and packs in place and every later one finds built (Go's build cache and
-# node_modules at one path), and the driver, built with HEAD's stamp as the main script builds it.
-stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp HEAD) || fail "scripts/daemon-contract-order.sh --stamp HEAD failed"
+# The old side and the driver every arm takes: the selected pre-repair tree, which the first
+# arm builds and packs in place and every later one finds built (Go's build cache and
+# node_modules at one path), and the driver, built with HEAD's already validated stamp.
 mkdir -p "$setup_dir/old"
 git -C "$root" archive "$base_sha" | tar -x -C "$setup_dir/old" || fail "could not take the tree of $base_sha into $setup_dir/old"
 build_daemon_driver "$setup_dir/driver.test" "$stamp" || fail "the driver did not build"
 note "the old side's tree of $base_sha in $setup_dir/old; the driver $setup_dir/driver.test, built with the stamp $stamp"
 pass
 
-# prepare_unfixed DIR makes the unfixed arm's fixed side in DIR: the merge base's tree with the
-# contract entries HEAD adds, and their fixtures, taken from HEAD.
+# prepare_unfixed DIR makes the unfixed arm's fixed side in DIR: the selected pre-repair tree
+# with the contract entries HEAD adds, and their fixtures, taken from HEAD.
 prepare_unfixed() {
   mkdir -p "$1"
   git -C "$root" archive "$base_sha" | tar -x -C "$1" || fail "could not take the tree of $base_sha into $1"
