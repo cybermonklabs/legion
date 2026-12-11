@@ -663,8 +663,8 @@ func (w *closingWatch) connected(t *testing.T, conn *nats.Conn) {
 	w.cid = cid
 }
 
-// hubConnection is a connection as the hub's /connz lists it with subs=detail.
-type hubConnection struct {
+// connzConnection is a connection as the hub's /connz lists it with subs=detail.
+type connzConnection struct {
 	CID           uint64            `json:"cid"`
 	Subscriptions []hubSubscription `json:"subscriptions_list_detail"`
 }
@@ -683,14 +683,14 @@ type hubSubscription struct {
 // (open, closed or all), or none where the hub lists no such connection there. The hub keeps a
 // closed connection's subscriptions as they stood when it closed. The monitoring URL is read each
 // time, since a restart gives the hub a new monitoring port.
-func (w *closingWatch) listed(t *testing.T, state string) []hubConnection {
+func (w *closingWatch) listed(t *testing.T, state string) []connzConnection {
 	t.Helper()
 	response, err := http.Get(w.server.MonitorURL() + "/connz?subs=detail&state=" + state + "&cid=" + strconv.FormatUint(w.cid, 10))
 	require.NoError(t, err)
 	defer response.Body.Close()
 	require.Equal(t, http.StatusOK, response.StatusCode, "the hub's /connz")
 	var connz struct {
-		Connections []hubConnection `json:"connections"`
+		Connections []connzConnection `json:"connections"`
 	}
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&connz))
 	for _, connection := range connz.Connections {
