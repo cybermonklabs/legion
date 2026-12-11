@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +26,11 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		}
 		routes = servedAt(apiV2, routes)
 		operations := readCLIMemberOperations(t, apiV2, renderOpenAPI(t, apiV2), len(routes))
+		if openAPIHookDocuments > 0 {
+			// Hooks have their own document rather than operations in the public one.
+			maps.Copy(operations, readCLIMemberOperations(t, apiV2,
+				renderOpenAPIAt(t, OpenAPITestHooksDocumentPath), 0))
+		}
 		for _, route := range routes {
 			name := route.Method + " " + route.Pattern
 			want := map[string]any{}
