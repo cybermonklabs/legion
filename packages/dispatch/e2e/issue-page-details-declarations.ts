@@ -1,9 +1,29 @@
-import { eventDescription } from "../web/src/features/issue/event-description";
+import type { DispatchEvent } from "../web/src/api/types";
 import { handoffRows } from "../web/src/features/issue-page/handoff-rows";
-import { HISTORY_EXCLUDED_TYPES } from "../web/src/features/issue-page/history-model";
 import type { ActHeldRead, ActPaint } from "./act-timing";
 import type { WholeIssueSeed } from "./issue-layout-seed";
 import type { DetailsDeclaration, DetailsResource } from "./issue-page-details-ack";
+
+/** The history's post-write filter, declared here without loading the page's React renderer. */
+const DETAILS_HISTORY_EXCLUDED_TYPES = [
+  "comment.answered",
+  "comment.created",
+  "comment.deleted",
+  "comment.edited",
+  "message.accepted",
+  "message.answered",
+  "message.created",
+  "message.deleted",
+  "message.edited",
+].join(",");
+
+/** seedWholeIssue reads limit=1 without an order, so the route's ascending sequence selects
+ * issue.created. A different event needs an explicit declaration, never guessed actor text. */
+function pinnedEventWords(event: DispatchEvent): string {
+  if (event.type !== "issue.created")
+    throw new Error(`Unsupported retained pin event type: ${event.type} (${event.id})`);
+  return "Issue created";
+}
 
 /** An existing browser response, retained without another request or a routed answer. */
 export interface DetailsAnswer {
@@ -23,7 +43,7 @@ export function declareDetailsOpening(
   const prepressBodyErrors = detailsBodyErrors(seed, answers);
   if (prepressBodyErrors.length > 0) throw new Error(prepressBodyErrors.join("\n"));
   const issue = `/api/v1/issues/${seed.key}`;
-  const log = `${issue}/events?exclude_types=${encodeURIComponent(HISTORY_EXCLUDED_TYPES)}&limit=200&order=desc`;
+  const log = `${issue}/events?exclude_types=${encodeURIComponent(DETAILS_HISTORY_EXCLUDED_TYPES)}&limit=200&order=desc`;
   const steps = `${issue}/steps`;
   const handoffs = `${issue}/handoffs`;
   const blocks = `/api/v1/references?kind=blocked_by&to=dispatch%3A%2F%2F${seed.key}`;
@@ -147,19 +167,8 @@ export function declareDetailsOpening(
       });
     }
   }
-  const separatelyReadPin = HISTORY_EXCLUDED_TYPES.split(",").includes(seed.pinnedEvent.type);
-  const pinRead = heldReads.some((read) => read.path === pin) || separatelyReadPin ? pin : log;
-  const pinParts = eventDescription(seed.pinnedEvent);
-  const pinWords = pinParts
-    .map((part) => {
-      if (typeof part === "string") return part;
-      if ("prose" in part) return part.prose;
-      throw new Error(
-        `The retained pin needs an explicit actor-text declaration: ${seed.pinnedEvent.id}`
-      );
-    })
-    .join("");
-  if (!pinWords) throw new Error("The retained pin declares no content words");
+  const pinRead = heldReads.some((read) => read.path === pin) ? pin : log;
+  const pinWords = pinnedEventWords(seed.pinnedEvent);
   paints.push({
     id: `pin:${seed.pinnedEventId}`,
     mode: "element",
