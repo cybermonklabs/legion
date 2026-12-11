@@ -616,6 +616,204 @@ add_publish_step "$root" $'      - name: Set up node for any package\n        if
 run_check "$root"
 check "an if: that joins packages with ||, no step of one package: exits 0" "$(is "$status" 0)"
 
+# packages_fixture <name>: a fixture with release.yaml's shape of one build that hands publish two
+# packages. claude_envoy_build uploads the Claude tarball, its changelog entries and the Codex
+# tarball; claude_envoy_names scans the Claude tarball through a local action (scan-packed, which
+# downloads the artifact it is given and runs the check over it) and downloads the entries;
+# codex_envoy_names scans the Codex tarball through the same action. Both need
+# claude_envoy_build. packages_publish's Claude chain downloads the Claude tarball, publishes it,
+# and then downloads the entries (its `if:` reads the publish step), and its Codex chain downloads
+# and publishes the Codex tarball; each first step waits for its own names job alone.
+packages_fixture() {
+  local dir
+  dir=$(fixture "$1")
+  mkdir -p "$dir/.github/actions/scan-packed"
+  cat > "$dir/.github/actions/scan-packed/action.yml" <<'YAML'
+name: scan-packed
+inputs:
+  artifact:
+    required: false
+  terms:
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/packed
+    - name: Scan
+      shell: bash
+      env:
+        PRIVATE_NAME_TERMS: ${{ inputs.terms }}
+      run: |
+        "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/packed"
+YAML
+  cat >> "$dir/$RELEASE" <<'YAML'
+  claude_envoy_build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Pack both plugins
+        run: bun pm pack
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: claude-envoy-tarball
+          path: packages/claude-envoy/*.tgz
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: claude-envoy-notes
+          path: ${{ runner.temp }}/release-notes.md
+      - uses: actions/upload-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: codex-envoy-tarball
+          path: ${{ runner.temp }}/codex-envoy-tarball/*.tgz
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+  claude_envoy_names:
+    needs: claude_envoy_build
+    runs-on: ubuntu-24.04
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/scan-packed
+        with:
+          artifact: claude-envoy-tarball
+          terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: claude-envoy-notes
+          path: ${{ runner.temp }}/claude-notes
+      - name: Check the Claude entries name nothing private
+        env:
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/claude-notes/release-notes.md"
+  codex_envoy_names:
+    needs: claude_envoy_build
+    runs-on: ubuntu-24.04
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/scan-packed
+        with:
+          artifact: codex-envoy-tarball
+          terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+  packages_publish:
+    needs: [claude_envoy_build, claude_envoy_names, codex_envoy_names]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    cache-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: "claude-envoy: Download the tarball"
+        id: claude_envoy_download
+        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_names.result == 'success' }}
+        uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: claude-envoy-tarball
+          path: ${{ runner.temp }}/claude-envoy-tarball
+      - name: "claude-envoy: Publish to npm"
+        id: claude_envoy_npm
+        if: ${{ !cancelled() && steps.claude_envoy_download.outcome == 'success' }}
+        run: npm publish "$RUNNER_TEMP/claude-envoy-tarball/sjawhar-claude-envoy-1.2.3.tgz" --access public --provenance
+      - name: "claude-envoy: Download the changelog entries"
+        if: ${{ !cancelled() && steps.claude_envoy_npm.outcome == 'success' }}
+        uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: claude-envoy-notes
+          path: ${{ runner.temp }}/claude-envoy-notes
+      - name: "codex-envoy: Download the tarball"
+        id: codex_envoy_download
+        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.codex_envoy_names.result == 'success' }}
+        uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          name: codex-envoy-tarball
+          path: ${{ runner.temp }}/codex-envoy-tarball
+      - name: "codex-envoy: Publish to npm"
+        if: ${{ !cancelled() && steps.codex_envoy_download.outcome == 'success' }}
+        run: npm publish "$RUNNER_TEMP/codex-envoy-tarball/sjawhar-codex-envoy-1.2.3.tgz" --access public --provenance
+YAML
+  echo "$dir"
+}
+claude_gate=" && needs.claude_envoy_names.result == 'success' }}"
+codex_gate=" && needs.codex_envoy_names.result == 'success' }}"
+claude_if="^        if: .*needs.claude_envoy_build.result == 'success' && needs.claude_envoy_names"
+
+echo "case: two packages of one build: a Codex download step that does not wait for codex_envoy_names fails, naming it"
+root=$(packages_fixture packages-codex-ungated)
+mutate "$root/$RELEASE" "$codex_gate" " }}"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the Codex download step and codex_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: .*needs.claude_envoy_build.result == 'success' }}\$"): job 'packages_publish' step 'codex-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.codex_envoy_names.result == 'success'")"
+check "and asks it to wait for no other names job" "$(is "$(contains "$out" "but not needs.claude_envoy_names")" false)"
+
+echo "case: two packages of one build: a Claude download step that does not test codex_envoy_names passes"
+root=$(packages_fixture packages-green)
+run_check "$root"
+check "each package's first step waiting for its own names job alone: exits 0" "$(is "$status" 0)"
+check "and reports no names job a step does not wait for" "$(is "$(contains "$out" "but not needs\.")" false)"
+
+echo "case: two packages of one build: a Claude download step that does not test claude_envoy_names still fails"
+root=$(packages_fixture packages-claude-ungated)
+mutate "$root/$RELEASE" "$claude_gate" " }}"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the Claude download step and claude_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: .*needs.claude_envoy_build.result == 'success' }}\$"): job 'packages_publish' step 'claude-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.claude_envoy_names.result == 'success'")"
+check "and does not ask it to wait for codex_envoy_names" "$(is "$(contains "$out" "but not needs.codex_envoy_names")" false)"
+
+echo "case: a names job whose scanned artifacts are unknown keeps gating every package of its build"
+unknown_refused="job 'packages_publish' step 'claude-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.codex_envoy_names.result == 'success'"
+root=$(packages_fixture packages-names-expression)
+mutate "$root/$RELEASE" $'          artifact: codex-envoy-tarball\n' $'          artifact: codex-envoy-${{ needs.claude_envoy_build.outputs.version }}\n'
+run_check "$root"
+check "an artifact named by an expression: exits 1" "$(is "$status" 1)"
+check "the Claude download step must wait for codex_envoy_names too" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "$claude_if"): $unknown_refused")"
+root=$(packages_fixture packages-names-no-artifact)
+mutate "$root/$RELEASE" $'          artifact: codex-envoy-tarball\n' $'          directory: dist\n'
+run_check "$root"
+check "a scan that takes no artifact by name: exits 1" "$(is "$status" 1)"
+check "the Claude download step must wait for codex_envoy_names too, the scan taking no artifact by name" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "$claude_if"): $unknown_refused")"
+
+echo "case: a names job that scans only what a later step of a chain downloads gates that chain's first step"
+# pi_envoy_names' shape: the scan of the changelog entries alone, which the Claude chain downloads
+# in the step whose if: reads the publish step's outcome, so the chain reaches it through steps.<id>.
+root=$(packages_fixture packages-names-later-step)
+mutate "$root/$RELEASE" $'      - uses: ./.github/actions/scan-packed\n        with:\n          artifact: claude-envoy-tarball\n          terms: ${{ secrets.PRIVATE_NAME_TERMS }}\n' ""
+mutate "$root/$RELEASE" "$claude_gate" " }}"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the Claude download step and claude_envoy_names" \
+  "$(contains "$out" "job 'packages_publish' step 'claude-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.claude_envoy_names.result == 'success'")"
+
 echo "case: a credentialed job runs bun install"
 root=$(fixture bun-install)
 add_publish_step "$root" $'      - name: Install the publish dependencies\n        run: bun install --frozen-lockfile\n'

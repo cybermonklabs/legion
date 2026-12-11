@@ -66,12 +66,21 @@
 #    without one the step exits 127 and the job carries on: that is what left every legion
 #    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
 #    a job that checked nothing out, got its checkout.
-# 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
-#    In any other job, a step whose `if:` tests `needs.<build>.result ==
-#    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
-#    chain, since every later step of it reads the step before it: that `if:` also tests
-#    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
+# 8. A step that starts publishing a package waits for the private-name check of what it publishes.
+#    A names job maps secrets.PRIVATE_NAME_TERMS and checks output of the jobs it needs: the
+#    artifacts its steps take by name, the `with.name` of each actions/download-artifact step and
+#    the `with.artifact` of each step that uses a local action. In any other job, a step whose
+#    `if:` tests `needs.<build>.result == 'success'` for a build a names job needs, as a
+#    conjunction (no `||`), is the first step of a package's chain: that step and each later step
+#    of its job whose `if:` reads `steps.<id>.` of a step already in the chain, which publishes
+#    the artifacts the chain's steps take by name. That first `if:` also tests
+#    `needs.<names job>.result == 'success'` for each names job of that build, unless both the
+#    names job's artifacts and the chain's are known and they share none. Else a finding of the
+#    names job publishes anyway. Artifacts are unknown when the steps take none by name, or when
+#    one is not plain text: a name holding `${{`, or a download that names none (by `pattern`, or
+#    every artifact of the run). So release.yaml's codex_envoy_names and claude_envoy_names both
+#    need claude_envoy_build, and each gates only the chain that downloads what it scans: the
+#    Codex tarball, and the Claude tarball and its changelog entries.
 #    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
 #    publish, is no step of one package and is not read. A names job also brings in, through its
 #    steps and the local composite actions they use at any depth (read as the paragraph below
@@ -817,35 +826,101 @@ def check_conditions(path: Path, jobs: Mapping) -> None:
             )
 
 
-# 8. A step that starts publishing a build's output waits for the names job that checks it.
+# 8. A step that starts publishing a package waits for the names jobs that check what it publishes.
 NAMES_SECRET = re.compile(
     r"(?<![\w./-])secrets\s*(?:\.\s*PRIVATE_NAME_TERMS\b|\[\s*['\"]PRIVATE_NAME_TERMS['\"]\s*\])",
     re.IGNORECASE,
 )
 SUCCESS_TEST = re.compile(NEEDS_REF + r"result\s*==\s*'success'", re.IGNORECASE)
+# A step's output read by id, by dot (`steps.x.outcome`) or by index (`steps['x'].outcome`).
+STEPS_REF = re.compile(
+    r"\bsteps\s*(?:\.\s*([\w-]+)|\[\s*['\"]([\w-]+)['\"]\s*\])\s*\.", re.IGNORECASE
+)
+DOWNLOAD_ARTIFACT = "actions/download-artifact"
+
+
+def artifacts_of(steps: list) -> set[str] | None:
+    """The artifacts the steps take by name: the `with.name` of each actions/download-artifact
+    step and the `with.artifact` of each step that uses a local action. None when that is unknown:
+    no such name at all, a download that names none (by `pattern`, or every artifact of the run), or
+    a name that is not plain text (not a string, or one holding `${{`)."""
+    found: set[str] = set()
+    for step in steps:
+        uses = step.get("uses") if isinstance(step, Mapping) else None
+        if not isinstance(uses, str):
+            continue
+        with_ = step.get("with") if isinstance(step.get("with"), Mapping) else {}
+        if uses.split("@", 1)[0].lower() == DOWNLOAD_ARTIFACT:
+            key = "name"
+        elif uses.startswith("./") and "artifact" in with_:
+            key = "artifact"
+        else:
+            continue
+        value = with_.get(key)
+        if not isinstance(value, str) or "${{" in value:
+            return None
+        found.add(value)
+    return found or None
+
+
+def chain_of(steps: list, first: int) -> list:
+    """The package chain the step at first starts: that step, and each later step of its job whose
+    `if:` reads `steps.<id>.` of a step already in the chain (an id compared case-insensitively, as
+    GitHub reads the context)."""
+    chain = []
+    ids = set()
+    for position in range(first, len(steps)):
+        step = steps[position]
+        if not isinstance(step, Mapping):
+            continue
+        cond = step.get("if")
+        reads = {
+            (match.group(1) or match.group(2)).lower()
+            for match in STEPS_REF.finditer(cond if isinstance(cond, str) else "")
+        }
+        if position > first and not reads & ids:
+            continue
+        chain.append(step)
+        if isinstance(step.get("id"), str):
+            ids.add(step["id"].lower())
+    return chain
 
 
 def check_names_gates(path: Path, jobs: Mapping) -> None:
     names_of: dict[str, list[str]] = {}
+    scanned: dict[str, set[str] | None] = {}
     for name, job in jobs.items():
         if isinstance(job, Mapping) and any(NAMES_SECRET.search(text) for _, _, text in texts_of(job)):
+            steps = job.get("steps") if isinstance(job.get("steps"), list) else []
+            scanned[str(name)] = artifacts_of(steps)
             for build in needs_of(job):
                 names_of.setdefault(str(build).lower(), []).append(str(name))
     for name, job in jobs.items():
         if not isinstance(job, Mapping) or not isinstance(job.get("steps"), list):
             continue
-        for index, step in enumerate(job["steps"]):
+        steps = job["steps"]
+        for index, step in enumerate(steps):
             cond = step.get("if") if isinstance(step, Mapping) else None
             if not isinstance(cond, str) or "||" in cond:
                 continue
             tested = {
                 (match.group(1) or match.group(2)).lower() for match in SUCCESS_TEST.finditer(cond)
             }
-            for build, names in names_of.items():
-                if build not in tested or str(name) in names:
-                    continue
+            gated = [
+                (build, names) for build, names in names_of.items()
+                if build in tested and str(name) not in names
+            ]
+            if not gated:
+                continue
+            published = artifacts_of(chain_of(steps, index))
+            for build, names in gated:
                 for names_job in names:
                     if names_job.lower() in tested:
+                        continue
+                    # A names job that scans none of what this chain publishes, both sets known,
+                    # is another package's check, which this one does not wait for.
+                    checks = scanned[names_job]
+                    if checks and published and checks.isdisjoint(published):
                         continue
                     problem(
                         path, step.lines.get("if", line_of(step, jobs.lines.get(name, 1))),
@@ -979,7 +1054,7 @@ if LISTENER in loaded:
 for path, (_, jobs) in loaded.items():
     check_conditions(path, jobs)
 
-# 8. A step that starts publishing a build's output waits for the names job that checks it.
+# 8. A step that starts publishing a package waits for the names jobs that check what it publishes.
 for path, (_, jobs) in loaded.items():
     check_names_gates(path, jobs)
 

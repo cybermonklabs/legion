@@ -438,11 +438,7 @@ claude-envoy's tag alone. npm's trusted publishing cannot create a package, so u
 owner of the @sjawhar scope has published the name once by hand and named this workflow
 its trusted publisher, this step says so and publishes nothing; any other failure of the
 registry read is an error. Like claude-envoy's steps, none of these gates the legion
-release, the "legion:" steps. Its first step also needs claude_envoy_names: the Codex package's dist/ is
-the checked dist/ that job's packed-plugin check reads, copied byte for byte
-(scripts/build.ts --codex-out --dist), and the rest of it is written from this tree's
-codex/, skills/ and scripts/build.ts, which the merge queue's private-names job read, so a
-finding there stops both packages.
+release, the "legion:" steps.
 
 ## What the plugin pair check decides
 

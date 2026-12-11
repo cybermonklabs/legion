@@ -326,6 +326,54 @@ check "names the file and its line" \
   "$(contains "$out" 'packages/claude-envoy/legion/skills/notes.md:1: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
+echo "case: the packed Codex plugin's whole package, scanned as the private-names-packed-plugin action scans it"
+# The action's Codex mode lays the tarball's whole package/ tree out at packages/claude-envoy below
+# a directory of its own, which is no git repository, and runs the checkout's script from that
+# directory with PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy: so every path the
+# package ships is read, its dot directory included, and the vendored NATS client's exception holds
+# for that client's bundle there, the Claude plugin's same file, and for no other file.
+codex_tree="$work/term-codex-tree"
+codex_root="$codex_tree/packages/claude-envoy"
+codex_files=(.codex-plugin/plugin.json bin/dispatch dist/envoy-channel.js hooks/hooks.json
+  skills/dispatch/SKILL.md README.md package.json)
+# run_codex_tree: this checkout's script, run from codex_tree with PRIVATE_NAME_SCAN_ROOT naming it,
+# over packages/claude-envoy, on a merge group with the planted terms.
+run_codex_tree() {
+  set +e
+  out=$(
+    export GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS=$planted_terms PRIVATE_NAME_SCAN_ROOT=$codex_tree
+    cd "$codex_tree" && "$check_script" packages/claude-envoy 2>&1
+  )
+  status=$?
+  set -e
+}
+for file in "${codex_files[@]}"; do
+  mkdir -p "$codex_root/$(dirname "$file")"
+  printf 'Nothing private here.\n' > "$codex_root/$file"
+done
+run_codex_tree
+check "a clean packed Codex plugin passes on a merge group" "$(is "$status" 0)"
+check "and reads each of its seven files" "$(contains "$out" '(7 files under packages/claude-envoy)$')"
+printf '        this.%s.push(sv);\n' "$internal" > "$codex_root/dist/envoy-channel.js"
+run_codex_tree
+check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
+cp "$codex_root/dist/envoy-channel.js" "$codex_root/dist/dispatch.js"
+run_codex_tree
+check "the same line in another file of the package fails" "$(is "$status" 1)"
+check "names that file and its line" \
+  "$(contains "$out" 'packages/claude-envoy/dist/dispatch\.js:1: names a private internal host')"
+check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
+rm "$codex_root/dist/dispatch.js"
+for file in "${codex_files[@]}"; do
+  kept=$(< "$codex_root/$file")
+  printf 'Ask the %s team.\n' "${planted^}" > "$codex_root/$file"
+  run_codex_tree
+  check "a term in $file fails" "$(is "$status" 1)"
+  check "names $file and its line" "$(contains "$out" "packages/claude-envoy/$file:1: names a term")"
+  check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+  printf '%s\n' "$kept" > "$codex_root/$file"
+done
+
 echo "case: a release's rendered changelog entries, scanned as the private-names-release-notes action scans them"
 # The action downloads the entries a release's build job rendered (release-push.sh fold-notes) to
 # $RUNNER_TEMP/private-names-release-notes, outside the checkout, and runs the check over that one

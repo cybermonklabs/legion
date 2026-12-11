@@ -106,11 +106,13 @@
 # PRIVATE_NAME_SCAN_ROOT names: private-names.yaml's job checks the base branch out beside the
 # pull request's head and runs the base's copy of this script over the head that way, so the head's
 # files are read as data and its own copy of this script never runs. With arguments it scans each
-# named directory or file instead, tracked or not (find -print0), and runs no git, so its root
-# need be no repository: .github/actions/private-names-packed-plugin lays a packed plugin's dist/
-# and legion/ out at their repository path below a directory of its own, names that directory
-# PRIVATE_NAME_SCAN_ROOT and passes it the two, so each path is read from that root as the
-# repository's own. docs-site.yaml's build job passes it the built site (docs/site/dist), whose
+# named directory or file instead, tracked or not (find -print0, which lists a dot directory's
+# files too), and runs no git, so its root need be no repository:
+# .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
+# or a packed Codex plugin's whole package, out at their repository path below a directory of its
+# own, names that directory PRIVATE_NAME_SCAN_ROOT and passes it the two directories or the
+# package's, so each path is read from that root as the repository's own. docs-site.yaml's build
+# job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
 # comments, reviews and review comments. The first two
@@ -139,7 +141,8 @@
 # script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
 # before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
-# claude_envoy_names job; and over each release's rendered changelog entries, the file its publish
+# claude_envoy_names job, and over the whole packed Codex plugin through it, in release.yaml's
+# codex_envoy_names job; and over each release's rendered changelog entries, the file its publish
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
