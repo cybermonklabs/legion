@@ -36,6 +36,6 @@ The full delivery-rank `buildBase()` still prepares its historical daemon, Dispa
 `DISPATCH_FLOOR_EVIDENCE_DIR` keeps transcripts and the driver, NATS, daemon and Dispatch logs; when unset, a fresh evidence directory under `TMPDIR` is kept and printed.
 `LEGION_E2E_NATS_BIN` can name an installed NATS server.
 
-Native CI runs the positive proof and control when its generated read filter matches.
+Native CI runs the positive proof and control when Bazel reaches the floor targets.
 The legion release runs the positive proof at the release commit and publishes `dispatch-floor.json` only after it succeeds.
 The metadata's flat string keys are `tag`, `commit` and `job`, the last being the exact successful proof job URL from GitHub's current `job.check_run_id`, server, repository and run contexts.
