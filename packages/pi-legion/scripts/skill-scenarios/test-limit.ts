@@ -1,4 +1,4 @@
-import { fileLimit, ROW_MARGIN_MS, type Wait } from "@legion/test-fixtures/row-clock";
+import { fileLimit, onRowClock, ROW_MARGIN_MS, type Wait } from "@legion/test-fixtures/row-clock";
 
 /**
  * A row's or a hook's own work in this process, in milliseconds: its reads, writes and copies of
@@ -20,6 +20,19 @@ export function rowLimit(...waits: readonly Wait[]): number {
 }
 
 /**
+ * A row's callback and Bun limit, both using rowLimit of the same waits. Spread the tuple after
+ * the name in `test(name, ...rowWithLimit(run, ...waits))`. Its process clock stays in place until
+ * the callback ends; useRowGuard keeps shared waits at that limit until the next row mark.
+ */
+export function rowWithLimit(
+  run: () => void | Promise<void>,
+  ...waits: readonly Wait[]
+): [() => Promise<void>, number] {
+  const limitMs = rowLimit(...waits);
+  return [() => onRowClock(limitMs, run), limitMs];
+}
+
+/**
  * rowLimit for every row and hook of the calling file, which passes it to `setDefaultTimeout`:
  * the file states it to the row clock of `@legion/test-fixtures/row-clock` (`fileLimit`), which
  * gives each process `spawnWithin` starts no more than its row has left, and gives the fixture's
@@ -28,6 +41,20 @@ export function rowLimit(...waits: readonly Wait[]): number {
 export function fileRowLimit(...waits: readonly Wait[]): number {
   return fileLimit(rowLimit(...waits));
 }
+
+/**
+ * One shared parser-build allowance for a row or hook. It covers a kept-build wait, fetching
+ * from this repository or the public one, checking out the commit, and cold Go builds.
+ * The parser and any independent oracle share it. A holder dying late does not reset the clock.
+ * rowWithLimit adds 65,000 ms, so the 965,000 ms guard stays below CI's 1,295,000 ms room
+ * for one hang and exceeds twice the slowest measured cold whole-file run, 423 s, both
+ * builds included.
+ * This package's package.json guard note gives the readings and command.
+ */
+export const PARSER_BUILD: Wait = {
+  part: "a parser checkout, kept-build wait or cold Go build",
+  boundMs: 900_000,
+};
 
 /**
  * A step of rig.sh run as a process of its own (a `bash -c` of its functions, or `rig.sh

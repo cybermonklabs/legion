@@ -2068,7 +2068,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
+		"WebhookAppInstalled", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
 		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
 	listed := map[string]string{}
 	for _, read := range reads {

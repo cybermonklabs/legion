@@ -28,6 +28,14 @@ name: CI job pi-legion
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -151,6 +159,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-legion
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
           export-go-env: 'true'
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
@@ -204,6 +215,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-legion-build
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The contracts build, the typecheck, the skills' guard (every skill within its budget, every
       # link resolving, and the Legion guides' sentences on what counts a review round; a text
       # check a pull request runs here rather than leave it to pi-legion's suite in the merge

@@ -59,8 +59,9 @@ export const BUNDLE_ENTRYPOINTS = {
   "envoy-channel": "bin/envoy-channel.ts",
   "session-hook": "hooks/session-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",
-  // The Codex CLI's hooks: `codex-tool-hook` runs after every tool call, so it is a
-  // bundle of its own that imports the inbox alone, as `session-title-hook` is for each prompt.
+  // The Codex CLI's hooks: `codex-tool-hook` runs after every tool call, so it is a bundle of its
+  // own that reads only the filesystem (the inbox, the take markers and the session record), as
+  // `session-title-hook` is for each prompt.
   "codex-hook": "hooks/codex-hook.ts",
   "codex-tool-hook": "hooks/codex-tool-hook.ts",
   dispatch: "../envoy-client/bin/dispatch.ts",

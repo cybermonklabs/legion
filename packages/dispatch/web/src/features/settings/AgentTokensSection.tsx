@@ -1,15 +1,10 @@
-import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -84,11 +79,18 @@ function lostTokens(
 }
 
 /** The scopes a token that writes can hold, in the order a row shows them. The ids are the
- *  contract's own (`DISPATCH_SCOPES`), so a row cannot offer a scope the server does not mint, and
- *  a row offers no Read only: no token that writes becomes read only (the server refuses it, 400
- *  TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [ACT_AS_YOU, APPROVE, SET_P0];
-
+ *  writable subset of `DISPATCH_TOKEN_SCOPES`, so a row cannot offer a scope the server does not
+ *  mint, and a row offers no Read only: no token that writes becomes read only (the server refuses
+ *  it, 400 TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
+type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
+const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(
+  (scope): scope is WritingTokenScope => scope !== "read"
+);
+const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
+  ACT_AS_YOU,
+  APPROVE,
+  SET_P0,
+];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ACT_AS_YOU,
@@ -111,11 +113,9 @@ const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
 
 const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
 
-/** What a new token holds unless the reader changes it: every scope but `p0`, as a mint that
- *  names none gives. The reader ticks Set P0 for a token that is to hold it. */
-const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = DISPATCH_SCOPES.filter(
-  (scope) => scope !== "p0"
-);
+/** What the mint form starts and resets to, matching Dispatch's current default mint:
+ *  `person` and `approve`, independent of the scopes a writing token can hold. */
+const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = ["person", "approve"];
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
  *  strings; `DISPATCH_TOKEN_SCOPES` is the closed list each is one of, so a word this build does
@@ -311,7 +311,7 @@ export function AgentTokensSection(): ReactNode {
    *  (`scopesAfterChoice`). The row reads the set back from the list, so the boxes follow the
    *  write rather than the press. */
   const setTokenScopes = useKeyedWrite({
-    label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
+    label: (input: { id: string; name: string; scopes: WritingTokenScope[] }) =>
       `What agent token ${input.name} may do`,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
@@ -450,7 +450,9 @@ export function AgentTokensSection(): ReactNode {
                         <ReadOnlyScopes held={tokenScopes} subject={token.name} />
                       ) : (
                         <TokenScopeChoices
-                          chosen={DISPATCH_SCOPES.filter((scope) => tokenScopes.includes(scope))}
+                          chosen={WRITING_TOKEN_SCOPES.filter((scope) =>
+                            tokenScopes.includes(scope)
+                          )}
                           disabled={token.revoked_at !== null}
                           held={setTokenScopes.isPending}
                           offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}

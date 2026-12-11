@@ -81,10 +81,12 @@ func (p *outboxProductionProfile) selected() outboxExactCounts {
 	return p.Linux
 }
 
-func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, project string, outboxRows int) error {
+// seed adds the production-shaped rows of every other relation. outboxRows is the fixture's outbox,
+// growth times the exact production count; the other relations stay at their production counts.
+func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, project string, outboxRows, growth int) error {
 	size := p.selected()
-	if outboxRows != size.Outbox {
-		return fmt.Errorf("fixture outbox %d differs from exact production count %d", outboxRows, size.Outbox)
+	if growth < 1 || outboxRows != size.Outbox*growth {
+		return fmt.Errorf("fixture outbox %d differs from %d times the exact production count %d", outboxRows, growth, size.Outbox)
 	}
 	if size.Issues <= size.Slots || size.Deliveries > size.LiveClaims || size.Claims > 6*(size.Issues-2) {
 		return fmt.Errorf("production profile cannot construct the requested linked fixture: %+v", size)

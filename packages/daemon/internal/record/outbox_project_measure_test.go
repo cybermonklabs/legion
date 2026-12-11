@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -40,6 +41,11 @@ type outboxPlanCapture struct {
 	rows             int
 	relations        []outboxRelationCount
 	instrumentFailed bool
+	// singleProject is a capture of a single-project production profile; growth is how many
+	// times the profile's outbox it holds, and grown the same cases at ten times (clause 3).
+	singleProject bool
+	growth        int
+	grown         *outboxPlanCapture
 }
 
 type outboxPlanCache struct {
@@ -173,37 +179,46 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 				continue
 			}
 		}
-		single := *statement
-		single.Measured = []pgplan.Measurement{measured}
-		pgplan.Require(t, name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
-			{Index: "outbox_project_kind", Key: []string{"project"}, Rows: rowLimit},
-			{Index: "outbox_issue", Key: []string{"issue"}, Rows: rowLimit},
-			{Index: "outbox_state_seq_unique", Key: []string{"issue"}, Rows: rowLimit},
-			{Index: "outbox_due", Range: "next_at", Rows: rowLimit},
-			{Index: "outbox_pkey", Key: []string{"id"}, Rows: rowLimit},
-		}})
 		choice, noBitmap := policy.generic, policy.noBitmapGeneric
 		if measured.Form == pgplan.Custom {
 			choice, noBitmap = policy.custom, policy.noBitmapCustom
 		}
-		var scoped bool
-		for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
-			switch {
-			case choice != outboxPrimaryIndex && scan.Index == "outbox_project_kind" && strings.Contains(scan.IndexCond, "project"):
-				scoped = true
-			case choice == outboxProjectOrIssueIndex && scan.Index == "outbox_issue" && strings.Contains(scan.IndexCond, "issue"):
-				scoped = true
-			case choice == outboxPrimaryIndex && scan.Index == "outbox_pkey" && strings.Contains(scan.IndexCond, "id"):
-				scoped = true
+		// On a single-project fixture the project-index, no-bitmap and per-scan bound
+		// clauses give way to clause 3 (reads stay flat when the project's outbox grows
+		// tenfold); only the multi-project fixture keeps every clause as written
+		// (verification v7, clause 3).
+		if !policy.singleProject {
+			single := *statement
+			single.Measured = []pgplan.Measurement{measured}
+			pgplan.Require(t, name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
+				{Index: "outbox_project_kind", Key: []string{"project"}, Rows: rowLimit},
+				{Index: "outbox_project_kind_due", Key: []string{"project"}, Rows: rowLimit},
+				{Index: "outbox_project_start", Key: []string{"project"}, Rows: rowLimit},
+				{Index: "outbox_pause_due", Key: []string{"project"}, Rows: rowLimit},
+				{Index: "outbox_issue", Key: []string{"issue"}, Rows: rowLimit},
+				{Index: "outbox_state_seq_unique", Key: []string{"issue"}, Rows: rowLimit},
+				{Index: "outbox_due", Range: "next_at", Rows: rowLimit},
+				{Index: "outbox_pkey", Key: []string{"id"}, Rows: rowLimit},
+			}})
+			var scoped bool
+			for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
+				switch {
+				case choice != outboxPrimaryIndex && (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due") && strings.Contains(scan.IndexCond, "project"):
+					scoped = true
+				case choice == outboxProjectOrIssueIndex && (scan.Index == "outbox_issue" || (name == "DueRows/state" && scan.Index == "outbox_state_seq_unique")) && strings.Contains(scan.IndexCond, "issue"):
+					scoped = true
+				case choice == outboxPrimaryIndex && scan.Index == "outbox_pkey" && strings.Contains(scan.IndexCond, "id"):
+					scoped = true
+				}
 			}
-		}
-		if !scoped {
-			t.Errorf("%s %s: no index permitted by its plan policy", name, measured.Form)
-		}
-		if noBitmap {
-			for _, node := range pgplan.Nodes(t, measured.Plan) {
-				if node.Relation == "outbox" && node.Type == "Bitmap Heap Scan" {
-					t.Errorf("%s %s: outbox uses a bitmap heap scan", name, measured.Form)
+			if !scoped {
+				t.Errorf("%s %s: no index permitted by its plan policy", name, measured.Form)
+			}
+			if noBitmap {
+				for _, node := range pgplan.Nodes(t, measured.Plan) {
+					if node.Relation == "outbox" && node.Type == "Bitmap Heap Scan" {
+						t.Errorf("%s %s: outbox uses a bitmap heap scan", name, measured.Form)
+					}
 				}
 			}
 		}
@@ -238,6 +253,130 @@ func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurem
 		t.Errorf("%s %s: got %d outbox scans, want one", name, measured.Form, physical)
 	}
 }
+func TestOutboxGrowthRule(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                    string
+		baseRead, grownRead     int64
+		baseAnswer, grownAnswer int64
+		wantGrowth              bool
+	}{
+		{"HolderClaims", 100, 10, 0, 0, false},
+		{"HolderClaims", 100, 1000, 0, 0, true},
+		{"WaitingNotices", 100, 200, 50, 150, false},
+		{"WaitingNotices", 100, 201, 50, 150, true},
+		{"DueRows/project", 102, 1002, 100, 1000, false},
+		{"DueRows/project", 102, 1003, 100, 1000, true},
+	} {
+		_, _, _, got := outboxGrowthRule(tc.baseRead, tc.grownRead, tc.baseAnswer, tc.grownAnswer)
+		if got != tc.wantGrowth {
+			t.Errorf("%s reads %d->%d, answers %d->%d: growth=%t, want %t",
+				tc.name, tc.baseRead, tc.grownRead, tc.baseAnswer, tc.grownAnswer, got, tc.wantGrowth)
+		}
+	}
+}
+
+func TestHolderGrowthCountsOnlyOutboxAnswers(t *testing.T) {
+	t.Parallel()
+	plan := json.RawMessage(`{"Node Type":"Append","Actual Rows":574,"Actual Loops":1,"Plans":[{"Node Type":"Aggregate","Subplan Name":"CTE starts","Actual Rows":2,"Actual Loops":1}]}`)
+	if got := returnedRows(t, plan); got != 574 {
+		t.Fatalf("statement returned %d rows, want 574", got)
+	}
+	for _, name := range []string{"HolderClaims", "HolderClaimsOfIssue"} {
+		if got := returnedOutboxRows(t, name, plan); got != 2 {
+			t.Errorf("%s returned %d outbox-derived rows, want 2", name, got)
+		}
+	}
+}
+
+func TestNoticeExistsCountsOutboxRowsNotBooleanAnswer(t *testing.T) {
+	t.Parallel()
+	plan := json.RawMessage(`{"Node Type":"Result","Actual Rows":1,"Actual Loops":1,"Plans":[{"Node Type":"Index Scan","Subplan Name":"InitPlan 1","Relation Name":"outbox","Actual Rows":0,"Actual Loops":1}]}`)
+	if got := returnedRows(t, plan); got != 1 {
+		t.Fatalf("statement returned %d rows, want one boolean row", got)
+	}
+	if got := returnedOutboxRows(t, "ControllerNoticePending", plan); got != 0 {
+		t.Fatalf("outbox returned %d rows, want none", got)
+	}
+}
+
+func outboxGrowthRule(baseRead, grownRead, baseAnswer, grownAnswer int64) (string, int64, int64, bool) {
+	rule := "outbox rows read beyond rows returned"
+	baseRead, grownRead = baseRead-baseAnswer, grownRead-grownAnswer
+	return rule, baseRead, grownRead, grownRead > baseRead
+}
+
+// requireFlatGrowth compares outbox reads beyond outbox-derived answers; for HolderClaims those
+// are the starts CTE's rows, not the unrelated claims returned by the statement. The lane listing
+// has its own scope check.
+func requireFlatGrowth(t *testing.T, name string, i int, base, grown *pgplan.Statement, policy outboxStatementPlan, baseRows, grownRows int) {
+	t.Helper()
+	if policy.laneListing {
+		return
+	}
+	for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+		b, okB := measuredForm(base, form)
+		g, okG := measuredForm(grown, form)
+		if !okB || !okG {
+			t.Errorf("%s statement=%d %s: no measurement at one size (base %t, grown %t)", name, i+1, form, okB, okG)
+			continue
+		}
+		bAnswer, gAnswer := returnedRows(t, b.Plan), returnedRows(t, g.Plan)
+		bRet, gRet := returnedOutboxRows(t, name, b.Plan), returnedOutboxRows(t, name, g.Plan)
+		if bRet > b.RowsRead || gRet > g.RowsRead || bRet < 0 || gRet < 0 {
+			t.Errorf("%s statement=%d %s: outbox answers %d->%d exceed reads %d->%d", name, i+1, form, bRet, gRet, b.RowsRead, g.RowsRead)
+			continue
+		}
+		bBlocks, gBlocks := pgplan.SharedBlocks(t, b.Plan), pgplan.SharedBlocks(t, g.Plan)
+		rule, bRead, gRead, grew := outboxGrowthRule(b.RowsRead, g.RowsRead, bRet, gRet)
+		t.Logf("growth call=%s statement=%d form=%s outbox=%d->%d rule=%q rows_read=%d->%d outbox_returned=%d->%d statement_returned=%d->%d blocks_hit+read=%d->%d",
+			name, i+1, form, baseRows, grownRows, rule, b.RowsRead, g.RowsRead, bRet, gRet, bAnswer, gAnswer, bBlocks.Hit+bBlocks.Read, gBlocks.Hit+gBlocks.Read)
+		if grew {
+			t.Errorf("%s statement=%d %s: %s grew from %d to %d when the outbox grew from %d to %d rows",
+				name, i+1, form, rule, bRead, gRead, baseRows, grownRows)
+		}
+	}
+}
+
+// measuredForm is statement's measurement in form.
+func measuredForm(statement *pgplan.Statement, form pgplan.Form) (pgplan.Measurement, bool) {
+	for _, measured := range statement.Measured {
+		if measured.Form == form {
+			return measured, true
+		}
+	}
+	return pgplan.Measurement{}, false
+}
+
+// returnedRows is the rows an analyzed plan's root returned, over its loops.
+func returnedRows(t *testing.T, plan json.RawMessage) int64 {
+	t.Helper()
+	nodes := pgplan.Nodes(t, plan)
+	if len(nodes) == 0 || nodes[0].Type == "" {
+		t.Fatal("measured plan has no root")
+	}
+	return int64(nodes[0].Rows * nodes[0].Loops)
+}
+
+func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
+	t.Helper()
+	subplan := ""
+	switch name {
+	case "HolderClaims", "HolderClaimsOfIssue":
+		subplan = "CTE starts"
+	case "ControllerNoticePending":
+		subplan = "InitPlan 1"
+	default:
+		return returnedRows(t, plan)
+	}
+	for _, node := range pgplan.Nodes(t, plan) {
+		if node.SubplanName == subplan {
+			return int64(node.Rows * node.Loops)
+		}
+	}
+	t.Fatalf("%s plan has no %s; outbox-derived answers cannot be measured", name, subplan)
+	return 0
+}
 
 // TestMeasureProjectOutboxStatements records the SQL actually sent by each record call. The
 // fixture's cardinality can be raised to the production outbox count for the build-Job run.
@@ -252,8 +391,11 @@ func measureProjectOutboxStatements(t *testing.T, consumer uint64, holderOnly bo
 	if capture == nil {
 		t.Fatal("the shared outbox plan capture failed")
 	}
-	if len(capture.cases) != 16 {
-		t.Fatalf("captured %d outbox cases, want 16", len(capture.cases))
+	if len(capture.cases) != 17 {
+		t.Fatalf("captured %d outbox cases, want 17", len(capture.cases))
+	}
+	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
+		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
 	}
 	if capture.instrumentFailed {
 		t.Error("the shared outbox plan capture reported an instrumentation failure")
@@ -263,7 +405,7 @@ func measureProjectOutboxStatements(t *testing.T, consumer uint64, holderOnly bo
 		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
 	}
 	selected := 0
-	for _, tc := range capture.cases {
+	for ci, tc := range capture.cases {
 		if holderOnly && !tc.holder {
 			continue
 		}
@@ -279,6 +421,20 @@ func measureProjectOutboxStatements(t *testing.T, consumer uint64, holderOnly bo
 				t.Logf("call=%s statement=%d writes=%t SQL:\n%s\nparameters=%#v", tc.name, i+1, statement.Writes, statement.SQL, statement.Args)
 				requireOutboxStatement(t, tc.name, statement, tc.policies[i], int64(capture.rows))
 			}
+			if capture.grown == nil {
+				return
+			}
+			grown := capture.grown.cases[ci]
+			if grown.err != nil {
+				t.Fatalf("%dx: %v", capture.grown.growth, grown.err)
+			}
+			if grown.name != tc.name || len(grown.statements) != len(tc.statements) {
+				t.Fatalf("%dx capture of %s holds %d statements of %s, want %d", capture.grown.growth, tc.name, len(grown.statements), grown.name, len(tc.statements))
+			}
+			for i, statement := range grown.statements {
+				requireOutboxStatement(t, fmt.Sprintf("%s (%dx)", tc.name, capture.grown.growth), statement, tc.policies[i], int64(capture.grown.rows))
+				requireFlatGrowth(t, tc.name, i, tc.statements[i], statement, tc.policies[i], capture.rows, capture.grown.rows)
+			}
 		})
 	}
 	if holderOnly && selected != 1 {
@@ -287,21 +443,41 @@ func measureProjectOutboxStatements(t *testing.T, consumer uint64, holderOnly bo
 	t.Logf("fixture total outbox rows: %d", capture.rows)
 }
 
+// captureProjectOutboxStatements captures every case on the shared fixture. On a single-project
+// production profile it captures them again with the project's outbox ten times as large
+// (outboxPlanCapture.grown), for clause 3 of c-outbox-index-plan.
 func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	t.Helper()
-	t.Log("building the shared outbox fixture")
+	capture := captureProjectOutboxStatementsAt(t, 1)
+	if capture != nil && capture.singleProject {
+		capture.grown = captureProjectOutboxStatementsAt(t, 10)
+		if capture.grown == nil || capture.grown.instrumentFailed {
+			capture.instrumentFailed = true
+		}
+	}
+	return capture
+}
+
+// captureProjectOutboxStatementsAt builds the fixture with growth times the profile's outbox rows
+// (the same generator over the same issues, so each issue's rows grow) and captures every case.
+func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCapture {
+	t.Helper()
+	t.Logf("building the shared outbox fixture at %dx", growth)
 	ctx := context.Background()
 	profile := readOutboxProductionProfile(t)
 	fixtureSource := "generate_series plus one notice, two held starts, one pause, two issues and two slots"
 	if profile != nil {
 		fixtureSource = "single-project " + profile.Shape + " production-count profile"
+		if growth > 1 {
+			fixtureSource += fmt.Sprintf(", outbox grown %dx over the same issues", growth)
+		}
 	}
 	n := 50000
 	projectKey, otherProject := "LEGION", "OTHR"
 	if profile != nil {
 		projectKey = strings.ToUpper(profile.Shape)
 		otherProject = projectKey
-		n = profile.selected().Outbox - 3
+		n = profile.selected().Outbox*growth - 3
 	} else if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
 		var err error
 		n, err = strconv.Atoi(value)
@@ -325,10 +501,12 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select case when $2::text <> '' and i = 1 then '`+string(OutboxKindGateSeed)+`'
 		            when $2::text <> '' and i = 2 then '`+string(OutboxKindPendingBasisSeed)+`'
+		            when i = 3 then '`+string(OutboxKindStateChange)+`'
 		            when (i / 100) % 10 = 0 then 'notice' else 'dispatch_message' end,
-		case when $2::text <> '' then $2 || '-' || (100001 + (i - 1) % $3::int)
+		case when i = 3 then coalesce(nullif($2::text, ''), 'LEGION')
+		     when $2::text <> '' then $2 || '-' || (100001 + (i - 1) % $3::int)
 		     else (case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end) || '-' || i end,
-		'{}'::jsonb, 0, case when (i / 100) % 10 = 0 then now() + interval '1 hour' else now() - interval '1 hour' end,
+		'{}'::jsonb, 0, case when i = 3 then now() - interval '1 hour' when (i / 100) % 10 = 0 then now() + interval '1 hour' else now() - interval '1 hour' end,
 		'' from generate_series(1, $1::int) i`, n, seedProject, issueCycle)
 	if err != nil {
 		seed.Close()
@@ -351,7 +529,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', $1, '{"op":"start","role":"implementer"}'::jsonb, 0, now() - interval '1 hour', ''),
+		values ('supervise', $1, '{"op":"start","role":"implementer","needsSlot":true}'::jsonb, 0, now() - interval '1 hour', ''),
 		       ('supervise', $2, '{"op":"start","role":"architect"}'::jsonb, 0, now() - interval '1 hour', '')`, issue, otherIssue)
 	if err != nil {
 		seed.Close()
@@ -369,7 +547,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		t.Fatal(err)
 	}
 	if profile != nil {
-		if err := profile.seed(ctx, seed, projectKey, n+3); err != nil {
+		if err := profile.seed(ctx, seed, projectKey, n+3, growth); err != nil {
 			seed.Close()
 			t.Fatal(err)
 		}
@@ -384,7 +562,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		seed.Close()
 		t.Fatal(err)
 	}
-	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3}
+	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3, singleProject: profile != nil, growth: growth}
 	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
@@ -437,13 +615,16 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	})
 	s := NewStore()
 	now := time.Now().UTC()
-	project := outboxStatementPlan{filter: "project = $", generic: outboxProjectIndex, custom: outboxProjectIndex}
-	dueProject := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectIndex, custom: outboxProjectIndex}
+	sp := profile != nil
+	project := outboxStatementPlan{filter: "project = $", generic: outboxProjectIndex, custom: outboxProjectIndex, singleProject: sp}
+	dueProject := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectIndex, custom: outboxProjectIndex, singleProject: sp}
 	unfinished := project
-	unfinished.laneListing, unfinished.singleProject = true, profile != nil
-	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true}
-	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true}
+	unfinished.laneListing = true
+	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
+	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true, singleProject: sp}
 	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
+	holderPlan := holderClaimsPlan
+	holderPlan.singleProject = sp
 	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
 		claims, err := s.HolderClaims(ctx, tx, strings.ToLower(projectKey), projectKey)
 		if err == nil && (len(claims) != expectedHolders || !slices.ContainsFunc(claims, func(c HolderClaim) bool { return c.Issue == issue })) {
@@ -451,7 +632,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 				slices.ContainsFunc(claims, func(c HolderClaim) bool { return c.Issue == issue }), expectedHolders)
 		}
 		return err
-	}, []outboxStatementPlan{holderClaimsPlan}}
+	}, []outboxStatementPlan{holderPlan}}
 	cases := []outboxPlanCase{
 		holder,
 		{"HolderClaimsOfIssue", func(tx pgx.Tx) error {
@@ -460,6 +641,13 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		}, []outboxStatementPlan{holderIssue}},
 		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, "", nil, now); return e }, []outboxStatementPlan{dueProject}},
 		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, issue, nil, now); return e }, []outboxStatementPlan{dueIssue}},
+		{"DueRows/state", func(tx pgx.Tx) error {
+			rows, e := s.DueRows(ctx, tx, projectKey, projectKey, []OutboxKind{OutboxKindStateChange}, now)
+			if e == nil && len(rows) != 1 {
+				return fmt.Errorf("state head returned %d rows, want one", len(rows))
+			}
+			return e
+		}, []outboxStatementPlan{dueIssue}},
 		{"QueuedSeedSteps", func(tx pgx.Tx) error {
 			seeds, err := s.QueuedSeedSteps(ctx, tx, projectKey)
 			if err == nil && profile != nil {
@@ -481,7 +669,13 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
-		{"OwedStarts", func(tx pgx.Tx) error { _, e := s.OwedStarts(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"OwedStarts", func(tx pgx.Tx) error {
+			rows, e := s.OwedStarts(ctx, tx, projectKey)
+			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {
+				return fmt.Errorf("owed starts = %+v, want one for %s", rows, issue)
+			}
+			return e
+		}, []outboxStatementPlan{project}},
 		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, projectKey); return e }, []outboxStatementPlan{unfinished}},
 		{"StartsWaitingForPodSince", func(tx pgx.Tx) error { _, e := s.StartsWaitingForPodSince(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, projectKey, "", now); return e }, []outboxStatementPlan{dueProject}},
@@ -510,20 +704,19 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		err = store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 			return tc.call(tx)
 		})
+		st.Close()
 		oracle, openErr := pgxpool.New(ctx, fixtureDSN)
 		if openErr != nil {
-			st.Close()
 			t.Fatal(openErr)
 		}
 		method, _, _ := strings.Cut(tc.name, "/")
 		witness.Require(t, "record.(*Postgres)."+method, oracle)
 		oracle.Close()
-		st.Close()
 		capture.cases = append(capture.cases, outboxCapturedCase{
 			name: tc.name, holder: i == 0, statements: meter.Statements(), policies: tc.statements, err: err,
 		})
 	}
-	if profile != nil {
+	if profile != nil && growth == 1 {
 		profile.requirePlanCensus(t, capture)
 	}
 	capture.instrumentFailed = t.Failed()

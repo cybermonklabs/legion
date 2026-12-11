@@ -374,6 +374,16 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
+	// The reading is markdown every reader of the result is shown as the tree the server reads it
+	// into, so it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is, and the
+	// dry run's line reads the same text the record's does.
+	input.Observed = pmdoc.LineFeeds(input.Observed)
+	// The surface, the run and the negative control are stored with line feeds alone too, as every
+	// text a write stores is.
+	input.Surface = pmdoc.LineFeeds(input.Surface)
+	input.Run = pmdoc.LineFeeds(input.Run)
+	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -834,6 +844,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
 	if !atCut {
+		if s.deps.GitHub != nil {
+			if err := s.takeResultsRead(ctx); err != nil {
+				return issueCheckResults{}, nil, err
+			}
+			defer func() { <-s.resultsReads }()
+		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)

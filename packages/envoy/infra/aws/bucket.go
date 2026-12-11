@@ -8,20 +8,21 @@ import (
 )
 
 // privateBucket is what newPrivateBucket makes a bucket from: its physical name, whether a destroy
-// empties it first, its tags, and the options of the bucket itself (protect, say), apart from the
-// children's.
+// empties it first, its tags, the options of the bucket itself (protect, say), apart from the
+// children's, and its policy, the TLS-only policy when nil.
 type privateBucket struct {
 	physical     pulumi.StringOutput
 	forceDestroy bool
 	tags         pulumi.StringMap
 	bucketOpts   []pulumi.ResourceOption
+	policy       pulumi.StringInput
 }
 
 // newPrivateBucket registers <prefix>-bucket (or bucketLogical when the bucket's own logical name
 // differs from the prefix's, as the migration bucket's does) with no public access, bucket-owner
-// ownership, AES-256 encryption unless sse is given, and a policy refusing plain HTTP:
-// <prefix>-public-access-block, <prefix>-ownership-controls (when ownership is set),
-// <prefix>-encryption and <prefix>-policy. It returns the bucket.
+// ownership, AES-256 encryption unless sse is given, and a policy refusing plain HTTP unless b
+// carries its own: <prefix>-public-access-block, <prefix>-ownership-controls (when ownership is
+// set), <prefix>-encryption and <prefix>-policy. It returns the bucket.
 func newPrivateBucket(ctx *pulumi.Context, bucketLogical, prefix string, b privateBucket, ownership bool,
 	sse *s3.BucketServerSideEncryptionConfigurationRuleArgs, child []pulumi.ResourceOption,
 ) (*s3.Bucket, error) {
@@ -63,9 +64,13 @@ func newPrivateBucket(ctx *pulumi.Context, bucketLogical, prefix string, b priva
 	}, child...); err != nil {
 		return nil, err
 	}
+	policy := b.policy
+	if policy == nil {
+		policy = b.physical.ApplyT(func(name string) string { return tlsOnlyPolicy("arn:aws:s3:::" + name) }).(pulumi.StringOutput)
+	}
 	if _, err := s3.NewBucketPolicy(ctx, prefix+"-policy", &s3.BucketPolicyArgs{
 		Bucket: bucket.ID(),
-		Policy: b.physical.ApplyT(func(name string) string { return tlsOnlyPolicy("arn:aws:s3:::" + name) }).(pulumi.StringOutput),
+		Policy: policy,
 	}, child...); err != nil {
 		return nil, err
 	}

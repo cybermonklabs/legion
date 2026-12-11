@@ -16,10 +16,64 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
+func TestPauseWriteGrowthRule(t *testing.T) {
+	t.Parallel()
+	if pauseWriteGrew(100, 10, 0, 0) {
+		t.Error("a decrease was reported as growth")
+	}
+	if !pauseWriteGrew(100, 1000, 0, 0) {
+		t.Error("tenfold growth was not reported")
+	}
+	if pauseWriteGrew(102, 1002, 100, 1000) {
+		t.Error("growth accounted for by returned rows was reported")
+	}
+}
+
+func pauseWriteGrew(baseRead, grownRead, baseReturned, grownReturned int64) bool {
+	return grownRead-grownReturned > baseRead-baseReturned
+}
+
 // TestMeasureProjectOutboxPauseWrites measures the actual resume and expedite writes on copies
-// of one seeded database. EXPLAIN ANALYZE writes are isolated by pgplan's WritesOn copies.
+// of one seeded database. A production profile is measured again with ten times the outbox rows.
 func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 	t.Parallel()
+	if os.Getenv("LEGION_OUTBOX_PRODUCTION_PROFILE") != "" && os.Getenv("LEGION_OUTBOX_REQUIRE_PRODUCTION") != "1" {
+		t.Fatal("LEGION_OUTBOX_PRODUCTION_PROFILE requires LEGION_OUTBOX_REQUIRE_PRODUCTION=1")
+	}
+	base := measureProjectOutboxPauseWrites(t, 1)
+	if os.Getenv("LEGION_OUTBOX_REQUIRE_PRODUCTION") != "1" {
+		return
+	}
+	grown := measureProjectOutboxPauseWrites(t, 10)
+	for _, name := range []string{"Resume", "ExpeditePauseStopRowsTx"} {
+		for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
+			b, okB := base[name][form]
+			g, okG := grown[name][form]
+			if !okB || !okG {
+				t.Errorf("%s %s: missing growth measurement: base=%t grown=%t", name, form, okB, okG)
+				continue
+			}
+			bn, gn := pgplan.Nodes(t, b.Plan), pgplan.Nodes(t, g.Plan)
+			if len(bn) == 0 || len(gn) == 0 || bn[0].Type == "" || gn[0].Type == "" {
+				t.Fatalf("%s %s: measured plan has no root", name, form)
+			}
+			br, gr := int64(bn[0].Rows*bn[0].Loops), int64(gn[0].Rows*gn[0].Loops)
+			if br > b.RowsRead || gr > g.RowsRead || br < 0 || gr < 0 {
+				t.Errorf("%s %s: returned rows %d->%d exceed reads %d->%d", name, form, br, gr, b.RowsRead, g.RowsRead)
+				continue
+			}
+			bb, gb := pgplan.SharedBlocks(t, b.Plan), pgplan.SharedBlocks(t, g.Plan)
+			t.Logf("growth call=%s form=%s rows_read=%d->%d outbox_returned=%d->%d blocks_hit+read=%d->%d",
+				name, form, b.RowsRead, g.RowsRead, br, gr, bb.Hit+bb.Read, gb.Hit+gb.Read)
+			if pauseWriteGrew(b.RowsRead, g.RowsRead, br, gr) {
+				t.Errorf("%s %s: outbox reads beyond returned grew from %d to %d", name, form, b.RowsRead-br, g.RowsRead-gr)
+			}
+		}
+	}
+}
+
+func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pgplan.Form]pgplan.Measurement {
+	t.Helper()
 	ctx := context.Background()
 	n := 50000
 	projectKey, seedProject := "LEGION", ""
@@ -54,9 +108,9 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 		}
 		switch evidence.Shape {
 		case "infra":
-			projectKey, n = "INFRA", evidence.Infra.Outbox-1
+			projectKey, n = "INFRA", evidence.Infra.Outbox*growth-1
 		case "linux":
-			projectKey, n = "LINUX", evidence.Linux.Outbox-1
+			projectKey, n = "LINUX", evidence.Linux.Outbox*growth-1
 		default:
 			t.Fatal("production profile shape must be infra or linux")
 		}
@@ -144,6 +198,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 			})
 		}, true},
 	}
+	measurements := make(map[string]map[pgplan.Form]pgplan.Measurement, len(cases))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			meter := pgplan.New(t, "outbox", writesOnCopiesOf(template))
@@ -153,6 +208,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 			if err := tc.call(st); err != nil {
 				t.Fatal(err)
 			}
+			st.Close()
 			oracle, err := pgxpool.New(ctx, dsn)
 			if err != nil {
 				t.Fatal(err)
@@ -175,14 +231,25 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 				if !statement.Writes {
 					t.Errorf("%s did not capture a write", tc.name)
 				}
+				measurements[tc.name] = make(map[pgplan.Form]pgplan.Measurement)
 				forms := map[pgplan.Form]bool{}
 				for _, measured := range statement.Measured {
 					forms[measured.Form] = true
+					measurements[tc.name][measured.Form] = measured
 					t.Logf("call=%s statement=%d form=%s plan=%s", tc.name, i+1, measured.Form, measured.Plan)
+					if seedProject != "" {
+						for _, node := range pgplan.Nodes(t, measured.Plan) {
+							if node.Relation != "" && node.Relation != "outbox" {
+								t.Errorf("store plan relation %s has no production-sized fixture", node.Relation)
+							}
+						}
+						continue
+					}
 					single := *statement
 					single.Measured = []pgplan.Measurement{measured}
 					pgplan.Require(t, tc.name, &single, "outbox", pgplan.Bound{Scans: []pgplan.Scan{
 						{Index: "outbox_project_kind", Key: []string{"project"}, Rows: int64(n) + 1},
+						{Index: "outbox_project_kind_due", Key: []string{"project"}, Rows: int64(n) + 1},
 						{Index: "outbox_due", Range: "next_at", Rows: int64(n) + 1},
 					}})
 					var scoped bool
@@ -193,7 +260,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 						if node.Relation != "outbox" {
 							continue
 						}
-						if node.Index == "outbox_project_kind" && strings.Contains(node.IndexCond, "project") {
+						if (node.Index == "outbox_project_kind" || node.Index == "outbox_project_kind_due") && strings.Contains(node.IndexCond, "project") {
 							scoped = true
 						}
 						if tc.allowDueCustom && measured.Form == pgplan.Custom {
@@ -215,6 +282,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 			}
 		})
 	}
+	return measurements
 }
 
 func TestExpediteDueIndexReadsStayFlatAsProjectGrows(t *testing.T) {

@@ -114,6 +114,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
 	}
+	warnOfALoneCR(r, "turn_id", input.TurnID)
 	if s.deps.AgentStream == nil {
 		writeError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return

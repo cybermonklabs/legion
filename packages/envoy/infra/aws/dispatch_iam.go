@@ -60,19 +60,12 @@ func secretReadPolicy(arns ...string) string {
 	return policyDocument(allow([]string{"secretsmanager:GetSecretValue"}, resource))
 }
 
-// newRole registers <name>-<role>, the role <namePrefix><name>-<role> under iamPath that
-// service assumes, with boundary (none when nil).
+// newRole registers <name>-<role>, the role <namePrefix><name>-<role> under iamPath that service
+// assumes, with boundary (none when nil).
 func (b *dispatchBuild) newRole(role, service, tagService string, boundary pulumi.StringInput) (*iam.Role, error) {
-	args := &iam.RoleArgs{
-		Name:             pulumi.String(b.s.physical(role)),
-		Path:             pulumi.String(b.s.iamPath),
-		AssumeRolePolicy: pulumi.String(trustPolicy(service)),
-		Tags:             b.tags(tagService),
-	}
-	if boundary != nil {
-		args.PermissionsBoundary = boundary
-	}
-	return iam.NewRole(b.ctx, b.s.logical(role), args, b.child...)
+	return newNamedRole(b.ctx, b.s.logical(role), namedRole{
+		physical: b.s.physical(role), path: b.s.iamPath, service: service, tags: b.tags(tagService), boundary: boundary,
+	}, b.child)
 }
 
 // newTaskRole registers a role ECS tasks assume, with the component's boundary.
@@ -82,9 +75,7 @@ func (b *dispatchBuild) newTaskRole(role, tagService string) (*iam.Role, error) 
 
 // attachExecutionPolicy registers <name>-<part>, AWS's ECS task execution policy on role, by name.
 func (b *dispatchBuild) attachExecutionPolicy(part string, role *iam.Role) (*iam.RolePolicyAttachment, error) {
-	return iam.NewRolePolicyAttachment(b.ctx, b.s.logical(part), &iam.RolePolicyAttachmentArgs{
-		Role: role.Name, PolicyArn: pulumi.String(ecsTaskExecutionPolicy),
-	}, b.child...)
+	return attachTaskExecutionPolicy(b.ctx, b.s.logical(part), role, b.child)
 }
 
 // inlinePolicy registers <name>-<part>, the inline policy document on role, by id.

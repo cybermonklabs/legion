@@ -1,6 +1,6 @@
-# The merge window before an enqueue
+# The merge window before a merge or enqueue
 
-Read it before you enqueue a pull request no merger merges, or turn its auto-merge on (`skill://legion-architect/references/operations.md`, "A pull request no merger merges").
+Read it before you merge or enqueue a pull request no merger merges (`skill://legion-architect/references/operations.md`, "A pull request no merger merges").
 
 Read the head's newest `merge-window` check run, as the merger does.
 The read counts only the runs of the App that the base's rules require for `merge-window` (the `integration_id` of its entry in a `required_status_checks` rule), or of any App while the rules require none:
@@ -12,13 +12,13 @@ The read counts only the runs of the App that the base's rules require for `merg
     base_path=$(jq -rn --arg b "$base" '$b | split("/") | map(@uri) | join("/")') &&
     apps=$(gh api --paginate --slurp "repos/<owner>/<repo>/rules/branches/$base_path" |
       jq -ec '[.[][] | select(.type == "required_status_checks") | .parameters.required_status_checks[]? | select(.context == "merge-window") | .integration_id | values]') &&
-    gh api --paginate --slurp 'repos/<owner>/<repo>/commits/<head sha>/check-runs?check_name=merge-window&per_page=100' |
+    gh api --paginate --slurp 'repos/<owner>/<repo>/commits/<head sha>/check-runs?check_name=merge-window&filter=all&per_page=100' |
       jq -ec --argjson apps "$apps" '[.[].check_runs[] | select($apps == [] or (.app.id | IN($apps[])))] | max_by(.id) | {status, conclusion, title: .output.title}'
 )
 ```
 
-- A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): the enqueue goes on.
+- A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): the merge or enqueue goes on.
 
-- A `failure` whose title starts `Held by `, `Not judged: `, `Waiting for the queue cap: ` or `Waiting for #` holds the head: enqueue nothing, turn no auto-merge on, name the title in your summary, and read the window again on each wake before you enqueue.
+- A `failure` whose title starts `Held by `, `Not judged: `, `Waiting for the queue cap: ` or `Waiting for #` holds the head: merge nothing, enqueue nothing, name the title in your summary, and read the window again on each wake before either operation.
 
-- A read that fails (the command exits other than 0), or any other run, decides nothing: enqueue nothing, turn no auto-merge on, name the failed read, or the run as the read printed it, in your summary, and read the window again on a later wake.
+- A read that fails (the command exits other than 0), or any other run, decides nothing: merge nothing, enqueue nothing, name the failed read, or the run as the read printed it, in your summary, and read the window again on a later wake.

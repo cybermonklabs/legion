@@ -265,24 +265,27 @@ func TestFindDecisionCardFindsNoCardWhereNoAskOpens(t *testing.T) {
 	}
 }
 
-// The one opener the rule does not reach: a body whose lines end in a lone carriage return. The
-// browser's parser ends a line there and opens the `ask`; goldmark ends none, so it reads the
-// body as one line and makes no block of it however the opener is written - the rewrite below
-// spells it exactly as this parser's grammar reads an opener, and the tree still holds no `ask`.
-// What parts the two is the line ending itself and not the opener, so no spelling closes it.
-func TestFindDecisionCardMissesAnOpenerALoneCarriageReturnEnds(t *testing.T) {
+// A body whose lines end in a lone carriage return draws its card where the same body with each
+// lone carriage return written as a line feed draws it: the browser's parser ends a line there and
+// opens the `ask`, and so does this reader, whether the opener carries braces or not.
+func TestFindDecisionCardEndsALineAtALoneCarriageReturn(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
 		":::ask\rShip it?\r:::\r",
 		":::ask{}\rShip it?\r:::\r",
 	} {
-		if card, found := FindDecisionCard(markdown); found {
-			t.Fatalf("FindDecisionCard(%q) = %+v, %v, want the measured miss", markdown, card, found)
+		lineFeeds := strings.ReplaceAll(markdown, "\r", "\n")
+		want, wantFound := FindDecisionCard(lineFeeds)
+		if !wantFound {
+			t.Fatalf("FindDecisionCard(%q) finds no card, so there is none to compare with", lineFeeds)
+		}
+		if card, found := FindDecisionCard(markdown); !found || card != want {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want %+v, true: the card of %q", markdown, card, found, want, lineFeeds)
 		}
 	}
 }
 
-// The other opener the rule does not reach: a body whose opening line stands behind a byte-order
+// The one opener the rule does not reach: a body whose opening line stands behind a byte-order
 // mark. The browser's parser drops one U+FEFF before it reads the line and opens the `ask`;
 // goldmark reads the mark as the line's first character, so the line is a paragraph and the tree
 // holds no `ask` - and the rewrite opens no line either, since the colon run it looks for does

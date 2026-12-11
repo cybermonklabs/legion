@@ -37,8 +37,9 @@ func logOf(pool TxPool) *slog.Logger {
 }
 
 // ErrCommitOutcomeUnknown is TransactWith's answer for a commit whose reply was lost while the
-// store could not say whether the transaction committed. A warning names the transaction, and its
-// hooks wait for the store's answer (watchOutcome).
+// store could not say whether the transaction committed. A warning names the transaction, the
+// hooks its write registered for this case run before TransactWith returns
+// (OnCommitOutcomeUnknown), and its commit hooks wait for the store's answer (watchOutcome).
 var ErrCommitOutcomeUnknown = errors.New("the store did not say whether the transaction committed")
 
 // errTransactionOnAnotherPool is TransactWith's refusal of a transaction asked for on another pool
@@ -208,13 +209,15 @@ func (begunError) WriteBegun() bool { return true }
 // is this package's own, so a scope stored anywhere else names it there.
 type commitHooksKey struct{}
 
-// commitScope is one open transaction of TransactWith: the hooks its body registers, the
+// commitScope is one open transaction of TransactWith: the hooks its body registers, those it
+// registers for a commit whose outcome the store cannot say (unknown, OnCommitOutcomeUnknown), the
 // transaction, its pool and its options, whether its body still runs, and the error of each joined
 // write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
 // transaction from committing. A TransactWith called on a context whose scope's body still runs
 // joins that transaction (join).
 type commitScope struct {
 	hooks             []func()
+	unknown           []func()
 	tx                pgx.Tx
 	pool              TxPool
 	options           pgx.TxOptions
@@ -254,14 +257,39 @@ func scopeOf(ctx context.Context) *commitScope {
 // TransactWith has no commit to wait for, and on a scope whose write has returned, since that
 // transaction's hooks were taken then and one appended later would never run.
 func OnCommit(ctx context.Context, fn func()) {
+	scope := writingScope(ctx, "store.OnCommit")
+	scope.hooks = append(scope.hooks, fn)
+}
+
+// OnCommitOutcomeUnknown runs fn once if the commit of ctx's TransactWith loses its reply while the
+// store cannot say whether the transaction committed (ErrCommitOutcomeUnknown): on the owner's
+// goroutine, before TransactWith returns and before the watcher that may run the transaction's
+// commit hooks later starts (watchOutcome). Such a transaction may have committed, may still be
+// committing on the server and holding its locks, or may never commit, and its OnCommit hooks run
+// only once the store says it committed. So fn is where a caller fences what the transaction may
+// have done until those hooks or a later transaction settle it: admission's owed pass rests from a
+// pass whose report waits so (admit's unsettle). fn runs for no other outcome.
+//
+// A joined write's fn waits on the open transaction's commit, as its commit hooks do, and the
+// rollback of the joined write's savepoint cuts it (join). Like OnCommit it writes nothing to the
+// store, waits on nothing, and is called only on the goroutine that runs the write; it panics
+// where OnCommit does.
+func OnCommitOutcomeUnknown(ctx context.Context, fn func()) {
+	scope := writingScope(ctx, "store.OnCommitOutcomeUnknown")
+	scope.unknown = append(scope.unknown, fn)
+}
+
+// writingScope is ctx's commit scope for caller to register a hook on: it panics on a context no
+// TransactWith scopes and on a scope whose write has returned (OnCommit).
+func writingScope(ctx context.Context, caller string) *commitScope {
 	scope := scopeOf(ctx)
 	if scope == nil {
-		panic("store.OnCommit outside a transaction's commit scope (store.Transact)")
+		panic(caller + " outside a transaction's commit scope (store.Transact)")
 	}
 	if !scope.writing.Load() {
-		panic("store.OnCommit on a transaction whose write has returned (store.Transact): the hook would never run")
+		panic(caller + " on a transaction whose write has returned (store.Transact): the hook would never run")
 	}
-	scope.hooks = append(scope.hooks, fn)
+	return scope
 }
 
 // CommitScoped reports whether ctx is within a transaction's commit scope (TransactWith) whose
@@ -308,13 +336,14 @@ func ReadOnly[T any](ctx context.Context, pool TxPool, what string, read func(ct
 // the read-only and repeatable-read ones included. In order:
 //
 //   - On a context whose scope's write still runs, it opens no transaction: it joins the open one
-//     (join), so write's hooks wait on the open transaction's commit. A join on another pool, or
-//     with another isolation level or access mode, runs nothing and is refused
-//     (errTransactionOnAnotherPool, errJoinOfOtherOptions). A joined write runs under a
-//     savepoint: one that fails is rolled back to it, and its hooks are cut, whatever the open
-//     transaction's body then does with its error; one that succeeds releases it. Either
-//     statement that fails fails the whole transaction (below). Under a bound (BoundAfterAcquire)
-//     the join's write bound runs from the join, since the open transaction holds its connection.
+//     (join), so write's hooks wait on the open transaction's commit, and its uncertainty hooks
+//     (OnCommitOutcomeUnknown) on that commit's outcome. A join on another pool, or with another
+//     isolation level or access mode, runs nothing and is refused (errTransactionOnAnotherPool,
+//     errJoinOfOtherOptions). A joined write runs under a savepoint: one that fails is rolled back
+//     to it, and its hooks of both kinds are cut, whatever the open transaction's body then does
+//     with its error; one that succeeds releases it. Either statement that fails fails the whole
+//     transaction (below). Under a bound (BoundAfterAcquire) the join's write bound runs from the
+//     join, since the open transaction holds its connection.
 //   - The transaction begins through the pool's BeginTx, the boundary's one begin. Under a bound
 //     the daemon's pool ends its first wait in the queue at the acquire bound (errAcquireBound) and
 //     runs the BEGIN under the write bound counted from the moment it first handed out a
@@ -347,9 +376,10 @@ func ReadOnly[T any](ctx context.Context, pool TxPool, what string, read func(ct
 //     on a fresh connection, under a hold mark of its own, for at most outcomeReadBound
 //     (readOutcome). Committed logs a warning and runs the hooks. Aborted returns an error, and
 //     no hook runs. A store that cannot say logs a warning naming the transaction, the commit's
-//     error and the status read's error before TransactWith returns ErrCommitOutcomeUnknown with
-//     both errors, and leaves the hooks to a watcher that runs them once the store says the
-//     transaction committed (watchOutcome).
+//     error and the status read's error, runs the uncertainty hooks (OnCommitOutcomeUnknown), in
+//     order, on this goroutine, and leaves the hooks to a watcher that runs them once the store
+//     says the transaction committed (watchOutcome), before TransactWith returns
+//     ErrCommitOutcomeUnknown with both errors. Only this outcome runs the uncertainty hooks.
 //
 // So a caller whose context ends waits at most CommitSettleBound more for its commit's outcome.
 //
@@ -405,7 +435,7 @@ func TransactWith(ctx context.Context, pool TxPool, options pgx.TxOptions, write
 	case commitErrorKind(err) != commitAmbiguous:
 		return err
 	default:
-		return settleLostReply(ctx, pool, xid, scope.hooks, err)
+		return settleLostReply(ctx, pool, xid, scope.hooks, scope.unknown, err)
 	}
 }
 
@@ -421,8 +451,10 @@ func runWrite(scoped context.Context, scope *commitScope, write func(ctx context
 // join runs write inside the scope's open transaction, on ctx, the scope's own context, under a
 // savepoint of that transaction, and answers nil only for a write whose rows and hooks commit or
 // roll back with the open transaction's. A write that fails is rolled back to the savepoint, and
-// the hooks it registered are cut from the scope's list, so an outer body that swallows its error
-// commits neither. A write that succeeds releases the savepoint and keeps its hooks on the scope.
+// the hooks it registered, its uncertainty hooks among them (OnCommitOutcomeUnknown), are cut from
+// the scope's lists, so an outer body that swallows its error commits neither, and an outcome of
+// the open transaction's commit the store cannot say runs none of them. A write that succeeds
+// releases the savepoint and keeps its hooks of both kinds on the scope.
 // The rollback and the release run on the commit's context (commitContext), as TransactWith's
 // rollback and commit do: on ctx alone, a ctx that has ended sends neither, and a join whose write
 // succeeded would answer an error for rows and hooks that commit. A rollback or a release that
@@ -442,13 +474,13 @@ func (s *commitScope) join(ctx context.Context, pool TxPool, options pgx.TxOptio
 	if err != nil {
 		return err
 	}
-	registered := len(s.hooks)
+	registered, uncertain := len(s.hooks), len(s.unknown)
 	written := write(ctx, savepoint)
 	ending, stop := commitContext(ctx)
 	defer stop()
 	var ended error
 	if written != nil {
-		s.hooks = s.hooks[:registered]
+		s.hooks, s.unknown = s.hooks[:registered], s.unknown[:uncertain]
 		ended = savepoint.Rollback(ending)
 	} else {
 		ended = savepoint.Commit(ending)
@@ -483,10 +515,12 @@ func samePool(a, b TxPool) bool {
 }
 
 // settleLostReply is TransactWith's answer for a commit whose reply was lost with lost, for the
-// transaction xid, "" when it wrote nothing, and the hooks its write registered. The read of the
-// outcome takes a fresh connection under a mark of its own: pgx has already given the
-// transaction's connection back, and the caller's mark is clear.
-func settleLostReply(ctx context.Context, pool TxPool, xid string, hooks []func(), lost error) error {
+// transaction xid, "" when it wrote nothing, the hooks its write registered, and its uncertainty
+// hooks (unknown, OnCommitOutcomeUnknown). The read of the outcome takes a fresh connection under a
+// mark of its own: pgx has already given the transaction's connection back, and the caller's mark
+// is clear. The uncertainty hooks run before the watcher starts, so none of the hooks it runs later
+// runs before them.
+func settleLostReply(ctx context.Context, pool TxPool, xid string, hooks, unknown []func(), lost error) error {
 	if xid == "" {
 		runHooks(hooks)
 		return nil
@@ -505,6 +539,7 @@ func settleLostReply(ctx context.Context, pool TxPool, xid string, hooks []func(
 	default:
 		logOf(pool).Warn("store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can",
 			"transaction", xid, "hooks", len(hooks), "error", lost, "status_error", statusErr)
+		runHooks(unknown)
 		go watchOutcome(ForConcurrentWorker(context.WithoutCancel(ctx)), pool, xid, hooks)
 		return &outcomeUnknownError{xid: xid, lost: lost, status: statusErr}
 	}

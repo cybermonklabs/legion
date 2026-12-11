@@ -179,6 +179,7 @@ holds; `GET /livez` answers while it serves. A request carries at most 64 questi
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
+Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
 For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.

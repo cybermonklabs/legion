@@ -54,13 +54,13 @@
 #                      with the base's Bazel, which is not the one .github/actions/setup-bazel
 #                      verified: setup-bazel holds bazelisk to the digest of the head's Bazel alone,
 #                      so bazelisk's download of the base's fails, and with it the query.
-#         workflow     a merge group that changes any file under .github/workflows/, in its own
-#                      entry or in one ahead of it (the diff runs from BASE), or a pull request
-#                      (and its pull_request_review run, and a dispatch of a branch) that
-#                      changes .github/workflows/ci.yaml: every job, whole, no query.
+#         workflow     the change edits .github/workflows/ci.yaml, which every job reads: every
+#                      job, whole, no query. The diff runs from BASE, so on a merge group an
+#                      entry ahead of the group's own counts.
 #         query        bazel-diff between the base and the head (bazel/affected.sh).
-#                      On a pull-request-like run, each job whose own workflow (the file it
-#                      calls, or one that file calls) changed runs whole as well.
+#                      Each job whose own workflow (the file it calls, or one that file calls)
+#                      changed runs whole as well; a changed workflow that no job of ci.yaml runs
+#                      makes no job whole.
 #       `query` is true in the query mode, the one mode that calls Bazel: the first job sets Bazel
 #       up and runs bazel-diff only there, and the other modes answer from the workflows' units as
 #       written. The graph checks (the Gazelle diff and bazel/test-inventory.sh) run in lint.
@@ -560,7 +560,6 @@ def plan():
         head = record["head"] = git("rev-parse", f"{head}^{{commit}}").stdout.strip()
         changed = [line for line in git("diff", "--name-only", base, head, "--", WORKFLOWS).stdout.splitlines() if line]
         record["changed_workflows"] = changed
-        pull_request_like = event != "merge_group"
         base_bazel, head_bazel = pinned_bazel(base), pinned_bazel(head)
         if git("cat-file", "-e", f"{base}:MODULE.bazel", check=False).returncode != 0:
             record.update(mode="no-workspace",
@@ -570,17 +569,16 @@ def plan():
                           why=f"{BAZEL_VERSION} pins Bazel {base_bazel or 'in no file'} at the base and "
                               f"{head_bazel or 'in no file'} at the head, and bazel-diff would hash the base with "
                               "the base's Bazel, which is not the one setup-bazel verified")
-        elif event == "merge_group" and changed:
-            record.update(mode="workflow", why=f"this merge group changes {', '.join(changed)} under {WORKFLOWS}")
-        elif pull_request_like and str(CI) in changed:
-            record.update(mode="workflow", why=f"this change edits {CI}")
+        elif str(CI) in changed:
+            why = (f"this merge group changes {', '.join(changed)} under {WORKFLOWS}" if event == "merge_group"
+                   else f"this change edits {CI}")
+            record.update(mode="workflow", why=why)
         else:
             record.update(mode="query", why="bazel-diff between the base and the head")
-            if pull_request_like:
-                for job_id, files in job_workflows().items():
-                    hit = sorted(set(changed) & (files - {str(CI)}))
-                    if hit:
-                        record["whole_jobs"][job_id] = f"{', '.join(hit)}, which runs this job, changed"
+            for job_id, files in job_workflows().items():
+                hit = sorted(set(changed) & files)
+                if hit:
+                    record["whole_jobs"][job_id] = f"{', '.join(hit)}, which runs this job, changed"
     SELECT_DIR.mkdir(parents=True, exist_ok=True)
     (SELECT_DIR / "plan.json").write_text(json.dumps(record, indent=2) + "\n")
     mode = record["mode"]

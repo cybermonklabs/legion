@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# The real-process run of a reviewer's own clone on a clone that lacks an ancestor of a ref it
-# holds, and of the teardown of a reviewer's role-init whose setup fails, as one Kubernetes Job
-# under gVisor: the check c-reproduce runs it with a binary built at the head and one built at its
-# merge base, and c-production with the image a deployment runs and the image of the release
-# before. The Job builds packages/daemon/internal/launcher/reviewclonereplay at --harness, whose
-# package comment says what it does: it replays, with plain git, the history after which a shared
+# Legacy cross-release reproducer for private reviewer clones: missing-ancestor repair and
+# failed-role-init process cleanup, as one Kubernetes Job under gVisor. Candidates must use the
+# clone-era launch protocol. Current-workspace verification uses shared-review-kind.sh and
+# review-head-relaunch.sh instead. The Job builds reviewclonereplay at --harness independently
+# of the candidate commits or images. Its package comment describes the fixture: plain git
+# replays the history after which a shared
 # clone keeps the tracking ref of a branch origin deleted at a commit whose history it holds only
 # down to shallow roots, and makes the reviewer's clone as legion-v26.106.2 made one, that
 # release's refresh fetch at the clone's making among it, which runs with a deadline of a minute
 # that kills its process group. After the branch's deletion it plants in that clone, at every run,
-# the state that refresh fetch left there, with the pack the workspace unit tests use: the clone
-# holds a ref's tip and its parent without the commit below them. It does not run that fetch
+# the legacy failure state with its own pack: the clone holds a ref's tip and its parent without
+# the commit below them. It does not run that fetch
 # there: on this history the fetch's lazy fetches of what it lacks loop, and in a gVisor Job they
 # never leave the state within a bound (it ran to its deadline at peaks above 10,000 processes),
 # while a replay of that release whose loop ended when its forks failed left exactly this state.
@@ -22,12 +22,12 @@
 # role's processes by their user namespace before, at their peak during, and after each launch,
 # beside a count of the whole container.
 #
-# One harness drives every binary: --harness names the commit reviewclonereplay is built at, which
-# is the head at both commits of c-reproduce. Each --build is a commit whose ./cmd/legion the Job
-# builds with the worker image's go and runs in that image; a --build at --harness's commit is
-# built in the harness's own checkout, so that commit is fetched once. Each --from-image is an
-# image whose own /opt/legion/bin/legion runs in a container of that image, so its own git and jj
-# run the provision.
+# One harness drives every binary. --harness names the commit reviewclonereplay is built at.
+# Each --build names a clone-era commit whose ./cmd/legion the Job builds and runs in the worker
+# image. A --build at --harness's commit shares the harness checkout, but receives no implicit
+# fixed classification. Each --from-image runs that image's /opt/legion/bin/legion, git and jj.
+# At least one clone-era fixed candidate must be named explicitly with --fixed, and at least
+# one other clone-era binary must reproduce the failure as the negative control.
 #
 # The Job writes its result, one JSON document, and its whole log under --out, with the pod's own
 # credential, and this script reads both back from there: the worker deletes the Job's pods seconds
@@ -50,10 +50,10 @@
 #                                   commit built in the harness's checkout.
 #   --from-image <ref>@sha256:<hex> repeatable: an image whose own /opt/legion/bin/legion runs, in a
 #                                   container of that image, in place of a --build.
-#   --fixed <commit or image>       repeatable: a --build or --from-image expected to hold the fix.
-#                                   The default is the --build at --harness's commit. Every other
-#                                   binary is expected not to hold it, and the run needs at least one
-#                                   binary of each kind.
+#   --fixed <commit or image>       required, repeatable: a clone-era --build or --from-image
+#                                   expected to repair missing ancestors and clean up failed setup.
+#                                   No default. Every other candidate is a negative control.
+#                                   The run needs at least one binary of each kind.
 #   --namespace <namespace>         required: the namespace the Job is created in.
 #   --kubeconfig <path>             the kubeconfig of the cluster the Job is created on, set as
 #                                   KUBECONFIG for every kubectl; the default is kubectl's own.
@@ -94,7 +94,9 @@
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/review-clone-refs.XXXXXX")
 #   flock "$log" setsid -f bash scripts/e2e/review-clone-refs-job.sh \
-#     --image <ref>@sha256:<digest> --harness <head> --build <merge base> --build <head> \
+#     --image <ref>@sha256:<digest> --harness <harness commit> \
+#     --build <clone-era unfixed commit> --build <clone-era fixed commit> \
+#     --fixed <clone-era fixed commit> \
 #     --namespace <namespace> --kubeconfig <path> --node-selector <key=value> \
 #     --label <key=value> … --annotation <key=value> … --out gs://<bucket>/<prefix> \
 #     > "$log" 2>&1 < /dev/null
@@ -129,7 +131,7 @@ usage() {
   cat << 'USAGE'
 usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harness <commit>
                                             (--build <commit> | --from-image <ref>@sha256:<64 hex>)…
-                                            [--fixed <commit or image>]…
+                                            --fixed <clone-era fixed commit or image>…
                                             --namespace <namespace> [--kubeconfig <path>]
                                             --node-selector <key=value>[,<key=value>…]
                                             [--label <key=value>]… [--annotation <key=value>]…
@@ -140,8 +142,8 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
   --harness        the full commit reviewclonereplay is built at.
   --build          a full commit whose ./cmd/legion is built and run; repeatable.
   --from-image     an image whose /opt/legion/bin/legion runs in a container of it; repeatable.
-  --fixed          a --build or --from-image expected to hold the fix; repeatable (default: the
-                   --build at --harness's commit).
+  --fixed          required: a clone-era --build or --from-image expected to repair missing
+                   ancestors and clean up failed setup; repeatable, with no default.
   --namespace      the namespace the Job is created in.
   --kubeconfig     the kubeconfig of the cluster the Job is created on.
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
@@ -153,6 +155,10 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
 
 The values of --namespace, --node-selector, --out and of the labels and annotations are the
 deployment's own; this public repository carries none of them.
+The harness commit does not classify a candidate. Name at least one clone-era fixed candidate
+with --fixed and one clone-era negative control. Shared-workspace binaries are not candidates
+for these legacy clone assertions. Use shared-review-kind.sh and review-head-relaunch.sh for them.
+
 
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not
 run and nothing is proved; 3 the Job reached no result inside its deadline.
@@ -239,10 +245,6 @@ esac
 # whether it is expected to hold the fix.
 expected_fixed() { # expected_fixed <commit or image>: whether it is named to hold the fix
   local named
-  if [ "${#fixed_inputs[@]}" -eq 0 ]; then
-    [ "$1" = "$harness" ]
-    return
-  fi
   for named in "${fixed_inputs[@]}"; do
     [ "$named" != "$1" ] || return 0
   done
@@ -281,7 +283,7 @@ for ref in "${from_images[@]}"; do
   image_specs+=("image-$index $expect $ref")
 done
 [[ " ${binary_fixed[*]} " == *" fixed "* ]] ||
-  refuse "no binary is expected to hold the fix: pass a --build at --harness's commit, or name one with --fixed"
+  refuse "no clone-era fixed candidate: explicitly name a --build or --from-image with --fixed"
 [[ " ${binary_fixed[*]} " == *" unfixed "* ]] ||
   refuse "every binary is expected to hold the fix: the run needs one that does not, its negative control"
 

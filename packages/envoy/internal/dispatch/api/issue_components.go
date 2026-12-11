@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -74,10 +75,16 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 		sort.Strings(parsed.IDs)
 		return parsed, true, nil
 	case "none":
-		if input.Reason == nil || strings.TrimSpace(*input.Reason) == "" {
+		// The reason is markdown every reader of the issue is shown as the tree the server reads it
+		// into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
+		reason := ""
+		if input.Reason != nil {
+			reason = strings.TrimSpace(pmdoc.LineFeeds(*input.Reason))
+		}
+		if reason == "" {
 			return nil, true, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
 		}
-		parsed.Reason = strings.TrimSpace(*input.Reason)
+		parsed.Reason = reason
 		return parsed, true, nil
 	}
 	return nil, true, errorf(apicode.ComponentsInput, "components.mode must be inherit, explicit, or none")
