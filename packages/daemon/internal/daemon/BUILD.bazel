@@ -403,6 +403,7 @@ go_test(
         "first_message_identity_live_test.go",
         "first_message_live_test.go",
         "first_message_phase_live_test.go",
+        "first_message_removed_live_test.go",
         "first_message_revalidate_live_test.go",
         "first_message_scope_live_test.go",
         "first_message_turn_test.go",
