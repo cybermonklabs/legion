@@ -301,8 +301,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-children",
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
-    // The child's own row, not the panel: the panel is in the DOM while another tab is open.
-    ready: (page) => [page.locator("#issue-children-panel").getByRole("listitem").first()],
+    // Inside the tab's panel, which is in the DOM while another tab is open: the first row of the
+    // list of children, read in that list alone and never in the map above it; and the map's first
+    // card, which its own chunk draws once the map's read has answered, after the list.
+    ready: (page) => {
+      const panel = page.locator("#issue-children-panel");
+      return [
+        panel.locator(":scope > ul > li").first(),
+        panel.getByTestId("issue-map").locator("[data-map-card]").first(),
+      ];
+    },
   },
   {
     kind: "reviewed",

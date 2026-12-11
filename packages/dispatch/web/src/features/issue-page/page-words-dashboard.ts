@@ -138,7 +138,7 @@ const {
   stopped: declineStopped,
   ...declineWords
 } = ASK_DECLINE_WORDS;
-const { rewrite_refused, ...menuWords } = ASK_MENU_WORDS;
+const { hand_on_refused, rewrite_refused, ...menuWords } = ASK_MENU_WORDS;
 const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 
 /**
@@ -177,7 +177,7 @@ export const ASK_BODY_ANSWERS = freeze({
     stopped: answerStopped,
   },
   hand_on: { failed: handOnFailed, handing_on },
-  menu: { rewrite_refused },
+  menu: { hand_on_refused, rewrite_refused },
 } as const);
 
 /** The decision card's words that it draws wherever it draws the part that holds them: every

@@ -11,7 +11,7 @@
 # Sourced, never run.
 #
 # Every function here that holds a DSN or a connection string turns the shell's xtrace off for
-# itself (`local -`), the rule lib/process-tree.sh's env_of states for every reader of a secret, so
+# itself (`local -`), as lib/process-tree.sh's names_dir does for its environment read, so
 # a run under `bash -x` traces no password from inside them. A caller's own line that passes a DSN
 # still carries it into the trace. So a caller whose DSN is the value of NAME itself, `"$NAME"` at
 # the call, passes NAME alone, to require_loopback_env, run_database_url_env or psql_env. A caller

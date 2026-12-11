@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Dir is the directory of a repository that holds its spec files.
@@ -643,11 +644,6 @@ func runeOffset(text string, n int) int {
 	return len(text)
 }
 
-// RowQueryer is what Insert writes a row through: a transaction (pgx.Tx) or a pool.
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // Row is one row of spec_check_results before it is written: what the request or Dispatch's read
 // of the run and the spec files gave, the run read whole (oauthwire.Run), from which the row's
 // repository, commit, check run, run and attempt columns and the attestation's subject and run are
@@ -665,7 +661,7 @@ type Row struct {
 // it, whose recorded_at is the row's own (the transaction's now(), written in UTC with a Z so
 // every reader decodes one instant the same way), and answers the row as the read answers it.
 // Nothing updates or deletes a row.
-func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, error) {
+func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResult, error) {
 	run := row.Run
 	statement := model.SpecCheckAttestation{
 		Type: inTotoStatementType,
@@ -725,7 +721,7 @@ func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, 
 // and Dispatch stores the default lowercased, so both sides are compared lowercased, as every
 // comparison of a repository is (defaultRepositoryIs). The results route asks it of the run its
 // token names; Dispatch's read of a CI-results run asks DefaultRepositoryProjects, by the same test.
-func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, renames refs.Renames, project, repository string) (bool, error) {
+func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, renames refs.Renames, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs(renames, "$2")+`)`,
@@ -742,7 +738,7 @@ func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, renames refs
 // is given every such project rather than one: Dispatch's intake and its CI reconcile pass ask it
 // which project a CI-results run of the repository is read for, and the read refuses a run of a
 // repository two projects default to.
-func DefaultRepositoryProjects(ctx context.Context, q Queryer, renames refs.Renames, repository string) ([]string, error) {
+func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, renames refs.Renames, repository string) ([]string, error) {
 	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs(renames, "$1")+` order by key`, repository)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
@@ -762,16 +758,10 @@ func defaultRepositoryIs(renames refs.Renames, repository string) string {
 	return `lower(` + refs.CanonicalRepoSQL(renames, "default_repo") + `) = lower(` + repository + `)`
 }
 
-// Queryer is what Results, ReadsAt and DefaultRepositoryProjects read rows through: a transaction
-// (pgx.Tx) or a pool.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // Results is the results read, GET /api/v1/projects/{key}/results's: every stored result of
 // project at commit, of check alone where check is not empty, newest first by record number, each
 // as Insert answered it.
-func Results(ctx context.Context, q Queryer, project, commit, check string) ([]model.SpecCheckResult, error) {
+func Results(ctx context.Context, q store.Queryer, project, commit, check string) ([]model.SpecCheckResult, error) {
 	rows, err := q.Query(ctx, `
 		select id::text, seq, attestation from spec_check_results
 		where project_key = $1 and commit_sha = $2 and ($3 = '' or check_id = $3)
