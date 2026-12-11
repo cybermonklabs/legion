@@ -146,13 +146,14 @@ A complete all-reused Bazel invocation may have no new rows: the pre-execution l
 BEP graph must account for every target and Go result, and it is reported as reused, not executed.
 A Go job the run does not hold is listed as absent.
 
-`cpu --by-invocation` matches each test and outside row to the top-level events file that names
-its package and contains its start (a Bazel target's file, which holds no `Time` stamps, holds instead the
-rows its window was taken from, bazel_window); where two or more such files contain it, to the one
-whose events ran at least one of the tests the row's `-test.run` names (an anchored `^(A|B|...)$`
-list) and no other top-level test. Two such files are an ambiguity; where there is none, the row is
-refused, naming that cause. When no file matches, only the skip counter's control step can supply a
-match, and only if no other step shares that second. A control key adds the CPU row's class and
+`cpu --by-invocation` binds each Bazel row to a BEP configuration/run/shard/attempt and its live
+events through the producer's canonical identities and filenames.
+It never infers a Bazel timeline from an untimed replay, package or test selector.
+Missing or ambiguous evidence is named and refused.
+For native records it matches a row to the top-level events file that names its package and
+contains its start; where several files contain it, their tests must uniquely match its selector.
+When no native file matches, only the skip counter's control step can supply a match,
+and only if no other step shares that second. A control key adds the CPU row's class and
 rank by start; `-test.run` is shown beside it. It prints each row's CPU and wall seconds, then
 disjoint test, outside and control subtotals per package and job, with list and run rows apart.
 Nested rows and the total follow `cpu`.
@@ -163,8 +164,8 @@ tab-separated `job, ratio, A1 or B1` line per job to judge; a ratio must be belo
 `--rows` selector adds a package comparison for that job. Take it from the `selector` column
 of `cpu --by-invocation`.
 Row walls come from package-level Elapsed when present, otherwise from the CPU wall.
-For a Bazel invocation, InvocationRow.wall_s is the result's BEP testAttemptDurationMillis
-divided by 1000, not the converter's wall time.
+A Bazel invocation's Elapsed is its bound live stream's, which the wrapper's `test2json -t` took
+while the binary ran; an untimed replay, whose package Elapsed is the BEP attempt time, binds no row.
 `--changes` accepts tab-separated `package, moved:old->new, reason` records to compare the
 old invocation at the reference with the new one at the runs. A requested head package absent
 from both the reference runs and `--base-sha`'s tree is printed but not judged.
@@ -285,7 +286,7 @@ through the gh CLI and gh's own credentials, holds every response in memory but 
 `kept` reads, which it reads a line at a time as gh prints them, and writes no file but the
 artifacts gh downloads into its temporary directory, each removed once read.
 
-Standard library only. Its tests are in go_cpu_record.test.sh.
+Standard library only.
 """
 
 import argparse
@@ -304,7 +305,9 @@ import tempfile
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 # No __pycache__ beside the scripts this one loads below: it writes no file but the artifacts it
 # downloads, as its header says.
@@ -319,6 +322,9 @@ go_cpu_runner = importlib.util.module_from_spec(RUNNER_SPEC)
 RUNNER_SPEC.loader.exec_module(go_cpu_runner)
 is_number, read_rows = go_cpu_runner.is_number, go_cpu_runner.read_rows
 ROW_CLASSES, IN_TOTAL = go_cpu_runner.ROW_CLASSES, go_cpu_runner.IN_TOTAL
+EVENTS_SPEC = importlib.util.spec_from_file_location("bazel_go_test_events", Path(__file__).with_name("bazel-go-test-events.py"))
+bazel_events = importlib.util.module_from_spec(EVENTS_SPEC)
+EVENTS_SPEC.loader.exec_module(bazel_events)
 
 REPO = "cybermonklabs/legion"
 # The page of a run's jobs: GitHub answers a page of 100 jobs of a large run with HTTP 502, and
@@ -355,11 +361,12 @@ HISTORICAL_JOB_NAMES = {
 }
 SKIP_COUNTER_STEP = "Test the database skip counter"
 # The pg-stat run's invocation: its gotestsum file before the Bazel cutover; then the events
-# .github/actions/bazel-test wrote for the pg-stat unit's one target; then the events it wrote
-# for api_pg_stat_test in the race-impossible unit, which runs the job's four targets in one
-# bazel test; and now that file under the name of its first run, shard and attempt (-1-0-1), which
-# bazel-test gives each executed result's events. The older names stay for the runs that wrote
-# them.
+# .github/actions/bazel-test wrote for the pg-stat unit's one target; then, and again now, the
+# events it writes for api_pg_stat_test in the race-impossible unit, which runs the job's four
+# targets in one bazel test: `.github/scripts/bazel-go-test-events.py#event_filename` gives a
+# one-configuration, unsharded, one-run, one-attempt result that name. Between #8235 and the
+# merge of INFRA-7830, bazel-test named that file after its first run, shard and attempt
+# (-1-0-1). The older names stay for the runs that wrote them.
 PG_STAT_INVOCATIONS = (
     "race-impossible-internal-dispatch-api-pg-stat",
     "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
@@ -1397,73 +1404,29 @@ def json_events(path: Path):
                 yield event
 
 
-def bazel_cache_evidence(artifact: Path) -> dict:
-    """Read observed BEP results, never replayed logs, to account for a job's executed and reused
-    Go results.
-
-    The pre-execution ledger names every invocation, and each invocation's executed.jsonl names
-    the events file of each executed result by its BEP id. Require a complete BEP event graph,
-    every selected target, every Go summary/result, and the events of every executed result, so
-    missing evidence cannot look like reuse."""
-    root = artifact / "bazel"
-    if not root.exists():
-        return {}
-    reused, executed = 0, 0
+def event_records(path: Path):
+    if path.parent.name != "live":
+        yield from json_events(path)
+        return
     try:
-        names = [json.loads(line)["name"] for line in (root / "invocations.jsonl").read_text().splitlines()]
-        if not names or len(names) != len(set(names)) or set(names) != {
-                path.name for path in root.iterdir() if path.is_dir()}:
-            raise ValueError("missing or duplicate invocation in the pre-execution ledger")
-        for name in names:
-            directory = root / name
-            files = {json.dumps(record["id"], sort_keys=True): record["events"]
-                     for record in map(json.loads, (directory / "executed.jsonl").read_text().splitlines())}
-            selected = {line.strip() for line in (directory / "targets.txt").read_text().splitlines() if line.strip()}
-            events = [json.loads(line) for line in (directory / "bep.json").read_text().splitlines()]
-            identities = [json.dumps(event["id"], sort_keys=True) for event in events]
-            announced = {json.dumps(child, sort_keys=True) for event in events for child in event.get("children", [])}
-            if (not selected or len(identities) != len(set(identities))
-                    or not announced.issubset(set(identities))
-                    or not any(event.get("lastMessage") is True for event in events)
-                    or not any(event.get("finished", {}).get("overallSuccess") is True
-                               and event["finished"].get("exitCode", {}).get("code", 0) == 0
-                               for event in events)):
-                raise ValueError(f"{name}: incomplete or unsuccessful BEP")
-            configured = {event["id"]["targetConfigured"]["label"]: event.get("configured", {})
-                          for event in events if "targetConfigured" in event["id"]}
-            if not selected.issubset({label.removeprefix("@@") for label in configured}):
-                raise ValueError(f"{name}: selected target missing from BEP")
-            for label, configured_target in configured.items():
-                if configured_target.get("targetKind") != "go_test rule":
-                    continue
-                results = [event for event in events if event["id"].get("testResult", {}).get("label") == label]
-                summaries = [event["testSummary"] for event in events
-                             if event["id"].get("testSummary", {}).get("label") == label]
-                if (not results or not summaries
-                        or any(summary.get("overallStatus") != BAZEL_PASSED for summary in summaries)
-                        or sum(summary.get("totalRunCount", 0) for summary in summaries) != len(results)):
-                    raise ValueError(f"{name}: missing Go results or summaries for {label}")
-                for event in results:
-                    result, identity = event["testResult"], event["id"]["testResult"]
-                    if result.get("cachedLocally") is True or result.get("executionInfo", {}).get("cachedRemotely") is True:
-                        if result.get("status") != BAZEL_PASSED:
-                            raise ValueError(f"{name}: non-passing cached result for {label}")
-                        reused += 1
-                    else:
-                        executed += 1
-                        events_file = files.get(json.dumps(identity, sort_keys=True))
-                        if events_file is None or not any(
-                                isinstance(row.get("Package"), str) for row in json_events(artifact / events_file)):
-                            raise ValueError(f"{name}: no execution events for {label}")
-        return {"reused": reused, "executed": executed,
-                "all_reused": reused > 0 and executed == 0 and not list(artifact.glob("*.jsonl"))}
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError) as error:
-        return {"why": f"Bazel execution/reuse evidence: {error}"}
+        previous, seen = None, set()
+        for event in bazel_events.events(path):
+            stamp = timestamp_ns(event.get("Time"))
+            if stamp is None:
+                raise ValueError("missing live timeline Time")
+            identity = json.dumps(event, sort_keys=True)
+            if identity in seen or (previous is not None and stamp < previous):
+                raise ValueError("duplicate live event or regressing live Time")
+            seen.add(identity)
+            previous = stamp
+            yield event
+    except (OSError, ValueError) as error:
+        raise MissingEvidence(f"{path.name}: {error}") from error
 
 
 def fetch(run: int, job: int, scratch: Path, *, inspect=None, bazel: bool = False) -> dict:
     """Read the downloaded CPU rows and optionally the caller's artifact data, and with `bazel` the
-    artifact's Bazel execution and reuse evidence (bazel_cache_evidence).
+    artifact's Bazel execution and reuse evidence (`.github/scripts/bazel-go-test-events.py#cache_evidence`).
     Remove the artifact as soon as the readers return."""
     name = ARTIFACT.format(job)
     into = scratch / name
@@ -1476,10 +1439,27 @@ def fetch(run: int, job: int, scratch: Path, *, inspect=None, bazel: bool = Fals
         rows, bad = read_rows(into / "cpu")
         found: dict = {"rows": rows, "bad": bad}
         if bazel:
-            found["bazel"] = bazel_cache_evidence(into)
+            found["bazel"] = bazel_events.cache_evidence(into)
         if inspect is not None:
+            if any(into.glob("bazel-*.jsonl")) or any("target" in row for _, row in rows):
+                job_name = gh_json(f"repos/{REPO}/actions/jobs/{job}").get("name", "")
+                suite = job_name.split(" / ", 1)[0]
+                if not suite:
+                    raise MissingEvidence(f"job {job}: no suite identity for BEP artifacts")
+                prefix = f"bazel-bep-{suite}-"
+                downloaded = into / "bep-download"
+                status, _, error = gh(["run", "download", str(run), "-R", REPO,
+                                       "-p", prefix + "*", "-D", str(downloaded)])
+                if status and NO_ARTIFACT not in error:
+                    raise MissingEvidence(f"job {job}: BEP download exited {status}: {last_line(error)}")
+                for directory in downloaded.glob(prefix + "*"):
+                    destination = into / "bep" / directory.name.removeprefix(prefix)
+                    destination.parent.mkdir(exist_ok=True)
+                    directory.rename(destination)
             found["inspection"] = inspect(into, rows)
         return found
+    except MissingEvidence as error:
+        return {"why": str(error)}
     finally:
         shutil.rmtree(into, ignore_errors=True)
 
@@ -1803,101 +1783,169 @@ class CloneSummary:
 class Invocation:
     raw_name: str
     name: str
-    first_ns: int
-    last_ns: int
+    first_ns: int | None
+    last_ns: int | None
     packages: set[str]
     elapsed: dict[str, float]
     ran: set[str]
     clones: dict[str, CloneSummary]
     # By package, the top-level tests the events ran (Action `run`, a Test with no `/`).
     tests: dict[str, set[str]]
-    # The CPU rows a Bazel invocation's window is taken from (bazel_window); each is matched to it
-    # by id. Empty for an invocation whose events carry their own times.
+    # A live Bazel invocation is bound to its CPU row by full BEP identity, not a test selector.
     rows: set[str] = field(default_factory=set)
+    event_path: Path | None = None
 
 
-def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
-    """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
-    it after the target ran, with `go tool test2json -t` over its test.log, dropping conversion-time
-    `Time` stamps but keeping per-test `Elapsed` and the BEP result's test time as package `Elapsed`.
-    Its test binary's own CPU rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
-    package whose -test.run selects every top-level test the file ran, else the package's rows
-    with no -test.run (a whole-package target). None when no row is its."""
-    selected, whole = [], []
-    for file in sorted((artifact / "cpu").glob("*.json")):
+class Invocations(list):
+    def __init__(self, gaps):
+        super().__init__()
+        self.gaps = gaps
+
+
+def _parse_event_stream(path: Path):
+    first, last = None, None
+    packages, ran, no_binary = set(), set(), set()
+    elapsed, clones, tests = {}, {}, defaultdict(set)
+    for event in event_records(path):
+        stamp = event.get("Time")
+        if isinstance(stamp, str):
+            if first is None:
+                first = stamp
+            last = stamp
+        package = event.get("Package")
+        if not isinstance(package, str):
+            continue
+        packages.add(package)
+        if test := event.get("Test"):
+            if event.get("Action") == "run":
+                ran.add(package)
+                if isinstance(test, str) and "/" not in test:
+                    tests[package].add(test)
+        else:
+            output = event.get("Output")
+            if event.get("Action") == "output" and isinstance(output, str) and (
+                match := CLONE_SUMMARY.fullmatch(output)
+            ):
+                count, *seconds = match.groups()
+                clones[package] = CloneSummary(int(count), *map(float, seconds))
+            if "FailedBuild" in event or (
+                isinstance(output, str)
+                and any(mark in output for mark in ("[no test files]", "[build failed]", "[setup failed]"))
+            ):
+                no_binary.add(package)
+            if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
+                elapsed[package] = event["Elapsed"]
+    return first, last, packages, elapsed, (ran | elapsed.keys()) - no_binary, clones, tests
+
+
+def bazel_streams(artifact: Path):
+    """Canonical per-result names; only a uniquely bound live stream supplies a timeline."""
+    calls, replay = {}, {}
+    cpu_rows = []
+    wanted_calls = set()
+    bazel_evidence = ((artifact / "bep").is_dir() or any(artifact.glob("bazel-*.jsonl"))
+                      or any((artifact / "live").glob("*.jsonl")))
+    for path in sorted((artifact / "cpu").glob("*.json")):
         try:
-            row = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            row = json.loads(path.read_bytes())
+        except (OSError, ValueError) as error:
+            if bazel_evidence:
+                raise MissingEvidence(f"{path.name}: invalid CPU row: {error}") from error
+            # Native invocation parsing historically left invalid CPU files to read_rows.
             continue
-        directory = package_dir(str(row.get("cwd", ""))) if isinstance(row, dict) else None
-        if (not directory or row.get("parent") is not None
-                or not str(row.get("binary", "")).endswith(".test") or not package.endswith(f"/{directory}")
-                or not is_number(row.get("start")) or not is_number(row.get("wall_s"))):
-            continue
-        selector = test_run_arg(row.get("args") or [])
-        if selector == "-":
-            whole.append(row)
-            continue
+        if isinstance(row, dict) and "target" in row:
+            cpu_rows.append((path, row))
+            wanted_calls.add((row.get("unit"), str(row.get("leg"))))
+    for bep in sorted((artifact / "bep").glob("*/bep.json")):
+        unit, separator, leg = bep.parent.name.rpartition("-")
+        if not separator or not unit or not leg.isdigit():
+            raise MissingEvidence(f"{bep}: ambiguous unit/leg identity")
         try:
-            if tests and all(re.search(selector, test) for test in tests):
-                selected.append(row)
-        except re.error:
-            continue
-    rows = selected or whole
-    if not rows:
-        return None
-    starts = [round(row["start"] * MICROS) for row in rows]
-    ends = [start + round(row["wall_s"] * MICROS) for start, row in zip(starts, rows)]
-    return min(starts) * 1000, max(ends) * 1000, {str(row.get("id")) for row in rows}
+            configured, rows = bazel_events.results(bep.parent)
+            if ((unit, leg) not in wanted_calls
+                    and not any((artifact / bazel_events.event_filename(row, rows, unit, leg)).is_file()
+                                for row in rows if row["identity"]["label"] in configured)):
+                continue
+            calls[unit, leg] = rows
+            for row in rows:
+                if row["identity"]["label"] not in configured:
+                    continue
+                name = bazel_events.event_filename(row, rows, unit, leg)
+                if name in replay:
+                    raise ValueError("duplicate/conflicting event identity: " + name)
+                replay[name] = row
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise MissingEvidence(f"{bep}: invalid BEP identity: {error}") from error
+    live, gaps = {}, []
+    used = set()
+    for path, row in cpu_rows:
+        try:
+            if not isinstance(row, dict) or "target" not in row or row.get("parent"):
+                continue
+            if any(str(arg).startswith("-test.list") for arg in row.get("args") or []):
+                continue
+            identity = row.get("id")
+            if not isinstance(identity, str) or path.stem != identity:
+                raise ValueError("CPU row filename/id differs")
+            call = (row.get("unit"), str(row.get("leg")))
+            rows = calls.get(call)
+            if rows is None:
+                raise ValueError(f"missing BEP for unit/leg {call}")
+            matches = bazel_events.matching_results(row, rows)
+            if len(matches) != 1:
+                raise ValueError(f"{len(matches)} matching configuration/run/shard/attempt identities")
+            name = bazel_events.event_filename(matches[0], rows, *call)
+            if name in used:
+                raise ValueError("duplicate/conflicting CPU result identity: " + name)
+            used.add(name)
+            expected = f"live/{identity}.jsonl"
+            if row.get("live") != expected or not (artifact / expected).is_file():
+                raise ValueError("missing live timeline: " + str(row.get("live_unread") or expected))
+            gap = bazel_events.capture_end_gap(row)
+            if gap:
+                raise ValueError(gap)
+            live[name] = (name.removesuffix(".jsonl"), artifact / expected, True, {identity},
+                          (row, matches[0]["result"]))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            gaps.append(f"{path.name}: {error}")
+    for path in (artifact / "live").glob("*.jsonl"):
+        if not any(stream[1] == path for stream in live.values()):
+            gaps.append(f"{path.name}: live timeline has no unambiguous CPU/BEP identity")
+    streams = list(live.values())
+    for path in sorted(artifact.glob("*.jsonl")):
+        if not path.name.startswith("bazel-"):
+            streams.append((path.stem, path, True, set(), None))
+        elif path.name not in live:
+            streams.append((path.stem, path, False, set(), None))
+            reason = "missing live timeline" if path.name in replay else "missing BEP result identity and live timeline"
+            gaps.append(f"{path.name}: {reason}")
+    for name in replay.keys() - live.keys():
+        # A cache hit ran in no step of this job, so no CPU row, live timeline or upload is its.
+        if not (artifact / name).is_file() and bazel_events.execution(replay[name]["result"]) == "executed":
+            gaps.append(f"{name}: missing live timeline and untimed result upload")
+    return streams, gaps
 
 
 def artifact_invocations(artifact: Path) -> list[Invocation]:
-    invocations = []
+    streams, gaps = bazel_streams(artifact)
+    invocations = Invocations(gaps)
     writers = Counter()
-    for path in sorted(artifact.glob("*.jsonl")):
-        first, last = None, None
-        packages, ran, no_binary = set(), set(), set()
-        elapsed, clones, tests = {}, {}, defaultdict(set)
-        for event in json_events(path):
-            stamp = event.get("Time")
-            if isinstance(stamp, str):
-                if first is None:
-                    first = stamp
-                last = stamp
-            package = event.get("Package")
-            if not isinstance(package, str):
-                continue
-            packages.add(package)
-            if test := event.get("Test"):
-                if event.get("Action") == "run":
-                    ran.add(package)
-                    if isinstance(test, str) and "/" not in test:
-                        tests[package].add(test)
-            else:
-                output = event.get("Output")
-                if event.get("Action") == "output" and isinstance(output, str) and (
-                    match := CLONE_SUMMARY.fullmatch(output)
-                ):
-                    count, *seconds = match.groups()
-                    clones[package] = CloneSummary(int(count), *map(float, seconds))
-                if "FailedBuild" in event or (
-                    isinstance(output, str)
-                    and any(mark in output for mark in ("[no test files]", "[build failed]", "[setup failed]"))
-                ):
-                    no_binary.add(package)
-                if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
-                    elapsed[package] = event["Elapsed"]
+    for name, path, timed, rows, binding in streams:
+        first, last, packages, elapsed, ran_pkgs, clones, tests = _parse_event_stream(path)
         start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
-        rows = set()
-        if (start_ns is None or end_ns is None) and path.name.startswith("bazel-") and len(packages) == 1:
-            package = next(iter(packages))
-            window = bazel_window(artifact, package, tests.get(package, set()))
-            if window is not None:
-                start_ns, end_ns, rows = window
-        if start_ns is not None and end_ns is not None:
-            invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
-                                          (ran | elapsed.keys()) - no_binary, clones, tests, rows))
-    for inv in sorted(invocations, key=lambda inv: (inv.first_ns, inv.raw_name)):
+        if binding is not None:
+            first_s = Decimal(start_ns) / 10**9 if start_ns is not None else None
+            last_s = Decimal(end_ns) / 10**9 if end_ns is not None else None
+            gap = bazel_events.live_window_gap(*binding, first_s, last_s)
+            if gap:
+                gaps.append(f"{path.name}: {gap}")
+                timed = False
+        if (start_ns is not None and end_ns is not None) or not timed:
+            invocations.append(Invocation(name, name, start_ns if timed else None, end_ns if timed else None,
+                                          packages, elapsed, ran_pkgs, clones, tests, rows, path))
+        elif path.parent.name == "live":
+            gaps.append(f"{path.name}: missing live timeline Time")
+    for inv in sorted(invocations, key=lambda inv: (inv.first_ns is None, inv.first_ns or 0, inv.raw_name)):
         writer, sep, part = inv.raw_name.rpartition("-")
         if sep and writer in RANDOM_INVOCATIONS and len(part) == RANDOM_INVOCATIONS[writer]:
             writers[writer] += 1
@@ -1967,6 +2015,8 @@ def invocation_rows(
     entry: dict, rows: list[tuple[str, dict]], invocations: list[Invocation], module: str, include_package,
 ) -> list[InvocationRow]:
     """Match top-level event files first; rank otherwise-unmatched skip counter controls by start."""
+    if getattr(invocations, "gaps", None):
+        raise MissingEvidence("; ".join(invocations.gaps))
     job = HISTORICAL_JOB_NAMES.get(entry["name"], entry["name"])
     by_package = defaultdict(list)
     for inv in invocations:
@@ -2329,7 +2379,7 @@ def source_tests(repo: Path, sha: str, packages: dict[str, str]) -> set[tuple[st
 
 def test_executions(path: Path, head_sha: str, packages: set[str] | None = None) -> dict[tuple[str, str, int], str]:
     ranks, active, verdicts = Counter(), {}, {}
-    for event in json_events(path):
+    for event in event_records(path):
         package, name, action = (event.get(key) for key in ("Package", "Test", "Action"))
         if not package or not name or (packages is not None and package not in packages):
             continue
@@ -2356,6 +2406,7 @@ class KeptEvents:
     controls: bool
     missing_packages: set[str]
     has_events: bool
+    gaps: list[str] = field(default_factory=list)
 
 
 def kept_events(artifact: Path, rows, name: str, module: str, changed: set[str], head_sha: str) -> KeptEvents:
@@ -2367,14 +2418,17 @@ def kept_events(artifact: Path, rows, name: str, module: str, changed: set[str],
         }
     invocations, tests = {}, {}
     has_events = False
-    for inv in artifact_invocations(artifact):
+    invs = artifact_invocations(artifact)
+    for inv in invs:
         has_events = True
         selected = inv.packages if name in GO_JOBS else inv.packages & changed
         if selected:
+            if inv.name in invocations:
+                raise MissingEvidence("duplicate/conflicting invocation identity: " + inv.name)
             invocations[inv.name] = selected
             missing_packages.difference_update(selected)
             tests.update(((inv.name, *key), verdict) for key, verdict in
-                         test_executions(artifact / f"{inv.raw_name}.jsonl", head_sha, selected).items())
+                         test_executions(inv.event_path, head_sha, selected).items())
     has_controls = False
     controls = artifact / "controls" / Path(SKIP_HARNESS).name
     if name == SKIP_COUNTER_JOB:
@@ -2384,9 +2438,10 @@ def kept_events(artifact: Path, rows, name: str, module: str, changed: set[str],
                 has_controls = True
                 invocation = f"controls/{Path(SKIP_HARNESS).name}/{case.name}"
                 invocations[invocation] = inv.packages
+                stream = inv.event_path or (case / f"{inv.raw_name}.jsonl")
                 tests.update(((invocation, *key), verdict) for key, verdict in
-                             test_executions(case / f"{inv.raw_name}.jsonl", head_sha).items())
-    return KeptEvents(invocations, tests, has_controls, missing_packages, has_events)
+                             test_executions(stream, head_sha).items())
+    return KeptEvents(invocations, tests, has_controls, missing_packages, has_events, invs.gaps)
 
 
 @dataclass
@@ -2537,24 +2592,30 @@ def kept_log(lines, harnesses: set[str], steps: list[dict]) -> KeptLog:
     return result
 
 
-def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Of each of the labels a BEP file holds: its verdict (its testSummary's overallStatus), and
-    the test.log of the last attempt of each of its shards and runs, by its path under testlogs/,
-    where .github/actions/bazel-test keeps it (the path after the log's URI's /testlogs/)."""
-    statuses, logs = {}, defaultdict(dict)
-    for event in json_events(bep) if bep.is_file() else ():
-        ident = event.get("id") or {}
-        if (summary := ident.get("testSummary")) and summary.get("label") in labels:
-            statuses[summary["label"]] = str((event.get("testSummary") or {}).get("overallStatus"))
-        elif (test := ident.get("testResult")) and test.get("label") in labels:
-            for output in (event.get("testResult") or {}).get("testActionOutput") or ():
-                uri = str(output.get("uri", ""))
-                if output.get("name") != "test.log" or "/testlogs/" not in uri:
-                    continue
-                shard, attempt = (test.get("shard", 0), test.get("run", 0)), test.get("attempt", 0)
-                if attempt >= logs[test["label"]].get(shard, (-1, ""))[0]:
-                    logs[test["label"]][shard] = (attempt, uri.split("/testlogs/", 1)[1])
-    return statuses, {label: [path for _, (_, path) in sorted(shards.items())] for label, shards in logs.items()}
+def bazel_tests(bep: Path, labels: set[str]) -> tuple[dict[str, dict[str, str]], dict[str, list[tuple[str, str]]]]:
+    """Canonical final attempts and summary verdicts; copied logs still allow the flat layout."""
+    if not bep.is_file():
+        return {}, {}
+    try:
+        _, rows = bazel_events.results(bep.parent)
+        statuses, logs = defaultdict(dict), defaultdict(list)
+        for (label, config), summary in rows.summaries.items():
+            if label in labels:
+                statuses[label][config] = str(summary.get("overallStatus"))
+        for row in bazel_events.final_attempts(rows, labels):
+            logs[row["identity"]["label"]].append((row["configuration"], str(row["relative"])))
+        return statuses, logs
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise MissingEvidence(f"{bep}: invalid BEP result identity: {error}") from error
+
+
+def _resolve_copied_log(into: Path, config_dir: str, relative: str) -> Path:
+    """Resolve a copied test.log under the configuration-scoped layout, falling back to legacy flat layout."""
+    scoped = into / "testlogs" / config_dir / relative
+    if scoped.is_file():
+        return scoped
+    legacy = into / "testlogs" / relative
+    return legacy if legacy.is_file() else scoped
 
 
 def kept_targets(run: int, result: KeptLog, harnesses: set[str], scratch: Path) -> None:
@@ -2573,7 +2634,10 @@ def kept_targets(run: int, result: KeptLog, harnesses: set[str], scratch: Path) 
         try:
             statuses, logs = bazel_tests(into / "bep.json", wanted) if code == 0 else ({}, {})
             for label in sorted(wanted):
-                status, paths = statuses.get(label), [into / "testlogs" / path for path in logs.get(label, ())]
+                label_statuses = statuses.get(label) or {}
+                status = (BAZEL_PASSED if label_statuses and all(s == BAZEL_PASSED for s in label_statuses.values())
+                          else next((s for s in label_statuses.values() if s != BAZEL_PASSED), None))
+                paths = [_resolve_copied_log(into, config_dir, rel) for config_dir, rel in logs.get(label, ())]
                 if code != 0:
                     why = (f"no artifact {artifact}" if NO_ARTIFACT in err
                            else f"gh run download {run} -R {REPO} -n {artifact} exited {code}: {last_line(err)}")
@@ -2671,6 +2735,8 @@ class KeptCache:
             found = fetch(run, key, scratch,
                           inspect=lambda path, rows: kept_events(path, rows, name, self.module, self.changed, head_sha))
             events, why = found.get("inspection"), found.get("why")
+            if events and events.gaps:
+                why = "; ".join(events.gaps)
             if events and not events.has_events:
                 why = f"no top-level events in {ARTIFACT.format(key)}"
             elif events and events.missing_packages:
@@ -2910,8 +2976,8 @@ def kept_command(args: argparse.Namespace) -> int:
                 if head_events is None:
                     hint = "; use --head-job for a missing job" if head_missing else ""
                     verdicts.fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
-                    # Its proofs are in its log and its Bazel targets, not in its Go events, which
-                    # the forced-order job of a Bazel run keeps none of: judge them still.
+                    # A proof job's proofs are in its log and its Bazel targets, not in its Go
+                    # events alone: a run that kept no events is still judged on them.
                     if not proof_job or not kept_job_ran(jobs[head_run].get(head_name)):
                         continue
                 for base, old in sources:
@@ -2954,9 +3020,18 @@ def kept_command(args: argparse.Namespace) -> int:
 
 def bars_events(artifact: Path, packages: set[str]) -> tuple[set[str], list[tuple[str, str, str, float]]]:
     proved, items = set(), []
-    for path in sorted(artifact.glob("*.jsonl")):
+    streams, gaps = bazel_streams(artifact)
+    if gaps:
+        raise MissingEvidence("; ".join(gaps))
+    for label_name, path, _, _, binding in streams:
         package_ends, test_ends, running, parents = set(), set(), set(), set()
-        for event in json_events(path):
+        first_ns, last_ns = None, None
+        for event in event_records(path):
+            stamp = timestamp_ns(event.get("Time"))
+            if stamp is not None:
+                if first_ns is None:
+                    first_ns = stamp
+                last_ns = stamp
             package = event.get("Package")
             if not isinstance(package, str) or package not in packages:
                 continue
@@ -2984,14 +3059,20 @@ def bars_events(artifact: Path, packages: set[str]) -> tuple[set[str], list[tupl
                         test_ends.add(package)
                     elapsed = event.get("Elapsed")
                     if key not in parents and is_number(elapsed) and math.isfinite(elapsed) and elapsed > 1:
-                        items.append((path.stem, package, name, elapsed))
+                        items.append((label_name, package, name, elapsed))
                     parents.discard(key)
             elif action in ("pass", "fail"):
                 elapsed = event.get("Elapsed")
                 if is_number(elapsed) and math.isfinite(elapsed) and elapsed >= 0:
                     package_ends.add(package)
                     if elapsed > 60:
-                        items.append((path.stem, package, "", elapsed))
+                        items.append((label_name, package, "", elapsed))
+        if binding is not None:
+            first_s = Decimal(first_ns) / 10**9 if first_ns is not None else None
+            last_s = Decimal(last_ns) / 10**9 if last_ns is not None else None
+            gap = bazel_events.live_window_gap(*binding, first_s, last_s)
+            if gap:
+                raise MissingEvidence(f"{path.name}: {gap}")
         proved.update(package_ends & test_ends)
     return proved, items
 

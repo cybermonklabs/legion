@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // eventWriteIDsVersion is the migration that records each UUID a marked status write stored on its
@@ -61,8 +63,14 @@ func runEventWriteIDsDown(t *testing.T, store *Store) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = store.Pool.Exec(context.Background(), string(down))
-	return err
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	return testdbcost.Migration(t, recordedDB, int64(eventWriteIDsVersion), "20261207134734_event_write_ids.down.sql", func() error {
+		_, err := store.Pool.Exec(context.Background(), string(down))
+		return err
+	})
 }
 
 // eventWriteIDsVersionRecorded is whether schema_migrations records the migration's version.

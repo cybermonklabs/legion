@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // beforeRefsDecisionsForms is the schema the seed's test stores its text at: the last migration
@@ -100,7 +101,14 @@ func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
 		t.Fatalf("begin the seed's transaction: %v", err)
 	}
 	defer seed.Rollback(ctx)
-	if _, err := seed.Exec(ctx, string(seedSQL)); err != nil {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, 20261126040600, "20261126040600_refs_decisions_forms_seed.up.sql", func() error {
+		_, err := seed.Exec(ctx, string(seedSQL))
+		return err
+	}); err != nil {
 		t.Fatalf("run the seed without committing it: %v", err)
 	}
 

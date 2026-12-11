@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/testwait",
         "//packages/envoy/pgdsn",
+        "//packages/envoy/testdbcost",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -30,6 +31,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testdbcost",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

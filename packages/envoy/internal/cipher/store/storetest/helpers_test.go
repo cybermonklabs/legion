@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 func embeddedMigrations(t *testing.T) int {
@@ -59,7 +60,7 @@ func (l testLogin) role() string { return l.url.User.Username() }
 // When t ends it drops, through server's login, every database the login still owns: its template
 // and every copy or build of it that no other cleanup dropped. Then it drops the login.
 // `drop database … with (force)` ends every other backend on the database, and server's login may
-// end more of them than the login may: the superuser of CI and of ownServer may end every backend,
+// end more of them than the login may: CI's superuser may end every backend,
 // and the issue pod's legion_test, which holds pg_signal_backend
 // (packages/daemon/docker/legion-testpg), every backend but a superuser's. The login itself may end
 // only its own role's backends, so its own drop fails with "permission denied to terminate process"
@@ -155,11 +156,23 @@ func (l testLogin) databaseOn(t *testing.T, template, prefix string, set ...stri
 // (testLogin.adminURL), with force: the drop ends every other backend on the database, or fails
 // where one of them is a backend the server's login may not end (newLogin says which it may end).
 // Where the drop fails it fails t with the statement and Postgres's error. It is the drop of both
-// cleanups of a login's databases, newLogin's and databaseOn's.
+// cleanups of a login's databases, newLogin's and databaseOn's, and each drop is a drop span of t's
+// (testdbcost), of the template where name is a broker_template_ database and of a test database
+// otherwise.
 func dropDatabase(t *testing.T, conn *pgx.Conn, name string) {
 	t.Helper()
+	kind := "test"
+	if strings.HasPrefix(name, "broker_template_") {
+		kind = "template"
+	}
+	drop := testdbcost.Start(t, "drop", "cipher.storetest.dropDatabase", testdbcost.String("database", kind), testdbcost.DB(name))
 	statement := "drop database if exists " + pgx.Identifier{name}.Sanitize() + " with (force)"
-	if _, err := conn.Exec(context.Background(), statement); err != nil {
+	err := drop.Statement(func() error {
+		_, err := conn.Exec(context.Background(), statement)
+		return err
+	})
+	drop.End(err)
+	if err != nil {
 		t.Errorf("%s: %v", statement, err)
 	}
 }
@@ -174,22 +187,4 @@ func databaseName(t *testing.T, databaseURL string) string {
 		t.Fatal("the URL of the test's own database does not parse")
 	}
 	return strings.TrimPrefix(parsed.Path, "/")
-}
-
-// holdTemplateLock takes the template lock, templateLockKey as takeTemplateLock takes it, on a
-// connection of its own to databaseURL and returns that connection, which a cleanup closes when t
-// ends, giving the lock back where the test has not. Postgres keeps an advisory lock per database,
-// so builders wait for what it holds only where databaseURL names the server's lockDatabase.
-func holdTemplateLock(t *testing.T, databaseURL string) *pgx.Conn {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("connect the holder of the template lock: %v", err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, "select pg_advisory_lock(hashtext($1))", templateLockKey); err != nil {
-		t.Fatalf("take the template lock: %v", err)
-	}
-	return conn
 }

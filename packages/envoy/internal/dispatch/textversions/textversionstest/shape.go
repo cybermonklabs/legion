@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // ProductionKind is one kind of item of production's keyword table: the rows, the items they are
@@ -168,7 +169,7 @@ var shapeAnswered = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 // Its first six issues hold each special version the rule must keep: the halved spec, the spec
 // version with no markdown, a title change between two spec versions, specs that repeat the
 // title's words past the positions a lexeme keeps, a title whose words stand next to each other
-// only in the spec, and an ask block.
+// only in the spec, and an ask block. The writing is timed as one seed span of t's (startSeed).
 func WriteProductionShape(t Failer, database *store.Store, broker *events.Broker, scale int) ProductionShape {
 	t.Helper()
 	if scale < shapeSpecials {
@@ -181,6 +182,10 @@ func WriteProductionShape(t Failer, database *store.Store, broker *events.Broker
 		issues: make([]ShapeIssue, scale+1), prior: make([]string, scale+1), retitles: make([]int, scale+1)}
 	w.large, w.small = corpus.split(rng)
 
+	seed := startSeed(t, "textversionstest.WriteProductionShape")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	rounds := 0
 	for _, steps := range plan.steps {
 		rounds = max(rounds, len(steps))
@@ -193,6 +198,7 @@ func WriteProductionShape(t Failer, database *store.Store, broker *events.Broker
 		}
 	}
 	w.writeDiffering()
+	seed.End(nil)
 	return w.shape
 }
 
@@ -475,7 +481,7 @@ func (w *shapeWriter) writeDiffering() {
 		t.Fatalf("the production shape needs %d spec versions whose vector differs and has %d to choose from", differing, len(candidates))
 	}
 	for _, index := range w.rng.Perm(len(candidates))[:differing] {
-		WriteDifferingSpecVector(t, w.database.Pool, candidates[index])
+		writeDifferingSpecVector(t, w.database.Pool, candidates[index], nil)
 	}
 }
 
@@ -491,12 +497,25 @@ type Execer interface {
 // a row whole. It fails t unless it wrote that one row, whose vector must hold a lexeme.
 // WriteProductionShape writes its differing versions so, WriteVersionKinds its one, and the search
 // test of the API at a past time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) one
-// of its issues' spec versions.
+// of its issues' spec versions. A direct call is timed as one seed span of t's (startSeed); Execer
+// exposes no database name, so the span has no database attribute.
 func WriteDifferingSpecVector(t Failer, db Execer, version SpecVersion) {
+	t.Helper()
+	seed := startSeed(t, "textversionstest.WriteDifferingSpecVector")
+	writeDifferingSpecVector(t, db, version, seed)
+	seed.End(nil)
+}
+
+// writeDifferingSpecVector shares the write with WriteProductionShape and WriteVersionKinds, whose
+// seed spans already enclose it.
+func writeDifferingSpecVector(t Failer, db Execer, version SpecVersion, seed *testdbcost.Span) {
 	t.Helper()
 	if tag, err := db.Exec(t.Context(), `
 		update artifact_versions set search = ts_delete(search, (tsvector_to_array(search))[1])
 		 where artifact_id = $1::uuid and number = $2 and length(search) > 0`, version.Artifact, version.Number); err != nil || tag.RowsAffected() != 1 {
+		if seed != nil {
+			seed.End(fmt.Errorf("write differing document vector: %v, %d rows", err, tag.RowsAffected()))
+		}
 		t.Fatalf("write the differing document vector of %s's version %d: %v, %d rows", version.Issue, version.Number, err, tag.RowsAffected())
 	}
 }
@@ -793,11 +812,16 @@ const (
 // title whose words stand next to each other only in the spec, an ask block, the long version, and
 // a differing stored document vector, which it writes after the rest, as WriteProductionShape
 // writes its differing ones. Issue ACME-1 also has a comment with an edit, a message, and an ask
-// with an edit and an answer (kindsPosts).
+// with an edit and an answer (kindsPosts). The writing is timed as one seed span of t's
+// (startSeed).
 func WriteVersionKinds(t Failer, database *store.Store, broker *events.Broker) VersionKinds {
 	t.Helper()
 	w := kindsWriter{t: t, database: database, broker: broker, vocabulary: kindsVocabulary(),
 		issues: make([]ShapeIssue, kindsIssues+1)}
+	seed := startSeed(t, "textversionstest.WriteVersionKinds")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	steps := make([][]string, kindsIssues+1)
 	rounds := 0
 	for n := 1; n <= kindsIssues; n++ {
@@ -811,7 +835,8 @@ func WriteVersionKinds(t Failer, database *store.Store, broker *events.Broker) V
 			}
 		}
 	}
-	WriteDifferingSpecVector(t, database.Pool, w.kinds.Differing)
+	writeDifferingSpecVector(t, database.Pool, w.kinds.Differing, nil)
+	seed.End(nil)
 	w.kinds.Issues = w.issues[1:]
 	return w.kinds
 }
@@ -823,11 +848,16 @@ func WriteVersionKinds(t Failer, database *store.Store, broker *events.Broker) V
 // issue_search_vector halves that spec in the issue row that names it. The halved version is
 // replaced, so the pass examines that row, and its parts pass the pass's size guard, so the pass
 // keeps the row whole. Writing and filling it takes more than a second, so it is apart from
-// WriteVersionKinds, for a test that holds the guard to write once.
+// WriteVersionKinds, for a test that holds the guard to write once. The writing is timed as one
+// seed span of t's (startSeed).
 func WriteHalvedVersion(t Failer, database *store.Store, broker *events.Broker, n int) SpecVersion {
 	t.Helper()
 	vocabulary := kindsVocabulary()
 	title := kindsTitle(vocabulary, n)
+	seed := startSeed(t, "textversionstest.WriteHalvedVersion")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	var issue WrittenIssue
 	Commit(t, database, func(tx pgx.Tx) {
 		issue = InsertIssue(t, tx, n, title, kindsShortSpec(vocabulary, n, title, 1))
@@ -839,6 +869,7 @@ func WriteHalvedVersion(t Failer, database *store.Store, broker *events.Broker, 
 	Commit(t, database, func(tx pgx.Tx) {
 		AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, 3, kindsShortSpec(vocabulary, n, title, 3)))
 	})
+	seed.End(nil)
 	return SpecVersion{Issue: issue.Key, Artifact: issue.Artifact, Number: 2}
 }
 

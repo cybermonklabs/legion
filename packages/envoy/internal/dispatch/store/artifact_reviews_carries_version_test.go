@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // The two migrations of the record of a carry: the column with its default, its check, the rule
@@ -379,7 +380,15 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		t.Fatalf("begin the back-fill's transaction: %v", err)
 	}
 	defer open.Rollback(ctx)
-	if _, err := open.Exec(ctx, backFill); err != nil {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, int64(artifactReviewsCarriesVersionBackfillVersion),
+		"20261130181734_artifact_reviews_carries_version_backfill.up.sql", func() error {
+			_, err := open.Exec(ctx, backFill)
+			return err
+		}); err != nil {
 		t.Fatalf("run the back-fill: %v", err)
 	}
 	raceFourth := writeIn(testwait.Context(t), previousReleaseReviewInsert, "a chain the back-fill is filling, the release before's carry of version 3 to version 4 while the back-fill's transaction is open", race,

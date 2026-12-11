@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // newestEventFillMigration is the migration that fills each issue's newest-event pair
@@ -91,8 +92,14 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 	fillerPID := filler.PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
-		_, err := filler.Exec(ctx, string(fill))
-		done <- err
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = filler.Config().Database
+		}
+		done <- testdbcost.Migration(t, recordedDB, 20261125144002, newestEventFillMigration, func() error {
+			_, err := filler.Exec(ctx, string(fill))
+			return err
+		})
 	}()
 	// Its one bound is the test binary's deadline less testwait's margin (testwait.Until): a fill
 	// that waits behind the second transaction fails the test on the pass that reads it there, not

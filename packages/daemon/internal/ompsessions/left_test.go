@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -34,7 +35,7 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 
 // The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
 // client, whose own statements end before one would. The admin holds the row of the case's session
-// FOR UPDATE for leftRowHold while the client's Append waits for it, which a left
+// FOR UPDATE for leftRowHold after the watcher sees the client's Append waiting for it, which a left
 // statement_timeout or lock_timeout of 50 ms cancels; and the tracer waits leftPause, sending
 // nothing, before the second statement of the case's first Read transaction, in which a left
 // idle_in_transaction_session_timeout of 50 ms ends the connection.
@@ -43,8 +44,8 @@ const (
 	leftPause   = 150 * time.Millisecond
 )
 
-// leftBound bounds each of the test's waits for a backend to leave pg_stat_activity once its
-// client's Terminate went, and for the server's log to hold a line the test's own statement wrote.
+// leftBound bounds the row lock's acquisition, observation and release, Append's return after that
+// release, each wait for a backend to leave pg_stat_activity, and the wait for the server's log.
 const leftBound = 10 * time.Second
 
 // leftServerPort is PostgreSQL 16's port, which names its unix socket in its directory:
@@ -101,20 +102,26 @@ var leftNamesOnPostgres16 = leftNames{client: "legion_client", lockedOut: "left_
 // leftServer is how the case runner reaches the servers: the URLs of the test's superuser,
 // directly, on names.database (admin), on names.readOnly (adminRO) and on a database no case
 // writes (maintenance); of the client's login on names.database and on names.readOnly, and of
-// names.lockedOut on names.database, directly; of the PgBouncer entries and the admin console; and
-// the path of the server's jsonlog file.
+// names.lockedOut on names.database, directly; of the PgBouncer entries and the admin console; the
+// path of the server's jsonlog file; and the label of PostgreSQL 16's run, "own:<instance id>"
+// (testdb.ServerReading), which the spans of the databases made there carry, or "" where nothing
+// records (testdbcost.Recording).
 type leftServer struct {
 	names                              leftNames
 	admin, adminRO, maintenance        string
 	client, clientRO, lockedOut        string
 	pooled, pooled4, pooledRO, console string
 	log                                string
+	instanceID                         string
 }
 
 // startLeftServers starts PostgreSQL 16 (Postgres16Image) with docker, as startPool starts the
 // pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and a unix
 // socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no network
-// at all. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
+// at all. It reads the server's checkpoint counters once it answers and again before the container
+// is removed (testdb.ServerReading), so the checkpoints the test makes there are put on this
+// server; where nothing records (testdbcost.Recording), neither reading opens a connection. It
+// makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
 // (PoolImage) in front of it through the same socket: pool_mode = transaction,
 // max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
 // one login, which it trusts (its socket's directory is the test's alone too), and its admin, so
@@ -144,6 +151,10 @@ func startLeftServers(t *testing.T, docker string) leftServer {
 		"--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
 		"--entrypoint", "sh", Postgres16Image, "-c", postgres16Start)
 	awaitConnection(t, docker, name, "PostgreSQL 16", server.maintenance)
+	server.instanceID = testdb.ServerReading(t, server.maintenance, "before")
+	// Registered after runContainer's removal, so it runs before the container is removed.
+	maintenance := server.maintenance
+	t.Cleanup(func() { testdb.ServerReading(t, maintenance, "after") })
 	prepareLeftServer(t, server)
 
 	poolDir := startPool(t, docker, poolTarget{
@@ -192,34 +203,78 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 // prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
 // which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
 // login locked out of every table; and the two databases, each made as docs/testing.md asks
-// (strategy file_copy, then testdb.WithoutJIT). In each, public grants nothing to PUBLIC and USAGE
+// (strategy file_copy, then testdb.WithoutJIT), and each timed as a create span of its own, on the
+// server the test started (testdbcost.Server). In each, public grants nothing to PUBLIC and USAGE
 // and CREATE to the client's login, so that the client makes and owns the tables in names.database,
 // as a pod's agent login may, and neither the login locked out nor the role without rights reaches a
 // table. names.readOnly gets Oh My Pi's two tables, which the client's login may read and write,
 // with readOnlySession in them, and only then default_transaction_read_only = on, so that no session
 // starts on it before the default does: a database default reaches only the sessions that start
 // after it, and on names.database it would make every later case read-only.
+//
+// One connection to the server's postgres database makes the roles and then the two databases,
+// and it closes before the schema work starts. Each create span starts after that connection
+// opens and ends after its database's testdb.WithoutJIT, and its one statement is the CREATE
+// DATABASE.
 func prepareLeftServer(t *testing.T, s leftServer) {
 	t.Helper()
 	ctx := context.Background()
 	n, noRights := s.names, noRightsRole(t)
 	login := func(role string) string { return "CREATE ROLE " + role + " LOGIN" }
-	run := func(address string, statements ...string) {
+	connect := func(address string) *pgx.Conn {
 		t.Helper()
 		conn, err := pgx.Connect(ctx, address)
 		if err != nil {
 			t.Fatalf("connect to prepare the server: %v", err)
 		}
-		defer func() { _ = conn.Close(ctx) }()
-		for _, statement := range statements {
+		return conn
+	}
+	exec := func(span *testdbcost.Span, conn *pgx.Conn, statement string, more ...string) error {
+		err := span.Statement(func() error {
+			_, err := conn.Exec(ctx, statement)
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("prepare the server: %s: %w", statement, err)
+		}
+		for _, statement := range more {
 			if _, err := conn.Exec(ctx, statement); err != nil {
-				t.Fatalf("prepare the server: %s: %v", statement, err)
+				return fmt.Errorf("prepare the server: %s: %w", statement, err)
 			}
 		}
+		return nil
 	}
-	run(s.maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut),
-		"create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database),
-		"create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
+	run := func(address string, statements ...string) {
+		t.Helper()
+		conn := connect(address)
+		defer func() { _ = conn.Close(ctx) }()
+		if err := exec(nil, conn, statements[0], statements[1:]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	func() {
+		t.Helper()
+		conn := connect(s.maintenance)
+		defer func() { _ = conn.Close(ctx) }()
+		if err := exec(nil, conn, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut)); err != nil {
+			t.Fatal(err)
+		}
+		const strategy = testdbcost.StrategyFileCopy
+		database := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
+			testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID), testdbcost.Strategy(strategy))
+		err := exec(database, conn, "create database "+n.database+" strategy "+strategy, testdb.WithoutJIT(n.database))
+		database.End(err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readOnly := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
+			testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID), testdbcost.Strategy(strategy))
+		err = exec(readOnly, conn, "create database "+n.readOnly+" strategy "+strategy, testdb.WithoutJIT(n.readOnly))
+		readOnly.End(err)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}()
 	schema := []string{"REVOKE ALL ON SCHEMA public FROM PUBLIC", "GRANT USAGE, CREATE ON SCHEMA public TO " + n.client}
 	run(s.admin, schema...)
 	run(s.adminRO, slices.Concat(schema, createTables, []string{
@@ -948,50 +1003,94 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 }
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE for leftRowHold, and answers the application_name the watcher read in pg_stat_activity for
-// backend while it waited for that row, "" where it never saw it wait, or why the admin could not
-// hold the row.
+// UPDATE. It waits up to leftBound to see backend's ungranted lock request, then keeps the row
+// locked for a full leftRowHold, so scheduling before Append cannot use up its timeout exposure.
+// It answers the application_name the watcher read while backend waited, "" where it never saw
+// it wait (or its name was empty), or why holding, watching or releasing the row failed.
 func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
-	lock, err := r.admin.Begin(ctx)
+	holding, cancelHold := context.WithTimeout(ctx, leftBound)
+	lock, err := r.admin.Begin(holding)
 	if err != nil {
+		cancelHold()
 		return "", err
 	}
+	rollback := func() {
+		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), leftBound)
+		defer cancel()
+		_ = lock.Rollback(closing)
+	}
+	defer rollback()
 	var one int
-	if err := lock.QueryRow(ctx, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one); err != nil {
-		_ = lock.Rollback(ctx)
-		if err := o.ran("Append", client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt)); err != nil {
-			o.fail(condOperations, "Append = %v", err)
-		}
-		return "", fmt.Errorf("hold the session's row: %w", err)
+	holdErr := lock.QueryRow(holding, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one)
+	cancelHold()
+	if holdErr != nil {
+		rollback()
+		holdErr = fmt.Errorf("hold the session's row: %w", holdErr)
 	}
-	held := time.Now()
+
+	appending, cancelAppend := context.WithCancel(ctx)
+	defer cancelAppend()
 	done := make(chan error, 1)
-	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
+	go func() { done <- client.appendTo(appending, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
+	var appendErr error
+	finished := false
 	shown := ""
-	for shown == "" && time.Since(held) < leftRowHold {
-		var name string
-		var waiting bool
-		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
-			int64(backend)).Scan(&name, &waiting); err == nil && waiting {
-			shown = name
-		} else {
-			time.Sleep(5 * time.Millisecond)
+	if holdErr == nil {
+		watching, cancelWatch := context.WithTimeout(ctx, leftBound)
+		seen := false
+		testwait.Holds(leftBound, 5*time.Millisecond, func() bool {
+			select {
+			case appendErr = <-done:
+				finished = true
+				return true
+			default:
+			}
+			var waiting bool
+			if err := r.watcher.QueryRow(watching, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
+				int64(backend)).Scan(&shown, &waiting); err != nil {
+				holdErr = fmt.Errorf("watch backend %d waiting for the session's row: %w", backend, err)
+				return true
+			}
+			seen = waiting
+			if !seen {
+				shown = ""
+			}
+			return seen
+		})
+		cancelWatch()
+		if seen {
+			exposure := time.NewTimer(leftRowHold)
+			select {
+			case <-exposure.C:
+			case <-ctx.Done():
+				holdErr = ctx.Err()
+			}
+			exposure.Stop()
+		} else if !finished && holdErr == nil {
+			holdErr = fmt.Errorf("backend %d did not wait for the session's row within %s", backend, leftBound)
+		}
+		releasing, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), leftBound)
+		err := lock.Commit(releasing)
+		cancelRelease()
+		if err != nil {
+			rollback()
+			holdErr = errors.Join(holdErr, fmt.Errorf("release the session's row: %w", err))
 		}
 	}
-	time.Sleep(time.Until(held.Add(leftRowHold)))
-	if err := lock.Commit(ctx); err != nil {
-		_ = lock.Rollback(ctx)
-		return shown, fmt.Errorf("release the session's row: %w", err)
+	if !finished {
+		select {
+		case appendErr = <-done:
+		case <-time.After(leftBound):
+			// Both clients honour cancellation; the package's connection close has closeBound.
+			// Join before operate uses the client's connection again, including on release errors.
+			cancelAppend()
+			appendErr = errors.Join(fmt.Errorf("Append did not return within %s of the row's release", leftBound), <-done)
+		}
 	}
-	select {
-	case err = <-done:
-	case <-time.After(leftBound):
-		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+	if o.ran("Append", appendErr) != nil {
+		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, appendErr)
 	}
-	if o.ran("Append", err) != nil {
-		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, err)
-	}
-	return shown, nil
+	return shown, holdErr
 }
 
 // entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // Project is the project SeedProject writes, which the issues of InsertIssue, and so of
@@ -96,21 +97,43 @@ func (fixtureFailer) Fatalf(format string, args ...any) {
 // fixtureFailure is the panic of fixtureFailer's Fatalf.
 type fixtureFailure struct{ err error }
 
-// SeedProject writes project ACME.
+// startSeed starts a seed span of key (testdbcost.Start) for the test t is, or for no test's where
+// t is the failer a filled template's Fill writes through (WriteFixture), since no test owns that
+// work. Where nothing records it returns nil without reading t, as Start does.
+func startSeed(t Failer, key string) *testdbcost.Span {
+	if !testdbcost.Recording() {
+		return nil
+	}
+	test, _ := t.(testing.TB)
+	return testdbcost.Start(test, "seed", key)
+}
+
+// SeedProject writes project ACME, timed as a seed span of t's (startSeed).
 func SeedProject(t Failer, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(),
-		`insert into projects (key, name, default_assignee) values ($1, 'Acme', 'alice')`, Project); err != nil {
+	seed := startSeed(t, "textversionstest.SeedProject")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
+	_, err := database.Pool.Exec(t.Context(),
+		`insert into projects (key, name, default_assignee) values ($1, 'Acme', 'alice')`, Project)
+	seed.End(err)
+	if err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
 }
 
 // SeedIssue writes project ACME (SeedProject) and its issue ACME-1, Issue, with no primary
-// document (InsertIssue).
+// document (InsertIssue), timed as one seed span of t's (testdbcost).
 func SeedIssue(t testing.TB, database *store.Store) {
 	t.Helper()
+	seed := testdbcost.Start(t, "seed", "textversionstest.SeedIssue")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	SeedProject(t, database)
 	Commit(t, database, func(tx pgx.Tx) { InsertIssue(t, tx, 1, "Rotate the signing keys") })
+	seed.End(nil)
 }
 
 // Commit runs write in a transaction of its own on database and commits it, failing the test on
@@ -191,11 +214,16 @@ func OneEach(ids ...int64) []Written {
 // changing the text it reads, so each starts one version, and two that start none, an
 // issue.updated that keeps the title and an issue.claimed, a type no rule reads. It answers each
 // event with the versions it starts. It fails through t, a Failer, so a filled template's Fill
-// writes it as a test does.
+// writes it as a test does. The writing is timed as a seed span of t's (startSeed).
 func WriteIssue(t Failer, database *store.Store, broker *events.Broker, n int) []Written {
 	t.Helper()
+	seed := startSeed(t, "textversionstest.WriteIssue")
+	if seed != nil {
+		seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	}
 	var written []Written
 	Commit(t, database, func(tx pgx.Tx) { written = writeIssue(t, tx, broker, n) })
+	seed.End(nil)
 	return written
 }
 

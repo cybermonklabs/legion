@@ -2843,13 +2843,18 @@ label_failure_reason() {
 # label_texts VERB [REQUEST ANSWER] runs the label's entry (co, the label's checkout) with the
 # batch's Postgres as LEGION_TEST_PG_DSN, where its world walks, and the checkout's RIG_TEXTS_BIN
 # (load_label), where its binaries are. It writes output to $R/texts/label-texts.log, or to the
-# label's own log for `build`. A failure names the first failure line of the label's test
-# (`<file>_test.go:<line>: …`), or else the entry's own last line.
+# label's own log for `build`. On a CI runner (RUNNER_TEMP set) it gives the entry
+# LABEL_TEXTS_EVENTS, the job's go test events directory, where each of the entry's runs keeps its
+# events, and LABEL_TEXTS_BATCH, the label the batch runs (label, batch-scored's and run's), which
+# names each run's file; elsewhere LABEL_TEXTS_EVENTS is empty, which the entry reads as unset. A
+# failure names the first failure line of the label's test (`<file>_test.go:<line>: …`), or else
+# the entry's own last line.
 label_texts() {
   local log=${R:+$R/texts/label-texts.log} why
   [ -n "$log" ] || log=$P/label-texts.log
   mkdir -p "$(dirname -- "$log")"
-  LEGION_TEST_PG_DSN=$pg_url bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@" >>"$log" 2>&1 && return 0
+  LEGION_TEST_PG_DSN=$pg_url LABEL_TEXTS_EVENTS=${RUNNER_TEMP:+$RUNNER_TEMP/go-test-events} LABEL_TEXTS_BATCH=${label-} \
+    bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@" >>"$log" 2>&1 && return 0
   why=$(label_failure_reason "$log")
   fail "label-texts.sh $1 of the label at $co failed: $why; see $log"
 }

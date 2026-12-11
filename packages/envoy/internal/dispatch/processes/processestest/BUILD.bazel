@@ -13,5 +13,6 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/testdbcost",
     ],
 )

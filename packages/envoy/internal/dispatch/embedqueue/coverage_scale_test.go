@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // coverageScaleURLEnv names the Postgres server TestCoverageStatementScale builds its corpora on,
@@ -431,7 +432,14 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		t.Fatalf("random database name: %v", err)
 	}
 	name := "coverage_scale_" + strings.ReplaceAll(scale.text, ".", "_") + "_" + hex.EncodeToString(suffix[:])
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	const strategy = testdbcost.StrategyFileCopy
+	create := testdbcost.Start(t, "create", "embedqueue.measureCoverageAtScale", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(strategy))
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" strategy "+strategy)
+		return err
+	}); err != nil {
+		create.End(err)
 		t.Fatalf("create the database of scale %s: %v", scale.text, err)
 	}
 	t.Cleanup(func() { dropScaleDatabase(t, admin, name) })
@@ -444,13 +452,16 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	// runs of three on a pod's test server, and neither the fresh state nor the stale one would
 	// be the state it names.
 	if _, err := admin.Exec(ctx, "alter database "+name+" set synchronous_commit = on"); err != nil {
+		create.End(err)
 		t.Fatalf("make %s commit synchronously: %v", name, err)
 	}
 	// The measured database runs without JIT, as production's does; a clone takes none of its
 	// template's settings, so the copy the server starts on is set again (copyForServerStart).
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		create.End(err)
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
+	create.End(nil)
 	databaseURL := serverDatabaseURL(t, server, name)
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -576,13 +587,24 @@ func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []w
 	mustExec(t, database.Pool, `vacuum embeddings`)
 	builds := make([]windowIndexBuild, 0, len(coverageWindowIndexes))
 	for _, window := range coverageWindowIndexes {
-		migration, err := os.ReadFile(filepath.Join("..", "store", "migrations", window.migration+".up.sql"))
+		file := window.migration + ".up.sql"
+		migration, err := os.ReadFile(filepath.Join("..", "store", "migrations", file))
 		if err != nil {
 			t.Fatalf("%s: read the migration that builds %s: %v", stage, window.index, err)
 		}
 		mustExec(t, database.Pool, "drop index "+window.index)
 		started := time.Now()
-		if _, err := database.Pool.Exec(ctx, string(migration), pgx.QueryExecModeExec); err != nil {
+		digits, _, _ := strings.Cut(file, "_")
+		version, _ := strconv.ParseInt(digits, 10, 64)
+		// The build is the migration's own statement, timed as the migration it is.
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = database.Pool.Config().ConnConfig.Database
+		}
+		if err := testdbcost.Migration(t, recordedDB, version, file, func() error {
+			_, err := database.Pool.Exec(ctx, string(migration), pgx.QueryExecModeExec)
+			return err
+		}); err != nil {
 			t.Fatalf("%s: build %s by %s: %v", stage, window.index, window.migration, err)
 		}
 		build := windowIndexBuild{index: window.index, took: time.Since(started)}
@@ -681,7 +703,8 @@ const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorp
 // TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector and
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap. The first of the three
 // to ask builds the template while the package's other parallel tests run, and the other two wait
-// in its build (storetest.OpenFrom's once), so their leaf times include that wait.
+// in its build (storetest.OpenFrom's once), so their leaf times include that wait. The template's
+// migrate runs the runner's timers on the real clock, and its store keeps store.Open's pool.
 func openSmallCoverageCorpus(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, smallCoverageCorpusKey, func(databaseURL string) error {
@@ -699,7 +722,13 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 			return fmt.Errorf("migrate the corpus's template: %w", err)
 		}
 		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
+		// The corpus is the template's seed, timed as one.
+		seed := testdbcost.Start(t, "seed", "embedqueue.openSmallCoverageCorpus")
+		if seed != nil {
+			seed.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+		}
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
+		seed.End(nil)
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
 			mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
 			var unfrozen int64
@@ -888,7 +917,13 @@ func inMilliseconds(d time.Duration) string {
 // answers fails t.
 func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
 	awaitNoSessionOn(t, admin, name, "so Postgres drops it")
-	if _, err := admin.Exec(context.Background(), "drop database "+name); err != nil {
+	drop := testdbcost.Start(t, "drop", "embedqueue.dropScaleDatabase", testdbcost.String("database", "test"), testdbcost.DB(name))
+	err := drop.Statement(func() error {
+		_, err := admin.Exec(context.Background(), "drop database "+name)
+		return err
+	})
+	drop.End(err)
+	if err != nil {
 		t.Errorf("drop %s: %v", name, err)
 	}
 }
@@ -934,18 +969,28 @@ func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
 	ctx := context.Background()
 	copied := name + "_serve"
 	awaitNoSessionOn(t, admin, name, "so Postgres copies it to "+copied)
-	if _, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy file_copy"); err != nil {
+	const strategy = testdbcost.StrategyFileCopy
+	create := testdbcost.Start(t, "create", "embedqueue.copyForServerStart", testdbcost.String("database", "test"),
+		testdbcost.String("from", "template"), testdbcost.DB(copied), testdbcost.Strategy(strategy))
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy "+strategy)
+		return err
+	}); err != nil {
+		create.End(err)
 		t.Fatalf("copy %s to %s for the server's start: %v", name, copied, err)
 	}
 	fmt.Printf("coverage-scale-database: %s\n", copied)
 	if _, err := admin.Exec(ctx, "alter database "+copied+" set synchronous_commit = on"); err != nil {
+		create.End(err)
 		t.Fatalf("make %s commit synchronously: %v", copied, err)
 	}
 	// A clone takes none of its template's settings, so the copy the server starts on is set to
 	// run without JIT here, as production's database does (testdb.WithoutJIT).
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(copied)); err != nil {
+		create.End(err)
 		t.Fatalf("turn JIT off on %s: %v", copied, err)
 	}
+	create.End(nil)
 	conn, err := pgx.Connect(ctx, serverDatabaseURL(t, server, copied))
 	if err != nil {
 		t.Fatalf("connect to %s: %v", copied, err)

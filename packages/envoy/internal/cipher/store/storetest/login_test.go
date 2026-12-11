@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // A second login with CREATEDB runs the broker's tests on a server where another login already
@@ -91,11 +92,24 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 			t.Fatalf("connect as the login %s to the test's own database: %v", role, err)
 		}
 		defer owner.Close(ctx)
-		for _, statement := range []string{"create database " + made + " strategy file_copy", testdb.WithoutJIT(made)} {
-			if _, err := owner.Exec(ctx, statement); err != nil {
-				t.Fatalf("%s as the login %s: %v", statement, role, err)
-			}
+		// The create and the turn of JIT off are one create span of t's (testdbcost).
+		const strategy = testdbcost.StrategyFileCopy
+		create := testdbcost.Start(t, "create", "cipher.storetest.loginCleanup", testdbcost.String("database", "test"),
+			testdbcost.String("from", "empty"), testdbcost.DB(made), testdbcost.Strategy(strategy))
+		statement := "create database " + made + " strategy " + strategy
+		if err := create.Statement(func() error {
+			_, err := owner.Exec(ctx, statement)
+			return err
+		}); err != nil {
+			create.End(err)
+			t.Fatalf("%s as the login %s: %v", statement, role, err)
 		}
+		withoutJIT := testdb.WithoutJIT(made)
+		if _, err := owner.Exec(ctx, withoutJIT); err != nil {
+			create.End(err)
+			t.Fatalf("%s as the login %s: %v", withoutJIT, role, err)
+		}
+		create.End(nil)
 		// A copy made as the login, which databaseOn's cleanup drops before testdb.DatabaseOn's own
 		// drop as the login runs.
 		copied = databaseName(t, login.databaseOn(t, "", "broker_cleanup_test"))

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Bazel Go tests keep live timed test2json events beside their CPU rows and database spans, with target, package, unit, leg, run and shard identity.
+  The wrapper forwards each output channel unchanged, preserves the binary's exit or signal status, and reads the API pg-stat server's counters as well as the other configured test servers.
+  BEP-named testlogs and untimed event files retain configuration, run, shard and retry distinctions instead of overwriting another execution's evidence.
+  Live evidence uses the converter's capture-end clock and sequential BEP attempt bounds, including proto3 zero-duration results.
+  Source metadata stays bound to its recorded commit, and packed plugin results keep their distinct output paths and private-name checks.
+  Diagnostic artifacts remain available when no terminal test events were produced.
+  Current report summaries count retained artifacts without claiming that test events were read.
+  `.github/scripts/list_corpus_census.py --c5-restored` compares the priority-list corpus census of a before head whose build leaves the six side-table row triggers on with an after head that pauses them.
+  The six counts of those triggers' rows are printed with both values and the difference, and may fall but not rise; every other count must still be equal, every record still needs all 25 fields, and the flag cannot be combined with `--before-admission`.
+time: 2026-12-09T05:25:00Z
+custom:
+  Issue: pr7215

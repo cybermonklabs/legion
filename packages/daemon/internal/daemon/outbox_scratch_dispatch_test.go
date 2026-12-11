@@ -27,6 +27,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -599,6 +601,9 @@ type scratchDispatch struct {
 	github string
 }
 
+// newScratchDispatch configures a server on the caller's database before its first start, so a
+// template build can migrate its empty database.
+// The caller owns the home directory and registers the server's stop before starting it.
 func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
 	return &scratchDispatch{
 		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
@@ -649,6 +654,14 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 // start runs the server and returns once it has logged that it serves on its port and GET /api/v1
 // there answers 200. The first start serves on a port the kernel chooses; a restart serves on the
 // same one again.
+//
+// The first start is one span of the test process (packages/envoy/testdbcost): kind migrate, key
+// "daemon scratch dispatch", the database's name and process=child. It holds the child's boot,
+// whether on a migrated clone or on an empty database whose migrations the child applies, from
+// just before the launch until the wait sees the 200. It ends as failed before each failure of
+// the test that follows the launch. The child links no testdbcost, so its migrations record no
+// spans themselves; the dedicated key counts this span as scratch boot time, not ordinary
+// migration time. A restart records no second span.
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
@@ -661,8 +674,11 @@ func (d *scratchDispatch) start() {
 		deadline = testDeadline.Add(-10 * time.Second)
 	}
 	// Dispatch serves on the port's own socket (DISPATCH_LISTEN_FD), which the first start makes
-	// (ownPort) and every later start reuses, so a restart serves on the same port.
+	// (ownPort) and every later start reuses, so a restart serves on the same port, and a start
+	// that finds no socket is the first.
+	first := false
 	if d.socket == nil {
+		first = true
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
 	}
@@ -720,9 +736,19 @@ func (d *scratchDispatch) start() {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
+	var span *testdbcost.Span
+	if first && testdbcost.Recording() {
+		// A URL that does not parse gets no span, so recording never changes the test's outcome:
+		// Dispatch's own start reports that URL, as it does with no recorder set.
+		if database, err := url.Parse(d.database); err == nil {
+			span = testdbcost.Start(t, "migrate", "daemon scratch dispatch",
+				testdbcost.DB(strings.TrimPrefix(database.Path, "/")), testdbcost.String("process", "child"))
+		}
+	}
 	// Dispatch inherits the socket and the test keeps its own copy (ownPort).
 	err := command.Start()
 	if err != nil {
+		span.End(err)
 		t.Fatalf("start scratch Dispatch: %v", err)
 	}
 	exited := make(chan error, 1)
@@ -732,6 +758,7 @@ func (d *scratchDispatch) start() {
 		select {
 		case err := <-exited:
 			d.command = nil
+			span.End(errors.New("scratch Dispatch exited before it was ready"))
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
@@ -748,8 +775,10 @@ func (d *scratchDispatch) start() {
 		}
 		return false
 	}) {
+		span.End(errors.New("scratch Dispatch did not become ready"))
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
+	span.End(nil)
 }
 
 // scratchAppKey is the private key of a scratch server's App, made for the run, as the base64 of

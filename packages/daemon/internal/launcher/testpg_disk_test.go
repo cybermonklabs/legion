@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -44,22 +45,35 @@ var pgDiskWait = testPGResetBound
 // pgDiskRig is one test's own PostgreSQL, served by the worker image's real legion-testpg from a
 // short directory of the test's own (testtmp: the server binds its socket there) on a free
 // loopback port of its own. testPGServedDSN points the launcher at that port for the test's life,
-// so neither the launcher nor the script ever reaches the machine's shared server.
+// so neither the launcher nor the script ever reaches the machine's shared server. t is the test
+// the rig's server readings are recorded for. instanceID, which mu guards, is the label of the run
+// of the server the rig last read serving, "own:<instance id>" (testdb.ReadCounters), or "" where
+// it knows none: a reset, or a stop and a start, replaces the run (aroundServerChange), and the
+// spans of the databases the rig makes carry the run they were made on. Where nothing records
+// (testdbcost.Recording), the rig takes no reading, opens no connection to read, and knows no run.
 type pgDiskRig struct {
-	cfg       Config
-	dir       string
-	dsn       string
-	port      int
-	superuser string
-	bin       string // the real server bin directory the script would pick
-	link      string // the script's link on PATH, which every process of a run of the script names
-	log       *lockedBuffer
+	cfg        Config
+	dir        string
+	dsn        string
+	port       int
+	superuser  string
+	bin        string // the real server bin directory the script would pick
+	link       string // the script's link on PATH, which every process of a run of the script names
+	log        *lockedBuffer
+	t          *testing.T
+	mu         sync.Mutex
+	instanceID string
 }
 
 // newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
 // attempt does, and stops it when the test ends. Where the machine has no server for the script to
 // run, it skips the test in one line naming what is missing, and fails it in that line under
-// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server.
+// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server. It
+// records the server's checkpoint counters once the first ensure serves it and again right before
+// the rig stops it (testdbcost.ServerReading), and a check or script that replaces the run records
+// the old run's last reading and the new run's first (aroundServerChange), so each run of the
+// server the test makes checkpoints on has its own pair. Each reading is taken only where the
+// recorder is on (testdbcost.Recording), being only for the record.
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
 	path := t.TempDir()
@@ -93,6 +107,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		bin:       pgDiskServerBin(t),
 		link:      link,
 		log:       &lockedBuffer{},
+		t:         t,
 	}
 	r.dir = testPGDir(r.cfg.RolesDir)
 	r.dsn = r.databaseDSN("legion_test")
@@ -105,6 +120,31 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun()); err != nil {
 		t.Fatalf("the first ensure: %v\n%s", err, r.log)
 	}
+	if testdbcost.Recording() {
+		server, read := testdb.ReadCounters(r.readingDSN())
+		testdbcost.ServerReading(t, server, "before", read)
+		if read.Unread == "" {
+			r.instanceID = server
+		}
+	}
+	// Registered after the stop above, so it runs right before the rig stops the server: the
+	// "after" of the run the rig last read serving, whichever run a reset or a restart left
+	// (aroundServerChange), and none where the rig knows of no run still serving.
+	t.Cleanup(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.instanceID == "" || !testdbcost.Recording() {
+			return
+		}
+		server, read := testdb.ReadCounters(r.readingDSN())
+		if read.Unread == "" && server != r.instanceID {
+			// Another run serves, one no check or script of the rig started: the run the rig knew
+			// is gone unread.
+			read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed, ReadStart: read.ReadStart, ReadEnd: read.ReadEnd}
+		}
+		testdbcost.ServerReading(t, r.instanceID, "after", read)
+		r.instanceID = ""
+	})
 	return r
 }
 
@@ -183,9 +223,12 @@ func pgDiskSpace(free uint64) func(string) (uint64, uint64, error) {
 }
 
 // check runs the launcher's own disk check, the one its loop runs, with the disk reading free and
-// the reset's bound testPGResetBound.
+// the reset's bound testPGResetBound. A reset replaces the server's run, and an ensure starts one
+// where none serves, so the check records what it changed (aroundServerChange).
 func (r *pgDiskRig) check(free uint64) {
-	checkTestPGDisk(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, pgDiskSpace(free), testPGResetBound)
+	r.aroundServerChange(func() {
+		checkTestPGDisk(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, pgDiskSpace(free), testPGResetBound)
+	})
 }
 
 // checkInBackground runs check in a goroutine of its own and answers a channel closed when it
@@ -201,22 +244,107 @@ func (r *pgDiskRig) checkInBackground(t *testing.T, free uint64) <-chan struct{}
 }
 
 // script runs one command of the script by hand, as the launcher runs it (runTestPG), and fails
-// the test with the container's log where the run fails.
+// the test with the container's log where the run fails. A stop ends the server's run and a start
+// begins one, so the run records what it changed (aroundServerChange).
 func (r *pgDiskRig) script(t *testing.T, command string) {
 	t.Helper()
-	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, testPGRun{command: command, bound: testPGBound}); err != nil {
+	var err error
+	r.aroundServerChange(func() {
+		err = runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, testPGRun{command: command, bound: testPGBound})
+	})
+	if err != nil {
 		t.Fatalf("%v\n%s", err, r.log)
 	}
+}
+
+// aroundServerChange runs fn, a check or a run of the script that can stop the rig's server or
+// replace its run with another, and records what fn changed (testdbcost.ServerReading): the
+// "after" of the run the rig knew, read right before fn, where fn stopped or replaced it (read
+// as unread where it no longer answered even then), and the "before" of the run that serves once
+// fn returned, where that run is a new one. A check that leaves the same run serving records
+// nothing, even if the diagnostic read before fn failed. mu guards instanceID while checks and
+// scripts compare and update it, so a check in the background (checkInBackground) and a check or
+// script of the test's own record a change once; fn runs outside mu, since the two can wait on
+// each other (a reset waits for a start's lock). The
+// readings only read t's name, which a background check may do. Where nothing records
+// (testdbcost.Recording), fn runs alone, with no reading around it.
+func (r *pgDiskRig) aroundServerChange(fn func()) {
+	if !testdbcost.Recording() {
+		fn()
+		return
+	}
+	r.mu.Lock()
+	known := r.instanceID
+	r.mu.Unlock()
+	var prevID string
+	var prevRead testdbcost.Counters
+	if known != "" {
+		prevID, prevRead = testdb.ReadCounters(r.readingDSN())
+		if prevRead.Unread != "" {
+			prevID = known
+		}
+	}
+	fn()
+	postID, postRead := testdb.ReadCounters(r.readingDSN())
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if prevID != "" && prevID == r.instanceID && (postRead.Unread != "" || postID != prevID) {
+		testdbcost.ServerReading(r.t, prevID, "after", prevRead)
+		r.instanceID = ""
+	}
+	switch {
+	case postRead.Unread != "":
+		r.instanceID = ""
+	case postID != r.instanceID:
+		testdbcost.ServerReading(r.t, postID, "before", postRead)
+		r.instanceID = postID
+	}
+}
+
+// server is the label of the run the rig last read serving (instanceID), "" where it knows none.
+func (r *pgDiskRig) server() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.instanceID
+}
+
+// endReading records now the "after" of the run the rig last read serving, and forgets that run, so
+// a later check or script records only the "before" of the run it leaves. A case calls it right
+// before it blocks the server's catalog itself: a reading then would wait on that block until its
+// bound and record no "after" at all. Where nothing records (testdbcost.Recording), it reads
+// nothing.
+func (r *pgDiskRig) endReading() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.instanceID == "" || !testdbcost.Recording() {
+		return
+	}
+	server, read := testdb.ReadCounters(r.readingDSN())
+	if read.Unread == "" && server != r.instanceID {
+		read = testdbcost.Counters{Unread: testdbcost.UnreadConnectFailed, ReadStart: read.ReadStart, ReadEnd: read.ReadEnd}
+	}
+	testdbcost.ServerReading(r.t, r.instanceID, "after", read)
+	r.instanceID = ""
 }
 
 // psql runs sql under psql's connection arguments connection and answers what it printed: r.dsn,
 // as every role's tests reach the server, or superuserSocket, which the DSN's login running out of
 // connections leaves open.
 func (r *pgDiskRig) psql(sql string, connection ...string) (string, error) {
+	return r.psqlStatement(sql, nil, connection...)
+}
+
+// psqlStatement records only psql's execution for a create or drop, not command setup.
+func (r *pgDiskRig) psqlStatement(sql string, span *testdbcost.Span, connection ...string) (string, error) {
 	args := append([]string{"-X", "-w", "-tAq"}, connection...)
 	cmd := exec.Command("psql", append(args, "-c", sql)...)
 	cmd.Env = append(os.Environ(), "PGCONNECT_TIMEOUT=10")
-	out, err := cmd.CombinedOutput()
+	var out []byte
+	err := span.Statement(func() error {
+		var err error
+		out, err = cmd.CombinedOutput()
+		return err
+	})
 	if err != nil {
 		return "", fmt.Errorf("psql %s -c %q: %w: %s", strings.Join(connection, " "), sql, err, strings.TrimSpace(string(out)))
 	}
@@ -228,18 +356,32 @@ func (r *pgDiskRig) superuserSocket() []string {
 	return []string{"-h", filepath.Join(r.dir, "sockets"), "-p", strconv.Itoa(r.port), "-U", r.superuser, "-d", "postgres"}
 }
 
+// readingDSN is the connection the rig reads its server's checkpoint counters on: the cluster's
+// superuser over its socket, as superuserSocket, so a case that leaves the DSN's login without
+// connections still gets both readings of its run.
+func (r *pgDiskRig) readingDSN() string {
+	return fmt.Sprintf("host='%s' port=%d user='%s' dbname=postgres sslmode=disable", filepath.Join(r.dir, "sockets"), r.port, r.superuser)
+}
+
 // madeSQL lists the databases a case made, every one named tpg_…, by name.
 const madeSQL = `select coalesce(string_agg(datname, ' ' order by datname), '') from pg_database where datname like 'tpg\_%'`
 
 // makeDatabases makes each database through the DSN, as a test harness does, with JIT off as every
-// database a test makes (testdb.WithoutJIT, docs/testing.md, "A database a Go test creates").
+// database a test makes (testdb.WithoutJIT, docs/testing.md, "A database a Go test creates"), each
+// create and its turn of JIT off timed as one create span on the rig's server (testdbcost).
 func (r *pgDiskRig) makeDatabases(t *testing.T, names ...string) {
 	t.Helper()
+	const strategy = testdbcost.StrategyFileCopy
 	for _, name := range names {
-		for _, sql := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
-			if _, err := r.psql(sql, r.dsn); err != nil {
-				t.Fatal(err)
-			}
+		span := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
+			testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()), testdbcost.Strategy(strategy))
+		_, err := r.psqlStatement("create database "+name+" strategy "+strategy, span, r.dsn)
+		if err == nil {
+			_, err = r.psql(testdb.WithoutJIT(name), r.dsn)
+		}
+		span.End(err)
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -255,13 +397,28 @@ func (r *pgDiskRig) made(t *testing.T) []string {
 }
 
 // answers makes and drops a database through the DSN, as a test that reaches the server does, with
-// JIT off as every database a test makes (testdb.WithoutJIT).
+// JIT off as every database a test makes (testdb.WithoutJIT), the create and its turn of JIT off
+// timed as one create span on the rig's server and the drop as one drop span (testdbcost).
 func (r *pgDiskRig) answers(t *testing.T) {
 	t.Helper()
-	for _, sql := range []string{"create database tpg_after strategy file_copy", testdb.WithoutJIT("tpg_after"), "drop database tpg_after with (force)"} {
-		if _, err := r.psql(sql, r.dsn); err != nil {
-			t.Fatalf("the DSN does not serve a database: %v\n%s", err, r.log)
-		}
+	const name = "tpg_after"
+	const strategy = testdbcost.StrategyFileCopy
+	create := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()), testdbcost.Strategy(strategy))
+	_, err := r.psqlStatement("create database "+name+" strategy "+strategy, create, r.dsn)
+	if err == nil {
+		_, err = r.psql(testdb.WithoutJIT(name), r.dsn)
+	}
+	create.End(err)
+	if err != nil {
+		t.Fatalf("the DSN does not serve a database: %v\n%s", err, r.log)
+	}
+	drop := testdbcost.Start(t, "drop", "launcher.pgDiskRig", testdbcost.String("database", "test"),
+		testdbcost.DB(name), testdbcost.Server(r.server()), testdbcost.Int("attempts", 1))
+	_, err = r.psqlStatement("drop database "+name+" with (force)", drop, r.dsn)
+	drop.End(err)
+	if err != nil {
+		t.Fatalf("the DSN does not serve a database: %v\n%s", err, r.log)
 	}
 }
 
@@ -368,6 +525,9 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	t.Setenv(pgDiskListTimeoutVariable, "1s")
+	// The lock below blocks every catalog read, the rig's checkpoint reading's too, so the run the
+	// reset ends is read now (endReading).
+	r.endReading()
 	args := append([]string{"-X", "-w"}, r.superuserSocket()...)
 	holder := exec.Command("psql", append(args, "-c", "begin", "-c", "lock table pg_proc in access exclusive mode", "-c", "select pg_sleep(600)")...)
 	out, err := holder.StdoutPipe()
@@ -620,11 +780,14 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 	if err != nil {
 		t.Fatalf("%s names no pid on its first line: %q", pidFile, first)
 	}
-	if err := syscall.Kill(postmaster, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "every process of the killed server to leave the data directory", func() bool {
-		return !r.listening() && len(processesIn(t, data)) == 0
+	// The kill ends the run the rig read serving, so it is read right before it (aroundServerChange).
+	r.aroundServerChange(func() {
+		if err := syscall.Kill(postmaster, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "every process of the killed server to leave the data directory", func() bool {
+			return !r.listening() && len(processesIn(t, data)) == 0
+		})
 	})
 	pid, release := r.foreignHolder(t)
 	defer release()

@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
+
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,14 +61,24 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	const strategy = testdbcost.StrategyFileCopy
+	create := testdbcost.Start(t, "create", "scratchDispatchClone", testdbcost.String("database", "test"),
+		testdbcost.String("from", "template"), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
+		create.End(err)
 		t.Fatalf("connect to the admin database: %v", err)
 	}
-	if _, err := conn.Exec(ctx, "create database "+name+" template "+template+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, "create database "+name+" template "+template+" strategy "+strategy)
+		return err
+	}); err != nil {
+		create.End(err)
 		_ = conn.Close(ctx)
 		t.Fatalf("clone %s from the scratch Dispatch template %s: %v", name, template, err)
 	}
+	// Keep the successful CREATE attributable even if JIT setup fails.
+	create.End(nil)
 	t.Cleanup(func() {
 		ctx, cancel := testwait.TeardownContext(t)
 		defer cancel()
@@ -114,14 +126,24 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 		return err
 	}
 	ctx := context.Background()
+	const strategy = testdbcost.StrategyFileCopy
+	create := testdbcost.Start(t, "create", "scratchDispatchTemplate.build", testdbcost.String("database", "template"),
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
+		create.End(err)
 		return fmt.Errorf("connect to the admin database: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	if _, err := conn.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, "create database "+name+" strategy "+strategy)
+		return err
+	}); err != nil {
+		create.End(err)
 		return fmt.Errorf("create the scratch Dispatch template %s: %w", name, err)
 	}
+	// Keep the successful CREATE attributable even if JIT setup or the first boot fails.
+	create.End(nil)
 	s.server, s.name = server, name
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		return fmt.Errorf("turn JIT off on the scratch Dispatch template %s: %w", name, err)

@@ -43,8 +43,9 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
   # Every go test of these jobs, the scripts' among them, runs each test binary through the
-  # wrapper, which records its CPU time; go vet, list and build ignore -exec.
-  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  # wrapper, which records its CPU time and each Postgres server's checkpoint counters around it,
+  # read with the pg-counters each job builds first; go vet, list and build ignore -exec.
+  # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
@@ -60,8 +61,9 @@ jobs:
         leg: [1, 2, 3, 4, 5]
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
+    # 30 (its comment below says why 30), then the connections report's own 1, the service
+    # readings' 2 and the CPU record's 3 (its start's 1 and its report's 2), then the round-trip
+    # probe's 7 (5+2), within 45.
     timeout-minutes: 45
     services:
       postgres:
@@ -74,6 +76,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -107,7 +110,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # The checkpoint counters' reader the wrapper runs, built before the CPU sample starts.
+      - name: Build pg-counters for envoy-go-legs
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -150,6 +157,11 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # Native package membership and skip accounting stay together: database-skips.sh counts
       # every package assigned to this leg, and the anchored skip names the rows run elsewhere.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips
@@ -161,6 +173,11 @@ jobs:
         working-directory: packages/envoy
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -216,7 +233,7 @@ jobs:
     # the dump that names it. The lines run one after another, each under its own 10-minute
     # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows,
     # and the real-hub topology test. That is 180 minutes at most after about 2 of setup,
-    # then the CPU record's 3 and the round-trip probe's 7 (5+2), so 195.
+    # then the CPU record's 3, the service readings' 2 and the round-trip probe's 7 (5+2), so 195.
     timeout-minutes: 195
     services:
       postgres:
@@ -229,6 +246,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -284,8 +302,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Build pg-counters for envoy-go-alone
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       # No sampler: nothing but the rows that a load on the runner can fail may load this runner.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -321,6 +342,11 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # Runs the 18 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
@@ -332,6 +358,11 @@ jobs:
           unit: alone
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=600
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -366,8 +397,9 @@ jobs:
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts
-    # 2 setup + 3 Postgres + 12 Bazel + 3 CPU record + 7 round-trip probe = 27 minutes.
-    timeout-minutes: 27
+    # 2 setup + 3 Postgres + 12 Bazel + 3 CPU record + 2 service readings + 7 round-trip probe = 29
+    # minutes.
+    timeout-minutes: 29
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -379,6 +411,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -386,9 +419,12 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 29 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # The Postgres that preloads pg_stat_statements, started below on port 5433: the one place its
+      # address is written. The priorities tests and the two service readings name it through this.
+      PG_STAT_STATEMENTS_URL: postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go/race-impossible
       BAZEL_TARGETS: >-
         //packages/envoy/internal/bus:bus_norace_test
@@ -418,7 +454,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Build pg-counters for envoy-go-race-impossible
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -452,16 +491,24 @@ jobs:
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
       # The probe names the second Postgres, and api_pg_stat_test's invocation on it (the events
-      # file bazel-test writes for that target's first run, shard and attempt in the unit,
-      # go_cpu_record.py's PG_STAT_INVOCATIONS).
+      # file bazel-test writes for that target of the unit, go_cpu_record.py's PG_STAT_INVOCATIONS).
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: >-
           .github/scripts/postgres-roundtrips.sh start
-          --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1=pg-stat-statements
+          --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test=pg-stat-statements
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
+      # The step below runs on two servers, so its readings name both: the service through
+      # BROKER_TEST_DATABASE_URL, and the Postgres started above through PG_STAT_STATEMENTS_URL.
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DISPATCH_TEST_DATABASE_URL: ${{ env.PG_STAT_STATEMENTS_URL }}
+        run: .github/scripts/pg-service-readings.py before
       # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
       # two counts of the work of the walks of the list of terms, its 1 MB bound on the read route's
       # judgment, the priorities read's four tests, its two across the fill of priority_members'
@@ -484,6 +531,13 @@ jobs:
           unit: race-impossible
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DISPATCH_TEST_DATABASE_URL: ${{ env.PG_STAT_STATEMENTS_URL }}
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -513,16 +567,16 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The skip counter's own test, the store-form count and the tagged vets, beside the legs.
+  # The store-form count and the tagged vets, beside the legs.
   envoy-go-skips:
     name: envoy-go (skip counter share)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['skips'] != null
     runs-on: ubuntu-24.04-arm
     # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
     # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
-    # starts at once, so its -timeout bounds the step), the skip counter's test's own
-    # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5 after install-jj's
-    # seconds, the CPU record's 3 and the round-trip probe's 7 (5+2), so 45.
+    # starts at once, so its -timeout bounds the step), the two vets' minutes, the route adopter's
+    # own 5 after install-jj's seconds, the CPU record's 3, the service readings' 2 and the
+    # round-trip probe's 7 (5+2), within the existing 45-minute bound.
     timeout-minutes: 45
     services:
       postgres:
@@ -535,6 +589,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -549,7 +604,6 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/cmd/cipher:cipher_backend_count_test
         //packages/envoy/internal/cipher/api:api_backend_count_test
-        //packages/envoy/scripts:database_skips_test
         //packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test
         //packages/envoy:go_vet_modellive_agentloop
         //packages/envoy:go_vet_moto_cipher
@@ -570,8 +624,7 @@ jobs:
       # go-envoy-test: the envoy module's modules and objects, the test binary of every package
       # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
       # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
-      # and the builds its tests start (go vet targets, cmdtest), and the test binaries of the five
-      # packages database-skips.test.sh runs a go test on.
+      # and the builds its tests start (go vet targets, cmdtest).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -580,7 +633,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Build pg-counters for envoy-go-skips
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -608,9 +664,14 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
-      # Runs the reached skips-unit targets: store-form backend-count rows, database-skips' own
-      # harness, dispatch-route-adopt, the modellive/moto vets and the vets of each build that
-      # leaves an identity provider out (-tags cipher_no_<kind>).
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
+      # Runs the reached skips-unit targets: store-form backend-count rows, dispatch-route-adopt,
+      # the modellive/moto vets and the vets of each build that leaves an identity provider out
+      # (-tags cipher_no_<kind>).
       - name: Run the reached skips, route-adopter and live-vet targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -620,40 +681,76 @@ jobs:
           unit: skips
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=900
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # Count each reached backend-count test's passes on every store in the registry via
-      # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log. A result Bazel reused
-      # keeps an earlier run's test.log, so only a result this run executed is counted (its
-      # `execution` in the leg's test-results.jsonl), and a reused one is reported as reused.
+      # backend-count.sh --report over the canonical post-converted event files per (config, run).
+      # A result Bazel reused keeps an earlier run's test.log and has no events file, so only a
+      # result this run executed is counted (its `execution`, as the leg's test-results.jsonl
+      # records it), and a reused one is reported as reused.
       - name: Count the store-form rows on each backend
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/bazel-test/envoy-go-skips-1"
-          events="$RUNNER_TEMP/backend-count-events.jsonl"
-          : > "$events"
-          tests=()
-          for target in cmd/cipher:cipher_backend_count_test internal/cipher/api:api_backend_count_test; do
-            log="$out/testlogs/packages/envoy/${target%%:*}/${target#*:}/test.log"
-            [ -f "$log" ] || continue
-            label="//packages/envoy/$target"
-            execution=$(jq -rs --arg label "$label" '[.[] | select((.id.label | ltrimstr("@@")) == $label) | .execution] | if index("executed") then "executed" else unique | join(", ") end' "$out/test-results.jsonl")
-            if [ -z "$execution" ]; then
-              echo "::error::backend-count: $label has a test.log and no result in $out/test-results.jsonl" >&2
-              exit 1
-            elif [ "$execution" != executed ]; then
-              echo "backend-count: $label passed from Bazel's cache ($execution) and ran in no step of this run, so its kept test.log, an earlier run's, is not counted"
-              continue
-            fi
-            go tool test2json -p "github.com/sjawhar/envoy/${target%%:*}" < "$log" >> "$events"
-            case $target in
-              cmd/*) tests+=(TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource) ;;
-              *) tests+=(TestSettingsNameTheGoogleExchangeAudienceOnEitherStore) ;;
-            esac
-          done
-          if [ "${#tests[@]}" -eq 0 ]; then
-            echo "backend-count: no backend-count target ran in this run"
-            exit 0
-          fi
-          packages/envoy/scripts/backend-count.sh --report "$events" -- "${tests[@]}"
+          python3 - "$RUNNER_TEMP/bazel-test/envoy-go-skips-1" "$RUNNER_TEMP/go-test-events" <<'PY'
+          import importlib.util, subprocess, sys, tempfile
+          from pathlib import Path
+
+          TESTS_BY_LABEL = {
+              "//packages/envoy/cmd/cipher:cipher_backend_count_test": [
+                  "TestEverySecretFormNamesTheSourceItUses",
+                  "TestNoSecretFormAsksTheBrokerForACredential",
+                  "TestUseCommandOutsideASessionReachesTheMachineSource",
+                  "TestTheChainSkipsAbsenceAndStopsOnABrokenSource",
+              ],
+              "//packages/envoy/internal/cipher/api:api_backend_count_test": [
+                  "TestSettingsNameTheGoogleExchangeAudienceOnEitherStore",
+              ],
+          }
+
+          spec = importlib.util.spec_from_file_location("bazel_go_test_events", ".github/scripts/bazel-go-test-events.py")
+          helper = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(helper)
+          configured, rows = helper.results(Path(sys.argv[1]))
+          data = helper.groups(configured, rows, "skips", "1", TESTS_BY_LABEL)
+          if not data["groups"]:
+              print("backend-count: neither backend-count target ran on this change")
+              raise SystemExit(0)
+          events_dir = Path(sys.argv[2])
+          counted = 0
+          with tempfile.TemporaryDirectory() as work:
+              for index, group in enumerate(data["groups"]):
+                  combined = Path(work) / f"backend-count-{index}.jsonl"
+                  tests = []
+                  with combined.open("wb") as sink:
+                      for label, entries in sorted(group["labels"].items()):
+                          executed = [entry for entry in entries if entry["execution"] == "executed"]
+                          if not executed:
+                              reuse = ", ".join(sorted({entry["execution"] for entry in entries}))
+                              print(f"backend-count: {label} passed from Bazel's cache ({reuse}) and ran in no step "
+                                    "of this run, so its kept test.log, an earlier run's, is not counted")
+                              continue
+                          tests.extend(TESTS_BY_LABEL[label])
+                          for entry in executed:
+                              event_file = events_dir / entry["event_file"]
+                              if not event_file.is_file():
+                                  raise SystemExit(
+                                      f"::error::backend-count: missing event file {event_file} for {label} "
+                                      f"(config={group['configuration']}, run={group['run']})"
+                                  )
+                              sink.write(event_file.read_bytes())
+                  if not tests:
+                      continue
+                  counted += 1
+                  subprocess.run(
+                      ["packages/envoy/scripts/backend-count.sh", "--report", str(combined), "--", *tests],
+                      check=True,
+                  )
+          if not counted:
+              print("backend-count: no backend-count target ran in this run")
+          PY
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -691,7 +788,8 @@ jobs:
     # setup, natslive's default 10, the bus matrix's own 5, the auth service's own 5, the edge
     # grant's own 5 and the edge listener's own 10 (its relay socket's rows wait out a 30 s token
     # twice and a consumer's 60 s ack wait), which is 37, the integration step's 5, the callout
-    # check's own 6, the CPU record's 3 and the round-trip probe's 7 (5+2), so 60.
+    # check's own 6, the CPU record's 3, the service readings' 2 and the round-trip probe's 7
+    # (5+2), so 60.
     timeout-minutes: 60
     services:
       postgres:
@@ -704,6 +802,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -751,7 +850,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      - name: Build pg-counters for envoy-go-natslive
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -804,6 +906,11 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # Run the tests that need a real NATS image, as selected by the natslive tag.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-natslive-step-runs
       - name: Test the container-backed NATS matrix (natslive)
@@ -828,6 +935,11 @@ jobs:
           unit: natslive-plain
           go-cpu-exec: .github/scripts/go-cpu-exec.py
           flags: --test_timeout=360
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

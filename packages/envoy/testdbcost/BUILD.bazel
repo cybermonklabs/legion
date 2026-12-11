@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testdbcost",
+    srcs = [
+        "counters.go",
+        "testdbcost.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testdbcost",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/migrationtime",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "testdbcost_test",
+    srcs = ["testdbcost_test.go"],
+    embed = [":testdbcost"],
+    deps = ["@com_github_jackc_pgx_v5//pgconn"],
+)

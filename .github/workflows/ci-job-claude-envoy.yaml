@@ -91,32 +91,25 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy
           flags: --test_env=LEGION_TEST_CODEX
-      # A reused pass keeps its tarball too, so a pack result that passed, executed or reused, with
-      # no tarball fails here rather than skip the private-name check.
+      # A reused pass keeps its tarball too, so the helper fails a selected pack target with no
+      # result, and a result, executed or reused, with no tarball, rather than skip the
+      # private-name check.
       # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
       - id: packed
         name: Find the pack target's tarballs
-        env:
-          LEG: ${{ runner.temp }}/bazel-test/claude-envoy-claude-envoy-1
         run: |
-          outputs="$LEG/testlogs/packages/claude-envoy/pack/test.outputs"
-          if compgen -G "$outputs/sjawhar-claude-envoy-*.tgz" > /dev/null; then
-            echo "packed=true" >> "$GITHUB_OUTPUT"
-            echo "directory=$outputs" >> "$GITHUB_OUTPUT"
-          elif [ -f "$LEG/test-results.jsonl" ] && jq -es 'any(.[]; (.id.label | ltrimstr("@@")) == "//packages/claude-envoy:pack" and .status == "PASSED")' "$LEG/test-results.jsonl" > /dev/null; then
-            echo "::error:://packages/claude-envoy:pack passed in this run and left no sjawhar-claude-envoy-*.tgz under $outputs, so there is no tarball to check for private names" >&2
-            exit 1
-          else
+          set -euo pipefail
+          directories=$(.github/scripts/bazel-go-test-events.py pack "$RUNNER_TEMP/bazel-test/claude-envoy-claude-envoy-1" //packages/claude-envoy:pack "$RUNNER_TEMP/packed-claude-envoy")
+          if [ -z "$directories" ]; then
             echo "the pack target was not reached in this run, so there is no tarball to check for private names or to upload as claude-envoy-pr"
             echo "packed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-      # The packed plugin's dist/ and legion/ name nothing private: the private-name check that
-      # packages/claude-envoy/scripts/verify-build.sh leaves out, over the very bytes it tarred,
-      # which the pack target put into its copy of the package and packed, where that target ran:
-      # a run that did not reach it changed none of the bytes the check reads.
-      # .github/actions/private-names-packed-plugin lays the tarball out in a directory of its own
-      # and runs the check there, so it reads the tarball, not this checkout's build tree. This
-      # file is a pull request's own, so the check holds no private-name terms and no release
+          # The helper checks every result and stages configuration/run/attempt paths intact.
+          echo "packed=true" >> "$GITHUB_OUTPUT"
+          { echo "directories<<EOF"; printf '%s\n' "$directories"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+      # The existing private-names action checks each staged output in a separate scan root.
+      # This file is a pull request's own, so the check holds no private-name terms and no release
       # credential (the job receives only the three cache secrets, which setup-bazel alone reads),
       # and runs public-only;
       # release.yaml's claude_envoy_names runs the same action, with the deployment's term list
@@ -125,7 +118,7 @@ jobs:
         if: steps.packed.outputs.packed == 'true'
         uses: ./.github/actions/private-names-packed-plugin
         with:
-          directory: ${{ steps.packed.outputs.directory }}
+          directory: ${{ steps.packed.outputs.directories }}
           public-only: 'yes'
       # Both plugins' tarballs, for a person to download; nothing in CI reads them. `overwrite`
       # lets a re-run of this job replace its first attempt's copy.
@@ -133,7 +126,8 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: claude-envoy-pr
-          path: ${{ steps.packed.outputs.directory }}/*.tgz
+          path: ${{ runner.temp }}/packed-claude-envoy/**/*.tgz
+          if-no-files-found: error
           overwrite: true
 
       - name: Report ci-ok when this job decides a merge-group run

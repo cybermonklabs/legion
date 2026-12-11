@@ -13,5 +13,6 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/internal/dispatch/delivery/linearhistory",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/testdbcost",
     ],
 )

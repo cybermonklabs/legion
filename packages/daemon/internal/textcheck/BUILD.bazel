@@ -56,7 +56,6 @@ go_test(
         "troubleshooting_refusals_doc_test.go",
         "visible_markdown_test.go",
         "waiting_line_texts_test.go",
-        "without_jit_test.go",
     ],
     # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
     # textcheck_go_list_test's, the claims walk of the daemon module's source is

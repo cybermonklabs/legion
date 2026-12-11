@@ -22,7 +22,6 @@ go_test(
         "main_test.go",
         "rows_test.go",
         "signal_backend_test.go",
-        "template_test.go",
     ],
     embed = [":testpg"],
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of

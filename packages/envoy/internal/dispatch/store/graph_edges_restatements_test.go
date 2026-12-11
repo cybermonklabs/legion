@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // Two of the migrations that restate graph_edges after 20261109215947: the one that adds the
@@ -75,7 +77,16 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 	requireEveryGraphEdgesArmAnswers(t, tx)
 	migrated := graphEdgesInOrder(t, tx)
 
-	if _, err := tx.Exec(ctx, string(storeClassView)); err != nil {
+	// The restatement is a shipped migration's text the test runs itself, timed as the migration
+	// it is.
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, migrationVersion(storeClassRestatement), storeClassRestatement+".up.sql", func() error {
+		_, err := tx.Exec(ctx, string(storeClassView))
+		return err
+	}); err != nil {
 		t.Fatalf("restate graph_edges with %s: %v", storeClassRestatement, err)
 	}
 	restated := graphEdgesInOrder(t, tx)
@@ -172,7 +183,16 @@ func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(lastView)); err != nil {
+	// The restatement is a shipped migration's text the test runs itself, timed as the migration
+	// it is.
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = fromEmpty.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, migrationVersion(lastRestatement), lastRestatement+".up.sql", func() error {
+		_, err := tx.Exec(ctx, string(lastView))
+		return err
+	}); err != nil {
 		t.Fatalf("restate graph_edges with %s: %v", lastRestatement, err)
 	}
 	var restated string

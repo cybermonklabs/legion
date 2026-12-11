@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -61,7 +62,8 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 // plan of planIssue at generation 1 is written in that release's columns, which name no branch:
 // version 1 of task a alone, running at its first step, which works on the issue's branch and its
 // pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
-// so each name the generation gave is a name the migration gave.
+// so each name the generation gave is a name the migration gave. No store reports a migration
+// applied here by hand, so each one's SQL is timed as the migration it is (testdbcost.Migration).
 func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -74,7 +76,14 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = tx.Conn().Config().Database
+			}
+			if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
+				_, err := tx.Exec(ctx, migration.SQL)
+				return err
+			}); err != nil {
 				return err
 			}
 			if migration.Version > math.MaxInt32 && !widened {

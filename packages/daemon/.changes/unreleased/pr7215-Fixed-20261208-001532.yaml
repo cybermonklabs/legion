@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Test-only: start the plan-key-names way-back test from a migrated database clone while retaining its seeds, rollback, roll-forward and assertions.
+time: 2026-12-08T00:15:32Z
+custom:
+  Issue: pr7215

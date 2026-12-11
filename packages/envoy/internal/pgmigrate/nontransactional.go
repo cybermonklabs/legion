@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+
+	"github.com/sjawhar/envoy/migrationtime"
 )
 
 type indexStatement struct {
@@ -152,6 +155,13 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built or dropped.
+// Once it has taken a well-formed build or drop on, past those refusals, it reports the migration
+// to migrationtime as it returns (reportMigration): every runner applies a non-transactional
+// migration through here, so each is reported once. The report is deferred before the restore of
+// the session, so it runs after that restore and reads the result the restore joins its own
+// failures into; a return before the restore is deferred, a failed read of the settings, reaches
+// it too. It reads the clock for that report and defers it only where an observer is set
+// (migrationtime.Observed), so a production runner, which sets none, does neither.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -165,6 +175,10 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	statement, err := concurrentIndex(migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if migrationtime.Observed() {
+		start := time.Now()
+		defer func() { reportMigration(conn, migration, start, err) }()
 	}
 	// The settings are set before the leftover check so the drop below is bounded by l's
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the

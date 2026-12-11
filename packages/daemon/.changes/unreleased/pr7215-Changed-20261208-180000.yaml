@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Retire the classified database-tooling self-tests and recorder-comparison scenarios, including unused copy-policy overrides.
+  Native `ClonePool` and `CloneStore` checks keep the store's full bounded and unbounded acquire-ping matrix with ordinary recording both off and on.
+  `testdb.ServerReading` connects to a test-started server only where Envoy's `testdbcost.Recording()` is true.
+  The launcher disk-test rig keeps an unchanged server's original reading window when its diagnostic pre-read fails but its post-read identifies the same instance, without a false after/before pair.
+time: 2026-12-08T18:00:00Z
+custom:
+  Issue: pr7215

@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -56,21 +57,37 @@ func testDSN(t *testing.T) string {
 	return bounded
 }
 
-// emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
+// emptyStore opens a store on a database of its own (emptyOrigin), so "an empty database" in a
+// test means one, and tests never see each other's rows. The store and its initial non-system
+// catalog fingerprint stay in emptyStores until migrateThrough's first call, which replaces the
+// database only if the test changed nothing.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
-	dsn := emptyDatabase(t)
+	dsn, empty := newEmptyDatabase(t)
 	store, err := Open(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
 	t.Cleanup(store.Close)
+	if err := store.pool.QueryRow(context.Background(), nonSystemCatalog).Scan(&empty.catalog); err != nil {
+		t.Fatalf("read the initial non-system catalog of %s: %v", empty.name, err)
+	}
+	emptyStores.Store(store, empty)
+	t.Cleanup(func() { emptyStores.Delete(store) })
 	return store
 }
 
 // emptyDatabase is the URL of a database of its own, with no schema, dropped when t ends.
 func emptyDatabase(t *testing.T) string {
+	t.Helper()
+	dsn, _ := newEmptyDatabase(t)
+	return dsn
+}
+
+// newEmptyDatabase makes emptyDatabase's database and answers its URL and what emptyStore keeps of
+// it. The create and the turn of JIT off are timed as one create span of t's (testdbcost), and the
+// drop in the cleanup as testdb.Drop times it.
+func newEmptyDatabase(t *testing.T) (string, emptyOrigin) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -79,17 +96,26 @@ func emptyDatabase(t *testing.T) string {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
+	const strategy = testdbcost.StrategyFileCopy
+	span := testdbcost.Start(t, "create", "store.emptyStore", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.Strategy(strategy))
 	adminURL := *base
 	adminURL.Path = "/postgres"
 	admin, err := pgxpool.New(ctx, adminURL.String())
 	if err != nil {
+		span.End(err)
 		t.Fatalf("connect to the admin database: %v", err)
 	}
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
+	span.Set(testdbcost.DB(name))
 	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := span.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" strategy "+strategy)
+		return err
+	}); err != nil {
+		span.End(err)
 		t.Fatalf("create %s: %v", name, err)
 	}
 	t.Cleanup(func() {
@@ -99,13 +125,15 @@ func emptyDatabase(t *testing.T) string {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})
-	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+	_, err = admin.Exec(ctx, testdb.WithoutJIT(name))
+	span.End(err)
+	if err != nil {
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
 
 	testURL := *base
 	testURL.Path = "/" + name
-	return testURL.String()
+	return testURL.String(), emptyOrigin{name: name, base: *base, admin: admin}
 }
 
 // migratedStore is an empty database with the schema applied.
@@ -798,8 +826,17 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 	}
 }
 
-// migrateThrough applies every embedded migration up to and including version, as an older
-// daemon's database stands.
+// migrateThrough brings store's database to every embedded migration up to and including version,
+// as an older daemon's database stands. The call is timed as one migrate span of t's (testdbcost)
+// on the store's database.
+//
+// At its first call on a store emptyStore made, while the database holds no relation
+// (cloneSource), it applies no migration: it replaces the database with a file copy of a template
+// migrated through version, under the same name (cloneInto), and the store's pool reconnects to
+// it. The copy's drop and create are spans of their own inside the migrate span, so the migrate
+// span counts only the migrations applied, none here. The template is built before the span
+// starts, once per version in the test binary, with spans of its own (migratedTemplate). Every
+// other call applies the migrations up to version one by one, each a store run of its own.
 func migrateThrough(t *testing.T, store *Store, version int) {
 	t.Helper()
 	ctx := context.Background()
@@ -807,14 +844,29 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	template, empty := cloneSource(t, store, all, version)
+	span := testdbcost.Start(t, "migrate", "daemon.store.migrateThrough")
+	if span != nil {
+		span.Set(testdbcost.DB(store.pool.Config().ConnConfig.Database))
+	}
+	if template != "" {
+		err := cloneInto(t, store, empty, template)
+		span.End(err)
+		if err != nil {
+			t.Fatalf("replace %s with a clone of the template migrated through %d: %v", empty.name, version, err)
+		}
+		return
+	}
 	for _, migration := range all {
 		if migration.Version > version {
-			return
+			break
 		}
 		if _, err := store.apply(ctx, migration); err != nil {
+			span.End(err)
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+	span.End(nil)
 }
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the

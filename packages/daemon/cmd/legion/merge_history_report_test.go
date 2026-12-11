@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -28,6 +29,7 @@ const firstVersionTheCensusReads = 20261201223437
 // firstVersionTheCensusReads, each applied and its version recorded as Migrate records it, so a
 // Migrate of it would apply every embedded migration from that version on; when false, every
 // migration, as a clone of the package's migrated template holds it.
+// Each migration it applies by its own code is timed as the migration it is (testdbcost.Migration).
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -58,8 +60,14 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, migration.SQL)
-			return err
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = tx.Conn().Config().Database
+			}
+			return testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
+				_, err := tx.Exec(ctx, migration.SQL)
+				return err
+			})
 		}); err != nil {
 			t.Fatalf("apply %s to a database of every migration below %d: %v", migration.Name, firstVersionTheCensusReads, err)
 		}

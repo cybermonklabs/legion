@@ -76,7 +76,6 @@ jobs:
         //packages/envoy/scripts/approve:bun_test
         //packages/envoy/scripts:all
         -//packages/envoy/scripts:callout_check_stack_test
-        -//packages/envoy/scripts:database_skips_test
         -//packages/envoy/scripts:dispatch_first_rollout_build
         -//packages/envoy/scripts:dispatch_previous_build
         -//packages/envoy/scripts:e2e_refill
@@ -108,7 +107,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -150,7 +149,7 @@ jobs:
           unit: envoy-go-checks
           flags: --test_timeout=900
       # The usage line alone: this job runs no go test, and has no Postgres to read.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Report the CPU time of each test binary
         if: always()
         continue-on-error: true

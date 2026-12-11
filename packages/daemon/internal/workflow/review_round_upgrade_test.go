@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -26,7 +27,8 @@ const phaseReviewedHeadMigration = 20261116234034
 // database for the package's helpers. Each migration is applied with its version row as
 // store.apply applies it, the version column widened at the first timestamped one, as
 // internal/daemon's preEntryStore does: the record's own writes name phases.reviewed_head, which
-// this database does not have yet, so the rows the test seeds are written in SQL.
+// this database does not have yet, so the rows the test seeds are written in SQL. No store reports
+// a migration applied here, so each one's SQL is timed as the migration it is (testdbcost.Migration).
 func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -46,7 +48,14 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = tx.Conn().Config().Database
+			}
+			if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
+				_, err := tx.Exec(ctx, migration.SQL)
+				return err
+			}); err != nil {
 				return err
 			}
 			if migration.Version > math.MaxInt32 && !widened {

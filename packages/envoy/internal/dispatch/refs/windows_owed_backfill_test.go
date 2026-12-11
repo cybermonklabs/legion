@@ -5,11 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // windowMarkerBackfills is every migration that marks the owners whose windows were already
@@ -24,14 +27,24 @@ var windowMarkerBackfills = []string{
 
 // applyWindowMarkerBackfill runs one of those migrations over database. Each file is several
 // statements, which is why it goes through Exec with no arguments: that is the simple protocol,
-// the one a runner applies a migration's whole text through.
+// the one a runner applies a migration's whole text through. The run is timed as the migration it
+// is (testdbcost.Migration).
 func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("..", "store", "migrations", name))
 	if err != nil {
 		t.Fatalf("read the migration %s: %v", name, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
+	digits, _, _ := strings.Cut(name, "_")
+	version, _ := strconv.ParseInt(digits, 10, 64)
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = database.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, version, name, func() error {
+		_, err := database.Pool.Exec(context.Background(), string(text))
+		return err
+	}); err != nil {
 		t.Fatalf("run the migration %s: %v", name, err)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -36,7 +37,8 @@ const updateAskCutover = 20261117200337
 // migrate runs the embedded migration of version over the rig's database again, as the deploy's
 // Migrate runs it once over a database the earlier release left. The rig's database was built
 // from every embedded migration before any claim was seeded, so this is the one run that finds
-// the state the migration is for.
+// the state the migration is for. No store reports it, so it is timed as the migration it is
+// (testdbcost.Migration).
 func (r *podUpdateRig) migrate(version int) {
 	r.t.Helper()
 	all, err := migrations.All()
@@ -45,7 +47,14 @@ func (r *podUpdateRig) migrate(version int) {
 	}
 	for _, migration := range all {
 		if migration.Version == version {
-			if _, err := r.pool.Exec(r.ctx, migration.SQL); err != nil {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = r.pool.Config().ConnConfig.Database
+			}
+			if err := testdbcost.Migration(r.t, recordedDB, int64(migration.Version), migration.Name, func() error {
+				_, err := r.pool.Exec(r.ctx, migration.SQL)
+				return err
+			}); err != nil {
 				r.t.Fatalf("run %s: %v", migration.Name, err)
 			}
 			return

@@ -248,6 +248,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testdbcost",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

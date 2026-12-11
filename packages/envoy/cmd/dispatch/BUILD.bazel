@@ -482,6 +482,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testdbcost",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",

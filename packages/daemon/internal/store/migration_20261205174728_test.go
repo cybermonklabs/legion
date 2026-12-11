@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -86,8 +87,15 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 	for run, apply := range []func() error{
 		func() error { _, err := store.Migrate(ctx); return err },
 		func() error {
-			_, err := store.pool.Exec(ctx, migrationNamed(t, "20261205174728_release_cyber_policy_holds.up.sql"))
-			return err
+			const name = "20261205174728_release_cyber_policy_holds.up.sql"
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = store.pool.Config().ConnConfig.Database
+			}
+			return testdbcost.Migration(t, recordedDB, releaseHoldsVersion, name, func() error {
+				_, err := store.pool.Exec(ctx, migrationNamed(t, name))
+				return err
+			})
 		},
 	} {
 		if err := apply(); err != nil {

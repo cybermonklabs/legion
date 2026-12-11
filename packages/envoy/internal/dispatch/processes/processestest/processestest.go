@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 //go:embed testdata/20261205112557_reference_excerpt_owed.up.sql
@@ -236,7 +237,14 @@ func applyOriginal(ctx context.Context, database *store.Store, original pgmigrat
 		return fmt.Errorf("begin original %s transaction: %w", original.Name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, original.SQL); err != nil {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = database.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(nil, recordedDB, int64(original.Version), original.Name, func() error {
+		_, err := tx.Exec(ctx, original.SQL)
+		return err
+	}); err != nil {
 		return fmt.Errorf("apply original %s: %w", original.Name, err)
 	}
 	if err := pgmigrate.Record(ctx, tx, "schema_migrations", original); err != nil {

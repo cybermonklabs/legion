@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // markedStatusWriteProject is the project the tests of this file file their issues in.
@@ -665,7 +666,14 @@ func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRe
 	if err != nil {
 		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
 	}
-	_, err = database.Pool.Exec(ctx, string(down))
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = database.Pool.Config().ConnConfig.Database
+	}
+	err = testdbcost.Migration(t, recordedDB, 20261207134734, eventWriteIDsDown, func() error {
+		_, err := database.Pool.Exec(ctx, string(down))
+		return err
+	})
 	var refusal *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.Code != "55000" ||
 		!strings.Contains(refusal.Message, "the events that carry them stay") || !strings.Contains(refusal.Message, "a second event") {

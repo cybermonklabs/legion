@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  On a CI runner, the skill-scenario rig's `label-texts.sh` runs each of the label's daemon test
+  binaries through `go tool test2json` and `.github/scripts/go-cpu-exec.py`. It keeps each run's
+  go test events in `$RUNNER_TEMP/go-test-events`, where the `pi-legion` job uploads them beside
+  the wrapper's CPU row and the Postgres checkpoint counters it reads around the binary. `rig.sh`'s
+  `label_texts` gives the script `LABEL_TEXTS_EVENTS` on a runner alone, with `LABEL_TEXTS_BATCH`
+  naming the batch's label. Elsewhere the script runs as before. It exits 2 for a
+  `LABEL_TEXTS_EVENTS` that is not an absolute path, or that is set with no `LABEL_TEXTS_BATCH` of
+  letters, digits, `_` and `-`.
+time: 2026-12-05T21:29:46Z
+custom:
+  Issue: pr7215

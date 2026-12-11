@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // roleHoldersBySessionVersion is the migration that holds a role's holders by session, so two
@@ -192,7 +194,16 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 			t.Fatalf("seed %q: %v", statement, err)
 		}
 	}
-	if _, err := store.Pool.Exec(ctx, wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql")); err != nil {
+	const file = "20261203183106_issue_role_holders_by_session.up.sql"
+	// The way back is a shipped migration's text the test runs itself, timed as the migration it is.
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, roleHoldersBySessionVersion, file+" (way back)", func() error {
+		_, err := store.Pool.Exec(ctx, wayBackOf(t, file))
+		return err
+	}); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
 	var exists bool

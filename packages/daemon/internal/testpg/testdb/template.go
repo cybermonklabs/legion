@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -36,6 +37,7 @@ type Template struct {
 
 // Clone returns an isolated database carrying the initial schema, with JIT disabled and the
 // test DSN's pool bounds. Main must enclose the package's test run so all cleanup is awaited.
+// The clone and the turn of JIT off are timed as one create span of t's (testdbcost).
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	if s.migrate == nil {
@@ -60,11 +62,20 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	if clone, err = PoolBounded(s.server, clone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
+	const strategy = testdbcost.StrategyFileCopy
+	span := testdbcost.Start(t, "create", "testdb.Template", testdbcost.String("database", "test"),
+		testdbcost.String("from", "template"), testdbcost.DB(name), testdbcost.Strategy(strategy))
+	if err := span.Statement(func() error {
+		_, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy "+strategy)
+		return err
+	}); err != nil {
+		span.End(err)
 		t.Fatalf("clone %s from the template: %v", name, err)
 	}
 	t.Cleanup(func() { s.dropInBackground(name) })
-	if _, err := s.admin.Exec(context.Background(), WithoutJIT(name)); err != nil {
+	_, err = s.admin.Exec(context.Background(), WithoutJIT(name))
+	span.End(err)
+	if err != nil {
 		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
 	return clone
@@ -97,7 +108,7 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	}
 	ctx, cancel := templateTeardownContext()
 	defer cancel()
-	if err := Drop(ctx, s.admin, s.template); err != nil {
+	if err := dropDatabase(ctx, nil, s.admin, s.template, "testdb.Template", testdbcost.String("database", "template")); err != nil {
 		fmt.Fprintf(os.Stderr, "testdb: drop the template database %s: %v\n", s.template, err)
 		if code == 0 {
 			code = 1
@@ -112,13 +123,17 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 // test's clock.
 const templateAdminConns = 4
 
+// dropInBackground drops the clone name once its test has returned, in a goroutine Main waits
+// for, holding one of the drop slots, and timed as a drop span of no test's, marked background
+// since no test waits for it (dropDatabase).
 func (s *Template) dropInBackground(name string) {
 	s.drops.Go(func() {
 		s.dropSlots <- struct{}{}
 		defer func() { <-s.dropSlots }()
 		ctx, cancel := templateTeardownContext()
 		defer cancel()
-		if err := Drop(ctx, s.admin, name); err != nil {
+		if err := dropDatabase(ctx, nil, s.admin, name, "testdb.Template", testdbcost.String("database", "test"),
+			testdbcost.Bool("background", true)); err != nil {
 			s.dropMu.Lock()
 			s.dropFails = append(s.dropFails, fmt.Sprintf("drop the cloned database %s: %v", name, err))
 			s.dropMu.Unlock()
@@ -130,7 +145,16 @@ func templateTeardownContext() (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), testwait.TeardownDeadline())
 }
 
-func (s *Template) prepare(dsn string) error {
+// prepare makes the template: a database of its own on the server dsn names, with JIT off, which
+// migrate builds the initial schema in and which is then closed to connections. The making is
+// timed as one create span of no test's (testdbcost), from before the admin pool's first
+// connection until the template is closed; the migrate callback is a migrate span of its own
+// inside it, and each migration the store applies there a store run of its own.
+func (s *Template) prepare(dsn string) (err error) {
+	const strategy = testdbcost.StrategyFileCopy
+	span := testdbcost.Start(nil, "create", "testdb.Template", testdbcost.String("database", "template"),
+		testdbcost.String("from", "empty"), testdbcost.Strategy(strategy))
+	defer func() { span.End(err) }()
 	s.server = dsn
 	config, err := templateAdminConfig(dsn)
 	if err != nil {
@@ -147,6 +171,7 @@ func (s *Template) prepare(dsn string) error {
 	if err != nil {
 		return err
 	}
+	span.Set(testdbcost.DB(name))
 	templateURL, err := DatabaseURL(dsn, name)
 	if err != nil {
 		return err
@@ -154,14 +179,20 @@ func (s *Template) prepare(dsn string) error {
 	if templateURL, err = PoolBounded(dsn, templateURL); err != nil {
 		return err
 	}
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := span.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" strategy "+strategy)
+		return err
+	}); err != nil {
 		return fmt.Errorf("create the template database: %w", err)
 	}
 	s.template = name
 	if _, err := admin.Exec(ctx, WithoutJIT(name)); err != nil {
 		return fmt.Errorf("turn JIT off on the template database: %w", err)
 	}
-	if err := s.migrate(ctx, templateURL); err != nil {
+	migration := testdbcost.Start(nil, "migrate", "testdb.Template", testdbcost.DB(name))
+	err = s.migrate(ctx, templateURL)
+	migration.End(err)
+	if err != nil {
 		return fmt.Errorf("migrate the template database: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, time.Since(started).Round(time.Millisecond))

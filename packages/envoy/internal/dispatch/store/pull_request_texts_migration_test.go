@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // pullRequestTextsVersion is the migration that stores the texts a pull request's issue is read
@@ -118,28 +119,45 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 		t.Fatalf("parse the test database URL: %v", errors.Unwrap(err))
 	}
 	server.Path = "/postgres"
+	name := "dispatch_locale_" + randomDatabaseSuffix(t)
+	const strategy = testdbcost.StrategyFileCopy
+	create := testdbcost.Start(t, "create", "store.localeDatabase", testdbcost.String("database", "test"),
+		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(strategy))
 	admin, err := pgx.Connect(ctx, server.String())
 	if err != nil {
+		create.End(err)
 		t.Fatalf("connect to the test server: %v", err)
 	}
 	defer admin.Close(ctx)
-	name := "dispatch_locale_" + randomDatabaseSuffix(t)
-	if _, err := admin.Exec(ctx, "create database "+name+" template template0 strategy file_copy "+options); err != nil {
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" template template0 strategy "+strategy+" "+options)
+		return err
+	}); err != nil {
+		create.End(err)
 		t.Fatalf("make a database of %s: %v", options, err)
 	}
 	// The database runs with JIT off, as production's does (docs/testing.md, "A database a Go
 	// test creates").
-	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+	_, err = admin.Exec(ctx, testdb.WithoutJIT(name))
+	create.End(err)
+	if err != nil {
 		t.Fatalf("turn JIT off in %s: %v", name, err)
 	}
 	t.Cleanup(func() {
-		drop, err := pgx.Connect(context.Background(), server.String())
+		drop := testdbcost.Start(t, "drop", "store.localeDatabase", testdbcost.String("database", "test"), testdbcost.DB(name))
+		conn, err := pgx.Connect(context.Background(), server.String())
 		if err != nil {
+			drop.End(err)
 			t.Errorf("connect to drop %s: %v", name, err)
 			return
 		}
-		defer drop.Close(context.Background())
-		if _, err := drop.Exec(context.Background(), "drop database "+name+" with (force)"); err != nil {
+		defer conn.Close(context.Background())
+		err = drop.Statement(func() error {
+			_, err := conn.Exec(context.Background(), "drop database "+name+" with (force)")
+			return err
+		})
+		drop.End(err)
+		if err != nil {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})

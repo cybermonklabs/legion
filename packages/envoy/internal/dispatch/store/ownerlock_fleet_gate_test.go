@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // The owner lock beside an earlier build (ownerlock_fleet_test.go): the earlier build's arrival
@@ -246,13 +247,20 @@ func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {
 	dropped := false
 	config := s.Pool.Config().ConnConfig.Copy()
 	config.Database = "postgres"
+	drop := testdbcost.Start(t, "drop", "store.dropRoleAfterTestDatabase", testdbcost.String("database", "test"), testdbcost.DB(database))
 	if admin, err := pgx.ConnectConfig(ctx, config); err != nil {
+		drop.End(err)
 		t.Errorf("connect to the test server's postgres database to drop the database %s and then the role %s: %v", database, role, err)
 	} else {
 		defer admin.Close(ctx)
 		exec = admin.Exec
 		statement := "drop database if exists " + database + " with (force)"
-		if _, err := admin.Exec(ctx, statement); err != nil {
+		err := drop.Statement(func() error {
+			_, err := admin.Exec(ctx, statement)
+			return err
+		})
+		drop.End(err)
+		if err != nil {
 			t.Errorf("%s: %v", statement, err)
 		} else {
 			dropped = true

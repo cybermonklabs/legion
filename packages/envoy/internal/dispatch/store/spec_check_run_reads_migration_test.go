@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // specCheckRunReadsVersion is the migration that records each attempt of a CI-results run
@@ -35,15 +37,23 @@ func tableExists(t *testing.T, store *Store, table string) bool {
 }
 
 // runRunReadsDown runs 20261201131239_spec_check_run_reads.down.sql on store's database, as an
-// operator does by hand, and returns its error.
+// operator does by hand, timed as the migration it is (testdbcost.Migration), and returns its
+// error.
 func runRunReadsDown(t *testing.T, store *Store) error {
 	t.Helper()
-	down, err := migrationFiles.ReadFile("migrations/20261201131239_spec_check_run_reads.down.sql")
+	const file = "20261201131239_spec_check_run_reads.down.sql"
+	down, err := migrationFiles.ReadFile("migrations/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = store.Pool.Exec(context.Background(), string(down))
-	return err
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	return testdbcost.Migration(t, recordedDB, specCheckRunReadsVersion, file, func() error {
+		_, err := store.Pool.Exec(context.Background(), string(down))
+		return err
+	})
 }
 
 // runReadsVersionRecorded is whether schema_migrations records the migration's version.

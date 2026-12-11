@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // questionMapRevisionsVersion is the migration that keeps the question map's revisions: its
@@ -441,7 +442,16 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		if err != nil {
 			t.Fatalf("begin %s: %v", name, err)
 		}
-		if _, err := tx.Exec(ctx, string(text)); err != nil {
+		// Each trigger migration is a shipped migration's text the test runs itself, timed as the
+		// migration it is, in the transaction whose locks it then reads.
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = locks.Pool.Config().ConnConfig.Database
+		}
+		if err := testdbcost.Migration(t, recordedDB, migrationVersion(name), name, func() error {
+			_, err := tx.Exec(ctx, string(text))
+			return err
+		}); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("apply %s: %v", name, err)
 		}

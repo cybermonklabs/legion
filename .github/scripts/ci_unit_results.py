@@ -10,18 +10,25 @@ result's meaning, see .github/ci-notes/ci.md, "The stable proof names and what e
 """
 
 import argparse
+import importlib.util
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import subprocess
 import sys
 import time
-from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
 from bazel_patterns import Graph  # noqa: E402
+
+# bazel-go-test-events.py, loaded by its path, since its hyphens keep it from an import. Its
+# testlogs_path is the rule .github/actions/bazel-test copies each test output into the artifact
+# by, under testlogs/<configuration>/, so a test.xml is read here where that action put it.
+EVENTS_SPEC = importlib.util.spec_from_file_location("bazel_go_test_events", Path(__file__).with_name("bazel-go-test-events.py"))
+bazel_events = importlib.util.module_from_spec(EVENTS_SPEC)
+EVENTS_SPEC.loader.exec_module(bazel_events)
 
 
 GCP = "//packages/envoy/infra/gcp:gcp_test"
@@ -253,10 +260,12 @@ def xml_cases(folder, result):
     outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == "test.xml"]
     if len(outputs) != 1:
         raise Refused("component result has no unique test.xml output")
-    uri = urlparse(outputs[0]["uri"])
-    if uri.scheme != "file" or "/testlogs/" not in uri.path:
-        raise Refused("component test.xml has no local testlogs path")
-    relative = PurePosixPath(unquote(uri.path.split("/testlogs/", 1)[1]))
+    uri = outputs[0]["uri"]
+    try:
+        configuration, relative = bazel_events.testlogs_path(uri)
+    except ValueError as error:
+        raise Refused(f"component test.xml is not a local bazel-out/<configuration>/testlogs path: {uri} ({error})") from error
+    relative = Path(configuration) / relative
     if relative.is_absolute() or ".." in relative.parts:
         raise Refused("component test.xml escapes its artifact")
     root = ET.parse(Path(folder) / "testlogs" / relative).getroot()

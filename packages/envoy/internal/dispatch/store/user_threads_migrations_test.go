@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // beforeUserThreads is the last migration before user_threads: the five that make, fill and catch
@@ -230,7 +232,14 @@ func TestUserThreadsCatchUpCountsAReplyTheSeedRaced(t *testing.T) {
 		t.Fatalf("begin the seed: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(seed)); err != nil {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = store.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, beforeUserThreads+4, "0098_user_threads_seed.up.sql", func() error {
+		_, err := tx.Exec(ctx, string(seed))
+		return err
+	}); err != nil {
 		t.Fatalf("run the seed: %v", err)
 	}
 	// Another connection commits a session's reply while the seed's row is uncommitted.

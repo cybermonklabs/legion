@@ -379,10 +379,7 @@ func controllerNotices(t *testing.T, store *Store) []record.OutboxRow {
 func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := migratedStore(t)
 	registerProjectController(t, store, "LEGION")
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	tick, err := record.NewOutboxRow("LEGION", record.ControllerNotice{Kind: record.TickNotice}, at)
@@ -494,10 +491,7 @@ func TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack(t *te
 	// leftBy is, on a fresh store with both projects' rows written, the project of each
 	// intake-gave-up notice and the project and state of each record left after block ran.
 	leftBy := func(block string) (notices, failures []string) {
-		store := emptyStore(t)
-		if _, err := store.Migrate(ctx); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
+		store := migratedStore(t)
 		for _, project := range []string{"LEGION", "OTHER"} {
 			registerProjectController(t, store, project)
 			intakeRecords(t, store, project, at)

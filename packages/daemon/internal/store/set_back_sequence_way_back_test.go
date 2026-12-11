@@ -64,10 +64,7 @@ func decodedBeforeTheSequence(payload []byte) error {
 func TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := migratedStore(t)
 	stopped := time.Date(2026, 11, 20, 1, 30, 0, 0, time.UTC)
 	queued := []struct {
 		name    string

@@ -71,6 +71,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // DatabaseURLEnv names the Postgres server the broker's tests run against.
@@ -177,6 +178,13 @@ func loginKey(login string) string {
 // answers its name. It has no t: template calls it once per server URL (templates) for every test
 // that asks, so it answers what failed as an error, which template fails its test with, the
 // give-up of its wait for templateLockKey (takeTemplateLock) among them.
+//
+// It times its work as testdbcost spans of no test's: a template another process made is a create
+// span marked reused, from before its connection until it found the template, its wait for the
+// lock included; the drop of an invalid template of the template's name and that of each
+// unfinished build are drop spans, the build a create span of its own, from just before its create
+// until it is closed to connections, and the rename that ends the build a rename span naming both
+// names.
 func makeTemplate(raw string) (string, error) {
 	digest, err := store.MigrationsDigest()
 	if err != nil {
@@ -188,6 +196,8 @@ func makeTemplate(raw string) (string, error) {
 		return "", fmt.Errorf("%s does not parse", DatabaseURLEnv)
 	}
 	ctx := context.Background()
+	reused := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
+		testdbcost.Bool("reused", true))
 	// The once result is shared by all callers, so its statement deadline belongs to the test
 	// process, not the subtest that first asks for the template.
 	if end, bounded := testwait.MainGiveUpAt(); bounded {
@@ -209,7 +219,9 @@ func makeTemplate(raw string) (string, error) {
 	name := "broker_template_" + digest[:16] + "_" + key
 	builds := "broker_template_build_" + key
 	// An interrupted drop database leaves its row with datconnlimit = -2 (Postgres 16, and 15.4,
-	// 14.9, 13.12, 12.16 and 11.21). find treats that invalid database as missing and returns "".
+	// 14.9, 13.12, 12.16 and 11.21). find treats that invalid database as missing and returns "". A
+	// template it finds ends the reused span: another process made it, and this one only waited to
+	// find it.
 	find := func() (string, error) {
 		var exists bool
 		if err := conn.QueryRow(ctx, "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&exists); err != nil {
@@ -218,6 +230,8 @@ func makeTemplate(raw string) (string, error) {
 		if !exists {
 			return "", nil
 		}
+		reused.Set(testdbcost.DB(name))
+		reused.End(nil)
 		return name, nil
 	}
 	// A database of the template's name appears only through the rename that ends a build, so a
@@ -235,14 +249,20 @@ func makeTemplate(raw string) (string, error) {
 	if found, err := find(); err != nil || found != "" {
 		return found, err
 	}
-	drop := func(database string) error {
-		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+	// drop drops database, timed as a drop span of key.
+	drop := func(key, database string) error {
+		span := testdbcost.Start(nil, "drop", key, testdbcost.String("database", "template"), testdbcost.DB(database))
+		err := span.Statement(func() error {
+			_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+			return err
+		})
+		span.End(err)
 		return err
 	}
 	// No valid template exists under the template lock, so any database of this name was left
 	// invalid by an interrupted drop. Postgres refuses to copy it or connect to it, and its name
 	// would block the final rename.
-	if err := drop(name); err != nil {
+	if err := drop("cipher.storetest.invalid", name); err != nil {
 		return "", fmt.Errorf("drop the invalid template %s: %w", name, err)
 	}
 	// A build can remain on the server if its process died before renaming it, a build step failed
@@ -264,7 +284,10 @@ func makeTemplate(raw string) (string, error) {
 	// reconnecting to fails the test that asked for the template, naming its backends, before go
 	// test's alarm. Under -timeout 0 they have no end, as that wait has none.
 	for _, leftover := range leftovers {
-		if err := testdb.Drop(ctx, conn, leftover); err != nil {
+		span := testdbcost.Start(nil, "drop", "cipher.storetest.leftover", testdbcost.String("database", "template"), testdbcost.DB(leftover))
+		err := testdb.Drop(ctx, conn, leftover, span)
+		span.End(err)
+		if err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
@@ -272,17 +295,32 @@ func makeTemplate(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := conn.Exec(ctx, "create database "+build+" strategy file_copy"); err != nil {
+	const strategy = testdbcost.StrategyFileCopy
+	create := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
+		testdbcost.String("from", "empty"), testdbcost.DB(build), testdbcost.Strategy(strategy))
+	// failed is the error of the step of the build that failed, which the create span ends with
+	// once the error makeTemplate returns is made, finishFailure's reads included. The loop below
+	// ends the span at the rename, after which this End does nothing.
+	var failed error
+	defer func() { create.End(failed) }()
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, "create database "+build+" strategy "+strategy)
+		return err
+	}); err != nil {
+		failed = err
 		return "", fmt.Errorf("create the template build: %w", err)
 	}
 	// The migrations run as production's do, with JIT off. Each copy of the template takes the
 	// setting itself (testdb.DatabaseOn), since a copy does not keep its template's settings.
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
+		failed = err
 		return "", fmt.Errorf("turn JIT off in the template build: %w", err)
 	}
 	if err := migrateTemplate(ctx, server, build); err != nil {
+		failed = err
 		return "", err
 	}
+	var rename *testdbcost.Span
 	// The terminate ends only client sessions, since the login that builds can be one that is not a
 	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role,
 	// unless it holds pg_signal_autovacuum_worker ("permission denied to terminate process"): a worker
@@ -294,10 +332,19 @@ func makeTemplate(raw string) (string, error) {
 		"alter database " + build + " with allow_connections false",
 		"alter database " + build + " rename to " + name,
 	} {
+		// At the rename the build is closed to connections: its create span ends there, and the
+		// rename is a span of its own.
+		if create != nil && statement == "alter database "+build+" rename to "+name {
+			create.End(nil)
+			rename = testdbcost.Start(nil, "rename", "cipher.storetest.rename", testdbcost.String("old_db", build), testdbcost.String("new_db", name))
+		}
 		if _, err := conn.Exec(ctx, statement); err != nil {
+			failed = err
+			rename.End(err)
 			return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
 		}
 	}
+	rename.End(nil)
 	return name, nil
 }
 
@@ -367,8 +414,10 @@ func takeTemplateLock(conn *pgx.Conn) error {
 }
 
 // migrateTemplate makes testSchema in the database build and migrates it there, closing every
-// connection it opened before it returns.
-func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
+// connection it opened before it returns, timed as a migrate span of the build's.
+func migrateTemplate(ctx context.Context, server *url.URL, build string) (err error) {
+	span := testdbcost.Start(nil, "migrate", "cipher.storetest.migrateTemplate", testdbcost.DB(build))
+	defer func() { span.End(err) }()
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, build))
 	if err != nil {
 		return fmt.Errorf("connect to the template build: %w", err)

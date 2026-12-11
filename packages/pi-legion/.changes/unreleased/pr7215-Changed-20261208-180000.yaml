@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  On a CI runner, `label-texts.sh` writes each batch's name to `$RUNNER_TEMP/label-texts-batches` before it runs a test binary for that batch with `LABEL_TEXTS_EVENTS` set.
+  The `pi-legion` job decides from those markers (`.github/scripts/label-texts-kept.sh`) whether it checks and uploads the batches' go test events, and fails, naming the batch, where a batch is marked and the events directory is missing.
+time: 2026-12-08T18:00:00Z
+custom:
+  Issue: pr7215

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // reconnectAfterTerminate is the tracer of the connection Drop runs on. Once the first statement
@@ -59,14 +60,27 @@ func TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The create and its turn of JIT off are one create span of t's, from before the admin
+	// connection, and the cleanup's drop is a drop span (packages/envoy/testdbcost), as databaseOn
+	// records its own. Neither span sends a statement.
+	create := testdbcost.Start(t, "create", "testdb.TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements",
+		testdbcost.String("database", "test"), testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Strategy(testdbcost.StrategyFileCopy))
+	defer create.End(errStopped)
 	setup, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		t.Fatalf("connect to the test server at %s: %v", server.Host, err)
 	}
 	t.Cleanup(func() { setup.Close(context.Background()) })
-	adminExec(t, setup, server.Host, "create database "+name+" strategy file_copy")
-	t.Cleanup(func() { adminExec(t, setup, server.Host, "drop database if exists "+name+" with (force)") })
-	adminExec(t, setup, server.Host, WithoutJIT(name))
+	adminExec(t, setup, server.Host, "create database "+name+" strategy file_copy", create)
+	t.Cleanup(func() {
+		drop := testdbcost.Start(t, "drop", "testdb.TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements",
+			testdbcost.String("database", "test"), testdbcost.DB(name))
+		defer drop.End(errStopped)
+		adminExec(t, setup, server.Host, "drop database if exists "+name+" with (force)", drop)
+		drop.End(nil)
+	})
+	adminExec(t, setup, server.Host, WithoutJIT(name), nil)
+	create.End(nil)
 
 	tracer := &reconnectAfterTerminate{databaseURL: DatabaseURL(*server, name)}
 	config, err := pgx.ParseConfig(admin)
@@ -74,13 +88,19 @@ func TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements(t *testing.T)
 		t.Fatal("the test server's URL does not parse as a pgx config")
 	}
 	config.Tracer = tracer
+	// Drop's own drop is a drop span of t's too, from before the connection it runs on to Drop's
+	// error; the span sends no statement.
+	drop := testdbcost.Start(t, "drop", "testdb.TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements",
+		testdbcost.String("database", "test"), testdbcost.DB(name))
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
+		drop.End(err)
 		t.Fatalf("connect to the test server at %s: %v", server.Host, err)
 	}
 	defer conn.Close(context.Background())
 
-	dropErr := Drop(ctx, conn, name)
+	dropErr := Drop(ctx, conn, name, drop)
+	drop.End(dropErr)
 	if tracer.held != nil {
 		defer tracer.held.Close(context.Background())
 	}

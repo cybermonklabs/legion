@@ -763,32 +763,6 @@ stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>
 
 For unit-test execution and skip accounting, see [What the unit step counts and skips](../../../.github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips).
 The other units keep their Bazel execution.
-`database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
-`//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
-`./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
-UNKNOWN; a report that shows no run (no test ran, only expected skips ran, or one package ran
-none) is UNKNOWN, a failed test fails, a race report filed under a passed subtest is printed, and
-a skip in a package spelled other than canonically is counted;
-`--timeout 1s` ends a package's binary; a copy with
-one `EXPECTED_SKIPS` line deleted, in a temporary checkout, counts that test's skip; with
-`--count-table` a skip planted in a package outside the table is not counted, one planted in the
-table's package among them is, a failure planted outside the table fails the count, and a run
-with no package of the table prints `database_skips=NONE`; and beside `--report`, `-run=` and
-`-skip=` leave the lines of the tests they leave out unheld, hold the rest, a line for a test the
-report lacks reading UNKNOWN, still count a skip outside the table, refuse four shapes that are
-no list of whole names and take a name with a non-ASCII letter, and each is refused without
-`--report`; and `database-skips-targets.py`, over test logs laid out as the legs upload them and a
-stand-in Bazel answering each target's args, passes when each target's report holds its own
-expected skips, reading `-test.run` and `-test.skip` as two words or as `flag=value`, and fails,
-still counting the other targets, when one target's report lacks an expected skip its `-test.run`
-takes or one target's query fails, and on a directory with no `test.log` of the package. The
-eighth holds the test's own output: a
-control that passes prints no line that a reader or a grep of the CI log takes for a test failure
-(`--- FAIL:`, a `FAIL` or `UNFINISHED` line, a panic, a race report), since its planted tests'
-output is printed only beside a control that failed; and each test the script plants is named
-`TestPlanted…`, which it checks against every failed or unfinished test its controls' runs
-printed, so a grep tells a planted failure from a real one. It needs a scratch Postgres named by
-both `BROKER_TEST_DATABASE_URL` and `DISPATCH_TEST_DATABASE_URL`.
 
 ## forced-order.sh
 

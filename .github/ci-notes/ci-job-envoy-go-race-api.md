@@ -2,7 +2,9 @@
 
 The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.yaml`, which points
 into this file. Each `# why:` line of that workflow names the section below that holds the
-derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
+derivation or the record its job or step rests on, but those of the database cost measurement the
+job shares with other jobs, which name `.github/ci-notes/ci-database-cost.md`. A value's own
+arithmetic stays beside the value.
 
 ## Why the API's tests run in three legs
 

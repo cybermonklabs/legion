@@ -20,7 +20,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/testdbcost"
 )
+
+// carryMigration is the migration whose rewrite these tests run by hand.
+const carryMigration = "0037_pod_carry_launcher.up.sql"
+
+// runCarryMigration runs rewrite, the text of carryMigration, on svc's store, timed as the
+// migration it is (testdbcost.Migration): no store reports a migration a test runs by hand.
+func runCarryMigration(ctx context.Context, t *testing.T, svc *Service, rewrite []byte) error {
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = svc.Store.Pool.Config().ConnConfig.Database
+	}
+	return testdbcost.Migration(t, recordedDB, 37, carryMigration, func() error {
+		_, err := svc.Store.Pool.Exec(ctx, string(rewrite))
+		return err
+	})
+}
 
 // The two daemons of these tests, each its project's own account, whose pods both run as
 // carryPodAccount, as every public project's pods run as legion-worker.
@@ -242,7 +259,7 @@ func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the migration: %v", err)
 	}
-	if _, err := svc.Store.Pool.Exec(ctx, string(rewrite)); err != nil {
+	if err := runCarryMigration(ctx, t, svc, rewrite); err != nil {
 		t.Fatalf("run the migration's rewrite: %v", err)
 	}
 	want := exchange.LaunchedBy(kubernetes.Principal(carryPodAccount), kubernetes.Principal(carryDaemonAccount))
@@ -320,8 +337,7 @@ func TestTheCarryMigrationTakesItsRowsInAdoptsOrder(t *testing.T) {
 	}
 	migrated := make(chan error, 1)
 	go func() {
-		_, err := svc.Store.Pool.Exec(ctx, string(rewrite))
-		migrated <- err
+		migrated <- runCarryMigration(ctx, t, svc, rewrite)
 	}()
 	storetest.AwaitLockWaiters(t, svc.Store.Pool, adoption, 1)
 	if _, err := adoption.Exec(ctx, `select 1 from enrollments where id = $1 for update`, ids[1]); err != nil {

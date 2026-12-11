@@ -76,6 +76,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -111,6 +112,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-race-legs
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -132,6 +137,11 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       - name: Race-test cmd/listener
         uses: ./.github/actions/bazel-test
         with:
@@ -142,6 +152,7 @@ jobs:
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -155,6 +166,29 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
+      # Keep Go events and other diagnostics on failure and success.
+      # Service readings may exist even when no test binary starts.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: See whether the leg kept go test events
+        id: go-test-events
+        if: always()
+        run: |
+          kept=false
+          if [ -d "$RUNNER_TEMP/go-test-events" ]; then
+            evidence=$(find -L "$RUNNER_TEMP/go-test-events" -type f -print -quit)
+            [ -z "$evidence" ] || kept=true
+          fi
+          echo "kept=$kept" >> "$GITHUB_OUTPUT"
+      - name: Upload the go test events
+        if: always() && steps.go-test-events.outputs.kept == 'true'
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -165,7 +199,8 @@ jobs:
 
   # The other race-lane packages of packages/envoy (2 legs). A leg needs about 1 minute of setup,
   # up to 5 minutes to compile the leg's race binaries, the 30 minutes each target's
-  # --test_timeout allows, and the connections report's own minute: 37 minutes. That is under the
+  # --test_timeout allows, the connections report's own minute and the service readings' 2: 39
+  # minutes. That is under the
   # limit of 45, the most a new job may hold. Its two legs, cold (no Bazel cache): every other step
   # 41 and 42 s, the race step 646 and 351 s.
   envoy-go-race-packages:
@@ -188,6 +223,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -233,6 +269,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-race-packages
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -246,6 +286,11 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - *setup_bazel
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
         with:
@@ -256,6 +301,7 @@ jobs:
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -269,6 +315,27 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: See whether the leg kept go test events
+        id: go-test-events
+        if: always()
+        run: |
+          kept=false
+          if [ -d "$RUNNER_TEMP/go-test-events" ]; then
+            evidence=$(find -L "$RUNNER_TEMP/go-test-events" -type f -print -quit)
+            [ -z "$evidence" ] || kept=true
+          fi
+          echo "kept=$kept" >> "$GITHUB_OUTPUT"
+      - name: Upload the go test events
+        if: always() && steps.go-test-events.outputs.kept == 'true'
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -277,7 +344,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs). A leg needs the same 37 minutes as a packages
+  # The Dispatch store's race test groups (2 legs). A leg needs the same 39 minutes as a packages
   # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
   # 44 s, the race step 519 and 803 s.
   envoy-go-race-store:
@@ -300,6 +367,7 @@ jobs:
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -334,6 +402,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-race-store
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -353,6 +425,11 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       - name: Race-test internal/dispatch/store
         uses: ./.github/actions/bazel-test
         with:
@@ -363,6 +440,7 @@ jobs:
           leg: ${{ matrix.leg }}
           startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -376,6 +454,27 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: See whether the leg kept go test events
+        id: go-test-events
+        if: always()
+        run: |
+          kept=false
+          if [ -d "$RUNNER_TEMP/go-test-events" ]; then
+            evidence=$(find -L "$RUNNER_TEMP/go-test-events" -type f -print -quit)
+            [ -z "$evidence" ] || kept=true
+          fi
+          echo "kept=$kept" >> "$GITHUB_OUTPUT"
+      - name: Upload the go test events
+        if: always() && steps.go-test-events.outputs.kept == 'true'
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -392,7 +491,8 @@ jobs:
   # three minutes of the 900-second target bound for compilation and listing. The other targets
   # use GO_TEST_TIMEOUT=10m. The three non-exclusive targets can overlap; the exclusive
   # forced_order_v2_10_29_test runs alone after them. The 45-minute job ceiling also covers
-  # service startup, setup and Bazel analysis.
+  # service startup, setup, the build of pg-counters, Bazel analysis and the service's two
+  # readings around the tests, a minute each at most.
   # why: .github/ci-notes/ci-job-envoy-go-race.md#the-forced-order-execution-and-time-budget
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order share)
@@ -445,6 +545,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-race-forced-order
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -454,8 +558,22 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Ensure patch and jq are installed
-        run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
+        run: |
+          if ! command -v patch >/dev/null || ! command -v jq >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends patch jq
+          fi
       - *setup_bazel
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
+      # With go-cpu-exec, bazel-test passes the wrapper's directories under
+      # $RUNNER_TEMP/go-test-events; RUNNER_TEMP beside them has forced-order.sh keep its go test
+      # events there and run each test binary through the wrapper, so each binary's row, spans and
+      # events reach this job's artifact.
+      # why: .github/ci-notes/ci-job-envoy-go-race.md#the-wrapper-around-the-forced-order-test-binaries
       - name: Run the forced-order tests on the hooked nats-server
         uses: ./.github/actions/bazel-test
         with:
@@ -463,7 +581,29 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
+          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m --test_env=RUNNER_TEMP
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: See whether the leg kept go test events
+        id: go-test-events
+        if: always()
+        run: |
+          kept=false
+          if [ -d "$RUNNER_TEMP/go-test-events" ]; then
+            evidence=$(find -L "$RUNNER_TEMP/go-test-events" -type f -print -quit)
+            [ -z "$evidence" ] || kept=true
+          fi
+          echo "kept=$kept" >> "$GITHUB_OUTPUT"
+      - name: Upload the go test events
+        if: always() && steps.go-test-events.outputs.kept == 'true'
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

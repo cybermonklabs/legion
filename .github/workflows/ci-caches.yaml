@@ -323,13 +323,12 @@ jobs:
       # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
       # image is needed. The jobs that restore this entry run their tests as Bazel runs, whose
       # test binaries Bazel's caches hold, so their host go reads this build's package objects
-      # (the commands cmdtest and go build make, go run, go vet, go list -export) and, in envoy-go's
-      # skips unit, the test binaries of the five packages database-skips.test.sh runs a go test on.
+      # (the commands cmdtest and go build make, go run, go vet, go list -export).
       # Whether the three counted `go test -c` readers (internal/dispatch/api, specform and pmdoc)
       # read the test variants it compiles is not measured. A fill of only what the readers read,
-      # a plain build of the module's packages and then those five test binaries, built from
-      # nothing in 450 s in the pod, saves a download nobody has measured, so the fill stays one
-      # `go test` of every package. No natslive build: envoy-go's natslive unit is a Bazel run
+      # a plain build of the module's packages, built from nothing in 303 s in the pod, saves a
+      # download nobody has measured, so the fill stays one `go test` of every package. No natslive
+      # build: envoy-go's natslive unit is a Bazel run
       # (--config=natslive), and no reader's host go builds under that tag.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test

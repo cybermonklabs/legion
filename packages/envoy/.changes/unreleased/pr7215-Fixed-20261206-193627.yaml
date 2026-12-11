@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Keep SQL comments unchanged during PID normalization in the database-work comparison.
+  Apostrophes in comments no longer make fixed numbers compare differently between child processes.
+time: 2026-12-06T19:36:27Z
+custom:
+  Issue: pr7215

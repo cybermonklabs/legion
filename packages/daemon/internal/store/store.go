@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/migrationtime"
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -498,6 +499,11 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 // The transaction runs on a connection that apply takes for itself (Pool.acquire), not through Tx,
 // because apply resets the connection's session before the connection returns to the pool.
 // releaseMigrationConn says why, and what a failed reset changes.
+//
+// apply reports each attempt that finds the migration unrecorded and reaches its statements.
+// The report ends when those statements return, with their result, not a later version record
+// or commit. An already recorded migration reports nothing. Without an observer, apply reads
+// no reporting clock and installs no reporting defer.
 func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
 	conn, unmark, err := s.pool.acquire(ctx)
 	if err != nil {
@@ -521,7 +527,16 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		if recorded {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+		var start time.Time
+		observed := migrationtime.Observed()
+		if observed {
+			start = time.Now()
+		}
+		_, err = tx.Exec(ctx, migration.SQL)
+		if observed {
+			reportMigration(conn, migration, start, err)
+		}
+		if err != nil {
 			return err
 		}
 		if migration.Version > math.MaxInt32 {
@@ -539,6 +554,23 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		return false, err
 	}
 	return ran, nil
+}
+
+// reportMigration reports one migration that conn applied, from start until now, to the
+// migrationtime observer: the database conn's configuration names, the migration's version and
+// name, and whether err says it failed. apply calls it only where its own migrationtime.Observed
+// check answered true, so where no observer is set, as in every production process, apply pays
+// that one atomic load and allocates nothing. Its own check returns before it reads anything where
+// the observer was cleared since apply's; the configuration is read only for an observer, since
+// pgx answers conn.Conn().Config() with a copy of it. It sends no statement.
+func reportMigration(conn *pgxpool.Conn, migration migrations.Migration, start time.Time, err error) {
+	if !migrationtime.Observed() {
+		return
+	}
+	migrationtime.Report(migrationtime.Run{
+		Database: conn.Conn().Config().Database, Version: int64(migration.Version), Name: migration.Name,
+		Start: start, Seconds: time.Since(start).Seconds(), Failed: err != nil,
+	})
 }
 
 // releaseMigrationConn returns conn to the pool once apply's transaction has ended, and it resets

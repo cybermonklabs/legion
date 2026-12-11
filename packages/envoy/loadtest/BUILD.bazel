@@ -256,6 +256,7 @@ go_test(
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testdbcost",
         "//packages/envoy/testexec",
         "//packages/envoy/testpool",
         "@com_github_go_jose_go_jose_v4//:go-jose",

@@ -1,0 +1,36 @@
+kind: Added
+body: |-
+  Two public packages record what the Go tests' databases cost, for CI's reader of
+  `database-cost.md`. `migrationtime` holds one observer of the migrations a process applies, and
+  `pgmigrate`'s `Exec` and `ExecNonTransactional` report each migration they take on to it. No
+  production process sets an observer, so there a migration pays one atomic load and a nil check,
+  allocates nothing and sends no statement. `testdbcost` writes one JSON line for each create,
+  drop, rename, migration and seed that a test helper makes, and for each reading of a Postgres
+  server that a test starts itself, into a file of the test binary's own. It writes only where
+  `DATABASE_COST_DIR` names a directory, which CI's bazel-test action sets beside `go-cpu-exec`
+  and `go-cpu-exec.py` sets from `RUNNER_TEMP` for each binary it runs: without it, it writes no
+  file and sets no observer. A line holds no URL, password or error text. Its command `pg-counters`
+  (`testdbcost/pgcounters`) prints each named server's checkpoint counters and WAL insertion
+  position. CI reads them around each test binary and around each job's test steps. The reader
+  reports the whole server's WAL during each binary's window beside its overlap count, and each
+  job's service WAL separately. It never adds overlapping windows. Missing, invalid or restarted
+  server readings stay unobserved, not zero. `testdbcost/setunset` proves, from a test in a
+  helper's own package, that the helper gives the same values and errors and asks the same work
+  of the server with the recorder set and unset: it runs the test in two copies of its binary,
+  each through a Postgres wire-protocol proxy that records each query, each execution of a
+  prepared statement with its bound values, and the size and SHA-256 of each COPY's data. A bound
+  binary value of 2, 4 or 8 bytes is written as the integer it holds, and any other byte by byte
+  in decimal, but for each run of eight or more printable ASCII bytes, which is written as text,
+  so the text inside a binary array reads as a text value does. Its comparison reads each
+  version-4 UUID as `<uuidN>`, numbered by its first appearance in its connection, so random ids
+  compare equal in the same places, and compares every other UUID as it is. Whether a copy passes
+  or fails, `setunset.Run` logs one `setunset diag connection:` line for each connection a proxy
+  accepted: the class of its startup packets and whether each was read whole, the count of each
+  message type each side sent, the authentication status codes, whether AuthenticationOk and a
+  ReadyForQuery came, and how each read, write and close ended, a short or malformed frame among
+  them, with no message body, password or key. These lines are observation only: the comparison
+  does not read them and omits no connection, and a clean line does not prove an empty
+  connection harmless.
+time: 2026-12-05T21:29:46Z
+custom:
+  Issue: pr7215

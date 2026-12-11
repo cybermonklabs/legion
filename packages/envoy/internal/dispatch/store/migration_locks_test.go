@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
@@ -319,7 +320,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			if err != nil {
 				t.Fatalf("begin %s: %v", m.Name, err)
 			}
-			if _, err := tx.Exec(ctx, m.SQL); err != nil {
+			// Each migration is a shipped migration's text the test runs itself, timed as the
+			// migration it is, in the transaction whose locks it then reads.
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = runnerConn.Config().Database
+			}
+			if err := testdbcost.Migration(t, recordedDB, int64(m.Version), m.Name, func() error {
+				_, err := tx.Exec(ctx, m.SQL)
+				return err
+			}); err != nil {
 				_ = tx.Rollback(ctx)
 				t.Fatalf("apply %s: %v", m.Name, err)
 			}
@@ -372,8 +382,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 		done := make(chan error, 1)
 		go func() {
-			_, execErr := runnerConn.Exec(ctx, m.SQL)
-			done <- execErr
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = runnerConn.Config().Database
+			}
+			done <- testdbcost.Migration(t, recordedDB, int64(m.Version), m.Name, func() error {
+				_, execErr := runnerConn.Exec(ctx, m.SQL)
+				return execErr
+			})
 		}()
 
 		var observed map[string][]string

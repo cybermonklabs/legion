@@ -1016,6 +1016,7 @@ go_test(
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testdbcost",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsimages",

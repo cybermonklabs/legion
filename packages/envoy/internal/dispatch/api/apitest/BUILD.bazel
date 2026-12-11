@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/testdbcost",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

@@ -121,10 +121,7 @@ func writeOf(payload record.OutboxPayload) (what, route string) {
 func TestThePlanRatingsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := migratedStore(t)
 	// issue is the issue whose retro ends as the daemon stops, and next the issue whose run starts
 	// then.
 	const issue, next = "LEGION-208", "LEGION-210"
@@ -335,10 +332,7 @@ func TestThePlanRatingsWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack(t *tes
 	// leftBy is the issue of each row a fresh store's outbox holds after block ran over queued, in
 	// the order the rows were queued.
 	leftBy := func(block string) []string {
-		store := emptyStore(t)
-		if _, err := store.Migrate(ctx); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
+		store := migratedStore(t)
 		for _, q := range queued {
 			row, err := record.NewOutboxRow(q.issue, q.payload, at)
 			if err != nil {

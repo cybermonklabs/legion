@@ -2,7 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
+The workflow's other `# why:` lines name `.github/ci-notes/ci.md`, and those of the database cost measurement its jobs share with other jobs name `.github/ci-notes/ci-database-cost.md`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
@@ -75,22 +75,6 @@ passes of each on every store the registry's files name, so a test whose half on
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.
 
-## What the database skip counter tests
-
-The unit legs and envoy-go-race-api use the same skip counter for the module's database-backed packages.
-The skip counter job runs `packages/envoy/scripts/database-skips.test.sh` as the Bazel target `//packages/envoy/scripts:database_skips_test` of its skips unit.
-The harness plants a skipped test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and
-./internal/dispatch/api/ through a Go overlay and
-holds the counter to count it; holds it to database_skips=UNKNOWN with a variable unset
-and on a report that shows no run (no test of its packages ran, or one package's did not);
-holds it to failing on a failed test; holds its --timeout to ending a test binary; holds a
-copy of it with one line of its expected-skip table deleted, in a temporary checkout of
-this commit, to counting that test's skip; and holds its --count-table to counting the
-table's packages among those it runs, to counting no skip of the others and failing on
-their failures, and to database_skips=NONE for a run that holds no package of the table.
-Each control stands beside a run the counter passes, and each run is narrowed with -run to
-the tests it is about.
-
 ## Why the race-impossible step and job have these timeouts
 
 `docs_norace_test`'s allowance adds 103 s of measured other work, 88.6 s for settlement past ygo's queue, 35.9 s for upload past the decode cap, and 28.7 s for the two room-heap tests (`TestAnEditedRoomHoldsOneCopyOfItsDocument` 26.97 s and `TestABlocksReadInstallsAndReusesTheResidentEntry` 1.76 s).
@@ -100,7 +84,7 @@ The sum is about 256 s, not a measured whole-binary duration.
 `--test_timeout=480`, eight minutes, enforces that test allowance and is about 1.87 times the 256 s sum.
 
 One measurement of the norace-target step, before the two room-heap tests joined `docs_norace_test`, took 322 s with its longest binary at 128 s, leaving about 194 s, about 3.2 minutes, for compilation; the step allows about 4 minutes for it.
-Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record and the round-trip probe's 7 (5+2).
+Beside the Bazel step, the job holds about 2 minutes for setup, the second Postgres's 3-minute bound, 3 minutes for the CPU record, 2 for the service readings and the round-trip probe's 7 (5+2).
 
 ## What the natslive step runs
 

@@ -27,7 +27,6 @@ go_test(
         "test_support_test.go",
         "visible_markdown_copy_test.go",
         "visible_markdown_test.go",
-        "without_jit_test.go",
     ],
     # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
     # packages/envoy, and go list over fixture modules) are textcheck_go_list_test's, and the

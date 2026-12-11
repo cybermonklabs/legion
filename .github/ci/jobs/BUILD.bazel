@@ -49,9 +49,11 @@ filegroup(
         "//:.github/ci-images.yaml",
         "//:.github/ci-tools.yaml",
         "//.github/actions/bazel-test:all_files",
+        "//.github/scripts:bazel-go-test-events.py",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:ci_router_outputs.py",
+        "//.github/scripts:go-cpu-exec.py",
         "//bazel:bazel-select.sh",
         "//bazel:bazel_patterns.py",
     ],
@@ -76,7 +78,9 @@ filegroup(
     name = "action_ci_unit_result",
     srcs = [
         "//.github/actions/ci-unit-result:all_files",
+        "//.github/scripts:bazel-go-test-events.py",
         "//.github/scripts:ci_unit_results.py",
+        "//.github/scripts:go-cpu-exec.py",
         "//bazel:bazel_patterns.py",
     ],
 )
@@ -102,6 +106,15 @@ filegroup(
     srcs = [
         "//.github/actions/go-cpu-start:all_files",
         "//.github/scripts:go-cpu-runner.py",
+    ],
+)
+
+filegroup(
+    name = "action_go_test_events_check",
+    srcs = [
+        "//.github/actions:go-test-events-check/action.yml",
+        "//.github/scripts:bazel-go-test-events.py",
+        "//.github/scripts:go-cpu-exec.py",
     ],
 )
 
@@ -444,10 +457,16 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
+        ":pg_counters_go_srcs",
         ":postgres_service_settings",
         "//:.github/workflows/ci-job-broker-multiprocess.yaml",
+        "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:pg-service-readings.py",
+        "//:go_work",
         "//packages/envoy:go.mod",
     ],
 )
@@ -540,6 +559,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_install_jj",
         ":action_install_omp",
         ":action_install_tmux",
@@ -547,11 +567,16 @@ job_steps_test(
         ":action_pull_test_images",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-daemon-go.yaml",
+        "//.github/scripts:go-cpu-exec.py",
+        "//.github/scripts:pg-service-readings.py",
+        "//:go_work",
         "//bazel/go:contract-order-status.sh",
         "//packages/daemon:docker/legion-testpg",
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
+        "//packages/envoy:go.mod",
         "//packages/envoy/internal/testnats:nats.go",
         "//scripts:daemon-contract-order.sh",
     ],
@@ -637,11 +662,17 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-dispatch-memory.yaml",
+        "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:pg-service-readings.py",
         "//.github/scripts:postgres-service-address.sh",
+        "//:go_work",
         "//packages/envoy:go.mod",
     ],
 )
@@ -652,10 +683,16 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-dispatch-multiprocess.yaml",
+        "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:pg-service-readings.py",
+        "//:go_work",
         "//packages/envoy:go.mod",
     ],
 )
@@ -666,12 +703,18 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
         "//.github/scripts:fetch-main-history.sh",
+        "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:pg-service-readings.py",
+        "//:go_work",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
@@ -761,6 +804,14 @@ go_srcs(
     deps = ["//packages/envoy/internal/testpg/roundtrips"],
 )
 
+# The checkpoint counters' reader every wrapped job builds with the host go before its tests (its
+# step "Build pg-counters for <job>", under the root Go workspace): a program of the envoy module,
+# which go-cpu-exec.py and pg-service-readings.py run for each Postgres server a job's tests name.
+go_srcs(
+    name = "pg_counters_go_srcs",
+    deps = ["//packages/envoy/testdbcost/pgcounters"],
+)
+
 job_steps_test(
     name = "envoy-go_steps",
     data = [
@@ -768,6 +819,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
+        ":action_go_test_events_check",
         ":action_go_test_events_upload",
         ":action_install_jj",
         ":action_install_model_tools",
@@ -775,12 +827,13 @@ job_steps_test(
         ":action_setup_bazel",
         ":envoy_go_roundtrips_go_srcs",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-envoy-go.yaml",
-        "//.github/actions:go-test-events-check/action.yml",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:pg-service-readings.py",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
@@ -858,9 +911,15 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
+        ":pg_counters_go_srcs",
         ":postgres_service_settings",
         "//:.github/workflows/ci-job-envoy-go-claim-model.yaml",
+        "//.github/scripts:go-cpu-exec.py",
+        "//.github/scripts:pg-service-readings.py",
+        "//:go_work",
         "//packages/envoy:go.mod",
     ],
 )
@@ -871,9 +930,14 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
+        "//.github/scripts:go-cpu-exec.py",
+        "//.github/scripts:pg-service-readings.py",
+        "//:go_work",
         "//packages/envoy:go.mod",
     ],
 )
@@ -884,11 +948,16 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
+        "//.github/scripts:go-cpu-exec.py",
+        "//.github/scripts:pg-service-readings.py",
         "//:bun_install_inputs",
+        "//:go_work",
         # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG
         # PGDG_KEY_SHA256 from it.
         "//packages/daemon:docker/worker.Dockerfile",
@@ -904,12 +973,17 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
+        "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
+        "//.github/scripts:pg-service-readings.py",
         "//.github/scripts:race_memory.py",
+        "//:go_work",
         "//:native_go_legs",
         "//packages/envoy:go.mod",
     ],
@@ -1109,11 +1183,17 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_install_jj",
         ":action_install_omp",
         ":action_setup_bazel",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-pi-legion.yaml",
+        "//.github/scripts:label-texts-kept.sh",
+        "//:go_work",
         "//packages/daemon:go.mod",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -1204,6 +1284,8 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_check",
+        ":action_go_test_events_upload",
         ":action_install_claude_code",
         ":action_install_jj",
         ":action_install_omp",
@@ -1211,10 +1293,15 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         ":pg_connection_ceiling",
+        ":pg_counters_go_srcs",
         "//:.github/workflows/ci-job-plugin-pack.yaml",
         "//:bun_install_inputs",
+        "//.github/scripts:go-cpu-exec.py",
+        "//.github/scripts:pg-service-readings.py",
+        "//:go_work",
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
+        "//packages/envoy:go.mod",
     ],
 )
 

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  daemon-go's merge-order shape gate runs `internal/api`'s test binary through CI's CPU record wrapper (the `go-cpu-exec` input of `bazel-test`), as the job's race step does, so that binary writes a CPU row, its Postgres checkpoint counters and its database spans.
+  The job reads its service's counters after that step, so the reading covers the binary's work on the service too.
+time: 2026-12-10T13:10:00Z
+custom:
+  Issue: pr7215

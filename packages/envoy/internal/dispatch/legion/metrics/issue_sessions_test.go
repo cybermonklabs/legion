@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // The tests of this file are the checks of the write side of issue_sessions (ca-trigger and
@@ -1689,7 +1690,18 @@ func applyFillRow(t *testing.T, ctx context.Context, db *store.Store, condition 
 	if n := strings.Count(text, fillRowCondition); n != 1 {
 		t.Fatalf("the fill-row migration holds %q %d times, want once, so the control cannot rewrite it", fillRowCondition, n)
 	}
-	mustExec(t, ctx, db.Pool, "apply the fill-row migration with another condition", strings.Replace(text, fillRowCondition, condition(emptyAtTriggers), 1))
+	// The rewritten text is a shipped migration a test runs, so it is timed as one (testdbcost).
+	var recordedDB string
+	if testdbcost.Recording() {
+		recordedDB = db.Pool.Config().ConnConfig.Database
+	}
+	if err := testdbcost.Migration(t, recordedDB, issueSessionsFillRowMigration,
+		"20261204124952_issue_sessions_fill.up.sql", func() error {
+			_, err := db.Pool.Exec(ctx, strings.Replace(text, fillRowCondition, condition(emptyAtTriggers), 1))
+			return err
+		}); err != nil {
+		t.Fatalf("apply the fill-row migration with another condition: %v", err)
+	}
 }
 
 // progressRow answers how many rows issue_sessions_fill holds and whether every one of them has

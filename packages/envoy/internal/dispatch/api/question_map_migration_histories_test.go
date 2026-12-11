@@ -17,11 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 const (
 	qmRevisionVersion       = 20261203165018
 	qmRevisionUpFile        = "20261203165018_question_map_revisions.up.sql"
+	qmRevisionDownFile      = "20261203165018_question_map_revisions.down.sql"
 	qmRevisionFirstChecksum = "e1b5d4fa6545e51a61eb16565cb75c40406b4df84f4c60482e45333452618c63"
 )
 
@@ -94,13 +96,21 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 
 			qmRequireHistoryAnswers(t, database)
 
-			down, err := fs.ReadFile(store.Migrations(), "migrations/20261203165018_question_map_revisions.down.sql")
+			down, err := fs.ReadFile(store.Migrations(), "migrations/"+qmRevisionDownFile)
 			if err != nil {
 				t.Fatalf("read the manual rollback: %v", err)
 			}
+			// The rollback is a shipped migration's text the test runs itself, timed as the
+			// migration it is.
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, string(down))
-				return err
+				var recordedDB string
+				if testdbcost.Recording() {
+					recordedDB = database.Pool.Config().ConnConfig.Database
+				}
+				return testdbcost.Migration(t, recordedDB, qmRevisionVersion, qmRevisionDownFile, func() error {
+					_, err := tx.Exec(ctx, string(down))
+					return err
+				})
 			}); err != nil {
 				t.Fatalf("run the manual rollback in one transaction: %v", err)
 			}

@@ -22,14 +22,16 @@ description: >-
   file named. Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
-  (--nozip_undeclared_test_outputs). The BEP file names each test.log by its file:// path on the
-  runner (--nobuild_event_json_file_path_conversion), which the copy and the Go events read.
-  test-results.jsonl records each BEP test result as executed,
-  local reuse or remote reuse. Only executed Go results are converted with `go tool test2json`
-  into `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, whether or not CPU sampling is enabled,
-  and the leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each one's file by
-  its BEP result id. Replayed test logs remain in the BEP artifact, not in the current run's events
-  or CPU evidence. .github/actions/go-test-events-upload uploads the execution events.
+  (--nozip_undeclared_test_outputs), under `testlogs/<configuration>/`. The BEP file names each
+  test.log by its file:// path on the runner (--nobuild_event_json_file_path_conversion), which the
+  copy and the Go events read. test-results.jsonl records each BEP test result as executed, local
+  reuse or remote reuse. Only executed Go results are converted with `go tool test2json`
+  (.github/scripts/bazel-go-test-events.py, which names each file by its configuration, run, shard
+  and attempt) into `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, whether or not CPU sampling
+  is enabled, and the leg's `go-test-events/bazel/<job>-<unit>-<leg>/` keeps its targets.txt, its
+  bep.json and an executed.jsonl that names each one's file by its BEP result id. Replayed test
+  logs remain in the BEP artifact, not in the current run's events or CPU evidence.
+  .github/actions/go-test-events-upload uploads the execution events.
 
   With `list-only`, the action reads the leg's targets as above, writes them to the output
   `labels` and keeps them in the leg's directory, and stops: it runs and uploads nothing, so a
@@ -86,10 +88,16 @@ inputs:
   go-cpu-exec:
     description: >-
       The CPU record's wrapper, .github/scripts/go-cpu-exec.py, from the workspace's root, for the
-      envoy-go jobs (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary); empty for
-      none. Bazel runs each test under it (`--run_under=<wrapper> --bazel`), which writes a row of
-      each Go test binary's CPU into `$RUNNER_TEMP/go-test-events/cpu`, where a sandboxed test may
-      write it (`--sandbox_writable_path`); the test gets GO_CPU_DIR, GITHUB_JOB and GITHUB_ACTION.
+      jobs that run a database-using Go package
+      (.github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary); empty for
+      none. Bazel runs each test under it (`--run_under=<wrapper> --bazel`), which writes each Go
+      binary's row to `$RUNNER_TEMP/go-test-events/cpu/<id>.json`, its live timed test2json events
+      to `live/<id>.jsonl`, and testdbcost's spans to `database-cost/<id>-<pid>.jsonl` beside cpu/.
+      Those directories are sandbox-writable; GO_CPU_PG_COUNTERS names the job's reachable
+      `$RUNNER_TEMP/pg-counters`. Before Bazel runs, the action prepares the job's Go standard
+      test2json tool once and passes its executable path as GO_CPU_TEST2JSON, not the go driver.
+      GITHUB_WORKSPACE resolves the nearest go.mod; GO_CPU_UNIT, GO_CPU_LEG, GITHUB_JOB and
+      GITHUB_ACTION bind the row to this invocation.
     required: false
     default: ""
   list-only:
@@ -218,6 +226,8 @@ runs:
         cat "$out/targets.txt"
         read -r -a startup <<<"$STARTUP_FLAGS"
         read -r -a flags <<<"$FLAGS"
+        # Defaults precede FLAGS so an explicit caller value wins.
+        defaults=(--test_env=DISPATCH_PG_STAT_DATABASE_URL --test_env=DISPATCH_BENCH_DATABASE_URL)
         extra=()
         [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
         export LEGION_TEST_RUNTIME_ID
@@ -230,17 +240,31 @@ runs:
         fi
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
-          mkdir -p "$cpu"
-          extra+=("--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel" "--test_env=GO_CPU_DIR=$cpu" --test_env=GITHUB_JOB --test_env=GITHUB_ACTION "--sandbox_writable_path=$cpu")
+          spans="$RUNNER_TEMP/go-test-events/database-cost"
+          live="$RUNNER_TEMP/go-test-events/live"
+          mkdir -p "$cpu" "$spans" "$live"
+          # Resolve/build the job's pinned Go tool outside the sandbox, whose GOCACHE is read-only.
+          # Its tool path identifies that converter in Bazel's test environment/cache key.
+          test2json=$(go tool -n test2json)
+          extra+=(
+            "--run_under=$GITHUB_WORKSPACE/$GO_CPU_EXEC --bazel"
+            "--test_env=GO_CPU_DIR=$cpu"
+            "--test_env=DATABASE_COST_DIR=$spans"
+            "--test_env=GO_CPU_PG_COUNTERS=$RUNNER_TEMP/pg-counters"
+            "--test_env=GO_CPU_TEST2JSON=$test2json"
+            "--test_env=GO_CPU_UNIT=$UNIT" "--test_env=GO_CPU_LEG=$LEG"
+            --test_env=GITHUB_WORKSPACE --test_env=GITHUB_JOB --test_env=GITHUB_ACTION
+            "--sandbox_writable_path=$cpu" "--sandbox_writable_path=$spans"
+            "--sandbox_writable_path=$live"
+          )
         fi
         # The steps below read each test.log the BEP file names from the runner's disk. With the
         # remote cache, Bazel's default names it by a bytestream:// URI, not a file:// path.
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+        bazel "${startup[@]}" "$COMMAND" --config=ci "${defaults[@]}" "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
           --target_pattern_file="$out/targets.txt"
 
-    # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
-    # path holds whatever configuration the unit's flags chose.
+    # Keep the BEP-named configuration/run/shard/attempt paths, including undeclared outputs.
     - name: Keep each target's test.xml, test.log and outputs beside the BEP file
       if: always() && inputs.list-only != 'true'
       shell: bash
@@ -262,21 +286,15 @@ runs:
            execution: (if .testResult.cachedLocally then "reused-local"
                        elif .testResult.executionInfo.cachedRemotely then "reused-remote"
                        else "executed" end)}' "$OUT/bep.json" > "$OUT/test-results.jsonl"
-        jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$OUT/bep.json" |
-          sed 's|^file://||' | while IFS= read -r log; do
-            dir=$(dirname -- "$log")
-            [ -d "$dir" ] || continue
-            relative=${dir#*/testlogs/}
-            mkdir -p "$OUT/testlogs/$relative"
-            cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
-          done
+        python3 "$GITHUB_ACTION_PATH/../../scripts/bazel-go-test-events.py" logs "$OUT"
 
-    # Only results executed in this invocation become current-run events. The original logs and
-    # cache provenance remain in the BEP artifact. Read each result's own log, so shards and
-    # attempts stay distinct rather than borrowing another result's top-level test.log, and record
-    # each file under the result's BEP id in the leg's executed.jsonl, which go_cpu_record.py reads.
-    # test2json -t keeps each test's Elapsed. Use the result's BEP time for package Elapsed and
-    # drop conversion-time Time stamps, so go_cpu_record.py still takes its window from CPU rows.
+    # Only results executed in this invocation become current-run events: a cache hit's kept
+    # test.log is an earlier run's, and it and its provenance (test-results.jsonl) stay in the BEP
+    # artifact. The helper reads each executed Go result's own BEP-named log, so configurations,
+    # runs, shards and attempts stay distinct, and records each file under the result's BEP id in
+    # the leg's executed.jsonl, which go_cpu_record.py reads. The files are untimed records of what
+    # ran: each test keeps its logged Elapsed, the package terminal takes the result's BEP attempt
+    # time, and no event has a Time; only the wrapper's live/ files supply per-test times.
     - name: Keep each Go test target's test2json events
       if: always() && inputs.list-only != 'true'
       shell: bash
@@ -286,67 +304,12 @@ runs:
         LEG: ${{ inputs.leg }}
       run: |
         set -euo pipefail
-        [ -f "$OUT/bep.json" ] || exit 0
-        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
-        events="$RUNNER_TEMP/go-test-events"
-        mkdir -p "$events"
-        jq -rs '
-          [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
-            .id.targetConfigured.label ] as $go |
-          .[] | select(.id.testResult) |
-          select(.id.testResult.label as $label | $go | index($label)) |
-          select((.testResult.cachedLocally // false) == false and
-                 (.testResult.executionInfo.cachedRemotely // false) == false) |
-          .id.testResult as $id |
-          .testResult as $res |
-          ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
-          (if $res.testAttemptDurationMillis != null then
-             $res.testAttemptDurationMillis | tonumber / 1000
-           elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
-             $res.testAttemptDuration | rtrimstr("s") | tonumber
-           else
-             "::error::bazel-test: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration\n" | halt_error(1)
-           end) as $elapsed |
-          [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
-        ' "$OUT/bep.json" |
-          while IFS=$'\t' read -r label run shard attempt uri id elapsed; do
-            target=${label#"${label%%//*}"}
-            target=${target#//}
-            package=${target%%:*}
-            name=${target#*:}
-            log=${uri#file://}
-            if [ ! -f "$log" ]; then
-              echo "::error::bazel-test: executed result $label ($run/$shard/$attempt) has no test.log at $log" >&2
-              exit 1
-            fi
-            module=$package
-            while [ -n "$module" ] && [ ! -f "$GITHUB_WORKSPACE/$module/go.mod" ]; do
-              case "$module" in
-                */*) module=${module%/*} ;;
-                *) module= ;;
-              esac
-            done
-            [ -n "$module" ] || continue
-            path=$(awk '$1 == "module" { print $2; exit }' "$GITHUB_WORKSPACE/$module/go.mod")
-            if ! command -v go > /dev/null; then
-              echo "::error::bazel-test: converting $label/test.log requires go on PATH. Run actions/setup-go before bazel-test." >&2
-              exit 1
-            fi
-            file="bazel-$UNIT-$LEG-${package//\//-}-$name-$run-$shard-$attempt.jsonl"
-            go tool test2json -t -p "$path${package#"$module"}" < "$log" |
-              jq -c --argjson elapsed "$elapsed" '
-                del(.Time) |
-                if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
-                then .Elapsed = $elapsed else . end
-              ' > "$events/$file"
-            jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
-              >> "$events/bazel/$(basename "$OUT")/executed.jsonl"
-          done
+        python3 "$GITHUB_ACTION_PATH/../../scripts/bazel-go-test-events.py" events "$OUT"
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
-    # BEP file, the leg's lists of targets and the testlogs directories the step "Keep each
-    # target's test.xml, test.log and outputs beside the BEP file" copied there.
+    # BEP file, its test-results.jsonl, the leg's lists of targets and the testlogs directories the
+    # step "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:

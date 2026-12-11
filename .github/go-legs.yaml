@@ -338,6 +338,10 @@ packages/envoy:
       - internal/shapetest
       - testparallel
       - testpool
+      - migrationtime
+      - testdbcost
+      - testdbcost/pgcounters
+      - testdbcost/setunset
       - testexec
       - programfile
       - lockwaittest

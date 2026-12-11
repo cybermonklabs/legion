@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // typeMigrations are the type migrations written before the store's backfill, in the order the
@@ -854,8 +856,18 @@ func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the type migration %s: %v", filepath.Base(migration), err)
 		}
-		if _, err := pool.Exec(ctx, string(text)); err != nil {
-			t.Fatalf("run the type migration %s a second time: %v", filepath.Base(migration), err)
+		name := filepath.Base(migration)
+		digits, _, _ := strings.Cut(name, "_")
+		version, _ := strconv.ParseInt(digits, 10, 64)
+		var recordedDB string
+		if testdbcost.Recording() {
+			recordedDB = pool.Config().ConnConfig.Database
+		}
+		if err := testdbcost.Migration(t, recordedDB, version, name, func() error {
+			_, err := pool.Exec(ctx, string(text))
+			return err
+		}); err != nil {
+			t.Fatalf("run the type migration %s a second time: %v", name, err)
 		}
 	}
 	after, afterTuples := schemaRows(t, ctx, pool)

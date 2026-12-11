@@ -102,6 +102,33 @@ check "names both keys and the line of the second" \
 check "explains the case comparison" \
   "$(contains "$out" 'compares keys without regard to case')"
 
+echo "case: a paths-filter step's with mapping holds the identical filters key twice"
+# A nested duplicate is refused before YAML's last-key-wins load can hide either source key.
+root=$(fixture filters-step-repeated)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: ${{ runner.temp }}/ci-filters.yaml
+          filters: ${{ runner.temp }}/ci-filters.yaml
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, both identical keys and their source lines" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml,line=11::.github/workflows/ci.yaml${colon}11: the mapping key 'filters' is the key 'filters' of line 10 again after upper-casing\.")"
+check "emits exactly one error annotation" "$(is "$(errors "$out")" 1)"
+check "prints no traceback for workflow input" "$(is "$(contains "$out" 'Traceback')" false)"
+check "keeps workflow command syntax inside the error annotation" \
+  "$(is "$(grep -Ev '^::error file=[^:]*::' <<<"$out" | grep -Ei '::[a-z-]+|##\[' || true)" "")"
+check "prints no legacy command even inside the annotation" \
+  "$(is "$(contains "$out" '##\[')" false)"
+
 echo "case: an env mapping holding http_proxy and HTTP_PROXY"
 root=$(fixture folded-env)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'

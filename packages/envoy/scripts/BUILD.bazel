@@ -235,51 +235,6 @@ harness_test(
     data = [":files"],
 )
 
-# Job envoy-go (unit envoy-go/skips, its envoy-go-skips runner): the database skip counter's test.
-# It plants skips into real tests of five packages through Go overlays and runs the counter, whose
-# go list and go test run in a git worktree of the checkout (git stash create, git worktree add),
-# against both databases of the job's Postgres service: it runs in the checkout, outside the
-# sandbox, and holds what those runs compile and read: the sources of each package's tests and of
-# every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them; and bazel_patterns.py, which
-# database-skips-targets.py, run by control 7, imports.
-harness_test(
-    name = "database_skips_test",
-    timeout = "long",
-    src = "database-skips.test.sh",
-    checkout = True,
-    data = [
-        ":database_skips_go_srcs",
-        ":files",
-        "//:go_work",
-        "//bazel:bazel_patterns.py",
-        "//packages/envoy/cmd/cipherd:all_files",
-        "//packages/envoy/internal/cipher/api:all_files",
-        "//packages/envoy/internal/dispatch/api:all_files",
-        "//packages/envoy/internal/fold:all_files",
-        "//packages/envoy/internal/holdrecord:all_files",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
-# which holds its test files, its library and every package both import (their visibility names
-# this package).
-go_srcs(
-    name = "database_skips_go_srcs",
-    testonly = True,
-    deps = [
-        "//packages/envoy/cmd/cipherd:cipherd_test",
-        "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test",
-        "//packages/envoy/internal/fold:fold_test",
-        "//packages/envoy/internal/holdrecord:holdrecord_test",
-    ],
-)
-
 # Job envoy-go-race (unit envoy-go-race/forced-order, its envoy-go-race-forced-order job):
 # forced-order.sh's refusal harness. Its summary case runs the host go's go test -race in a module
 # of its own against the hooked nats-server, which forced-order.sh copies out of the module cache
@@ -489,6 +444,10 @@ exports_files(
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped.
+# envoy-go-race's three runs also hold the CPU record's wrapper, .github/scripts/go-cpu-exec.py,
+# which forced-order.sh runs each test binary through where that job's step hands it RUNNER_TEMP
+# beside the wrapper's directories (its header). daemon-go's step passes no RUNNER_TEMP, so its
+# runs never read the wrapper.
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -560,6 +519,7 @@ harness_test(
         ":files",
         ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
+        "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
@@ -595,6 +555,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
@@ -630,6 +591,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",

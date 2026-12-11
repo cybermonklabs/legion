@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Retire the classified database-tooling self-tests, recorder-comparison scenarios and their unused policy overrides.
+  Keep credential non-disclosure and PostgreSQL-enforced checks, ordinary pool policies, native migration assertions and historical measurement evidence.
+time: 2026-12-08T03:44:16Z
+custom:
+  Issue: pr7215

@@ -8,6 +8,7 @@ go_library(
         "proxy.go",
         "rows.go",
         "scan_cancel.go",
+        "server_reading.go",
         "template.go",
         "testdb.go",
     ],
@@ -15,6 +16,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testdbcost",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -26,7 +28,6 @@ go_test(
     name = "testdb_test",
     srcs = [
         "commit_faults_test.go",
-        "drop_test.go",
         "rows_test.go",
         "scan_cancel_test.go",
         "template_test.go",

@@ -339,6 +339,7 @@ go_test(
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testdbcost",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "//packages/envoy/tlstimeout",

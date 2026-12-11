@@ -3166,8 +3166,8 @@ It then starts one sampler per service, with a round trip on each path every 200
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
-The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel unit's events file (`.github/actions/bazel-test` writes one per executed result of a target, `-<run>-<shard>-<attempt>` at the end of its name) holds the CPU rows its window was taken from, and any other events file holds a row of its package whose start is in its time window.
-Where two such windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
+The reader, `.github/scripts/go_cpu_record.py roundtrips`, matches each CPU row to an invocation: a Bazel row to the live events file of the one BEP result its configuration, run, shard and attempt bind it to, named as that result's post-run events file (`.github/scripts/bazel-go-test-events.py#event_filename`), and any other row to the events file of its package whose time window holds its start.
+Where two such native windows of one package overlap, the row goes to the file whose events ran at least one of the tests the row's `-test.run` names and no other top-level test.
 A row still ambiguous or unmatched makes the reader exit 1.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
@@ -3177,67 +3177,6 @@ The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and
 They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
 The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
 `sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
-
-## The CPU time of each envoy-go test binary
-
-Each Go job of `.github/workflows/ci-job-envoy-go.yaml` records, for each test binary it
-runs, the package, the wall seconds and the user and system CPU seconds, so that a job's time can be
-split by package and compared across the runners of one label, whose CPUs differ.
-
-The unit legs run native `go test`, whose `GOFLAGS=-exec=...` sends each test binary through the wrapper.
-The other four jobs run their tests under `bazel test`, so `GOFLAGS=-exec=...` reaches no test binary of those steps.
-Each `.github/actions/bazel-test` step names `.github/scripts/go-cpu-exec.py` in
-its `go-cpu-exec` input, and Bazel runs every test of that step under it
-(`--run_under=<wrapper> --bazel`).
-In that form the wrapper writes a row for each `rules_go` test executable alone, naming the
-package of the target Bazel runs as its cwd and `go test`'s name for that package's binary, so the
-readers below read a Bazel run's rows as they read `go test`'s; a harness or a Bun test runs with
-no row.
-The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
-sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
-them.
-The same action reads the `test.log` of each Go test result Bazel executed, written under `-test.v=test2json`, with `go tool test2json -t`.
-It writes one `*.jsonl` per executed result under `$RUNNER_TEMP/go-test-events/`, whether or not `go-cpu-exec` is set, and none for a result it reused.
-Each test's `Elapsed` comes from its own result line.
-The package's terminal `Elapsed` is the BEP result's `testAttemptDurationMillis` divided by 1000.
-The events carry no `Time`, so `go_cpu_record.py` still takes each Bazel invocation's window from the binary's CPU rows (`bazel_window`).
-For that invocation, `InvocationRow.wall_s` is the BEP test time, not the converter's wall time.
-These events feed "Upload the go test events", `go_cpu_record.py coverage` when CPU records are present, and any `.github/actions/dispatch-results` step whose `report:` names them.
-Go-test callers install the pinned Go before bazel-test.
-Non-Go callers need no Go toolchain.
-A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and passes.
-A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs
-write no nested row. `.github/scripts/go-cpu.test.sh` holds the wrapper to passing arguments and
-exit status unchanged.
-Two steps around each job's tests print what the rows add up to:
-
-- "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after
-  the cache restore, runs `go-cpu-runner.py start`. It prints one `go-cpu runner:` line (the CPU
-  parts and their counts, the CPUs the job may use, the memory, the kernel, a fixed SHA-256 probe on
-  one CPU and on all of them, the Go build cache's entries, GOFLAGS and the CPU model) and the raw
-  lscpu and /proc/cpuinfo in a collapsed group, keeps the same under
-  `$RUNNER_TEMP/go-test-events/cpu/runner/` with /proc/stat as the job's start, and leaves a sampler
-  appending /proc/stat's cpu line there every 2 s. envoy-go-alone starts no sampler
-  (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
-  be one more process there.
-- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), the step before the
-  job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
-  /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
-  `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
-  entries the job added and the CPU of the job's Postgres containers (the service, and
-  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
-  runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
-  so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
-  "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, passes a job that kept no `*.jsonl`.
-
-The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
-too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
-`timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
-and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
-from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
-test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
-Postgres and no upload).
 
 ## Why envoy-go-alone pulls no test image
 

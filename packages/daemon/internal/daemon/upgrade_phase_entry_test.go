@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -85,7 +86,8 @@ const (
 // columns are created by the migrations under this one and dropped by this one, so a record as
 // the release before it leaves it can only be written against the schema those migrations build.
 // internal/testpg's Clone copies a template migrated to the head instead, where those columns are
-// already gone.
+// already gone. No store reports a migration applied here, so each one's SQL is timed as the
+// migration it is (testdbcost.Migration).
 func preEntryStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -104,7 +106,14 @@ func preEntryStore(t *testing.T) *store.Store {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			var recordedDB string
+			if testdbcost.Recording() {
+				recordedDB = tx.Conn().Config().Database
+			}
+			if err := testdbcost.Migration(t, recordedDB, int64(migration.Version), migration.Name, func() error {
+				_, err := tx.Exec(ctx, migration.SQL)
+				return err
+			}); err != nil {
 				return err
 			}
 			if migration.Version > math.MaxInt32 && !widened {
