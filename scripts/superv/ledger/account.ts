@@ -10,6 +10,7 @@ export interface Facts {
   asks: {opened_at:string;answered_at:string | null}[];
   slots: {from:string;to:string | null}[] | null;
   prs: {merged_at:string | null;closed_at:string | null}[] | null;
+  prsReason?:string;
 }
 interface Span {from:number;to:number;bucket:Bucket}
 const millis = (value: string) => Date.parse(value.includes('T') ? value : value.replace(' ','T')+'Z');
@@ -23,7 +24,7 @@ export function account(issue: string, facts: Facts, now: Date) {
   if (facts.prs === null) {
     for (const key of Object.keys(buckets) as Bucket[]) buckets[key] = 'unknown';
     for (const key of Object.keys(agentClasses) as ToolClass[]) agentClasses[key] = 'unknown';
-    return {buckets,agentClasses,rework:0,reworkCauses:[],clock:'unknown' as const,unknownReasons:[...unknownReasons,'pull requests not read (GitHub budget)']};
+    return {buckets,agentClasses,rework:0,reworkCauses:[],clock:'unknown' as const,unknownReasons:[...unknownReasons,facts.prsReason ?? 'pull requests not read (GitHub budget)']};
   }
   const sorted = [...facts.steps].sort((a,b) => millis(a.started_at)-millis(b.started_at));
   const first = sorted.find(step => step.role === 'implementer');

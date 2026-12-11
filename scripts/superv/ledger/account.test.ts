@@ -76,3 +76,10 @@ test('an active check suite consumes CI wait through the current clock', () => {
   const result=account('ACME-1',facts,new Date(t(6)));
   expect(result.buckets.ci_wait).toBe(5);
 });
+
+test('preserves a non-budget pull request failure as its own unknown reason', () => {
+  const result=account('ACME-1',{...base,prs:null,prsReason:'pull request read failed: access denied'},new Date(t(6)));
+  expect(result.clock).toBe('unknown');
+  expect(result.unknownReasons).toContain('pull request read failed: access denied');
+  expect(result.unknownReasons).not.toContain('pull requests not read (GitHub budget)');
+});

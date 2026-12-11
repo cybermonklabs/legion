@@ -88,18 +88,30 @@ export async function readPrsBatch(reader: Pick<GithubReader,'graphql'>, repo:st
     });
     for (const issue of needsPaging) result.set(issue.key,await readPrs(reader,repo,issue.key,[]));
     const missing = batch.flatMap(issue => issue.numbers.filter(number => !result.get(issue.key)?.some(pr => pr.number === number)).map(number => ({key:issue.key,number})));
-    for (let n=0;n<missing.length;n+=25) {
-      const linked = missing.slice(n,n+25);
-      for (const item of linked) if (!Number.isSafeInteger(item.number) || item.number <= 0) throw new Error('invalid pull request number');
-      const lookup = linked.map((item,index) => `p${index}: pullRequest(number:${item.number}){number headRefName body createdAt updatedAt state mergedAt closedAt}`).join(' ');
-      const response = await reader.graphql<{repository:Record<string,SearchPr | null>}>('pr-number-batch',2+Math.ceil(linked.length/4),
-        `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${lookup}} rateLimit{cost remaining}}`,{});
-      linked.forEach((item,index) => {
-        const pr = response.repository[`p${index}`];
-        if (!pr) throw new Error('GitHub did not return a linked pull request');
-        result.get(item.key)!.push({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt});
-      });
+    if (missing.length) {
+      const extra=await readLinkedPrsBatch(reader,repo,missing);
+      for (const [key,prs] of extra) result.get(key)!.push(...prs);
     }
+  }
+  return result;
+}
+
+export async function readLinkedPrsBatch(reader:Pick<GithubReader,'graphql'>,repo:string,items:readonly {key:string;number:number}[]):Promise<Map<string,PullRequest[]>> {
+  const [owner,name]=repository(repo);
+  const result=new Map<string,PullRequest[]>();
+  for (let offset=0;offset<items.length;offset+=25) {
+    const batch=items.slice(offset,offset+25);
+    for (const item of batch) if (!Number.isSafeInteger(item.number) || item.number <= 0) throw new Error('invalid pull request number');
+    const lookup=batch.map((item,index) => `p${index}: pullRequest(number:${item.number}){number headRefName body createdAt updatedAt state mergedAt closedAt}`).join(' ');
+    const response=await reader.graphql<{repository:Record<string,SearchPr | null>}>('pr-number-batch',2+Math.ceil(batch.length/4),
+      `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${lookup}} rateLimit{cost remaining}}`,{});
+    batch.forEach((item,index) => {
+      const pr=response.repository[`p${index}`];
+      if (!pr) throw new Error(`GitHub did not return linked pull request ${repo}#${item.number}`);
+      const list=result.get(item.key) ?? [];
+      list.push({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt});
+      result.set(item.key,list);
+    });
   }
   return result;
 }
@@ -110,7 +122,7 @@ export async function readPrs(reader: Pick<GithubReader, 'graphql'>, repo: strin
   let cursor: string | null = null;
   do {
     const data: {repository:{pullRequests:Page<SearchPr>}} = await reader.graphql('pr-head',2,
-      `query($owner:String!,$name:String!,$head:String!,$cursor:String){ repository(owner:$owner,name:$name){pullRequests(first:20,after:$cursor,headRefName:$head,states:[OPEN,CLOSED,MERGED]){nodes{number headRefName body createdAt mergedAt closedAt} pageInfo{hasNextPage endCursor}}} rateLimit{cost}}`,
+      `query($owner:String!,$name:String!,$head:String!,$cursor:String){ repository(owner:$owner,name:$name){pullRequests(first:20,after:$cursor,headRefName:$head,states:[OPEN,CLOSED,MERGED]){nodes{number headRefName body createdAt updatedAt state mergedAt closedAt} pageInfo{hasNextPage endCursor}}} rateLimit{cost}}`,
       {owner,name,head:`legion/${key}`,cursor});
     const page = data.repository.pullRequests;
     for (const pr of page.nodes) found.set(pr.number,pr);
@@ -120,12 +132,12 @@ export async function readPrs(reader: Pick<GithubReader, 'graphql'>, repo: strin
   for (const number of new Set(linkedNumbers)) {
     if (found.has(number)) continue;
     const data = await reader.graphql<{repository:{pullRequest:SearchPr | null}}>('pr-number',2,
-      `query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){pullRequest(number:$number){number headRefName body createdAt mergedAt closedAt}} rateLimit{cost}}`,
+      `query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){pullRequest(number:$number){number headRefName body createdAt updatedAt state mergedAt closedAt}} rateLimit{cost}}`,
       {owner,name,number});
     if (!data.repository.pullRequest) throw new Error(`GitHub cannot read ${repo}#${number}`);
     found.set(number,data.repository.pullRequest);
   }
-  return [...found.values()].map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,mergedAt:pr.mergedAt,closedAt:pr.closedAt}));
+  return [...found.values()].map(pr => ({repo,number:pr.number,headRefName:pr.headRefName,body:pr.body,openedAt:pr.createdAt,updatedAt:pr.updatedAt,state:pr.state,mergedAt:pr.mergedAt,closedAt:pr.closedAt}));
 }
 
 export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRequest, transcriptPushes: {sha: string; at: string}[] = [], db?:Store) {

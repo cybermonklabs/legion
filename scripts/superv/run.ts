@@ -11,7 +11,7 @@ import { madeChange, turnsOf } from './ledger/turns';
 import { classify, segments } from './ledger/toolclass';
 import { population, projects, type IssueRef, type SessionRow } from './population';
 import { changesFromEvents, readAsks, readEvents, readSteps, statusSpansFromEvents, type Step } from './read/dispatch';
-import { GithubBudgetError, GithubReader, readHeads, readPrsBatch, type PullRequest, type HeadRecord } from './read/github';
+import { GithubBudgetError, GithubReader, readHeads, readPrsBatch, readLinkedPrsBatch, type PullRequest, type HeadRecord } from './read/github';
 import { readSessionBatch } from './read/transcripts';
 import { readWithRetry } from './read/retry';
 import { renderReading } from './reading';
@@ -86,40 +86,73 @@ function cachedPrs(db:Store,issue:string):CachedPr[] {
   return rows.map(row => JSON.parse(row.facts) as CachedPr);
 }
 
-async function pullRequests(db:Store,reader:GithubReader,prepared:readonly Prepared[]):Promise<Map<string,CachedPr[] | null>> {
-  const result = new Map<string,CachedPr[] | null>();
+export async function pullRequests(db:Store,reader:Pick<GithubReader,'graphql'>,prepared:readonly Prepared[]) {
+  const values = new Map<string,CachedPr[] | null>();
+  const errors = new Map<string,string>();
   const repositories = new Map<string,Prepared[]>();
+  const failure = (key:string,error:unknown) => {
+    values.set(key,null);
+    errors.set(key,error instanceof GithubBudgetError ? 'pull requests not read (GitHub budget)' : `pull request read failed: ${String(error)}`);
+    db.query('UPDATE pr_read_state SET complete=0 WHERE issue=?').run(key);
+  };
   for (const item of prepared) {
     const state = db.query<{complete:number},[string]>('SELECT complete FROM pr_read_state WHERE issue=?').get(item.issue.key);
-    if (state?.complete && item.issue.status === 'done') { result.set(item.issue.key,cachedPrs(db,item.issue.key)); continue; }
-    if (!item.issue.repo) { result.set(item.issue.key,null); continue; }
+    if (state?.complete && item.issue.status === 'done') { values.set(item.issue.key,cachedPrs(db,item.issue.key)); continue; }
+    if (!item.issue.repo) { failure(item.issue.key,'no issue repository'); continue; }
     const list = repositories.get(item.issue.repo) ?? [];
     list.push(item); repositories.set(item.issue.repo,list);
   }
   for (const [repo,items] of repositories) for (let offset=0;offset<items.length;offset+=25) {
     const batch=items.slice(offset,offset+25);
     try {
-      const found = await readPrsBatch(reader,repo,batch.map(item => ({key:item.issue.key,numbers:item.issue.linkedPrs})));
+      const found = await readPrsBatch(reader,repo,batch.map(item => ({key:item.issue.key,numbers:item.issue.linkedPrs.filter(link => link.repo === repo).map(link => link.number)})));
       for (const item of batch) {
-        const old = new Map(cachedPrs(db,item.issue.key).map(row => [row.pr.number,row]));
-        const next = (found.get(item.issue.key) ?? []).map(pr => {
-          const previous=old.get(pr.number);
+        const old = new Map(cachedPrs(db,item.issue.key).map(row => [`${row.pr.repo}#${row.pr.number}`,row]));
+        const next:CachedPr[] = (found.get(item.issue.key) ?? []).map(pr => {
+          const previous=old.get(`${pr.repo}#${pr.number}`);
           const unchanged=previous && (previous.pr.state === 'CLOSED' || previous.pr.state === 'MERGED' || (pr.updatedAt && pr.updatedAt === previous.pr.updatedAt));
           return {pr,heads:unchanged ? previous.heads : null,headError:unchanged ? previous.headError : undefined};
         });
-        db.transaction(() => {
-          db.query('DELETE FROM pr_cache WHERE issue=?').run(item.issue.key);
-          for (const entry of next) db.query('INSERT INTO pr_cache(issue,repo,number,updated_at,state,facts) VALUES(?,?,?,?,?,?)').run(item.issue.key,repo,entry.pr.number,entry.pr.updatedAt ?? null,entry.pr.state ?? null,JSON.stringify(entry));
-          db.query('INSERT OR REPLACE INTO pr_read_state(issue,complete,read_at) VALUES(?,?,?)').run(item.issue.key,1,new Date().toISOString());
-        })();
-        result.set(item.issue.key,next);
+        for (const link of item.issue.linkedPrs.filter(link => link.repo !== repo)) {
+          const previous=old.get(`${link.repo}#${link.number}`);
+          if (previous && (previous.pr.state === 'CLOSED' || previous.pr.state === 'MERGED')) next.push(previous);
+        }
+        values.set(item.issue.key,next);
       }
-    } catch (error) {
-      if (!(error instanceof GithubBudgetError)) console.error(`pull request read failed: ${String(error)}`);
-      for (const item of batch) result.set(item.issue.key,null);
+    } catch (error) { for (const item of batch) failure(item.issue.key,error); }
+  }
+  const external=new Map<string,{key:string;number:number}[]>();
+  for (const item of prepared) {
+    const current=values.get(item.issue.key);
+    if (!current) continue;
+    for (const link of item.issue.linkedPrs) {
+      if (link.repo === item.issue.repo || current.some(entry => entry.pr.repo === link.repo && entry.pr.number === link.number)) continue;
+      const list=external.get(link.repo) ?? [];
+      list.push({key:item.issue.key,number:link.number}); external.set(link.repo,list);
     }
   }
-  return result;
+  for (const [repo,links] of external) for (let offset=0;offset<links.length;offset+=25) {
+    const batch=links.slice(offset,offset+25);
+    try {
+      const found=await readLinkedPrsBatch(reader,repo,batch);
+      for (const [key,prs] of found) {
+        const current=values.get(key);
+        if (!current) continue;
+        const old=new Map(cachedPrs(db,key).map(entry => [`${entry.pr.repo}#${entry.pr.number}`,entry]));
+        for (const pr of prs) {
+          const previous=old.get(`${pr.repo}#${pr.number}`);
+          const unchanged=previous && (previous.pr.state === 'CLOSED' || previous.pr.state === 'MERGED' || (pr.updatedAt && pr.updatedAt === previous.pr.updatedAt));
+          current.push({pr,heads:unchanged ? previous.heads : null,headError:unchanged ? previous.headError : undefined});
+        }
+      }
+    } catch (error) { for (const item of batch) failure(item.key,error); }
+  }
+  for (const [key,entries] of values) if (entries) db.transaction(() => {
+    db.query('DELETE FROM pr_cache WHERE issue=?').run(key);
+    for (const entry of entries) db.query('INSERT INTO pr_cache(issue,repo,number,updated_at,state,facts) VALUES(?,?,?,?,?,?)').run(key,entry.pr.repo,entry.pr.number,entry.pr.updatedAt ?? null,entry.pr.state ?? null,JSON.stringify(entry));
+    db.query('INSERT OR REPLACE INTO pr_read_state(issue,complete,read_at) VALUES(?,?,?)').run(key,1,new Date().toISOString());
+  })();
+  return {values,errors};
 }
 
 async function populateHeads(db:Store,reader:GithubReader,prepared:readonly Prepared[],prs:Map<string,CachedPr[] | null>):Promise<void> {
@@ -141,7 +174,7 @@ async function populateHeads(db:Store,reader:GithubReader,prepared:readonly Prep
   }
 }
 
-async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,day:string,at:Date,client:() => DispatchClient):Promise<OutcomeAccount> {
+async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReason:string | undefined,day:string,at:Date,client:() => DispatchClient):Promise<OutcomeAccount> {
   const {issue} = item;
   const steps=item.steps.map(toStep);
   const first = steps.filter(step => step.role === 'implementer').sort((a,b) => ms(a.started_at)-ms(b.started_at))[0];
@@ -162,6 +195,7 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,day:stri
   const turns=transcripts.flatMap(transcript => turnsOf(transcript.messages,transcript.calls,changes));
   const classified=turns.map(turn => ({...turn,...madeChange(turn,changes,recordedHeads)}));
   const facts:Facts = {steps,statuses:spans,turns:classified.map(turn => ({session:turn.session,started_at:turn.started_at,ended_at:turn.ended_at,made:turn.made,calls:turn.calls.flatMap(call => call.started_at && call.ended_at ? [{started_at:call.started_at,ended_at:call.ended_at,class:call.command ? classify(call.command) : 'other' as const}] : [])})),sessions:issue.sessions.map(session => ({id:session.session_id,title:session.title})),heads,asks,slots:null,prs:prs?.map(entry => ({merged_at:entry.pr.mergedAt,closed_at:entry.pr.closedAt})) ?? null};
+  facts.prsReason=prsReason;
   const calculated=account(issue.key,facts,at);
   if (prs?.some(entry => entry.headError?.includes('GitHub budget'))) calculated.unknownReasons.push('checks not read (GitHub budget)');
   const merged=prs?.flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null;
@@ -237,10 +271,10 @@ async function main():Promise<void> {
     const prepared=gathered.filter(item => item.steps.some(step => step.role === 'implementer' && typeof step.started_at === 'string' && ms(step.started_at) < until));
     const reader=new GithubReader(db);
     const prs=await pullRequests(db,reader,prepared);
-    const ordered=orderBackfill(prepared.map(item => ({...item,key:item.issue.key,status:item.issue.status,updatedAt:item.issue.updatedAt,mergedAt:prs.get(item.issue.key)?.flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null})),options.day);
-    await populateHeads(db,reader,ordered,prs);
+    const ordered=orderBackfill(prepared.map(item => ({...item,key:item.issue.key,status:item.issue.status,updatedAt:item.issue.updatedAt,mergedAt:prs.values.get(item.issue.key)?.flatMap(entry => entry.pr.mergedAt ? [entry.pr.mergedAt] : []).sort().at(-1) ?? null})),options.day);
+    await populateHeads(db,reader,ordered,prs.values);
     const results=await parallelMap(ordered,4,async item => {
-      try { return await recordIssue(db,item,prs.get(item.issue.key) ?? null,options.day,new Date(until),() => new DispatchClient(dispatch.url,dispatch.credential)); }
+      try { return await recordIssue(db,item,prs.values.get(item.issue.key) ?? null,prs.errors.get(item.issue.key),options.day,new Date(until),() => new DispatchClient(dispatch.url,dispatch.credential)); }
       catch (error) {
         const first=item.steps.find(step => step.role === 'implementer' && typeof step.started_at === 'string');
         recordFailure(db,options.day,item.issue.key,'records',String(error).slice(0,500),typeof first?.started_at === 'string' ? first.started_at : null);

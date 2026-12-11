@@ -1,7 +1,7 @@
 import { readConfig, type ProjectConfig } from './config';
 
 export interface SessionRow { host: string; title: string | null; session_id: string }
-export interface IssueRef { key: string; project: string; repo: string | null; status: string; parent: string | null; root: string | null; sessions: SessionRow[]; linkedPrs: number[]; updatedAt:string | null }
+export interface IssueRef { key: string; project: string; repo: string | null; status: string; parent: string | null; root: string | null; sessions: SessionRow[]; linkedPrs: {repo:string;number:number}[]; updatedAt:string | null }
 interface DispatchIssue { key: string; project: string; status: string; parent: string | null; resolved_repo?: string | null; repo?: string | null; pull_request?: {repo:string;number:number} | null; external_links?: {url:string}[]; updated_at?:string }
 export type ReadOperation = <T>(source:string,read:() => Promise<T>) => Promise<T>;
 const direct:ReadOperation = (_source,read) => read();
@@ -44,17 +44,17 @@ export async function populationFromRows(rows: readonly SessionRow[], projects: 
       const index = next++;
       const issue = await readIssue(keys[index]);
       const repo = issue.resolved_repo ?? issue.repo ?? null;
-      const linked = new Set<number>();
-      if (issue.pull_request && issue.pull_request.repo === repo) linked.add(issue.pull_request.number);
+      const linked = new Map<string,{repo:string;number:number}>();
+      if (issue.pull_request) linked.set(`${issue.pull_request.repo}#${issue.pull_request.number}`,{repo:issue.pull_request.repo,number:issue.pull_request.number});
       for (const link of issue.external_links ?? []) {
         try {
           const url = new URL(link.url);
           const match = /^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname);
-          if (url.hostname === 'github.com' && match && match[1] === repo) linked.add(Number(match[2]));
+          if (url.hostname === 'github.com' && match) linked.set(`${match[1]}#${match[2]}`,{repo:match[1],number:Number(match[2])});
         } catch { /* A non-URL external link is not a pull request. */ }
       }
       const sessions = rows.filter(row => row.title?.endsWith(` · ${issue.key}`) && hosts.get(row.host) === issue.project);
-      result[index] = { key: issue.key, project: issue.project, repo, status: issue.status, parent: issue.parent, root: null, sessions, linkedPrs:[...linked], updatedAt:issue.updated_at ?? null };
+      result[index] = { key: issue.key, project: issue.project, repo, status: issue.status, parent: issue.parent, root: null, sessions, linkedPrs:[...linked.values()], updatedAt:issue.updated_at ?? null };
     }
   }));
   return result;

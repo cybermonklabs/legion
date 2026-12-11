@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { openStore } from '../store';
-import { reserveBudget, settleBudget, headsFromResponse, matchesIssue, readPrs, readPrsBatch, readHeads, GithubBudgetError } from './github';
+import { reserveBudget, settleBudget, headsFromResponse, matchesIssue, readPrs, readPrsBatch, readLinkedPrsBatch, readHeads, GithubBudgetError } from './github';
 
 test('refuses a reservation beyond 150 points and learns each call kind cost', () => {
   const db = openStore(':memory:');
@@ -98,4 +98,14 @@ test('resumes a pull request after the budget ends without repeating successful 
   expect(heads).toHaveLength(1);
   expect(successes).toEqual(['pr-commits:','pr-force-pushes:','check-suites:','check-runs:suite-one','check-runs:suite-two']);
   db.close();
+});
+
+test('reads linked pull requests from their own repository', async () => {
+  const reader={graphql:async <T>(_kind:string,_estimate:number,query:string):Promise<T> => {
+    expect(query).toContain('repository(owner:\"example\",name:\"other\")');
+    return {repository:{p0:{number:42,headRefName:'feature',body:'',createdAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null}}} as T;
+  }};
+  const result=await readLinkedPrsBatch(reader,'example/other',[{key:'ACME-1',number:42}]);
+  expect(result.get('ACME-1')?.[0].repo).toBe('example/other');
+  expect(result.get('ACME-1')?.[0].number).toBe(42);
 });
