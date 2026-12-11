@@ -1378,6 +1378,10 @@ export interface LegionPaneOptions {
     url: URL,
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
+  /** Seconds the stand-in keeps a connection open with nothing sent either way (`Bun.serve`'s
+   *  `idleTimeout`, which is 10 when unset): 0 keeps a request the case holds open for as long as
+   *  it holds it. */
+  readonly standinIdleTimeout?: number;
   /** Runs once the scratch root, `bin` (first on the pane's PATH) and `state` exist, before the
    * profile is written and omp is spawned: what the pane's workspace must hold. */
   readonly prepare?: (paths: {
@@ -1530,7 +1534,7 @@ export async function runLegionPane(
   let answered = 0;
   let selfChecks = 0;
   let grants = 0;
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
+  const answerStandin = (url: URL, body: Record<string, unknown>): Response | Promise<Response> => {
     const own = options.answer?.(url, body);
     if (own !== undefined) return own;
     if (url.pathname === "/anthropic/v1/messages") {
@@ -1602,7 +1606,14 @@ export async function runLegionPane(
       topics: [],
       ...deliveryFor(url.pathname, body, sessionID),
     });
-  });
+  };
+  const { requests, base } = serveStandin(
+    cleanup,
+    answerStandin,
+    options.standinIdleTimeout === undefined
+      ? undefined
+      : { idleTimeout: options.standinIdleTimeout }
+  );
   /** The Messages requests that were turns of the conversation, and those that were side turns
    * (the self-check), each in order. */
   const turnRequests = (): Request[] =>
