@@ -119,11 +119,17 @@ step_test(
 )
 
 # Job typecheck (unit typecheck/typecheck): the module's darwin vet, its e2e-tagged live proofs
-# included (bazel/go/defs.bzl, go_vet_darwin).
+# included (bazel/go/defs.bzl, go_vet_darwin). Under the unit's
+# --run_under=//bazel/tools:with_tools the declared go reads the declared module closure, with
+# module and build caches of the test's own.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
+    tools = [
+        "go",
+        "go_modules",
+    ],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the harness of lint's lock

@@ -77,9 +77,9 @@ test:ci --test_env=LEGION_TEST_RUNTIME_ID
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS
-# The host go of a test that runs it outside the sandbox (a no-sandbox target such as
-# //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
-# cache and its proxy where the job put them.
+# The host go of a test that runs it outside the sandbox with no declared go_modules tool finds
+# its module cache, its build cache and its proxy where the job put them; a test that declares
+# go_modules gets its own under --run_under=//bazel/tools:with_tools (bazel/tools/with-tools.sh).
 test:ci --test_env=GOMODCACHE
 test:ci --test_env=GOCACHE
 test:ci --test_env=GOPATH

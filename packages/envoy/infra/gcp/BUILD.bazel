@@ -148,14 +148,22 @@ go_test(
         "tailnet_service_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     embed = [":gcp"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Under --config=natslive its tests build cmd/listener with go in the checkout in workspace
+    # mode and `go install` helm and the NATS binaries with GOWORK=off; under the unit's
+    # --run_under=//bazel/tools:with_tools the declared go reads the declared module closure, with
+    # module and build caches of the test's own.
     tags = [
         "no-sandbox",
         "requires-network",
+    ],  # keep
+    tools = [
+        "go",
+        "go_modules",
     ],  # keep
     deps = [
         "//packages/envoy/infra/core",

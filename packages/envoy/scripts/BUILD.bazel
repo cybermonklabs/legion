@@ -320,7 +320,9 @@ go_srcs(
 # packages/envoy/scripts/e2e-refill.sh --out "$TEST_TMPDIR/envoy-e2e-refill"`, every scenario of
 # the proof, from the root of the checkout, outside the sandbox. It starts declared refillrig,
 # listener, natsd and loopbackhost binaries, claims the NATS server's loopback address through
-# lib/nats-host.sh, and runs them on host ports. It needs curl, flock, jq and setsid on PATH.
+# lib/nats-host.sh, and runs them on host ports. Its tools are the curl, flock, jq and setsid the
+# script requires, which the unit's --run_under=//bazel/tools:with_tools puts first on PATH. It
+# runs no go: Bazel builds the four binaries, and the script builds one only when none is given.
 # Its evidence directory is kept in the target's undeclared outputs, which the job's step uploads.
 step_test(
     name = "e2e_refill",
@@ -341,8 +343,6 @@ step_test(
     data = [
         "e2e-refill.sh",
         "lib/nats-host.sh",
-        ":e2e_refill_go_srcs",
-        "//:go_work",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
@@ -358,17 +358,10 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
-)
-
-# What e2e-refill.sh builds with the host go: the refill rig, the listener, the NATS server and,
-# through lib/nats-host.sh, loopbackhost.
-go_srcs(
-    name = "e2e_refill_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/internal/testnats/cmd/loopbackhost",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-        "//packages/envoy/internal/testnats/cmd/refillrig",
+    tools = [
+        "curl",
+        "jq",
+        "util_linux",
     ],
 )
 

@@ -2112,7 +2112,10 @@ go_test_part(
 # The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts.
+# api_test parts. The lock-order guard runs `go list -deps -export ./cmd/dispatch` in the
+# checkout's packages/envoy in workspace mode; under the unit's
+# --run_under=//bazel/tools:with_tools the declared go reads the declared module closure, with
+# module and build caches of the test's own.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2151,7 +2154,12 @@ go_test_part(
     ],
     data = [
         ":commands_go_srcs",
+        "//:go_work",
         "//packages/envoy:tree",
+    ],
+    tools = [
+        "go",
+        "go_modules",
     ],
 )
 
