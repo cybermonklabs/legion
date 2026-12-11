@@ -147,6 +147,41 @@ func TestProvisionMarksOriginAndTurnsOffTheAmbiguousRefWarning(t *testing.T) {
 	}
 }
 
+// Tmux provisioning leaves the shared clone's automatic maintenance settings alone, both on a
+// fresh clone and when provisioning it again. Every role, the reviewer included, reads them.
+func TestProvisionKeepsTmuxCloneMaintenance(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	request := provisionRequest(t)
+	working, err := Provision(t.Context(), run, request)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	read := func() {
+		t.Helper()
+		for _, dir := range []string{working.Clone, working.Dir} {
+			for _, setting := range [][2]string{{"gc.auto", "1"}, {"maintenance.auto", "true"}} {
+				if output, code := gitConfigRead(t, dir, "config", "--show-scope", "--get-all", setting[0]); output != "local\t"+setting[1]+"\nlocal\t"+setting[1]+"\n" || code != 0 {
+					t.Errorf("git in %s reads %s as %q (exit %d), want both existing local values %s", dir, setting[0], output, code, setting[1])
+				}
+			}
+		}
+	}
+	for _, setting := range noAutoMaintenance {
+		if output, code := gitConfigRead(t, working.Clone, "config", "--local", "--get-all", setting[0]); output != "" || code != 1 {
+			t.Errorf("a fresh tmux clone reads %s as %q (exit %d), want no local setting", setting[0], output, code)
+		}
+	}
+	for _, setting := range [][2]string{{"gc.auto", "1"}, {"maintenance.auto", "true"}} {
+		runSetup(t, working.Clone, "git", "config", "--replace-all", setting[0], setting[1])
+		runSetup(t, working.Clone, "git", "config", "--add", setting[0], setting[1])
+	}
+	if _, err := Provision(t.Context(), run, request); err != nil {
+		t.Fatalf("provision the existing clone again: %v", err)
+	}
+	read()
+}
+
 // packWindows are the four pack settings every git of an issue pod is to read, written out here
 // rather than read from packWindowConfig, so that a key taken out of that list, or a value changed
 // in it, fails each test that holds a git to them.

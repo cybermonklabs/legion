@@ -185,6 +185,8 @@ packages/envoy:
       - internal/dispatch/envoy
       - internal/dispatch/rank
       - internal/dispatch/text
+      - internal/dispatch/text/mentions
+      - internal/dispatch/text/nuljson
       - dispatchbody
       - dispatchwire/live
       - internal/dispatch/config
@@ -308,7 +310,6 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
-      - internal/docnumbers
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv
@@ -339,6 +340,7 @@ packages/envoy:
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
+      - internal/sockettest
       - testparallel
       - testpool
       - testexec
