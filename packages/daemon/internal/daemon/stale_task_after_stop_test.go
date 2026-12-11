@@ -128,11 +128,13 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		replaced.Generation != issue.Generation || replaced.Hold != nil {
 		t.Fatalf("issue after plan v2 = %+v, want implementing in the same run with no hold", replaced)
 	}
+	// A phase worker's entry is its run's: its phases row holds none (record.Store.PutPhase).
 	role := rolePhaseRow(t, pool, issue.Key, claim.RoleImplementer)
+	raised := roleEntryRun(t, pool, issue.Key, claim.RoleImplementer)
 	starts = roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
-	if role.Entry != entry+1 || role.StepTask != "a" || role.StepPlace != 1 || len(starts) != 1 ||
+	if raised.Entry.Entry != entry+1 || role.StepTask != "a" || role.StepPlace != 1 || len(starts) != 1 ||
 		starts[0].request.Entry != entry+1 || starts[0].request.PlanTask != "a" || starts[0].row.ID <= stop.ID || stop.ID <= first.row.ID {
-		t.Fatalf("replacement phase row = %+v, starts %+v, stop row %d; want entry %d after the old start and stop", role, starts, stop.ID, entry+1)
+		t.Fatalf("replacement phase row = %+v, entry run %+v, starts %+v, stop row %d; want entry %d after the old start and stop", role, raised, starts, stop.ID, entry+1)
 	}
 	replacement := starts[0]
 	if held := machine.Claim(); held.Generation != oldLaunch || held.LastStartRow != first.row.ID || held.Pending == nil ||
