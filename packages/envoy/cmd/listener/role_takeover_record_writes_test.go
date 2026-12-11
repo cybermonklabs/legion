@@ -41,7 +41,7 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 		}
 	}})
 	listeners := []listenerDeliveryHandlerConfig{rig.cfg(), rig.anotherListener()}
-	pass := func(cfg listenerDeliveryHandlerConfig) {
+	pass := func(t *testing.T, cfg listenerDeliveryHandlerConfig) {
 		t.Helper()
 		result, err := runTakeoverPass(rig.ctx, cfg, latest)
 		if err != nil {
@@ -50,13 +50,13 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 		latest = result.record
 	}
 
-	// The control runs first, while the record is inside its hour. The row below crosses the hour,
-	// and its last pass finishes the record; a finished record is one no listener runs a pass of
-	// (runTakeoverPasses), so a control after it would show a pass no sweep makes.
+	// The control runs first, while the record is inside its hour. The row below crosses the hour
+	// and finishes the record. The control needs an unfinished record to test a copy before the next
+	// refresh.
 	t.Run("control: a pass that copies writes the record at once", func(t *testing.T) {
 		before, at := writes.Load(), latest.Record.Next
 		rig.lateForward(a, role, "stored after the record's last write")
-		pass(listeners[0])
+		pass(t, listeners[0])
 		if got := writes.Load() - before; got != 1 {
 			t.Fatalf("the pass that copied wrote the record %d times; want 1", got)
 		}
@@ -71,7 +71,10 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 		for elapsed := time.Duration(0); elapsed < hour; elapsed += roleWakeInterval {
 			rig.clock.advance(roleWakeInterval)
 			for _, cfg := range listeners {
-				pass(cfg)
+				// Like runTakeoverPasses in role_takeover.go, a sweep skips a finished record.
+				if !latest.Record.Finished {
+					pass(t, cfg)
+				}
 			}
 		}
 		if got, want := writes.Load()-before, int32(hour/takeoverRecordRefresh); got != want {
