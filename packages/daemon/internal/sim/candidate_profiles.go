@@ -376,12 +376,6 @@ func (r *run) frozenRankLine() []IssueState {
 		if iss.frozenChildrenReturn.stopped && returnedAt.IsZero() {
 			continue
 		}
-		if iss.frozenChildrenReturn.fenced {
-			// Preserve the unresolved issue's identity, not an inferred native
-			// part, wait or time. An active rank read must request its provenance.
-			line = append(line, IssueState{Key: iss.key})
-			continue
-		}
 		switch waiting {
 		case "":
 			if !candidate {
@@ -392,12 +386,19 @@ func (r *run) frozenRankLine() []IssueState {
 			continue
 		}
 		state := r.keptState(iss, waiting)
-		switch waiting {
-		case "":
+		fenced := iss.frozenChildrenReturn.fenced
+		switch {
+		case fenced:
+			// The fence expired this issue's entry time, ID and simulated phase:
+			// native adoption re-enters a todo member at admitted, where the line
+			// offers its first phase, or parks it at done (workflow/adopt.go:343-352,
+			// engine.go:1227-1232). So no old phase, expired mark or shared wait
+			// field decides its line entry.
+		case waiting == "":
 			if r.frozenRankIndependent(iss, state) {
 				continue
 			}
-		case WaitLink, WaitChildren:
+		default:
 			queued := waiting == WaitLink && (carried ||
 				due && !iss.started && state.Root == iss.key && iss.standsAtAdmitted())
 			if !queued {
@@ -408,13 +409,23 @@ func (r *run) frozenRankLine() []IssueState {
 					continue
 				}
 			}
-			// A started parent's children stop its phase at awaiting_children,
-			// which needs no slot. Only an admitted root keeps a wait-release mark.
-			if waiting == WaitChildren && (state.Root != iss.key || !iss.standsAtAdmitted()) {
-				continue
-			}
+		}
+		// A started parent's children stop its phase at awaiting_children,
+		// which needs no slot. Only an admitted root keeps a wait-release mark.
+		// After a fence, open children still hold a member of another tree,
+		// admitted or parked (D project.go:1907-1927). A fenced own root can
+		// queue as a root, which reads no child wait (project.go:1736-1773), and
+		// the saved inputs do not establish whether it does, so it is not excluded.
+		if waiting == WaitChildren && (state.Root != iss.key || !fenced && !iss.standsAtAdmitted()) {
+			continue
 		}
 		if !r.requireStageAnchor(iss) || !r.requireTreeState(state.Root) || state.TreeStopped {
+			continue
+		}
+		if fenced {
+			// Keep only the unresolved issue's identity, not an inferred native
+			// part, wait or time. An active rank read must request its provenance.
+			line = append(line, IssueState{Key: iss.key})
 			continue
 		}
 		if state.Slot && r.rule.givesBack(state) {

@@ -68,6 +68,9 @@ body: |-
     rank read needs current-generation admission/owed-start or children-return time and ID facts
     that saved inputs do not establish, replay refuses with
     `missing-current-generation-return-provenance`, not the shared wait-release fallback.
+    Native line exclusions that read only facts standing after the fence apply first: a stopped,
+    lingering or queued new tree, and open children of a member of another tree, leave it out.
+    The fence also expires the simulated phase: a phase that needed no slot excludes nothing.
     Unread or expired rank holds do not request that provenance.
     Equal-time returns use native entry IDs before keys: zero-ID wait releases, answered roots
     and established gate-opening first phases precede positive-ID owed starts. Missing owed-row

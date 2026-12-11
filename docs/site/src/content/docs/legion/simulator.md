@@ -998,6 +998,9 @@ An `awaiting_children` member stays out of both the rank line and independent st
 Stopped-parent provenance also expires at a native entry generation or tree-membership fence, even if the simulator's piece generation does not change.
 An active D rank read can require current-generation admission/owed-start or children-return time and ID provenance.
 If the saved inputs do not establish it, replay refuses with `missing-current-generation-return-provenance`.
+Native line exclusions that read only facts standing after the fence apply before that refusal: a stopped or lingering new tree, a queued new tree, and open children of a member of another tree leave the fenced issue out of the line.
+The fence also expires the simulated phase, so a phase that needed no slot before the fence excludes nothing.
+Open children do not exclude a fenced own root either: native D can queue it as a root, which reads no child wait, and the saved inputs do not establish whether it does.
 Shared wait-release fields cannot restore that expired provenance.
 Unread or expired rank holds do not request it.
 An admitted root released for its first-phase children wait instead keeps its release time and zero ID.

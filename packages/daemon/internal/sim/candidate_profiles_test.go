@@ -1769,6 +1769,158 @@ func TestCandidateRecordedPolicyRankRefusesUnprovedNativeChildrenReturn(t *testi
 	})
 }
 
+// fencedParentWindow is the window of the fence-exclusion regressions. ACME-1 plans from
+// 10:00, its child ACME-2 stops it at 11:00, and a generation-2 membership fence at fence
+// moves ACME-1 into tree, whose root ACME-9 is recorded with an open gate. Unrelated ACME-3
+// falls due at 13:00.
+func fencedParentWindow(t *testing.T, fence, tree string) window.Window {
+	t.Helper()
+	w := childrenWaitFixture(t)
+	parent := w.Issues["ACME-1"]
+	parent.Timeline.Entries = []window.Entry{{
+		At: at(t, "10:00"), Tree: parent.Key, Generation: 1,
+		Trees: []window.TreeAt{{At: at(t, fence), Tree: tree, Generation: 2}},
+	}}
+	parent.Status = append(parent.Status, window.StatusAt{At: at(t, fence), Status: "todo"})
+	w.Issues["ACME-2"].Timeline.Entries = entered(t, parent.Key, "11:00")
+	root := fixtureIssue(t, "ACME-9", "08:00")
+	root.Gates = openedGate(t, "08:00")
+	w.Issues[root.Key] = root
+	w.Issues["ACME-3"] = fixtureIssue(t, "ACME-3", "13:00", work(t, phase.Planning, "13:00", "14:00"))
+	return w
+}
+
+// fencedParentReads starts ACME-1 and then ACME-2, holds rank unread from unreadFrom to
+// 13:00, and ends with the active reads given.
+func fencedParentReads(t *testing.T, unreadFrom string, active ...window.RankRead) []window.RankRead {
+	t.Helper()
+	return append([]window.RankRead{
+		frozenRankReadFixture(t, "08:00", "11:00", nil, nil, []string{"ACME-1"}, []string{"ACME-1"}),
+		frozenRankReadFixture(t, "11:00", unreadFrom, nil, nil, []string{"ACME-2"}, []string{"ACME-2"}),
+		{From: at(t, unreadFrom), To: at(t, "13:00"), Evidence: "neutral unread rank across native adoption", Unread: "rank read pending"},
+	}, active...)
+}
+
+// A fenced parent needs its expired return provenance only where native D would keep it
+// in the line. Facts that stand after the fence exclude it first: its new tree stopped,
+// lingering or queued, or open children holding a member of another tree.
+func TestCandidateRecordedPolicyRankExcludesFencedParentBeforeProvenance(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, exclusion, rank string }{
+		{"stopped tree under a retained decision", "stopped", "decision"},
+		{"stopped tree under no-route", "stopped", "no-route"},
+		{"lingering root under a retained decision", "lingering", "decision"},
+		{"open children of a member under a retained decision", "children", "decision"},
+		{"queued tree under a retained decision", "queued", "decision"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := fencedParentWindow(t, "12:30", "ACME-9")
+			root := w.Issues["ACME-9"]
+			child := ran(t, "11:00", []string{"11:00-12:00"}, "12:00")
+			active := frozenRankReadFixture(t, "13:00", "", nil, nil, []string{"ACME-3"}, []string{"ACME-3"})
+			reads := []window.RankRead{active}
+			switch row.exclusion {
+			case "stopped":
+				root.Timeline.Leaves = []window.Leave{{At: at(t, "12:45"), Status: "backlog"}}
+				root.Status = append(root.Status, window.StatusAt{At: at(t, "12:45"), Status: "backlog"})
+			case "lingering":
+				root.Timeline.Lingers = []window.Linger{{At: at(t, "12:45"), Until: at(t, "12:45").Add(72 * time.Hour)}}
+			case "children":
+				// The child stays open at 13:00. Rank is unread again before it
+				// closes, when the parent's missing provenance would be read.
+				w.Issues["ACME-2"].Timeline.Segments[0].End = at(t, "13:30")
+				w.Issues["ACME-2"].Timeline.Leaves[0].At = at(t, "13:30")
+				child = ran(t, "11:00", []string{"11:00-13:30"}, "13:30")
+				active = frozenRankReadFixture(t, "13:00", "13:15", []string{"ACME-2"}, nil, []string{"ACME-3"}, []string{"ACME-3"})
+				reads = []window.RankRead{active, {From: at(t, "13:15"), Evidence: "neutral unread rank after promotion", Unread: "rank read pending"}}
+			case "queued":
+				// ACME-9 arrives from ACME-8 at 12:15 and stays a link-blocked
+				// queued root, so its tree never opens in the window.
+				root = fixtureIssue(t, "ACME-9", "08:00", work(t, phase.Planning, "14:00", "15:00"))
+				root.Timeline.Leaves = nil
+				root.Timeline.Entries = []window.Entry{{At: at(t, "08:00"), Tree: "ACME-8", Generation: 1,
+					Trees: []window.TreeAt{{At: at(t, "12:15"), Tree: root.Key, Generation: 2}}}}
+				putNativeHandover(t, root, "12:15", "ACME-8", "")
+				root.BlockedBy = []window.BlockLink{{Blocker: "ACME-7", From: at(t, "08:00")}}
+				former := fixtureIssue(t, "ACME-8", "08:00")
+				former.Gates = openedGate(t, "08:00")
+				w.Issues[root.Key], w.Issues[former.Key] = root, former
+				w.Issues["ACME-7"] = fixtureIssue(t, "ACME-7", "08:00")
+				reads = []window.RankRead{frozenRankReadFixture(t, "13:00", "", nil, nil,
+					[]string{"ACME-3", root.Key}, []string{"ACME-3"})}
+			}
+			if row.rank == "no-route" {
+				reads = []window.RankRead{{From: at(t, "13:00"), Evidence: "neutral rank after native membership fence",
+					Unread: frozenRankReasonNoRoute}}
+			}
+			w.RankReads = fencedParentReads(t, "12:00", reads...)
+			got := runFrozenRankFixture(t, w)
+			if want := ran(t, "13:00", []string{"13:00-14:00"}, "14:00"); !reflect.DeepEqual(got.Issues["ACME-3"], want) {
+				t.Fatalf("unrelated work ran as %s; want %s", showIssue(got.Issues["ACME-3"]), showIssue(want))
+			}
+			if !reflect.DeepEqual(got.Issues["ACME-2"], child) {
+				t.Fatalf("child ran as %s; want %s", showIssue(got.Issues["ACME-2"]), showIssue(child))
+			}
+			// Native D gives the excluded parent no slot. Its later work after the
+			// adoption is not modelled, so only its slot history is asserted.
+			if want := ran(t, "", []string{"10:00-11:00"}, "").Slots; !reflect.DeepEqual(got.Issues["ACME-1"].Slots, want) {
+				t.Fatalf("excluded fenced parent took a slot: %s", showIssue(got.Issues["ACME-1"]))
+			}
+		})
+	}
+}
+
+// The fence also expires the simulated phase, so an old slotless phase excludes nothing,
+// and open children do not exclude a re-admitted own root. Each such fenced parent stays
+// unresolved, and an active rank read refuses rather than omitting it or holding promotion.
+func TestCandidateRecordedPolicyRankFenceRefusesExpiredPhaseEvidence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, kind, current string }{
+		{"expired slotless phase and a decision that omits the parent", "slotless-omits", "generation 2 tree ACME-9"},
+		{"expired slotless phase and a decision that names the parent", "slotless-names", "generation 2 tree ACME-9"},
+		{"own-tree root with open children", "own-root", "generation 2 tree ACME-1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fence, tree, unreadFrom := "12:30", "ACME-9", "12:00"
+			var holders []string
+			starting := []string{"ACME-3"}
+			switch row.kind {
+			case "slotless-omits", "slotless-names":
+				// Unbound acceptance kept no slot before the fence. The fence comes
+				// while the child is open, so the parent cannot resume before it.
+				fence, unreadFrom = "11:30", "11:30"
+				if row.kind == "slotless-names" {
+					starting = []string{"ACME-1", "ACME-3"}
+				}
+			case "own-root":
+				tree, holders = "ACME-1", []string{"ACME-2"}
+			}
+			w := fencedParentWindow(t, fence, tree)
+			switch row.kind {
+			case "slotless-omits", "slotless-names":
+				w.Issues["ACME-1"].Timeline.Segments = []window.WorkSegment{
+					work(t, phase.Planning, "10:00", "10:30"), work(t, phase.Accepting, "10:30", "14:00"),
+				}
+			case "own-root":
+				w.Issues["ACME-2"].Timeline.Segments[0].End = at(t, "13:30")
+				w.Issues["ACME-2"].Timeline.Leaves[0].At = at(t, "13:30")
+			}
+			w.RankReads = fencedParentReads(t, unreadFrom,
+				frozenRankReadFixture(t, "13:00", "", holders, nil, starting, starting))
+			got, err := Run(w, Options{Admission: "legion-v26.134.1", Merge: "recorded", Priority: "rank", Seed: 1})
+			const refusal = "rank-decision ACME-1: missing-current-generation-return-provenance"
+			if err == nil || !strings.Contains(err.Error(), refusal) || !strings.Contains(err.Error(), "current native "+row.current) {
+				t.Fatalf("Run error = %v; want %s naming current native %s", err, refusal, row.current)
+			}
+			if !reflect.DeepEqual(got, Result{}) {
+				t.Fatalf("an unresolved fenced parent produced a numeric result: %+v", got)
+			}
+		})
+	}
+}
+
 func TestCandidateRecordedPolicyRankRefusesTiedChildrenReturns(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"retained decision", "no-route fallback"} {
