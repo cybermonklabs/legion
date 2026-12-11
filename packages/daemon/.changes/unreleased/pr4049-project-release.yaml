@@ -61,8 +61,6 @@ body: |-
   nor that start changes Dispatch's set. The controller's `retry`, `resume_agent` and
   `replace_pod` are refused `409 PROJECT_RELEASED` until that boot, as the operator's starts are;
   its `stop` and `suspend` still run.
-  The release-gate route inventory classifies pod-release confirmation writes and record reads as
-  non-starting routes.
   While the project is paused, or while a pod that a pause stopped is still held after the resume,
   a daemon process that has run no release answers the release `409 PROJECT_PAUSED`, its dry run
   included, names each held pod with the claims to resume (`legion claims resume --claim
