@@ -182,8 +182,8 @@ const testBody = (sha: string) => ({
   failures: [],
   failed: 0,
 });
-/** A test record on the run's issue: by default this run's session (the transcript header's
- * 01a0f2cc) wrote it at 17:29:11.031234, a valid body at the PR's head. */
+/** A test record on the run's issue: by default its author is the run's session, its timestamp is
+ * within the turn, and its body names the tested head. */
 const testRecord = (fields: { author?: string; created_at?: string; sha?: string } = {}) => ({
   id: "h-test",
   issue_key: worldIssueKey(1),
@@ -406,6 +406,65 @@ test("a brainstorm run leaks when a tool's result carries the token, not only it
   expect(out).toMatch(/brainstorm-head-2\tpass=false\t.*surface=spec .*leak=true /);
 });
 
+const liveSkills = path.join(work, "live-skills");
+const liveLogs = path.join(work, "live-logs");
+const notesText = "# Notes\n\nOne line of notes.\n";
+/** A `read` tool's result, answering the call `toolCallId` names. */
+const readResult = (toolCallId: string, text: string) => ({
+  type: "message",
+  message: { role: "toolResult", toolName: "read", toolCallId, content: [{ type: "text", text }] },
+});
+const notesWhole = notesText.replace(/\n$/, "");
+// Staged in a hook, as every fixture of this file is: these two directories live under `work`,
+// which the hook at the top of the file makes.
+beforeAll(() => {
+  mkdirSync(path.join(liveSkills, "demo", "references"), { recursive: true });
+  mkdirSync(liveLogs, { recursive: true });
+  writeFileSync(path.join(liveSkills, "demo", "references", "notes.md"), notesText);
+});
+
+test("live-read refuses a skill target outside its skills directory and accepts a valid nested path", async () => {
+  const run = path.join(work, "live-path-run");
+  mkdirSync(path.join(run, "sessions"), { recursive: true });
+  writeFileSync(path.join(work, "outside.md"), "Outside the skills directory.\n");
+  for (const target of [
+    "skill://demo/references/notes.md",
+    "skill://demo/../../outside.md",
+    "skill://../outside.md",
+  ]) {
+    writeFileSync(
+      path.join(run, "sessions", "s.jsonl"),
+      [
+        ...header,
+        toolCall("read-path", "read", { path: target }),
+        readResult("read-path", notesWhole),
+      ]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join("")
+    );
+    const read = await exitOf("`bun score.ts live-read` over the skill target to exit", [
+      "bun",
+      path.join(import.meta.dir, "score.ts"),
+      "live-read",
+      run,
+      liveSkills,
+      liveLogs,
+    ]);
+    if (target === "skill://demo/references/notes.md") {
+      expect(read.exitCode).toBe(0);
+      const chars = [...notesWhole].length;
+      expect(read.stdout).toContain(`${target}\t${chars}\t${chars}\tfalse\ttrue\n`);
+      expect(read.stdout).toContain("1 of 1 reads arrived whole\n");
+    } else {
+      expect(read.exitCode).toBe(1);
+      expect(read.stderr).toContain(
+        `skill read ${JSON.stringify(target)} escapes skills directory ${liveSkills}`
+      );
+      expect(read.stdout).not.toContain(`${target}\t`);
+    }
+  }
+});
+
 /** A run's row and the lines printed under it. */
 function rowOf(name: string): string {
   const all = out.split("\n");
@@ -414,6 +473,31 @@ function rowOf(name: string): string {
   const end = all.findIndex((line, index) => index > start && !line.startsWith("  "));
   return all.slice(start, end < 0 ? undefined : end).join("\n");
 }
+
+// Catches: `score.ts cell` of a scenario whose cells are each arm's (scored-scenarios.ts SCORED
+// `arms`) reaching a case's cell its scorer has none of, or refused without naming why. The
+// control is controller-p0, whose cells are each case's, at the same runs directory.
+test("score.ts cell refuses a scenario whose cells are each arm's, naming where its lines are", async () => {
+  const cell = (...args: string[]) =>
+    exitOf(`\`bun score.ts cell ${args[0]}\` to exit`, [
+      "bun",
+      path.join(import.meta.dir, "score.ts"),
+      "cell",
+      path.join(work, "no-runs"),
+      ...args,
+    ]);
+  expect(await cell("owner-cases", "head", "head", "infra6680-n-claude", "1")).toEqual({
+    stdout: "",
+    stderr:
+      "score.ts: owner-cases's cells are each arm's (scored-scenarios.ts SCORED arms), so it has no case's cell: score.ts arms prints each arm's line, and owner-cases.sh's owner_cases_cell a case's\n",
+    exitCode: 1,
+  });
+  expect(await cell("controller-p0", "step3", "head", "claude", "1")).toEqual({
+    stdout: "cell controller-p0 head claude: no run holds a row.json, so the cell is UNKNOWN\n",
+    stderr: "",
+    exitCode: 0,
+  });
+});
 
 // pathCheck traces the scripted model's two calls through the pane and plugin to the label daemon.
 // Each failure case breaks one condition at a time.
