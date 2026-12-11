@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
+	"github.com/sjawhar/legion/daemon/internal/testadmission"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -712,51 +713,15 @@ type difference struct {
 	simulator string
 }
 
-// moveOf is what a step did with one issue's slot, read from whether it held one before the step
-// and after it: what R13 compares, which is the start and the return of a slot and not the state
-// the two sides stand in once they have differed once.
-func moveOf(before, after bool) string {
-	switch {
-	case !before && after:
-		return "took one of the cap's slots"
-	case before && !after:
-		return "gave its slot back"
-	}
-	return "neither took a slot nor gave one back"
-}
-
 // compareTrace is every difference between what the daemon's passes did with the cap's slots
 // over the trace and what the simulator's did, step by step and issue by issue.
 func compareTrace(steps []traceStep, daemon, simulated []map[string]bool) []difference {
 	var out []difference
-	for at, step := range steps {
-		var keys []string
-		for _, holders := range []map[string]bool{daemon[at], simulated[at], held(daemon, at-1), held(simulated, at-1)} {
-			for key := range holders {
-				if !slices.Contains(keys, key) {
-					keys = append(keys, key)
-				}
-			}
-		}
-		slices.Sort(keys)
-		for _, key := range keys {
-			byDaemon := moveOf(held(daemon, at-1)[key], daemon[at][key])
-			bySim := moveOf(held(simulated, at-1)[key], simulated[at][key])
-			if byDaemon == bySim {
-				continue
-			}
-			out = append(out, difference{step: step.name, issue: key, daemon: byDaemon, simulator: bySim})
-		}
+	for _, found := range testadmission.CompareHolders(daemon, simulated) {
+		out = append(out, difference{step: steps[found.Step].name, issue: found.Issue,
+			daemon: found.Actual, simulator: found.Expected})
 	}
 	return out
-}
-
-// held is the holders after step at, and none before the trace's first step.
-func held(holders []map[string]bool, at int) map[string]bool {
-	if at < 0 {
-		return map[string]bool{}
-	}
-	return holders[at]
 }
 
 // daemonHolders runs the trace against admit.Admission on a test Postgres and answers the issues
@@ -796,14 +761,7 @@ func simulatedHolders(t *testing.T, steps []traceStep, opts sim.Options) []map[s
 	}
 	holders := make([]map[string]bool, len(steps))
 	for at, step := range steps {
-		holders[at] = map[string]bool{}
-		for key, issue := range result.Issues {
-			for _, slot := range issue.Slots {
-				if !slot.Taken.After(step.at) && (slot.Given.IsZero() || slot.Given.After(step.at)) {
-					holders[at][key] = true
-				}
-			}
-		}
+		holders[at] = testadmission.HoldersAt(result, step.at)
 	}
 	return holders
 }
