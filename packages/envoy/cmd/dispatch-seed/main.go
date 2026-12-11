@@ -86,7 +86,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	embeddedFraction := flags.String("embedded-fraction", "", "give a vector to this fraction of the issues and of every window row (above 0 and at most 1); omitted, the seed's own rule: every other issue and the first window of every other document, ask, comment and message")
 	embeddingModel := flags.String("embedding-model", "", "write every vector under this model identity, such as the embedder identity of the server that will serve the database; omitted, "+defaultEmbeddingModel)
 	repairHistory := flags.Bool("repair-document-history", false, "write the document history the seed writes to each document of a database a seed of this profile and scale filled without one, and change nothing else; the database is not migrated")
@@ -251,9 +251,11 @@ type Options struct {
 // Seed fills the database Options names and reports every row count, distribution and measurement
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building. --no-migrate leaves that to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool.
+// data set it is building, and then builds the search indexes as a server's boot does. --no-migrate
+// leaves both to the caller, which is what the two-commit measurement needs: the "before" side
+// migrates from the release before this one and seeds with this tool, and that release's schema
+// may hold no search_items or none of the indexes this release builds on it
+// (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
 // The profile and embedded fraction are checked before the database is opened.
 //
@@ -289,6 +291,15 @@ func Seed(ctx context.Context, options Options) error {
 	if options.Migrate {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate database: %w", err)
+		}
+		// The search indexes, as a server's boot builds them after its migrations on a table
+		// this small (store.BuildSearchIndexes): the database is empty (refuseFilledDatabase), so
+		// the builds take about a second, and the seed's rows of search_items go into them as a
+		// server's own writes do. A server started on the seeded database then finds them built
+		// and serves a search of the present from its first request, where on the seeded table it
+		// would build them in the background first, for minutes.
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+			return fmt.Errorf("build the search indexes: %w", err)
 		}
 	}
 	_, err = seed(ctx, database, s, share, cmp.Or(options.EmbeddingModel, defaultEmbeddingModel), out)

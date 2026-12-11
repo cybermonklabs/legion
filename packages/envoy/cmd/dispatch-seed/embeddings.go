@@ -16,7 +16,8 @@ import (
 
 // defaultEmbeddingModel is the `model` every seeded vector carries where the run names no other
 // (--embedding-model). The command prints the model the run took, so a meaning measurement binds
-// the same value the rows hold ($11 of searchQueryMeaning).
+// the same value the rows hold ($11 of the meaning statement of the present,
+// searchBM25MeaningPage).
 const defaultEmbeddingModel = "seed-embed-v1"
 
 // embeddingDimensions is the width of `embeddings.embedding`, vector(1536) since migration 0072.

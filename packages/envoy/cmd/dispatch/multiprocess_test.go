@@ -8363,6 +8363,148 @@ func TestClaimAndAnswerTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
 	}
 }
 
+// A decline's time is the database's too, as an answer's is: its writing transaction's now(), which
+// its ask.resolved event was created at. A decline given on B to an ask opened on A carries the
+// created_at of that event, which no process's clock can produce. The decline holds the issue's
+// owner before its transaction begins, so that time comes after any wait for the owner, and the
+// read mark of the person who declined moves only to the database's time the decline read before
+// that wait. So while another session holds the issue's owner, a reply committed as the decline
+// waits on B stays unread for that person: their read mark is earlier than the reply, the decline
+// is later, and the ask's thread stays in their Inbox.
+func TestDeclineTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startPair(t, nil)
+	ctx := context.Background()
+	project := uniqueProjectKey(t, "DCK")
+	pair.a.createProject(t, project, "Database clock of declines")
+
+	// openAsk opens a question on the issue key as bob, on A, and returns its id.
+	openAsk := func(t *testing.T, key string) string {
+		t.Helper()
+		opened := pair.a.send(t, http.MethodPost, "/api/v1/issues/"+key+"/asks",
+			`{"question":"Ship it?","options":[{"label":"Ship"},{"label":"Hold"}]}`, asUser("bob"))
+		var ask struct {
+			ID string `json:"id"`
+		}
+		if opened.status != http.StatusCreated || json.Unmarshal(opened.body, &ask) != nil || ask.ID == "" {
+			t.Fatalf("open bob's ask on A: %v", opened)
+		}
+		return ask.ID
+	}
+	// declinedAt is the time of the decline B answered, which it requires to be the created_at of
+	// the ask's ask.resolved event.
+	declinedAt := func(t *testing.T, key, askID string, declined []byte) time.Time {
+		t.Helper()
+		var ask struct {
+			Resolution *struct {
+				Kind string    `json:"kind"`
+				At   time.Time `json:"at"`
+			} `json:"resolution"`
+		}
+		if err := json.Unmarshal(declined, &ask); err != nil || ask.Resolution == nil || ask.Resolution.Kind != "declined" {
+			t.Fatalf("decode the decline given on B: %v: %s", err, declined)
+		}
+		var resolvedEvent time.Time
+		if err := pair.database.Pool.QueryRow(ctx, `
+			select created_at from events where issue_key = $1 and type = 'ask.resolved' and payload->>'id' = $2
+		`, key, askID).Scan(&resolvedEvent); err != nil {
+			t.Fatalf("read the ask.resolved event: %v", err)
+		}
+		if !resolvedEvent.Equal(ask.Resolution.At) {
+			t.Errorf("B's decline: at %s, ask.resolved created at %s, want the one transaction time",
+				ask.Resolution.At.Format(time.RFC3339Nano), resolvedEvent.Format(time.RFC3339Nano))
+		}
+		return ask.Resolution.At
+	}
+
+	t.Run("a decline on B of an ask opened on A is dated by its transaction", func(t *testing.T) {
+		key, _ := pair.a.createIssueIn(t, project, "Asked on A, declined on B", "spec")
+		askID := openAsk(t, key)
+		// call declines as the test's login (dispatchTestLogin).
+		declined := pair.b.call(t, http.MethodPost, "/api/v1/asks/"+askID+"/decline", `{"note":"Not mine to answer."}`, http.StatusOK)
+		declinedAt(t, key, askID, declined)
+	})
+
+	t.Run("a reply committed while a decline on B waited stays unread for the person who declined", func(t *testing.T) {
+		key, artifactID := pair.a.createIssueIn(t, project, "Declined on B while it waited", "spec")
+		askID := openAsk(t, key)
+		// The test's login (dispatchTestLogin) writes in the ask's thread, which gives them a row
+		// of it, and then declines the ask.
+		pair.a.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments",
+			`{"body":"I am checking.","ask_id":"`+askID+`"}`, http.StatusCreated)
+		// A settlement of the issue's document waits for the issue's owner on the decline's own
+		// statement, so the document owes none before the test holds that owner: the session
+		// queued on that statement is then the decline's.
+		waitForSettlementOwed(t, pair.database, artifactID, false)
+		gate := lockIssue(t, pair.database, key)
+		declining := pair.b.requestInBackground(http.MethodPost, "/api/v1/asks/"+askID+"/decline",
+			`{"note":"Not mine to answer."}`, asUser(dispatchTestLogin))
+		// The decline reads the database's time, and then waits for the issue's owner before its
+		// transaction begins, on the hold's statement.
+		storetest.WaitForStatementBehind(t, pair.database, gate, store.OwnerHoldStatement)
+		// bob's reply is written directly, as the api package's test of the same wait writes it:
+		// its route would queue on the same owner lock. It commits while the decline waits.
+		var replyID string
+		var replyAt time.Time
+		if err := pair.database.Pool.QueryRow(ctx, `
+			insert into comments (issue_key, author, body, ask_id)
+			values ($1, '{"kind":"user","id":"bob"}', 'The smoke test passed.', $2)
+			returning id::text, created_at
+		`, key, askID).Scan(&replyID, &replyAt); err != nil {
+			t.Fatalf("commit bob's reply while the decline waits: %v", err)
+		}
+		if err := gate.Rollback(ctx); err != nil {
+			t.Fatalf("release the issue's owner lock: %v", err)
+		}
+		declined := declining.await(t, 60*time.Second, "the decline on B", pair.b)
+		if declined.status != http.StatusOK {
+			t.Fatalf("the decline on B: %v, want 200", declined)
+		}
+		if at := declinedAt(t, key, askID, declined.body); !at.After(replyAt) {
+			t.Errorf("B's decline: at %s, want a time after bob's reply at %s: its transaction begins once it holds the issue's owner",
+				at.Format(time.RFC3339Nano), replyAt.Format(time.RFC3339Nano))
+		}
+
+		var dismissedAt *time.Time
+		if err := pair.database.Pool.QueryRow(ctx, `
+			select dismissed_at from user_threads where login = $1 and thread_id = $2::uuid
+		`, dispatchTestLogin, askID).Scan(&dismissedAt); err != nil {
+			t.Fatalf("read the decliner's row of the ask's thread: %v", err)
+		}
+		if dismissedAt != nil {
+			t.Errorf("the decline dismissed the ask's thread at %s, want it left in the decliner's Inbox for bob's reply",
+				dismissedAt.Format(time.RFC3339Nano))
+		}
+		type inboxRow struct {
+			ThreadID    string     `json:"thread_id"`
+			Unread      bool       `json:"unread"`
+			UnreadCount int        `json:"unread_count"`
+			ReadThrough *time.Time `json:"read_through"`
+			Reply       struct {
+				ID string `json:"id"`
+			} `json:"reply"`
+		}
+		var inbox struct {
+			Rows []inboxRow `json:"rows"`
+		}
+		listed := pair.a.call(t, http.MethodGet, "/api/v1/me/replies?kind=reply&state=inbox", "", http.StatusOK)
+		if err := json.Unmarshal(listed, &inbox); err != nil {
+			t.Fatalf("decode the decliner's Inbox on A: %v: %s", err, listed)
+		}
+		index := slices.IndexFunc(inbox.Rows, func(row inboxRow) bool { return row.ThreadID == askID })
+		if index < 0 {
+			t.Fatalf("the decliner's Inbox on A does not list the ask's thread %s: %s", askID, listed)
+		}
+		row := inbox.Rows[index]
+		if !row.Unread || row.UnreadCount != 1 || row.Reply.ID != replyID ||
+			row.ReadThrough == nil || !replyAt.After(*row.ReadThrough) {
+			t.Errorf("Inbox thread %s: reply=%s unread=%t unread_count=%d read_through=%v; want one unread reply %s at %s",
+				askID, row.Reply.ID, row.Unread, row.UnreadCount, row.ReadThrough, replyID, replyAt.Format(time.RFC3339Nano))
+		}
+	})
+}
+
 // A message's time is the database's too: its writing transaction's now(), which the message's
 // message.created or message.answered event was created at. A message posted on A and a reply to
 // it posted on B each carry the created_at of their own event, which no process's clock can
