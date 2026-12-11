@@ -560,8 +560,8 @@ for (const detour of ["names", "names no"] as const) {
   // A focus that leaves the box for another control and comes back in one task is the reader's
   // change of focus, which ends the typed run (R1): with the box's blur and focus naming the other
   // control, or with both naming none, where only the other control's own focus shows the move.
-  // The detour runs in a task of its own right after `c`'s input, so `abcde` comes within a run's
-  // pause however slow the page's link to the test is, and the detour alone splits it.
+  // The detour runs inside `c`'s own input task, once the page has handled that input, so it comes
+  // after `c` and before `d` however the keys are scheduled, and the detour alone splits `abcde`.
   // Native textarea editing and undo.
   // SLOW(>=2s): opens the issue's Conversation, types across a scripted focus detour and undoes
   // twice, in up to three plays.
@@ -575,22 +575,22 @@ for (const detour of ["names", "names no"] as const) {
       const detoured = await field.evaluateHandle((node, named) => {
         if (!(node instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
         const seen = { at: "" };
+        const page = node.ownerDocument;
+        // The document's bubble listener runs after the box's own listeners and React's root.
         const afterC = (event: Event) => {
-          if (!(event instanceof InputEvent) || event.data !== "c") return;
-          node.removeEventListener("input", afterC);
-          setTimeout(() => {
-            const other = node.ownerDocument.createElement("button");
-            other.textContent = "Elsewhere";
-            node.ownerDocument.body.append(other);
-            if (!named) node.blur();
-            other.focus();
-            if (!named) other.blur();
-            node.focus();
-            other.remove();
-            seen.at = node.value;
-          }, 0);
+          if (event.target !== node || !(event instanceof InputEvent) || event.data !== "c") return;
+          page.removeEventListener("input", afterC);
+          const other = page.createElement("button");
+          other.textContent = "Elsewhere";
+          page.body.append(other);
+          if (!named) node.blur();
+          other.focus();
+          if (!named) other.blur();
+          node.focus();
+          other.remove();
+          seen.at = node.value;
         };
-        node.addEventListener("input", afterC);
+        page.addEventListener("input", afterC);
         return seen;
       }, detour === "names");
       const run = await typeThroughList(field, [{ keys: "abcde" }], 2);
