@@ -2775,7 +2775,7 @@ test("a link to an approval request opens the Spec view rather than a blank page
 });
 
 // WebKit: the "A focused control taken away" clause reads the Spec-to-body replacement after
-// parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// parent removal; see the module doc of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): holds the empty issue's comments read through Details and a live parent removal.
 test("a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
   browser,

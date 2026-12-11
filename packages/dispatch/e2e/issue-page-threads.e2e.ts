@@ -2564,7 +2564,7 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
 });
 
 // The message fallback and opened record are read after Tab to the rail; see the module doc
-// of `web/src/components/focus-place.ts`.
+// of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seeds the thread matrix and holds the message read through the reader's first Tab.
 test("a message address whose record opens after Tab keeps the focus on the reader's control", async ({
   browser,

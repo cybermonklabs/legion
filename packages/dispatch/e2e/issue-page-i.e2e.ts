@@ -4218,7 +4218,7 @@ test("a comment's address followed from a link while the reader is zoomed elsewh
 });
 
 // The held lookup still redirects to the owning issue and lands on the comment when the reader
-// stays put. See the module doc of `web/src/components/focus-place.ts`.
+// stays put. See the module doc of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): two issues and a comment written, one load of the comment's address under the
 // other issue's key with the comment's read held, then the owner issue's page loaded.
 test("a comment's address under another issue's key lands on the comment's row in the issue that owns it", async ({

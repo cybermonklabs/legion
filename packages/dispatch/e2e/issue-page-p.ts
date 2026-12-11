@@ -940,7 +940,7 @@ export interface HeldClipboard {
   land(): Promise<void>;
   /** Refuses every held write: each `writeText` promise still out rejects, as a browser's
    *  clipboard rejects a write the page may not make (`NotAllowedError`), so `copyText` copies
-   *  through its fallback (`web/src/lib/clipboard.ts`). */
+   *  through its fallback (`packages/design/src/lib/clipboard.ts`). */
   refuse(): Promise<void>;
   /** How many writes the page has made to the clipboard. */
   writes(): Promise<number>;

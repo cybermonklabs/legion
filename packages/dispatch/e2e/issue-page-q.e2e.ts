@@ -1108,7 +1108,7 @@ test("an address the view draws no row for draws the outline's line for it in th
 });
 
 // WebKit: the "A focused control taken away" clause reads the parent's link removed in Details;
-// see the module doc of `web/src/components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seeds an untied decision, holds the asks read, and waits for a live parent removal.
 test("a late Decisions foot after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
   browser,
@@ -1174,7 +1174,7 @@ test("a late Decisions foot after a reader act and a live focus loss keeps focus
 });
 
 /** Holds an answered question's read through Details' parent removal, with or without an
- *  addressed row; see the module doc of `web/src/components/focus-place.ts`. */
+ *  addressed row; see the module doc of `packages/design/src/components/focus-place.ts`. */
 async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<void> {
   await createProject({ key: "VLD", name: "View landings" });
   const parent = await createIssue({ project: "VLD", title: "Parent" });
@@ -1250,7 +1250,7 @@ async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<vo
 }
 
 // WebKit: the "A focused control taken away" clause reads a late addressed decision after
-// parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// parent removal; see the module doc of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
 test("a late decision address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
   browser,
@@ -1259,7 +1259,8 @@ test("a late decision address after a reader act and a live focus loss keeps foc
 });
 
 // WebKit: the "A focused control taken away" clause reads the stage's take without an address
-// landing after parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// landing after parent removal; see the module doc of
+// `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
 test("a view's late first row after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
   browser,
