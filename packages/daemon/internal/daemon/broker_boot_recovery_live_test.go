@@ -382,7 +382,7 @@ func (r *bootRun) direct(method, path string, person bool, body any, want int) {
 // each call, as the sidecars close every connection after one answer.
 func (r *bootRun) transport(out bootTransport) http.RoundTripper {
 	out.base = &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
-		TLSHandshakeTimeout: 30 * time.Second}
+		TLSHandshakeTimeout: 30 * time.Second, DialContext: r.diagnostics.dialContext}
 	out.traffic = r.traffic
 	out.diagnostics = r.diagnostics
 	return out

@@ -167,8 +167,10 @@ type bootTransport struct {
 }
 
 func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
-	out := in.Clone(in.Context())
 	id := b.traffic.next.Add(1)
+	out := in.Clone(context.WithValue(in.Context(), bootDiagnosticCallKey{}, bootDiagnosticCall{
+		requestID: id, caller: b.caller, process: b.process,
+	}))
 	if requestID, ok := in.Context().Value(bootDiagnosticRequestIDKey{}).(*atomic.Int64); ok {
 		requestID.Store(id)
 	}
@@ -681,14 +683,18 @@ func bootRoundRobin(front net.Listener, sidecars []string, diagnostics *bootDiag
 				Direction: "client-to-forwarder", Intentional: errors.Is(err, net.ErrClosed)}, err)
 			return
 		}
+		accepted := diagnostics.event(bootDiagnostic{Component: "forwarder", Operation: "accept-connected", Side: "unknown",
+			Direction: "client-to-forwarder", ConnectionID: int64(next) + 1, RemoteTCPPort: bootTCPPort(connection.RemoteAddr())}, nil)
 		go func(sidecar string, index int, connectionID int64) {
 			var dial, sentError, halfClose, received bootDiagnostic
 			var closedLocally atomic.Bool
 			// Records are written only after the original close and half-close sequence has ended. A
-			// connection whose one event is the forwarder's own close of the client connection, after
-			// the sidecar's side ended, ended normally and writes no line; on any other connection that
-			// close is written beside the rest, marked intentional and charged to the forwarder.
+			// connection whose only error is the forwarder's own close of the client connection, after
+			// the sidecar's side ended, writes only its accept mapping; on any other connection that
+			// close is written beside the other errors, marked intentional and charged to the forwarder.
 			defer func() {
+				accepted.Sidecar = &index
+				diagnostics.write(accepted)
 				events := []*bootDiagnostic{&dial, &sentError, &halfClose, &received}
 				if !slices.ContainsFunc(events, func(event *bootDiagnostic) bool { return !event.Time.IsZero() && !event.Intentional }) {
 					return

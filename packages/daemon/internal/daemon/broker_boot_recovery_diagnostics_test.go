@@ -22,14 +22,15 @@ import (
 	"time"
 )
 
-// bootDiagnostics writes K9's transport-errors.jsonl: one sanitized JSON line for each failed
-// call, dial, forwarded copy and component end the live driver observes. It has no build tag, so
+// bootDiagnostics writes K9's transport-errors.jsonl: sanitized connection mappings and failed
+// calls, dials, forwarded copies and component ends the live driver observes. It has no build tag, so
 // the privacy and classification tests below run in ordinary daemon CI, and broker-boot-recovery.sh
 // copies it into the base's tree with the rest of the driver. The phase and the case's start are
 // set at the driver's existing transitions; a record reads both without a lock of the driver's.
 type bootDiagnostics struct {
 	mu        sync.Mutex
 	writer    io.Writer
+	dialer    net.Dialer
 	arm, name string
 	phase     atomic.Value
 	start     atomic.Pointer[time.Time]
@@ -37,6 +38,15 @@ type bootDiagnostics struct {
 
 // Only the proxy's own Rewrite installs this holder; no incoming header supplies its value.
 type bootDiagnosticRequestIDKey struct{}
+
+// bootDiagnosticCallKey carries locally generated metadata for every outgoing call. Unlike the
+// proxy's mutable request-ID holder, these values stay with a dial after its request has returned.
+type bootDiagnosticCallKey struct{}
+
+type bootDiagnosticCall struct {
+	requestID       int64
+	caller, process string
+}
 
 // bootNetOperation is one net.OpError's operation and network, each kept only when it is one of
 // the standard library's own words; a net.OpError's addresses are never read.
@@ -79,6 +89,8 @@ type bootDiagnostic struct {
 	Sidecar          *int            `json:"sidecar,omitempty"`
 	ConnectionID     int64           `json:"connection_id,omitempty"`
 	RequestID        int64           `json:"request_id,omitempty"`
+	LocalTCPPort     int             `json:"local_tcp_port,omitempty"`
+	RemoteTCPPort    int             `json:"remote_tcp_port,omitempty"`
 	Caller           string          `json:"caller,omitempty"`
 	Process          string          `json:"process,omitempty"`
 	Context          string          `json:"context,omitempty"`
@@ -146,6 +158,29 @@ func bootDiagnosticLabel(value string, allowed ...string) string {
 		return value
 	}
 	return "unknown"
+}
+
+// bootTCPPort reads only the numeric TCP port; zero or an unavailable port is not a measurement.
+func bootTCPPort(address net.Addr) int {
+	if tcp, ok := address.(*net.TCPAddr); ok && tcp != nil && tcp.Port > 0 && tcp.Port <= 65535 {
+		return tcp.Port
+	}
+	return 0
+}
+
+// dialContext preserves Transport's nil-hook fallback: an unconfigured net.Dialer, not the
+// defaults of http.DefaultTransport. Record before TLS starts, returning the exact connection and
+// error. Transport retains context values while dialing even if RoundTrip has already returned.
+func (d *bootDiagnostics) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	connection, err := d.dialer.DialContext(ctx, network, address)
+	if err == nil && connection != nil {
+		if call, ok := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall); ok {
+			d.record(bootDiagnostic{Component: "transport", Operation: "dial-connected", Side: "unknown",
+				Direction: "caller-to-broker", RequestID: call.requestID, Caller: call.caller, Process: call.process,
+				LocalTCPPort: bootTCPPort(connection.LocalAddr())}, nil)
+		}
+	}
+	return connection, err
 }
 
 // bootDiagnosticContext is the state of a request's own context once its call failed.
