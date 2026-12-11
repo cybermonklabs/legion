@@ -28,7 +28,13 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
-import { INBOX_PRIORITY_VALUES, INBOX_URGENCY_VALUES, NO_FILTER_VALUE } from "../refs/routes";
+import {
+  INBOX_PRIORITY_VALUES,
+  INBOX_TYPE_VALUES,
+  INBOX_URGENCY_VALUES,
+  inboxFilterType,
+  NO_FILTER_VALUE,
+} from "../refs/routes";
 import { fieldNarrows, type InboxFilters, inFieldFilter } from "./grouping";
 import { type InboxListRow, threadType } from "./list-row";
 import { selectionKeepsThreads } from "./sections";
@@ -82,13 +88,13 @@ function chosen<T extends string>(
   return kept.length === 0 ? [] : kept;
 }
 
-/** The thread types the Type filter shows, or undefined while it shows every one of them: with
- *  nothing chosen, and with every type chosen. Every type the filter offers is a thread's too - an
- *  ask's thread takes its ask's type - so each value it names narrows the threads. */
+/** The server types covered by the Type filter, or undefined when every entry is selected.
+ *  Threads expands to comment, issue-message and Agent threads; ask types stay distinct. */
 function scopeTypes(filters: InboxFilters): InboxThreadType[] | undefined {
-  const types = chosen(filters.type, INBOX_THREAD_TYPES);
-  if (types === undefined) return undefined;
-  return INBOX_THREAD_TYPES.every((type) => types.includes(type)) ? undefined : types;
+  const types = chosen(filters.type, INBOX_TYPE_VALUES);
+  if (types === undefined || INBOX_TYPE_VALUES.every((type) => types.includes(type)))
+    return undefined;
+  return INBOX_THREAD_TYPES.filter((type) => types.includes(inboxFilterType(type)));
 }
 
 /** What a thread row can carry in one filter field: the values named, or any value at all. */
@@ -100,7 +106,7 @@ type ThreadRowValues = readonly string[] | "any";
 const THREAD_ROW_VALUES: Record<InboxFilterField, Record<InboxThreadKind, ThreadRowValues>> = {
   priority: { agent: [NO_FILTER_VALUE], reply: "any" },
   project: { agent: [NO_FILTER_VALUE], reply: "any" },
-  type: { agent: ["agent"], reply: INBOX_THREAD_TYPES.filter((type) => type !== "agent") },
+  type: { agent: [inboxFilterType("agent")], reply: INBOX_TYPE_VALUES },
   urgency: { agent: [NO_FILTER_VALUE], reply: [NO_FILTER_VALUE] },
 };
 
@@ -113,14 +119,12 @@ const THREAD_ROW_VALUES: Record<InboxFilterField, Record<InboxThreadKind, Thread
  * so each of these rules every thread row out (`THREAD_ROW_VALUES`):
  *
  * - An Urgency filter leaving out `none`: no thread row carries an urgency (`rowUrgency`).
- * - A Priority or Project filter leaving out `none`, beside a Type filter naming `agent` alone:
- *   an Agent row carries no priority and no project (`rowPriority`, `rowProject`), while a Reply
- *   row can carry any of either, `none` included, so neither filter rules a Reply row out.
  * - An assignee selection that is not cleared and does not name the reader: a thread row is the
  *   reader's own and nobody else's (`selectionKeepsThreads`).
  *
  * A Type filter alone rules out no thread row: every type it offers is a thread's
- * (`threadType`), an ask's thread taking its ask's.
+ * (`inboxFilterType`), an ask's thread taking its ask's. Priority and Project can exclude Agent
+ * rows, which carry neither, but cannot rule out Reply rows before the read answers.
  *
  * The typed text (`q`) is not one of `filters`, and this does not read it: whether a thread row
  * matches it is known only from the rows the read answers, so a list narrowed by it can hold one.

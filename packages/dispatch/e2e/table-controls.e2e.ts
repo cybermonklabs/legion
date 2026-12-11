@@ -760,17 +760,9 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   // A band heading reads its plural and its count in brackets.
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   expect(await bandHeadings(page), "?group=type bands by type").toEqual(
-    valuesOf(rows, "type").map((value) => {
-      const plural = {
-        agent: "Agent messages",
-        approval: "Approvals",
-        comment: "Comments",
-        decision: "Decisions",
-        message: "Messages",
-        question: "Questions",
-      }[value];
-      return `${plural} (${rows.filter((row) => row.type === value).length})`;
-    })
+    valuesOf(rows, "type").map(
+      (value) => `${bandLabel("type", value)} (${countsOf(rows, "type").get(value)})`
+    )
   );
   // `?section=needs-you` is the asks waiting on the reader; `?agent=` one session's asks.
   await page.goto("/?section=needs-you");
@@ -1092,7 +1084,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "comment", "message", "agent"],
+  type: ["question", "decision", "approval", "reply"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -1350,7 +1342,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   ).toBeChecked();
   await escapeToRow(decision);
   await walkRowRange(page, rowOf, order, control(page, CONTROL.selectionBar));
-  const thread = rowOf(seeded((row) => row.type === "comment").id);
+  const thread = rowOf(seeded((row) => row.iconType === "comment").id);
   await thread.focus();
   await page.keyboard.press("e");
   await expect(thread, "the e key").toHaveCount(0);
@@ -2993,8 +2985,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");
-  const comment = seeded((row) => row.type === "comment" && row.priority === "P3");
-  const message = seeded((row) => row.type === "message" && row.project === "MIRROR");
+  const comment = seeded((row) => row.iconType === "comment" && row.priority === "P3");
+  const message = seeded((row) => row.iconType === "message" && row.project === "MIRROR");
   await rowOf(clock.id).getByRole("checkbox").first().check();
   await rowOf(comment.id).getByRole("checkbox").first().check();
   await expect(bar, "two marks").toContainText("2 selected");
@@ -5536,7 +5528,7 @@ test("no Type value in the Inbox draws a count while the one read is out or refu
   }
   const main = page.getByTestId("main-content");
   const rows = main.locator("[data-inbox-row]");
-  /** Each option's accessible name once all six are present, or none while the one read's
+  /** Each option's accessible name once all four are present, or none while the one read's
    *  loading or refusal leaves the page with no Filter control. */
   const typeOptions = async (): Promise<string[]> => {
     if (
@@ -5551,7 +5543,7 @@ test("no Type value in the Inbox draws a count while the one read is out or refu
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(6);
+    await expect(options).toHaveCount(4);
     // An option with a count is named by its label; one with none by its own text.
     const names = await options.evaluateAll((elements) =>
       elements.map(
@@ -5600,7 +5592,7 @@ test("no Type value in the Inbox draws a count while the one read is out or refu
     await page.goto("/");
     await expect(rows).toHaveCount(4);
     expect(await typeOptions()).toEqual(
-      expect.arrayContaining(["Question, 2 rows", "Comment, 2 rows"])
+      expect.arrayContaining(["Question, 2 rows", "Threads, 2 rows"])
     );
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });

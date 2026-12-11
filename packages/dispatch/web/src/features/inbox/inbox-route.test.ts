@@ -103,14 +103,14 @@ test("the inbox's selected item carries a thread as well as an ask", () => {
 // Every one of these is absent while it holds its default, so the Inbox as it opens is `/`.
 test("the inbox's view and filters round-trip and leave their defaults out of the address", () => {
   const route = {
-    filters: { priority: ["P0", "none"], type: ["comment", "agent"] },
+    filters: { priority: ["P0", "none"], type: ["reply", "approval"] },
     group: "waiting-on",
     sort: "urgency",
     show: "dismissed",
   } as const;
   const path = buildInboxPath(route);
   expect(path).toBe(
-    "/?show=dismissed&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=comment%2Cagent"
+    "/?show=dismissed&sort=urgency&group=waiting-on&priority=P0%2Cnone&type=reply%2Capproval"
   );
   expect(parseInboxSearch(path.slice(1))).toEqual(route);
 
@@ -135,17 +135,30 @@ test("the inbox drops filter values, sorts and groupings it does not know", () =
   expect(parseInboxSearch("?project=+,CORE")).toEqual({ filters: { project: ["CORE"] } });
 });
 
-// `reply` is no type the Filter offers, but a saved address can carry it for the comment threads
-// and the issue message threads, so it opens the list narrowed to Comment and Message.
-test("an address carrying the old Reply type opens the list narrowed to Comment and Message", () => {
-  expect(parseInboxSearch("?type=reply")).toEqual({ filters: { type: ["comment", "message"] } });
+// Saved type spellings select the same Threads entry, and the page writes only `reply`.
+test.each(["reply", "comment", "message", "agent"])(
+  "an address carrying type=%s selects Threads and writes type=reply",
+  (type) => {
+    const route = parseInboxSearch(`?type=${type}`);
+    expect(route).toEqual({ filters: { type: ["reply"] } });
+    expect(buildInboxPath(route)).toBe("/?type=reply");
+  }
+);
+
+test("Threads aliases deduplicate across comma lists and repeated type parameters", () => {
   expect(parseInboxSearch("?type=reply,agent")).toEqual({
-    filters: { type: ["comment", "message", "agent"] },
+    filters: { type: ["reply"] },
   });
   expect(parseInboxSearch("?type=message&type=reply")).toEqual({
-    filters: { type: ["message", "comment"] },
+    filters: { type: ["reply"] },
   });
-  expect(buildInboxPath(parseInboxSearch("?type=reply"))).toBe("/?type=comment%2Cmessage");
+  expect(parseInboxSearch("?type=comment,approval&type=message,reply,agent")).toEqual({
+    filters: { type: ["reply", "approval"] },
+  });
+  expect(parseInboxSearch("?agent=planner&type=agent")).toEqual({
+    agent: "planner",
+    filters: { type: ["reply"] },
+  });
 });
 
 // The Inbox's search text rides in the address like its other filters: `usePaneSelection`

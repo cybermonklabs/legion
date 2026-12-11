@@ -18,9 +18,9 @@
  * if no such read reached the hold. Nothing writes while the loads run, so no row's data changes
  * under them.
  *
- * It is a measurement, not a row of the browser lane: twenty loads of eight views, eight seconds
- * each, are about twenty minutes. So it runs only when `DISPATCH_E2E_COLD_LOADS` names how many
- * loads each view makes, alone and in Chromium:
+ * It is a measurement, not a row of the browser lane: twenty loads of nine views, eight seconds
+ * each, are about twenty-four minutes. So it runs only when `DISPATCH_E2E_COLD_LOADS` names how
+ * many loads each view makes, alone and in Chromium:
  *
  *   DISPATCH_E2E_COLD_LOADS=20 bunx playwright test --config e2e/playwright.config.ts \
  *     --project=chromium --workers=1 e2e/inbox-cold-loads.e2e.ts
@@ -66,25 +66,23 @@ const HOLD_MS = 200;
 /** The reading column stands beside the list from 1280 px: the expert's desktop. */
 const VIEWPORT = { height: 950, width: 1440 };
 
-/** The Inbox's views: the Inbox, each type's filter but Message, a saved address that still names
- *  `reply`, which reads as Comment and Message, and the old Replies address, which goes to
- *  `/?type=comment,message`. Each one lands on the Inbox's own address, `/`, with `query` as its
- *  `type` - the reading column rebuilds the address from the parsed filter as it picks the first
- *  row (`buildInboxPath`), so `reply` lands as `comment,message` - or with no type for `/`, and
- *  draws rows of `types` alone. */
+/** The Inbox, its four Type entries, saved comment/message/agent spellings and the Replies address.
+ *  Each lands on `/` with `query` as its type, or no type for the whole Inbox, and draws only
+ *  rows of the server `types`. Threads always writes `reply`, including from saved aliases. */
 const VIEWS: readonly {
   path: string;
   query: string | null;
   types: readonly InboxThreadType[] | undefined;
 }[] = [
   { path: "/", query: null, types: undefined },
-  { path: "/?type=reply", query: "comment,message", types: ["comment", "message"] },
+  { path: "/?type=reply", query: "reply", types: ["comment", "message", "agent"] },
   { path: "/?type=question", query: "question", types: ["question"] },
   { path: "/?type=decision", query: "decision", types: ["decision"] },
   { path: "/?type=approval", query: "approval", types: ["approval"] },
-  { path: "/?type=comment", query: "comment", types: ["comment"] },
-  { path: "/?type=agent", query: "agent", types: ["agent"] },
-  { path: "/replies", query: "comment,message", types: ["comment", "message"] },
+  { path: "/?type=comment", query: "reply", types: ["comment", "message", "agent"] },
+  { path: "/?type=message", query: "reply", types: ["comment", "message", "agent"] },
+  { path: "/?type=agent", query: "reply", types: ["comment", "message", "agent"] },
+  { path: "/replies", query: "reply", types: ["comment", "message", "agent"] },
 ];
 
 /** What the recorder keeps of one marked element. */
@@ -349,9 +347,8 @@ const WORDS = [
   "Tundra",
 ] as const;
 
-/** Ten rows of each of five of the Inbox's six types for alice (`WORDS`) - every type but Message,
- *  which no view narrows to alone - each written as a person and a session write them, and every
- *  one of them listed before the loads begin. */
+/** Fifty rows for alice (`WORDS`): ten of each ask type, ten comment threads and ten Agent rows.
+ *  Threads combines the latter twenty, all listed before loads begin. */
 async function seedEveryType(): Promise<void> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });

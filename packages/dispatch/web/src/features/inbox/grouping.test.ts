@@ -45,7 +45,7 @@ test("every dimension reads the same word off an ask and off a thread", () => {
 
   expect(dimensionValue(agentThread, "priority", viewer)).toBe("none");
   expect(dimensionValue(agentThread, "urgency", viewer)).toBe("none");
-  expect(dimensionValue(agentThread, "type", viewer)).toBe("agent");
+  expect(dimensionValue(agentThread, "type", viewer)).toBe("reply");
   expect(dimensionValue(agentThread, "project", viewer)).toBe("none");
   // Every thread is the reader's own, so the Assignee field puts them all under the reader.
   expect(dimensionValue(agentThread, "assignee", viewer)).toBe("alice");
@@ -84,8 +84,8 @@ test("grouping bands by the chosen field, each field in its own order", () => {
   ];
   expect(keysOf(rows, "priority")).toEqual(["P0", "P2", "none"]);
 
-  // A thread row takes the type of the item its thread starts from, so an answered question's
-  // thread bands with the questions, and a comment thread and a message thread band apart.
+  // An answered question's thread bands with the questions; comment, issue-message and Agent
+  // threads share the Threads band without changing their row identities.
   const typed = [
     agentListRow("agent"),
     thread({ thread_id: "message", kind: "message" }),
@@ -101,15 +101,16 @@ test("grouping bands by the chosen field, each field in its own order", () => {
     ["question", "Questions", ["question", "question-thread"]],
     ["decision", "Decisions", ["decision-thread"]],
     ["approval", "Approvals", ["approval-thread", "approval"]],
-    ["comment", "Comments", ["comment"]],
-    ["message", "Messages", ["message"]],
-    ["agent", "Agent messages", ["agent"]],
+    ["reply", "Threads", ["agent", "message", "comment"]],
   ]);
   expect(
-    ["question", "decision", "approval", "comment", "message", "agent"].map((type) =>
-      dimensionValueLabel("type", type)
-    )
-  ).toEqual(["Question", "Decision", "Approval", "Comment", "Message", "Agent message"]);
+    ["question", "decision", "approval", "reply"].map((type) => dimensionValueLabel("type", type))
+  ).toEqual(["Question", "Decision", "Approval", "Threads"]);
+  expect(typed.filter((row) => inFieldFilter(row, "type", ["reply"], viewer)).map(rowKey)).toEqual([
+    "agent",
+    "message",
+    "comment",
+  ]);
 
   const projects = [
     ask({
@@ -211,13 +212,13 @@ test("a Type count counts an ask's thread under its ask's type, beside the open 
     thread({ thread_id: "answered-question", kind: "ask", ask_type: "question" }),
     thread({ thread_id: "reviewed-spec", kind: "ask", ask_type: "approval" }),
     thread({ thread_id: "comment", kind: "comment" }),
+    thread({ thread_id: "message", kind: "message" }),
     agentListRow("agent"),
   ];
   const counts = filterCounts(rows, "type", () => true, viewer);
   expect(Object.fromEntries(counts)).toEqual({
-    agent: 1,
     approval: 1,
-    comment: 1,
+    reply: 3,
     question: 2,
   });
 });

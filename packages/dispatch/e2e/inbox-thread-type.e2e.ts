@@ -35,8 +35,8 @@ import { asUser } from "./users";
 /**
  * A thread row of the Inbox has the type of the item its thread starts from: the thread of an
  * answered question, of an approval request and of a decision block are a Question, an Approval
- * and a Decision; a comment thread is a Comment, an issue message thread a Message, and a message
- * the reader sent a session an Agent message. The Type filter, its counts and the Type bands
+ * and a Decision; comment threads, issue messages and direct conversations with agents are all
+ * Threads. The Type filter, its counts and the Type bands
  * follow the same type, in the Inbox and in the Dismissed view, and Mark all read under a Type
  * filter marks only the threads of the types it shows.
  *
@@ -138,36 +138,39 @@ async function expectEachType(
   where: string,
   bands: boolean
 ): Promise<void> {
-  const labels: readonly (readonly [keyof Seeded, string])[] = [
-    ["question", "Question"],
-    ["decision", "Decision"],
-    ["approval", "Approval"],
-    ["comment", "Comment"],
-    ["message", "Message"],
-    ["agent", "Agent message"],
+  const labels: readonly (readonly [keyof Seeded, string, string])[] = [
+    ["question", "Question", "?"],
+    ["decision", "Decision", "◆"],
+    ["approval", "Approval", "✓"],
+    ["comment", "Threads", "❝"],
+    ["message", "Threads", "✉\uFE0E"],
+    ["agent", "Threads", "✦"],
   ];
-  for (const [name, label] of labels) {
-    await expect(
-      page.locator(`[data-inbox-row="${seeded[name]}"] [data-inbox-kind]`).first(),
-      `${where}: the ${name} thread's row`
-    ).toHaveAttribute("aria-label", label);
+  for (const [name, label, glyph] of labels) {
+    const icon = page.locator(`[data-inbox-row="${seeded[name]}"] [data-inbox-kind]`).first();
+    await expect(icon, `${where}: the ${name} thread's row`).toHaveAttribute("aria-label", label);
+    await expect(icon).toHaveAttribute("data-inbox-kind", name);
+    await expect(icon).toHaveText(glyph);
   }
   if (bands) {
     expect(await bandHeadings(page), `${where}: the Type bands`).toEqual([
       "Questions (1)",
       "Decisions (1)",
       "Approvals (1)",
-      "Comments (1)",
-      "Messages (1)",
-      "Agent messages (1)",
+      "Threads (3)",
     ]);
   }
-  for (const [, label] of labels) {
-    expect(await typeFilterCount(page, label), `${where}: the Type filter's ${label}`).toBe(1);
+  for (const [label, count] of [
+    ["Question", 1],
+    ["Decision", 1],
+    ["Approval", 1],
+    ["Threads", 3],
+  ] as const) {
+    expect(await typeFilterCount(page, label), `${where}: the Type filter's ${label}`).toBe(count);
   }
 }
 
-test("each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment and Message", async ({
+test("ask threads keep their types while comment and message threads share Threads in the Inbox, the Dismissed view and /replies", async ({
   browser,
 }) => {
   const seeded = await seedEveryThreadType();
@@ -181,12 +184,13 @@ test("each thread row takes the type of the item its thread starts from, in the 
 
     await page.goto("/replies");
     await expect(page).toHaveURL(
-      (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+      (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
     );
     const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(page.locator(`[data-inbox-row="${seeded.comment}"]`)).toBeVisible();
     await expect(page.locator(`[data-inbox-row="${seeded.message}"]`)).toBeVisible();
+    await expect(page.locator(`[data-inbox-row="${seeded.agent}"]`)).toBeVisible();
 
     // Every thread dismissed: the Dismissed view types them the same way.
     const dismissed = await dismissInbox({
@@ -211,7 +215,7 @@ async function pressMarkAll(page: Page): Promise<void> {
     .click();
 }
 
-test("Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's", async ({
+test("Mark all read under Question marks the answered question's thread alone, and under Threads marks comment, message and Agent threads and no ask's", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -239,10 +243,16 @@ test("Mark all read under Question marks the answered question's thread alone, a
     await pressMarkAll(page);
     await expect.poll(unreadThreads, PROBE).toEqual([agent, comment, message].sort());
 
-    await page.goto("/?type=comment,message");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    await page.goto("/?type=reply");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    const marked = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/v1/me/inbox/read-by-type"
+    );
     await pressMarkAll(page);
-    await expect.poll(unreadThreads, PROBE).toEqual([agent]);
+    expect((await marked).postDataJSON()).toMatchObject({ type: ["comment", "message", "agent"] });
+    await expect.poll(unreadThreads, PROBE).toEqual([]);
   } finally {
     await alice.close();
   }

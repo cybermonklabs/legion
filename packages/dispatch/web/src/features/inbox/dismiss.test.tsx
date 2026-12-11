@@ -122,9 +122,9 @@ test("the body names either the rows with what the page drew in each or the list
     dismiss_through: AS_OF,
     kind: ["reply", "agent"],
   });
-  expect(inboxDismissBody({ filters: { type: ["comment"] }, through: AS_OF })).toEqual({
+  expect(inboxDismissBody({ filters: { type: ["reply"] }, through: AS_OF })).toEqual({
     dismiss_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
   });
 });
 
@@ -165,9 +165,9 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
 });
 
-// A row's id is its thread's kind, whatever type the row is drawn as: a Comment row and an
+// A row's id is its thread's kind, whatever type the row is drawn as: a Threads row and an
 // approval's thread row are each a `reply:` id, which the dismiss route takes.
-test("Dismiss on a Comment row and on an approval's thread row sends each row's reply: id", async () => {
+test("Dismiss on a Threads row and on an approval's thread row sends each row's reply: id", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 1 });
@@ -187,7 +187,7 @@ test("Dismiss on a Comment row and on an approval's thread row sends each row's 
       .querySelector(`[data-inbox-row="${id}"] [data-inbox-kind]`)
       ?.getAttribute("aria-label");
   expect(kindOf("reply:a1")).toBe("Approval");
-  expect(kindOf("reply:c1")).toBe("Comment");
+  expect(kindOf("reply:c1")).toBe("Threads");
   await user.click(dismissOf("reply:c1"));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   await user.click(dismissOf("reply:a1"));
@@ -920,24 +920,25 @@ test("Select all in the paged Dismissed view sends the narrowing with that list'
 });
 
 // Under a Type filter that narrows the threads the paged view's Select all goes to the route by
-// type, so a Move to Inbox of the Comment rows puts back no ask's thread.
-test("Select all in the paged Dismissed view under Comment sends the narrowing by type", async () => {
+// type, so Move to Inbox restores comment, message and Agent threads but no ask's thread.
+test("Select all in the paged Dismissed view under Threads sends all three server types", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
   const byType = answerInboxDismissesByType();
-  byType.mockResolvedValue({ dismissed: 2 });
+  byType.mockResolvedValue({ dismissed: 3 });
   const client = seeded([]);
   client.setQueryData(
     meInboxDismissedQuery().queryKey,
     oneReadDismissedPages([
       replyRow("c1"),
       replyRow("q1", { ask_type: "question", kind: "ask" }),
-      replyRow("c9"),
+      replyRow("c9", { kind: "message" }),
+      plannerAgentRow(),
     ])
   );
-  renderInbox(client, "/?show=dismissed&type=comment");
+  renderInbox(client, "/?show=dismissed&type=reply");
 
-  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9", "agent:message-1"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
   await user.click(screen.getByRole("button", { name: "Select all" }));
@@ -947,7 +948,7 @@ test("Select all in the paged Dismissed view under Comment sends the narrowing b
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
     restore: true,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
   });
   expect(byKind).not.toHaveBeenCalled();
 });
@@ -968,22 +969,27 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
   const client = seeded([]);
   client.setQueryData(
     meInboxDismissedQuery().queryKey,
-    oneReadDismissedPages([replyRow("c1"), replyRow("c9")])
+    oneReadDismissedPages([replyRow("c1"), replyRow("c9", { kind: "message" }), plannerAgentRow()])
   );
-  renderInbox(client, "/?show=dismissed&type=comment");
+  renderInbox(client, "/?show=dismissed&type=reply");
 
-  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9", "agent:message-1"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await user.click(screen.getByRole("button", { name: "Select all" }));
   await screen.findByText("Every row selected");
   await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
+  expect(byType.mock.calls[0]?.[0]).toEqual({
+    dismiss_through: AS_OF,
+    restore: true,
+    type: ["comment", "message", "agent"],
+  });
   await waitFor(() =>
     expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
-      "Could not move 2 threads back to the Inbox"
+      "Could not move 3 threads back to the Inbox"
     )
   );
-  expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
+  expect(rowIds()).toEqual(["reply:c1", "reply:c9", "agent:message-1"]);
   expect(byKind).not.toHaveBeenCalled();
 });
 

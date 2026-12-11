@@ -93,7 +93,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE, takesText } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
-import { replyRow } from "../threads/replies-fixture";
+import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { answerAskInput } from "./answer-ask";
@@ -4305,9 +4305,7 @@ test("the list draws no row to count while the one read is out or refused, and t
         "Question, 2 rows",
         "Decision, 0 rows",
         "Approval, 0 rows",
-        "Comment, 2 rows",
-        "Message, 0 rows",
-        "Agent message, 0 rows",
+        "Threads, 2 rows",
       ]);
       for (const label of ["Priority", "Assignee"]) {
         const names = await fieldOptionNames(user, label);
@@ -4421,15 +4419,8 @@ test.each(["out", "refused", "answered"] as const)(
       }
       expect(await fieldOptionNames(user, "Type")).toEqual(
         how === "answered"
-          ? [
-              "Question, 0 rows",
-              "Decision, 0 rows",
-              "Approval, 0 rows",
-              "Comment, 2 rows",
-              "Message, 0 rows",
-              "Agent message, 0 rows",
-            ]
-          : ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"]
+          ? ["Question, 0 rows", "Decision, 0 rows", "Approval, 0 rows", "Threads, 2 rows"]
+          : ["Question", "Decision", "Approval", "Threads"]
       );
     } finally {
       unmount();
@@ -8705,9 +8696,6 @@ test.each([
   ["assignee filter names somebody else", "/?show=dismissed&assignee=bob"],
   // A thread row has no urgency.
   ["Urgency filter leaves out none", "/?show=dismissed&urgency=high"],
-  // An Agent row carries no priority and no project.
-  ["Priority filter leaves out none over Agent rows", "/?show=dismissed&type=agent&priority=P0"],
-  ["Project filter leaves out none over Agent rows", "/?show=dismissed&type=agent&project=CORE"],
 ] as const)(
   "a Dismissed view whose %s says nothing is dismissed without waiting for the thread read",
   async (_case, path) => {
@@ -8731,12 +8719,36 @@ test.each([
   }
 );
 
-test("a Dismissed view whose Priority filter admits none over Agent rows says nothing is dismissed only once its thread read has answered", async () => {
-  // An Agent row carries no priority, which the filter reads as none, so that view can list one,
-  // and only the thread read says whether it does.
+test.each(["priority=P0", "project=CORE"])(
+  "a Dismissed Threads view narrowed by %s waits for threads and excludes only Agent rows",
+  async (narrowing) => {
+    const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 0 })];
+    const reads = holdDismissedView();
+    const { queryClient, unmount } = renderInbox(`/?show=dismissed&type=reply&${narrowing}`);
+    try {
+      await reads.landAsks(rows, queryClient);
+      expect(screen.queryByText("Nothing dismissed")).not.toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+      expect(rowIds()).toEqual([]);
+      await reads.landThreads([
+        replyRow("c1", { kind: "comment", priority: 0, resolved_priority: 0, project: "CORE" }),
+        plannerAgentRow(),
+      ]);
+      await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+      expect(screen.queryByText("Nothing dismissed")).not.toBeInTheDocument();
+      expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
+    } finally {
+      unmount();
+    }
+  }
+);
+
+test("a Dismissed Threads view whose Priority filter admits none says nothing is dismissed only once its thread read has answered", async () => {
+  // Threads includes Agent rows, which carry no priority, so that view can list one.
+  // Only the thread read says whether it does.
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const reads = holdDismissedView();
-  const { queryClient, unmount } = renderInbox("/?show=dismissed&type=agent&priority=none");
+  const { queryClient, unmount } = renderInbox("/?show=dismissed&type=reply&priority=none");
 
   try {
     await reads.landAsks(rows, queryClient);
@@ -8780,7 +8792,8 @@ test.each(["priority=P0", "urgency=high"])(
   "a view narrowed by %s selects the row its address names once the one read lands",
   async (narrowing) => {
     const narrow = widenToReadingPane();
-    // The questions satisfy both narrowings. Agent rows carry neither field.
+    // The address selects Threads and Question. The seeded comment thread carries neither
+    // the priority nor the urgency named by the narrowing, so only the two questions pass.
     const rows = [
       inboxIssue("ask-a", "CORE-1", "Which approach?", {
         priority: 0,

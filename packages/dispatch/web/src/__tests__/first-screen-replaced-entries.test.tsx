@@ -47,7 +47,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 // - An issue item's link replaces itself once the item is read: an anchored comment's link with
 //   its document's address, a short id's link with the whole id, and the link of an item under
 //   another issue's key with the owner issue's address (`features/issue/useItemLanding.ts`).
-// - `/replies` replaces itself with the Inbox's Reply rows.
+// - `/replies` replaces itself with the Inbox's Threads rows.
 //
 // The page each one lands on is timed from the load or the press that opened the entry, and sends
 // one first-screen mark. Only a replace hands the start on, and a new press wins over it. Back, and
@@ -557,12 +557,12 @@ test("on today's page an item's link under another issue's key, its read answeri
   );
 });
 
-test("a load of the old Replies address times the Inbox's Comment and Message rows from the load", async () => {
+test("a load of the old Replies address times the Inbox's Threads rows from the load", async () => {
   await onTimedShell(
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=comment%2Cmessage");
+      expect(`${location.pathname}${location.search}`).toBe("/?type=reply");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

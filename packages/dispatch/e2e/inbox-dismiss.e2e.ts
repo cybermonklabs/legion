@@ -238,8 +238,8 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(1);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(2);
+    await expect(page.locator('[data-inbox-row] [data-inbox-kind="agent"]')).toHaveCount(1);
 
     // The selected row draws its Dismiss twice - on the short row and in the column's head -
     // and both name the thread.
@@ -267,8 +267,8 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
 
     // And out of the Filter control's count and the band's.
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(0);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(1);
+    await expect(page.locator('[data-inbox-row] [data-inbox-kind="agent"]')).toHaveCount(1);
 
     // The server holds the same: one thread dismissed, one left in the Inbox.
     await expect.poll(async () => dismissedThreads()).toBe(1);

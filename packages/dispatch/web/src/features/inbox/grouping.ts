@@ -13,13 +13,10 @@
  * not for now.
  */
 
-import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
-
-import type { InboxThreadType } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
-import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
-import { NO_FILTER_VALUE } from "../refs/routes";
+import type { InboxDimension, InboxFilterType, InboxGroupBy, InboxSort } from "../refs/routes";
+import { INBOX_TYPE_VALUES, inboxFilterType, NO_FILTER_VALUE } from "../refs/routes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
   type InboxListRow,
@@ -81,7 +78,7 @@ export function dimensionValue(
     return rowUrgency(row) ?? NO_FILTER_VALUE;
   }
   if (dimension === "type") {
-    return rowType(row);
+    return inboxFilterType(rowType(row));
   }
   if (dimension === "project") {
     return rowProject(row) ?? NO_FILTER_VALUE;
@@ -89,24 +86,12 @@ export function dimensionValue(
   return rowAssignee(row, viewer) ?? UNASSIGNED_FILTER_VALUE;
 }
 
-/** The plural name of each row type, as a Type band is headed. */
-const TYPE_GROUP_LABELS: Record<InboxThreadType, string> = {
-  agent: "Agent messages",
-  approval: "Approvals",
-  comment: "Comments",
-  decision: "Decisions",
-  message: "Messages",
-  question: "Questions",
-};
-
-/** The singular name of each row type, as the Filter control and a row's own icon name it. */
-export const TYPE_LABELS: Record<InboxThreadType, string> = {
-  agent: "Agent message",
+/** The name of each filter type, shared by the Filter control, its chips and row icons. */
+export const TYPE_LABELS: Record<InboxFilterType, string> = {
   approval: "Approval",
-  comment: "Comment",
   decision: "Decision",
-  message: "Message",
   question: "Question",
+  reply: "Threads",
 };
 
 /** What a value of one dimension is called where the reader reads it: a Filter row, a filter
@@ -144,7 +129,7 @@ function valueRank(dimension: InboxDimension, value: string): number {
     const ascending = (ASK_URGENCIES_ASCENDING as readonly string[]).indexOf(value);
     return ascending < 0 ? -1 : ASK_URGENCIES_ASCENDING.length - 1 - ascending;
   }
-  if (dimension === "type") return (INBOX_THREAD_TYPES as readonly string[]).indexOf(value);
+  if (dimension === "type") return (INBOX_TYPE_VALUES as readonly string[]).indexOf(value);
   return 0;
 }
 
@@ -196,14 +181,17 @@ function bandLabel(
 ): string | undefined {
   if (by === "none") return undefined;
   if (by === "waiting-on") return titles[key as InboxSection] ?? key;
-  if (by === "type") return TYPE_GROUP_LABELS[key as keyof typeof TYPE_GROUP_LABELS];
+  if (by === "type") {
+    const label = dimensionValueLabel(by, key);
+    return key === "reply" ? label : `${label}s`;
+  }
   return dimensionValueLabel(by, key);
 }
 
 /**
  * The rows banded by `by`, in the order they were given, with every snoozed ask in **Later** at
- * the end. Bands are ordered by their own field - P0 first, blocking first, question to agent
- * message, a project by key, a person by login, the turn bands top to bottom - and a band is
+ * the end. Bands are ordered by their own field - P0 first, blocking first, question to Threads,
+ * a project by key, a person by login, the turn bands top to bottom - and a band is
  * drawn only when it holds a row.
  */
 export function group(

@@ -144,14 +144,14 @@ test("the body carries the list's read mark and the filters the list is under", 
   // A Type filter that narrows the threads is named by type, for the route by type.
   expect(
     markAllReadBody(
-      { priority: ["P0", "none"], project: ["CORE"], type: ["comment"], urgency: ["none"] },
+      { priority: ["P0", "none"], project: ["CORE"], type: ["reply"], urgency: ["none"] },
       AS_OF
     )
   ).toEqual({
     priority: ["P0", "none"],
     project: ["CORE"],
     read_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
     urgency: ["none"],
   });
 });
@@ -235,14 +235,14 @@ test("a refused press brings the rows and the counts back and says nothing was m
   expect(listed()).toBe("2");
 });
 
-// Two presses out at once over two narrowings of the list - its Reply rows, then its Agent rows -
-// each refused in turn. A refusal draws unread again the rows its own press drew read, and raises
+// Two presses out at once over disjoint priority narrowings of Threads, one holding a comment
+// and the other an Agent row, each refused in turn. A refusal restores its own rows and raises
 // the count by them, and nothing else: had it put every read back as its press found it, the first
 // refusal would draw the second press's row unread while that press is still out, and the second
 // would draw the first press's row read again, though Dispatch marked neither, with the count one
 // too low.
 test("two presses refused in a row each draw their own rows unread again, and the count as it was", async () => {
-  const reply = replyRow("c1");
+  const reply = replyRow("c1", { priority: 0, resolved_priority: 0 });
   const agent = plannerAgentRow();
   const client = new QueryClient(CLIENT_OPTIONS);
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -258,9 +258,17 @@ test("two presses refused in a row each draw their own rows unread again, and th
   ];
   const { result } = renderHook(
     () => ({
-      agents: useMarkAllRead({ asOf: AS_OF, filters: { type: ["agent"] }, rows }),
+      agents: useMarkAllRead({
+        asOf: AS_OF,
+        filters: { priority: ["none"], type: ["reply"] },
+        rows,
+      }),
       count: useQuery(meInboxCountQuery()).data,
-      replies: useMarkAllRead({ asOf: AS_OF, filters: { type: ["comment"] }, rows }),
+      replies: useMarkAllRead({
+        asOf: AS_OF,
+        filters: { priority: ["P0"], type: ["reply"] },
+        rows,
+      }),
       unread: meInboxThreads(useQuery(meInboxQuery()).data)
         .filter((thread) => thread.unread)
         .map((thread) => thread.thread_id),
@@ -379,11 +387,11 @@ test("a refused press over a count below its unread rows gives back only what it
 });
 
 // Under a Type filter that narrows the threads, the press goes to the route by type with the
-// types the list shows, so a list of Comment and Message marks no ask's thread: the answered
+// types the list shows, so Threads marks no ask's thread: the answered
 // question's thread beside them stays unread. An old server, which serves no route by type,
 // answers 404, and the press is refused rather than sent to the route by kind, which would mark
 // every thread.
-test("a press under Comment and Message marks by type, and an old server's 404 refuses it", async () => {
+test("a press under Threads marks all three server types, and an old server's 404 refuses it", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxReads();
   const byType = answerInboxReadsByType();
@@ -392,18 +400,22 @@ test("a press under Comment and Message marks by type, and an old server's 404 r
   const rows = [
     replyRow("c1", { kind: "comment" }),
     replyRow("m1", { kind: "message" }),
+    plannerAgentRow(),
     replyRow("q1", { ask_type: "question", kind: "ask" }),
   ];
-  const { client } = renderBar(rows, 3, { type: ["comment", "message"] });
+  const { client } = renderBar(rows, 4, { type: ["reply"] });
 
   await markAllFromMore(user);
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
-  expect(byType.mock.calls[0]?.[0]).toEqual({ read_through: AS_OF, type: ["comment", "message"] });
+  expect(byType.mock.calls[0]?.[0]).toEqual({
+    read_through: AS_OF,
+    type: ["comment", "message", "agent"],
+  });
   expect(byKind).not.toHaveBeenCalled();
-  // At once: the comment and the message thread are read, the question's thread is not.
+  // At once: the comment, message and Agent threads are read; the question's thread is not.
   await waitFor(() => expect(unread()).toBe("1"));
   expect(inboxCount()).toBe("1");
-  settle.resolve({ marked: 2 });
+  settle.resolve({ marked: 3 });
   await waitFor(() => expect(client.isMutating()).toBe(0));
 
   cleanup();
@@ -413,12 +425,12 @@ test("a press under Comment and Message marks by type, and an old server's 404 r
       error: "no route for POST /api/v1/me/inbox/read-by-type",
     })
   );
-  renderBar(rows, 3, { type: ["question"] });
+  renderBar(rows, 4, { type: ["question"] });
   await markAllFromMore(user);
   expect((await screen.findByRole("alert")).textContent).toBe(MARK_ALL_REFUSED_TEXT);
   expect(byType.mock.calls.at(-1)?.[0]).toEqual({ read_through: AS_OF, type: ["question"] });
   expect(byKind).not.toHaveBeenCalled();
-  expect(unread()).toBe("3");
+  expect(unread()).toBe("4");
 });
 
 // A read of the list asked before the press - an event's refresh, say - answers the rows as they

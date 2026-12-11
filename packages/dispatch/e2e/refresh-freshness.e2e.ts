@@ -254,8 +254,7 @@ test("replies: an issue's new title shows on the open Inbox's Reply row within 2
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // A saved address naming `type=reply` opens the Inbox narrowed to Comment and Message, where
-    // this comment thread's row is.
+    // A saved address naming `type=reply` opens Threads, which includes this comment thread.
     await openLive(page, "/?type=reply");
     const row = page.locator(`[data-inbox-row="reply:${root.id}"]`);
     await expect(row).toContainText("Release train");

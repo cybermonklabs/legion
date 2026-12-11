@@ -156,13 +156,13 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
     roots.push(root.id);
   }
 
-  // `/replies` lands on the Inbox's Comment and Message rows. The address is read parameter by
+  // `/replies` selects Threads. The address is read parameter by
   // parameter, since the reading column writes the row it selects into it the moment it opens
   // (`?item=`). At this project's width the Inbox draws that column, which opens the selected
   // thread under its subject line: a heading, not a control, so its references are links.
   await page.goto("/replies");
   await expect(page).toHaveURL(
-    (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+    (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
   );
   for (const [index, forms] of groups.entries()) {
     await selectRow(page, replyRowId(roots[index] ?? ""));
