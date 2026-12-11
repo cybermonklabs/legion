@@ -845,10 +845,11 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // reads a task's words, and the caret goes after it, where the editor's caret stands. `[X]` asks
   // for none there, so the key splits the words, as anywhere else.
   const firstNode = nodes[0];
+  const firstStart = firstNode?.position?.start.offset;
   const asksTask =
     firstNode?.type === "text" &&
-    firstNode.position !== undefined &&
-    original(firstNode.position.start.offset) === words &&
+    firstStart !== undefined &&
+    original(firstStart) === words &&
     /^\[[ x]\][^ \t]/.test(text.slice(words, head.end));
   if (asksTask && offset === words + 3) {
     return { caret: words + 4, end: words + 3, start: words + 3, text: " " };
