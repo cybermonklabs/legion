@@ -14,9 +14,14 @@ import (
 	"github.com/sjawhar/legion/tools/proxyreplay"
 )
 
+// lockFixture records a successful .info response from upstream and caches Go's own
+// encoding of it, whose bytes differ, as writeDiskStat's rewrite makes them. It
+// returns the capture path, the cache root, the output path, the recorded .info
+// row and the cached bytes.
 func lockFixture(t *testing.T) (string, string, string, proxyreplay.Response, []byte) {
 	t.Helper()
-	body := []byte(`{"Version":"v1.2.3","Time":"2026-01-02T03:04:05Z","Origin":{"Hash":"exact-origin"}}` + "\r\n")
+	body := []byte(`{"Version":"v1.2.3","Time":"2026-01-02T03:04:05Z","Origin":{"VCS":"git","URL":"https://example.org/module","Hash":"exact-origin","TagSum":"t1:tag-sum","RepoSum":"r1:repo-sum"}}` + "\n")
+	cached := []byte(`{"Version":"v1.2.3","Time":"2026-01-02T03:04:05Z","Origin":{"VCS":"git","URL":"https://example.org/module","Hash":"exact-origin"}}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	info := proxyreplay.Response{Path: "/module/@v/v1.2.3.info", Status: 200, ContentType: "application/json", SHA256: digest, File: "responses/" + digest}
 	missing := info
@@ -40,7 +45,7 @@ func lockFixture(t *testing.T) (string, string, string, proxyreplay.Response, []
 	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cacheFile, body, 0o644); err != nil {
+	if err := os.WriteFile(cacheFile, cached, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cacheRoot, "module/@v/v1.2.3.mod"), []byte("other suffix"), 0o644); err != nil {
@@ -50,12 +55,12 @@ func lockFixture(t *testing.T) (string, string, string, proxyreplay.Response, []
 	if err := os.Mkdir(outputDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return capturePath, cacheRoot, filepath.Join(outputDir, "info.lock"), info, body
+	return capturePath, cacheRoot, filepath.Join(outputDir, "info.lock"), info, cached
 }
 
 func TestInfoLockPublishesOnlyVerifiedSuccessfulInfoRows(t *testing.T) {
 	t.Parallel()
-	capturePath, cacheRoot, output, info, body := lockFixture(t)
+	capturePath, cacheRoot, output, info, cached := lockFixture(t)
 	if err := os.WriteFile(output, []byte("previous lock"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -69,21 +74,25 @@ func TestInfoLockPublishesOnlyVerifiedSuccessfulInfoRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	record, err := proxyreplay.ReadRecord(bytes.NewReader(data))
-	info.File = ""
-	want := proxyreplay.Record{Upstream: upstream, Responses: []proxyreplay.Response{info}}
-	if err != nil || !reflect.DeepEqual(record, want) {
-		t.Fatalf("lock %#v, error %v, want %#v", record, err, want)
+	want := info
+	want.File, want.SHA256 = "", fmt.Sprintf("%x", sha256.Sum256(cached))
+	if want.SHA256 == info.SHA256 {
+		t.Fatal("fixture: the cached bytes equal the recorded upstream body")
+	}
+	wantLock := proxyreplay.Record{Upstream: upstream, Responses: []proxyreplay.Response{want}}
+	if err != nil || !reflect.DeepEqual(record, wantLock) {
+		t.Fatalf("lock %#v, error %v, want %#v", record, err, wantLock)
 	}
 	var canonical bytes.Buffer
-	if err := proxyreplay.WriteRecord(&canonical, want); err != nil {
+	if err := proxyreplay.WriteRecord(&canonical, wantLock); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(data, canonical.Bytes()) {
 		t.Fatalf("lock bytes %q, want %q", data, canonical.Bytes())
 	}
-	cached, err := os.ReadFile(filepath.Join(cacheRoot, "module/@v/v1.2.3.info"))
-	if err != nil || !bytes.Equal(cached, body) {
-		t.Fatalf("cached bytes changed: %q, %v", cached, err)
+	got, err := os.ReadFile(filepath.Join(cacheRoot, "module/@v/v1.2.3.info"))
+	if err != nil || !bytes.Equal(got, cached) {
+		t.Fatalf("cached bytes changed: %q, %v", got, err)
 	}
 	entries, err := os.ReadDir(filepath.Dir(output))
 	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(output) {
@@ -93,7 +102,7 @@ func TestInfoLockPublishesOnlyVerifiedSuccessfulInfoRows(t *testing.T) {
 
 func TestInfoLockDoesNotReplaceOutputWhenVerificationFails(t *testing.T) {
 	t.Parallel()
-	for _, fault := range []string{"changed byte", "missing", "extra info", "malformed record"} {
+	for _, fault := range []string{"missing", "not regular", "extra info", "malformed record"} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
 			capturePath, cacheRoot, output, info, _ := lockFixture(t)
@@ -105,10 +114,12 @@ func TestInfoLockDoesNotReplaceOutputWhenVerificationFails(t *testing.T) {
 			want := info.Path
 			var err error
 			switch fault {
-			case "changed byte":
-				err = os.WriteFile(cacheFile, []byte("changed"), 0o644)
 			case "missing":
 				err = os.Remove(cacheFile)
+			case "not regular":
+				if err = os.Remove(cacheFile); err == nil {
+					err = os.Mkdir(cacheFile, 0o755)
+				}
 			case "extra info":
 				want = "/module/@v/v9.9.9.info"
 				err = os.WriteFile(filepath.Join(cacheRoot, "module/@v/v9.9.9.info"), nil, 0o644)

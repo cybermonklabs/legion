@@ -1,8 +1,13 @@
 // Command proxy-info-lock writes the SHA-256 lock of every Go module .info file
 // the worker image ships: go.sum binds each .mod and .zip, and this lock binds the
-// .info files' exact bytes (Version, Time and Origin). Run it from the repository
-// root after any change to go.work, go.work.sum, or the go.mod or go.sum of
-// packages/daemon, packages/envoy or tools:
+// .info files' exact bytes. Go does not store the proxy's .info response: it
+// decodes it and writes its own JSON encoding into the module cache (writeDiskStat
+// in cmd/go/internal/modfetch), which drops Origin's TagSum, TagPrefix and
+// RepoSum, and Ref for a pseudo-version. So the lock binds the bytes the image
+// ships, which depend on the proxy's Version, Time and Origin and on the Go
+// version that writes them. Run it from the repository root, with the worker
+// image's Go version on PATH, after any change to go.work, go.work.sum, the go.mod
+// or go.sum of packages/daemon, packages/envoy or tools, or that Go version:
 //
 //	go run ./tools/proxyreplay/cmd/proxy-info-lock [<output lock path>]
 //
@@ -10,14 +15,17 @@
 // the temporary directory (TMPDIR). It copies those module files into a scratch
 // workspace, drops ./packages/envoy/infra from its go.work as the worker image's
 // go-modules stage does, and runs `go mod download` there through proxy-record
-// with a fresh module cache and no inherited environment but PATH. It writes the
-// recorded successful .info rows as the lock, runs proxy-verify on that lock
-// against the fresh cache's cache/download tree, and replaces the output only
-// after verification passes. Exit codes: 0 written, 1 failure, 2 invalid arguments.
+// with a fresh module cache and no inherited environment but PATH. For each
+// successful .info response proxy-record recorded, it writes a lock row with the
+// SHA-256 of the file Go wrote at that path in the fresh cache's cache/download
+// tree, runs proxy-verify on that lock against the tree, which refuses a cached
+// .info file the recording does not name, and replaces the output only after
+// verification passes. Exit codes: 0 written, 1 failure, 2 invalid arguments.
 package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -151,9 +159,13 @@ func copyFile(source, destination string) error {
 	return errors.Join(copyErr, out.Close())
 }
 
-// writeInfoLock writes the capture's successful .info rows as a candidate beside
-// output, runs proxy-verify on that candidate against cacheRoot, and renames it
-// over output only when every cached .info file matches.
+// writeInfoLock writes a candidate lock beside output with one row for each
+// successful .info response the capture recorded: the response's path, status and
+// content type, and the SHA-256 of the file Go wrote at that path below cacheRoot,
+// since the cache holds Go's own encoding of the response rather than the proxy's
+// bytes. It runs proxy-verify on the candidate against cacheRoot, which refuses a
+// cached .info file the capture does not name, and renames the candidate over
+// output only when that passes.
 func writeInfoLock(capturePath, cacheRoot, output string, stderr io.Writer) (int, error) {
 	file, err := os.Open(capturePath)
 	if err != nil {
@@ -163,12 +175,22 @@ func writeInfoLock(capturePath, cacheRoot, output string, stderr io.Writer) (int
 	if err := errors.Join(readErr, file.Close()); err != nil {
 		return 0, fmt.Errorf("record %s: %w", capturePath, err)
 	}
+	root, err := os.OpenRoot(cacheRoot)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
 	lock := proxyreplay.Record{Upstream: upstream}
 	for _, response := range record.Responses {
-		if response.Status == 200 && strings.HasSuffix(response.Path, ".info") {
-			response.File = ""
-			lock.Responses = append(lock.Responses, response)
+		if response.Status != 200 || !strings.HasSuffix(response.Path, ".info") {
+			continue
 		}
+		digest, err := cachedDigest(root, strings.TrimPrefix(response.Path, "/"))
+		if err != nil {
+			return 0, fmt.Errorf("cached file for %q: %w", response.Path, err)
+		}
+		response.File, response.SHA256 = "", digest
+		lock.Responses = append(lock.Responses, response)
 	}
 	candidate, err := os.CreateTemp(filepath.Dir(output), ".go-proxy-info-lock-")
 	if err != nil {
@@ -181,7 +203,7 @@ func writeInfoLock(capturePath, cacheRoot, output string, stderr io.Writer) (int
 		return 0, err
 	}
 	if status := proxyreplay.ExecuteVerify([]string{"--record", candidate.Name(), "--root", cacheRoot, "--suffix", ".info"}, io.Discard, stderr); status != 0 {
-		return 0, fmt.Errorf("proxy-verify exited %d: the cached .info files differ from the recorded responses", status)
+		return 0, fmt.Errorf("proxy-verify exited %d: the cached .info files do not match the candidate lock", status)
 	}
 	if err := os.Chmod(candidate.Name(), 0o644); err != nil {
 		return 0, err
@@ -190,6 +212,29 @@ func writeInfoLock(capturePath, cacheRoot, output string, stderr io.Writer) (int
 		return 0, err
 	}
 	return len(lock.Responses), nil
+}
+
+// cachedDigest returns the SHA-256 of the regular file name below root. It reads
+// the file's mode without following a link, so a link, a fifo or a directory is
+// refused before any open.
+func cachedDigest(root *os.Root, name string) (string, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("not a regular file (type %s)", info.Mode().Type())
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	_, copyErr := io.Copy(hash, file)
+	if err := errors.Join(copyErr, file.Close()); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
 // removeScratch makes the read-only directories Go extracts modules into writable, then removes dir.
