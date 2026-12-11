@@ -122,11 +122,15 @@ type treeSnapshot struct {
 }
 
 // closeWaitNotice is whether a notice of kind tells the owning architect what its issue waits for
-// in verifying, and so is true only while the issue stands there: close-wait-standing and
-// close-wait-no-result, the kinds the workflow writes as literals (workflow's tellEachStanding
-// and closeNoResultAtRead), each queued on the issue that waits. close-waits is not one: its
-// set-back form is queued on the issue of the architect whose done was set back (workflow's
-// architectsDoneSetBack), so the phase of its row's issue says nothing of whether it still holds.
+// in verifying, and so is true only while the issue stands there: close-wait-standing, which the
+// workflow queues from tellEachStanding, and close-wait-no-result, which it queues from
+// closeNoResultAtRead and from tellAtOnce (workflow's close_wait.go), each on the issue whose
+// checks it is about. The delivery drops a notice of either kind whose issue is not in verifying
+// wherever it was queued (deliverNotice), including the close-wait-no-result that tellAtOnce can
+// queue during an open next change, through judgeOpenChange (workflow's next_change.go), under
+// `production_check: off`. close-waits is not one: its set-back form is queued on the issue of
+// the architect whose done was set back (workflow's architectsDoneSetBack), so the phase of its
+// row's issue says nothing of whether it still holds.
 func closeWaitNotice(kind record.NoticeKind) bool {
 	return kind == "close-wait-standing" || kind == "close-wait-no-result"
 }

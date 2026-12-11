@@ -3,10 +3,11 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -102,10 +103,13 @@ func newCloseWaitRig(t *testing.T) *closeWaitRig {
 // enqueue queues notice on issue, due before the rig's clock, and returns its row's id.
 func (r *closeWaitRig) enqueue(issue string, notice record.Notice) int64 {
 	r.t.Helper()
-	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, issue, notice, r.clock.Add(-time.Minute)))
+	row := mustOutboxRow(r.t, issue, notice, r.clock.Add(-time.Minute))
 	var id int64
-	if err := r.pool.QueryRow(context.Background(), `select id from outbox where kind = 'notice' and issue = $1`, issue).Scan(&id); err != nil {
-		r.t.Fatalf("read the id of %s's notice row: %v", issue, err)
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		id, err = r.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		r.t.Fatalf("enqueue %s's notice row: %v", issue, err)
 	}
 	return id
 }
@@ -158,75 +162,34 @@ func (r *closeWaitRig) release() {
 	}
 }
 
-// loggedNotice is one line of the runner's log about a notice row, with the fields these tests
-// read: Phase and PhaseReadAt are empty where the line names none. It prints as the line.
-type loggedNotice struct {
-	text        string
-	Msg         string          `json:"msg"`
-	Row         int64           `json:"row"`
-	Kind        string          `json:"kind"`
-	Issue       string          `json:"issue"`
-	Phase       json.RawMessage `json:"phase"`
-	PhaseReadAt json.RawMessage `json:"phase_read_at"`
-}
-
-func (l loggedNotice) String() string { return l.text }
-
-// lines is each line of the runner's log whose message is msg, in order.
-func (r *closeWaitRig) lines(msg string) []loggedNotice {
-	r.t.Helper()
-	var found []loggedNotice
-	decoder := json.NewDecoder(bytes.NewReader(r.logged.Bytes()))
-	for decoder.More() {
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			r.t.Fatalf("read the runner's log: %v", err)
-		}
-		var head struct {
-			Msg string `json:"msg"`
-		}
-		if err := json.Unmarshal(raw, &head); err != nil {
-			r.t.Fatalf("read the log line %s: %v", raw, err)
-		}
-		if head.Msg != msg {
-			continue
-		}
-		line := loggedNotice{text: string(raw)}
-		if err := json.Unmarshal(raw, &line); err != nil {
-			r.t.Fatalf("read the log line %s: %v", raw, err)
-		}
-		found = append(found, line)
-	}
-	return found
-}
-
 // wantLine fails the test unless the log holds one line of msg, of row id with kind and issue,
 // that names phase at and, as phase_read_at, readAt as a time in UTC. An empty at wants a line
 // that names neither.
 func (r *closeWaitRig) wantLine(msg string, id int64, kind record.NoticeKind, issue string, at phase.Phase, readAt time.Time) {
 	r.t.Helper()
-	lines := r.lines(msg)
+	lines := loggedMessages(r.t, r.logged.String(), msg)
 	if len(lines) != 1 {
 		r.t.Errorf("%q lines = %v, want one", msg, lines)
 		return
 	}
 	line := lines[0]
-	if line.Row != id || line.Kind != string(kind) || line.Issue != issue {
+	if line["row"] != float64(id) || line["kind"] != string(kind) || line["issue"] != issue {
 		r.t.Errorf("the line %v, want row %d, kind %s and issue %s", line, id, kind, issue)
 	}
 	if at == "" {
-		if line.Phase != nil || line.PhaseReadAt != nil {
+		_, named := line["phase"]
+		_, namedReadAt := line["phase_read_at"]
+		if named || namedReadAt {
 			r.t.Errorf("the line %v, want it to name no phase and no phase_read_at", line)
 		}
 		return
 	}
-	var named phase.Phase
-	if err := json.Unmarshal(line.Phase, &named); err != nil || named != at {
+	if line["phase"] != string(at) {
 		r.t.Errorf("the line %v, want phase %s", line, at)
 	}
-	var read time.Time
-	err := json.Unmarshal(line.PhaseReadAt, &read)
-	if _, offset := read.Zone(); err != nil || !read.Equal(readAt) || offset != 0 {
+	text, isText := line["phase_read_at"].(string)
+	read, err := time.Parse(time.RFC3339Nano, text)
+	if _, offset := read.Zone(); !isText || err != nil || !read.Equal(readAt) || offset != 0 {
 		r.t.Errorf("the line %v, want phase_read_at %s, the runner's clock at that attempt, in UTC", line, readAt.UTC().Format(time.RFC3339Nano))
 	}
 }
@@ -241,7 +204,7 @@ func (r *closeWaitRig) dropped(id int64, kind record.NoticeKind, left phase.Phas
 		r.t.Errorf("after LEGION-2 left verifying for %s: %d publishes tried, delivered %v, %d rows left; want no publish after the first attempt's and the row finished",
 			left, attempts, deliveredKinds(r.t, delivered), rows)
 	}
-	if published := r.lines(publishedLine); len(published) != 0 {
+	if published := loggedMessages(r.t, r.logged.String(), publishedLine); len(published) != 0 {
 		r.t.Errorf("published lines = %v, want none", published)
 	}
 	r.wantLine(leftVerifyingLine, id, kind, "LEGION-2", left, at)
@@ -331,7 +294,7 @@ func TestACloseWaitNoticeWhoseIssueStandsInVerifyingIsPublished(t *testing.T) {
 				if got := delivered[0].payload.(record.Notice); got.Kind != notice.Kind || got.Reason != notice.Reason {
 					t.Errorf("delivered %s %q, want %s %q", got.Kind, got.Reason, notice.Kind, notice.Reason)
 				}
-				if drops := r.lines(leftVerifyingLine); len(drops) != 0 {
+				if drops := loggedMessages(r.t, r.logged.String(), leftVerifyingLine); len(drops) != 0 {
 					t.Errorf("drop lines = %v, want none", drops)
 				}
 				r.wantLine(publishedLine, id, notice.Kind, "LEGION-2", phase.Verifying, at)
@@ -344,8 +307,7 @@ func TestACloseWaitNoticeWhoseIssueStandsInVerifyingIsPublished(t *testing.T) {
 // phase_read_at: the phase read is close-wait-standing's and close-wait-no-result's alone. The
 // notice is the close-waits the workflow queues on the architect's own issue when it sets back
 // that architect's done on a merged child (workflow's architectsDoneSetBack), here on the root in
-// implementing. It holds that nothing else changes, so it passes whether or not the phase read
-// exists.
+// implementing.
 func TestANoticeOfAnotherKindPublishesWithNoPhaseRead(t *testing.T) {
 	t.Parallel()
 	r := newCloseWaitRig(t)

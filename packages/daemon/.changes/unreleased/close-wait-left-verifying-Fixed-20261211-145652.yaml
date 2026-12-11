@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
     The daemon now drops a `close-wait-standing` or `close-wait-no-result` notice whose issue is no
-    longer in verifying when its delivery runs: it publishes nothing and finishes the outbox row
-    with one line, `outbox notice finished without publishing: its issue left verifying`, before it
-    wakes the architect the notice would go to. Such a notice whose issue is in verifying publishes
+    longer in verifying when its delivery runs: it publishes nothing, finishes the outbox row with
+    one line, `outbox notice finished without publishing: its issue left verifying`, and does not
+    wake the architect the notice would go to. Such a notice whose issue is in verifying publishes
     as before. That line, and the `outbox notice published` line of these two kinds, name the phase
     of the issue that the delivery read (`phase`) and the time of that read (`phase_read_at`).
     Before, a notice that waited while its architect's pod came back told the architect that an
