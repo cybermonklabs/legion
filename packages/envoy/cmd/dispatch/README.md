@@ -312,7 +312,7 @@ The check comes before a create's near-copy gate and its other checks of the bod
 Issue creates and patches accept `needs` and `blocked_by` as names for the same dependency list.
 A non-null `needs` takes precedence over `blocked_by` unless both carry identical JSON bytes.
 A pair with identical JSON bytes is read and refused as `blocked_by`, with `400 BLOCKED_BY_INPUT`, or `400 INVALID_JSON` and the decoder's text for a value that is no array of keys.
-The `dispatch` command sends identical JSON bytes under both names, so its writes keep the `blocked_by` refusals.
+The `dispatch` command sends `needs` alone and reads dependencies from `needs` in issue answers, while keeping its `--blocked-by` flags.
 Equal decoded lists with different whitespace or escape bytes select `needs`.
 A null under either name is taken as absent: a null `needs` leaves `blocked_by` to decide, a patch with both null or absent leaves the dependencies as they are, and either null is allowed beside the status-change options of `PATCH /api/v2/issues/{key}`.
 `[]` under either name clears the list.
@@ -2667,9 +2667,11 @@ The test does not require the fill's batches to overlap the previous release's w
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
 Beside the previous release it holds an issue's dependency list in both directions (`TestTwoBuildsKeepADependencyBothWays` in `twobuild_dependencies_test.go`), on issues of one project.
 In `current_server_to_previous_server`, this tree's server takes a PATCH that names one list under both `needs` and `blocked_by`, and the previous release answers the issue with that list in `blocked_by`.
-In `previous_server_to_current_cli`, the previous release takes a PATCH of `blocked_by`; this tree's `dispatch read` of the issue exits 0 on that release's answer, which a release before `needs` sends without `needs`, and the answer `dispatch api` prints holds the list in `blocked_by`.
-In `current_cli_to_previous_server`, this tree's `dispatch issue-update --blocked-by` writes through the previous release, which then answers the issue with the list in `blocked_by`, and the command prints `blocked by <key>` from that release's answer.
-A CLI that sends `needs` alone fails `current_cli_to_previous_server` beside a release before `needs`: that release ignores `needs`, so the issue it stores holds no dependency.
+In `previous_server_to_current_cli`, the previous release takes a PATCH of `blocked_by`; this tree's `dispatch read` of the issue exits 0 on that release's answer, and the answer `dispatch api` prints holds the list in `blocked_by`.
+In `current_cli_to_previous_server`, this tree's `dispatch issue-update --blocked-by` sends `needs` alone through the previous release, which stores that list and answers it in both members; the command prints `blocked by <key>` from `needs`.
+The needs-only daemon and CLI merge only after stage 1 is deployed and included in the previous-release baseline.
+That baseline must accept `needs` and answer both spellings.
+A baseline from before stage 1 ignores the CLI's `needs` write and must fail `current_cli_to_previous_server`; it is an unmet rollout prerequisite, not a compatibility case to skip.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.

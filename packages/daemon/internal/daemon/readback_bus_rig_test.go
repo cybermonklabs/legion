@@ -604,7 +604,7 @@ func (r *busRig) version(key, artifact string, version int, seq int64) busEvent 
 func (r *busRig) issueUpdated(key, status string, seq int64) busEvent {
 	return r.event(key, "issue.updated", seq, busPerson, map[string]any{
 		"key": key, "status": status, "title": key, "rank": "A1", "labels": []string{"legion"}, "parent": nil,
-		"resolved_repo": liveRepo, "changed": []string{"status"}, "last_seq": seq, "blocked_by": []string{}, "claim": nil,
+		"resolved_repo": liveRepo, "changed": []string{"status"}, "last_seq": seq, "needs": []string{}, "claim": nil,
 	})
 }
 

@@ -131,7 +131,7 @@ func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 			}
 			r.requireRankReads(t, []feedRead{{"ACME", 5}}, []feedRead{pair.asked()})
 			want := []Fact{ProjectUpdated{Project: "ACME", Seq: 2},
-				ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: nil}}
+				ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: []string{}}}
 			read, applied := r.facts.handed()
 			if !reflect.DeepEqual(read, want) || !reflect.DeepEqual(applied, want) {
 				t.Errorf("%s read %v and applied %v, want each cue once: %v", r.run.spec.Project, read, applied, want)

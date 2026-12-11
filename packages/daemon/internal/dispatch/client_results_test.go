@@ -233,11 +233,11 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 	}
 	backlogChild := []IssueChild{{Key: "ACME-2", Status: "backlog"}}
 	rowWithAChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
-		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[`+
+		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","needs":[],"claim":null,"external_links":[],"children":[`+
 		`{"key":"ACME-2","title":"A child","status":"backlog","subtree_done":0,"subtree_total":1,`+
 		`"active_at":"2026-01-01T00:00:05Z","external_links":[]}]}`)
 	rowWithNoChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
-		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[]}`)
+		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","needs":[],"claim":null,"external_links":[],"children":[]}`)
 	includeRefused := written(http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"include names children, which this route does not answer"}`)
 	detailV1Body := written(http.StatusOK, string(resultsFixture(t, "issue-with-a-backlog-child")))
 	for _, tc := range []struct {

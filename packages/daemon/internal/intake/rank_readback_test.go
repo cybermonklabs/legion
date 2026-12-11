@@ -120,7 +120,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		})
 		d := r.deliver(r.message(pair.subject, delivered, 10, readBackStored))
 		r.requireRankReads(t, nil, []feedRead{pair.asked()})
-		r.requireApplied(t, ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: nil})
+		r.requireApplied(t, ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: []string{}})
 		r.requireProcessedOnce(t, "rank:RANK:dispatch-4")
 		r.requireNothingPrepared(t)
 		requireAsked(t, d, 1, 0, 0)
@@ -159,7 +159,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		r.setIssueAnswer(readBackCapture(t, "issue-updated.ids.json"))
 		real := r.deliver(r.message(pair.subject, pair.envelope, 11, readBackStored))
 		r.requireRankReads(t, nil, []feedRead{pair.asked(), pair.asked()})
-		r.requireApplied(t, ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: nil})
+		r.requireApplied(t, ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: []string{}})
 		r.requireProcessedOnce(t, "rank:RANK:dispatch-4")
 		requireAsked(t, real, 1, 0, 0)
 	})
@@ -383,13 +383,34 @@ func (r *rankReadBack) requireRankReads(t *testing.T, projects, issues []feedRea
 	}
 }
 
+// readBackCapture leaves the files unchanged. For the issue-updated pair only, it derives
+// stage-1 payloads whose needs equals the captured blocked_by list, in both delivered and stored forms.
 func readBackCapture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(readBackDir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data
+	if name != "issue-updated.envelope.json" && name != "issue-updated.ids.json" {
+		return data
+	}
+	addNeeds := func(event map[string]any) {
+		payload := object(t, event, "payload")
+		payload["needs"] = payload["blocked_by"]
+	}
+	if name == "issue-updated.envelope.json" {
+		return editedEnvelope(t, data, addNeeds)
+	}
+	var events []json.RawMessage
+	if err := json.Unmarshal(data, &events); err != nil || len(events) != 1 {
+		t.Fatalf("read %s: %v, %d events, want one", name, err, len(events))
+	}
+	events[0] = editedJSON(t, events[0], addNeeds)
+	derived, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return derived
 }
 
 func capturedProjectEnvelope(t *testing.T) (string, []byte) {

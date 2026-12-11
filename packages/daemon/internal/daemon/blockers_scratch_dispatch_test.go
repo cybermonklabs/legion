@@ -33,8 +33,8 @@ import (
 // INFRA-225's proof that the daemon itself, and not only its handlers under a unit test, passes a
 // blocked issue over: the real Dispatch server with its events on, a real Postgres, a real NATS,
 // and a real daemon process-in-process reading Dispatch's events off that bus. Everything the
-// test does to Dispatch it does through Dispatch's own API — the issues, their `blocked_by`
-// links, and every close — so every decision below is reached from an event the daemon consumed,
+// test does to Dispatch it does through Dispatch's own API — the issues, their `needs`
+// lists, and every close — so every decision below is reached from an event the daemon consumed,
 // never from a fact or a row the test wrote.
 //
 // It drives the ten things the feature promises, in one run over one tree of issues, because
@@ -232,12 +232,12 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	pending := createUnhandedIssue(t, baseURL, cfg.Project, "Database index rollout")
 	setDispatchStatus(t, baseURL, pending, "in_progress")
 	var linked struct {
-		BlockedBy []string `json:"blocked_by"`
+		BlockedBy []string `json:"needs"`
 		LastSeq   int64    `json:"last_seq"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+free, map[string]any{"blocked_by": []string{pending}}, &linked)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+free, map[string]any{"needs": []string{pending}}, &linked)
 	if !slices.Equal(linked.BlockedBy, []string{pending}) {
-		t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", free, pending, linked.BlockedBy)
+		t.Fatalf("Dispatch answered the link of %s to %s with needs %v", free, pending, linked.BlockedBy)
 	}
 	// The state names no root whose gate is closed in `blocked`, so the link's arrival is read off
 	// the daemon's own mirror of Dispatch, at the sequence Dispatch gave the link. Every state read
@@ -657,11 +657,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("release_children answered %s; want %s held on %s and nothing started", answer, unlinked, elsewhere)
 	}
 	var unlinking struct {
-		BlockedBy []string `json:"blocked_by"`
+		BlockedBy []string `json:"needs"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+unlinked, map[string]any{"blocked_by": []string{}}, &unlinking)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+unlinked, map[string]any{"needs": []string{}}, &unlinking)
 	if len(unlinking.BlockedBy) != 0 {
-		t.Fatalf("Dispatch answered the removal of %s's links with blocked_by %v", unlinked, unlinking.BlockedBy)
+		t.Fatalf("Dispatch answered the removal of %s's links with needs %v", unlinked, unlinking.BlockedBy)
 	}
 	state, body = settled(t, d, "start the held child "+unlinked+" once its links were taken off", func(s api.State) bool {
 		recorded, ok := s.Issues[unlinked]
@@ -753,11 +753,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	ran := state.Issues[child].Generation
 	setDispatchStatus(t, baseURL, child, "in_progress")
 	var relinked struct {
-		BlockedBy []string `json:"blocked_by"`
+		BlockedBy []string `json:"needs"`
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"needs": []string{elsewhere}}, &relinked)
 	if !slices.Equal(relinked.BlockedBy, []string{elsewhere}) {
-		t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", child, elsewhere, relinked.BlockedBy)
+		t.Fatalf("Dispatch answered the link of %s to %s with needs %v", child, elsewhere, relinked.BlockedBy)
 	}
 	setDispatchStatus(t, baseURL, child, "todo")
 	state, body = settled(t, d, "take "+child+" into a new run once a person set it back to todo", func(s api.State) bool {
@@ -774,9 +774,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	// work already under way and moves no phase (step 3), though an issue that holds a slot and now
 	// waits on it gives that slot back until the link's issue is done.
 	for _, key := range []string{unlinked, free} {
-		dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{elsewhere}}, &relinked)
+		dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"needs": []string{elsewhere}}, &relinked)
 		if !slices.Equal(relinked.BlockedBy, []string{elsewhere}) {
-			t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", key, elsewhere, relinked.BlockedBy)
+			t.Fatalf("Dispatch answered the link of %s to %s with needs %v", key, elsewhere, relinked.BlockedBy)
 		}
 	}
 	setDispatchStatus(t, baseURL, unlinked, "done")
@@ -1098,7 +1098,7 @@ func createBlockersIssue(t *testing.T, baseURL, project, title, parent string, w
 		identity = asPerson
 	}
 	if len(waits) > 0 {
-		body["blocked_by"] = waits
+		body["needs"] = waits
 	}
 	return createDispatchIssue(t, baseURL, title, body, identity)
 }

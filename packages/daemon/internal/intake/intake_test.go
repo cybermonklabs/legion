@@ -502,15 +502,15 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 		// above it changed, which wakes no session (J3 of dispatch://INFRA-5793). Its payload is
 		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
 		// was set to 0, captured from the issue's event log; the envelope around it is written in
-		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
-		// reads it as an update of the resolved priority alone.
+		// the shape of the other files here (testdata/dispatch-resolved/README). The test derives
+		// a stage-1 payload with needs equal to blocked_by, leaving the raw capture unchanged.
 		{
-			name:    "Dispatch issue updated in its resolved priority alone (captured payload)",
+			name:    "Dispatch issue updated in its resolved priority alone (captured payload with needs added)",
 			subject: "notifications.dispatch.issue.CAPTURE-12.issue.updated",
 			file:    "dispatch/issue-updated-resolved-only.json",
 			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, Type: "issue.updated", Status: "todo", Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
 				Resolved: record.Resolved{Priority: record.P0, From: "OTHER-5", Known: true}, ResolvedOnly: true, Labels: []string{}, ResolvedRepo: "sjawhar/legion",
-				Blockers: nil, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
+				Blockers: []string{}, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
 		},
 		{
 			name:    "pull request opened",
@@ -574,6 +574,12 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			data, err := os.ReadFile("testdata/" + tc.file)
 			if err != nil {
 				t.Fatalf("read captured envelope: %v", err)
+			}
+			if tc.file == "dispatch/issue-updated-resolved-only.json" {
+				data = editedEnvelope(t, data, func(event map[string]any) {
+					payload := object(t, event, "payload")
+					payload["needs"] = payload["blocked_by"]
+				})
 			}
 			got, err := decodeMessage(tc.subject, "CAPTURE", capturedRepositories, nil, data, nil)
 			if err != nil {

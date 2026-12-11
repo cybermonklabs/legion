@@ -114,41 +114,39 @@ for (const command of commands) {
     expect(writes[0]?.body).not.toHaveProperty("blocked_by");
     if (command[0] === "issue-update") expect(result.stdout).toContain("blocked by DSP-2, OTHER-3");
   });
+}
 
-  for (const { name, members, waits } of [
-    {
-      name: "needs alone",
-      members: { needs: ["DSP-2", "OTHER-3"] },
-      waits: ["DSP-2", "OTHER-3"],
-    },
-    {
-      name: "blocked_by alone",
-      members: { blocked_by: ["DSP-2", "OTHER-3"] },
-      waits: [],
-    },
-    {
-      name: "both naming different issues",
-      members: { needs: ["DSP-2", "OTHER-3"], blocked_by: ["DSP-9"] },
-      waits: ["DSP-2", "OTHER-3"],
-    },
-  ]) {
-    test(`${command[0]} reads needs without a blocked_by fallback: ${name}`, async () => {
-      dependencyAnswer = members;
-      const result = await run([...command, "--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"]);
-      expect(result.code, result.stderr + result.stdout).toBe(0);
-      const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
-      expect(writes).toHaveLength(1);
-      expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
-      expect(writes[0]?.body).not.toHaveProperty("blocked_by");
-      if (command[0] === "issue-update") {
-        expect(result.stdout).toContain(
-          waits.length === 0 ? "blocked_by cleared" : `blocked by ${waits.join(", ")}`
-        );
-        if (waits.length === 0) expect(result.stdout).not.toContain("blocked by DSP-2, OTHER-3");
-      }
-      expect(result.stdout).not.toContain("DSP-9");
-    });
-  }
+for (const { name, members, waits } of [
+  {
+    name: "needs alone",
+    members: { needs: ["DSP-2", "OTHER-3"] },
+    waits: ["DSP-2", "OTHER-3"],
+  },
+  {
+    name: "blocked_by alone",
+    members: { blocked_by: ["DSP-2", "OTHER-3"] },
+    waits: [],
+  },
+  {
+    name: "both naming different issues",
+    members: { needs: ["DSP-2", "OTHER-3"], blocked_by: ["DSP-9"] },
+    waits: ["DSP-2", "OTHER-3"],
+  },
+]) {
+  test(`issue-update reads needs without a blocked_by fallback: ${name}`, async () => {
+    dependencyAnswer = members;
+    const result = await run([...commands[1], "--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"]);
+    expect(result.code, result.stderr + result.stdout).toBe(0);
+    const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
+    expect(writes[0]?.body).not.toHaveProperty("blocked_by");
+    expect(result.stdout).toContain(
+      waits.length === 0 ? "blocked_by cleared" : `blocked by ${waits.join(", ")}`
+    );
+    if (waits.length === 0) expect(result.stdout).not.toContain("blocked by DSP-2, OTHER-3");
+    expect(result.stdout).not.toContain("DSP-9");
+  });
 }
 
 test("issue-update clears needs without sending blocked_by", async () => {

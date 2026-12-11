@@ -619,6 +619,7 @@ func (p capturedPair) asked() feedRead { return feedRead{p.key, p.id} }
 
 // readBackPair is the captured pair variant of testdata/dispatch-readback: <variant>.envelope.json
 // and <variant>.ids.json, whose answer holds exactly the one event the envelope's event_id names.
+// The issue-updated pair gains needs beside blocked_by in readBackCapture, not in the raw files.
 func readBackPair(t *testing.T, variant string) capturedPair {
 	t.Helper()
 	envelope := readBackCapture(t, variant+".envelope.json")

@@ -36,10 +36,10 @@ func (p *deliveryRankProof) linkDuringRead() {
 	if _, found := stale.ReadSet.Issues[x.Key]; found {
 		p.t.Fatalf("held answer already names the lender %s", x.Key)
 	}
-	updated := b.patch(x.Key, asPerson, map[string]any{"blocked_by": []string{n2.Key}})
+	updated := b.patch(x.Key, asPerson, map[string]any{"needs": []string{n2.Key}})
 	event := b.newestEvent(x.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == updated.LastSeq })
 	var payload struct {
-		Blockers []string `json:"blocked_by"`
+		Blockers []string `json:"needs"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil || !slices.Equal(payload.Blockers, []string{n2.Key}) {
 		p.t.Fatalf("Dispatch link event: %s, %v; want %s blocked by %s", event.Payload, err, x.Key, n2.Key)
@@ -151,7 +151,7 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	g := a.putHolder("G: sole slot occupant")
 	prereq := a.file("P: backlog prerequisite", 2, nil)
 	a.setStatus(prereq.Key, "backlog")
-	n1 := a.file("N1: start blocked by P", 2, map[string]any{"blocked_by": []string{prereq.Key}})
+	n1 := a.file("N1: start blocked by P", 2, map[string]any{"needs": []string{prereq.Key}})
 	n2 := a.file("N2: first start waiting for a slot", 2, nil)
 	a.before(n2.Key, g.Key)
 	a.before(n1.Key, n2.Key)
@@ -220,7 +220,7 @@ func (p *deliveryRankProof) scopeExpiry() {
 	private := board.project("P", rankPriority, 1)
 	d, e := a.file("Borrowing start", 2, nil), a.file("Independent start", 2, nil)
 	a.before(e.Key, d.Key)
-	private.file("Private P1 lender", 1, map[string]any{"blocked_by": []string{d.Key}})
+	private.file("Private P1 lender", 1, map[string]any{"needs": []string{d.Key}})
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, private.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}

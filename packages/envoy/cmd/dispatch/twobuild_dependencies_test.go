@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// Both servers share one database. The current build writes both dependency spellings, and a
-// release before needs reads and writes blocked_by alone. The current CLI must keep that spelling
-// in its writes too: such a server ignores needs and would otherwise lose the dependency.
+// Both servers share one database. This CLI sends and reads needs alone, so the previous release
+// must already accept needs and answer both dependency spellings. The two directions below keep
+// a previous server's blocked_by write visible and require it to store the CLI's needs write.
 func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
@@ -59,8 +59,8 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			jsonBody(t, map[string]any{"blocked_by": want}), http.StatusOK)
 
 		home := t.TempDir()
-		// read has no --json. Its exit status shows that this CLI takes an issue answer with no
-		// needs. api prints the previous server's answer, whose blocked_by must hold the target.
+		// read has no --json. Its exit status shows that this CLI accepts the previous release's
+		// issue answer. api prints that server's answer, whose blocked_by must hold the target.
 		cli.runOK(t, previous, builds.buildName(previous), home, "read", "--issue", issue)
 		answered := cli.runOK(t, previous, builds.buildName(previous), home, "api", "--path", path)
 		requireDependency(t, "the "+builds.buildName(previous)+", as "+cli.name+"'s dispatch api prints it,",
@@ -73,7 +73,7 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			"issue-update", "--issue", issue, "--blocked-by", target)
 		requireDependency(t, builds.buildName(previous), issue,
 			getJSON(t, previous, "/api/v1/issues/"+issue, nil))
-		// issue-update prints its change line from blocked_by in the previous server's answer.
+		// issue-update prints its change line from needs in the previous server's answer.
 		if want := "blocked by " + target; !strings.Contains(updated.stdout, want) {
 			t.Fatalf("%s: %s against the %s printed no %q after it updated %s:\n%s",
 				t.Name(), cli.name, builds.buildName(previous), want, issue, updated)
