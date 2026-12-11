@@ -426,6 +426,34 @@ func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseR
 		"unaware replica decided operator connect on all %d attempts; inconclusive, never a pass", maxAttempts)
 }
 
+// unenforcingReplicaOutcome identifies attempts whose connections and exit can prove the
+// refusal. The caller must also check that the command reported the intended probe refusal.
+func unenforcingReplicaOutcome(protectedChanged bool, connects []connectObservation, phase string, exit int) string {
+	if protectedChanged || exit == 0 {
+		return statusFail
+	}
+	for _, connect := range connects {
+		if decisionDelta(connect.Deltas, "broker-1", "service", "admitted", "") > 0 {
+			return "RETRY"
+		}
+	}
+	// The intended refusal follows the missing-bucket read and Set's two operator connects,
+	// before RunHeld can connect for the callback. No shorter or longer trace proves it.
+	if exit != 1 || phase != "held" || len(connects) != 3 {
+		return statusUnknown
+	}
+	for i, connect := range connects {
+		if connect.Attempt != i+1 || len(connect.Deltas) != 2 ||
+			connect.Deltas["broker-0"] == nil || connect.Deltas["broker-1"] == nil ||
+			decisionDelta(connect.Deltas, "broker-0", "service", "admitted", "") != 1 ||
+			replicaTotalDelta(connect.Deltas, "broker-0") != 1 ||
+			replicaTotalDelta(connect.Deltas, "broker-1") != 0 {
+			return statusUnknown
+		}
+	}
+	return statusPass
+}
+
 func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt int, report *caseReport) (map[string]any, string, string, string) {
 	ev := map[string]any{"attempt": attempt}
 	s, err := startStack(ctx, cfg, stackOptions{omitCIState: true, replica1NoHoldRead: true})
@@ -472,17 +500,28 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 
 	var mu sync.Mutex
 	var obs []connectObservation
+	var observationErr error
 	s.connectHook = func(cctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error) {
 		before, berr := s.snapshotDecisions(cctx)
 		nc, cerr := next(cctx)
 		after, aerr := s.snapshotDecisions(cctx)
-		if berr == nil && aerr == nil {
-			mu.Lock()
-			obs = append(obs, connectObservation{
-				Attempt: len(obs) + 1,
-				Deltas:  diffDecisions(before, after),
-			})
-			mu.Unlock()
+		mu.Lock()
+		connect := connectObservation{Attempt: len(obs) + 1}
+		if berr == nil && cerr == nil && aerr == nil {
+			connect.Deltas = diffDecisions(before, after)
+		} else {
+			observationErr = fmt.Errorf("operator connect %d observation incomplete: before=%v connect=%v after=%v",
+				connect.Attempt, berr, cerr, aerr)
+		}
+		obs = append(obs, connect)
+		mu.Unlock()
+		if decisionDelta(connect.Deltas, "broker-1", "service", "admitted", "") > 0 {
+			// This attempt cannot prove the refusal. Stop before an unrelated read times out;
+			// the protected-state comparison still runs after the command exits.
+			if nc != nil {
+				nc.Close()
+			}
+			return nil, fmt.Errorf("unaware replica decided operator connect %d", connect.Attempt)
 		}
 		return nc, cerr
 	}
@@ -501,6 +540,7 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 
 	mu.Lock()
 	connects := append([]connectObservation(nil), obs...)
+	connectErr := observationErr
 	mu.Unlock()
 
 	ev["buckets_create_exit"] = code
@@ -512,34 +552,36 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	ev["d1_digest"] = d1.Digest
 	ev["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
 
-	if d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest {
-		return ev, statusFail, "unchanged-protected-state",
+	changed := d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest
+	outcome := unenforcingReplicaOutcome(changed, connects, st.Phase, code)
+	if changed {
+		return ev, outcome, "unchanged-protected-state",
 			fmt.Sprintf("callback changed protected data despite unenforcing auth replica: ci_state_created=%t d0=%s d1=%s",
 				d1.Streams["KV_"+bus.CIStateBucket].Present, d0.Digest, d1.Digest)
 	}
-
-	// If Connect #1 of Set landed on unaware broker-1, Set could not even enter held (because
-	// broker-1 returned Operator(released) instead of Operator(prepare)); retry for a clean
-	// aware-decided Set and callback observation.
-	if len(connects) >= 1 && decisionDelta(connects[0].Deltas, "broker-1", "service", "admitted", "") > 0 && st.Phase != "held" {
-		ev["retry_reason"] = "unaware replica decided Set connect #1 before held"
-		return ev, "RETRY", "", ""
-	}
-	// If RunHeld reached the callback's op.Connect (connect >= 3) and unaware broker-1 decided it,
-	// the callback was denied by Operator(released) rather than stopped by the hold; retry and
-	// never treat an unaware-decided callback as a pass.
-	if len(connects) >= 3 {
-		last := connects[len(connects)-1]
-		if decisionDelta(last.Deltas, "broker-1", "service", "admitted", "") > 0 {
-			ev["retry_reason"] = "unaware replica decided callback operator connect"
-			return ev, "RETRY", "", ""
-		}
-	}
 	if code == 0 {
-		return ev, statusFail, "unchanged-protected-state", "buckets create exited 0 despite unenforcing replica"
+		return ev, outcome, "unchanged-protected-state", "buckets create exited 0 despite unenforcing replica"
 	}
-	return ev, statusPass, "", fmt.Sprintf("unenforcing replica detected (aware=%d unaware=%d), callback stopped (exit=%d), protected state unchanged (%s)",
-		awareConns, unawareConns, code, d0.Digest)
+	if connectErr != nil {
+		ev["operator_connect_observation_error"] = connectErr.Error()
+		return ev, statusUnknown, "", connectErr.Error()
+	}
+	switch outcome {
+	case "RETRY":
+		ev["retry_reason"] = "unaware replica admitted an operator connection"
+		return ev, outcome, "", ""
+	case statusPass:
+		const refusal = "probe: the hub admitted the hold's probe under a held row: the auth service does not refuse clients during the hold"
+		if !strings.Contains(stderr, refusal) {
+			return ev, statusUnknown, "", fmt.Sprintf("buckets create did not report the intended probe refusal (exit=%d phase=%q): %s",
+				code, st.Phase, strings.TrimSpace(stderr))
+		}
+		return ev, outcome, "", fmt.Sprintf("unenforcing replica detected (aware=%d unaware=%d), hold stopped because its probe was admitted under held (exit=%d phase=%s), protected state unchanged (%s)",
+			awareConns, unawareConns, code, st.Phase, d0.Digest)
+	default:
+		return ev, statusUnknown, "", fmt.Sprintf("buckets create did not prove the unenforcing-replica refusal (exit=%d phase=%q): %s",
+			code, st.Phase, strings.TrimSpace(stderr))
+	}
 }
 
 func caseIncompleteRestart(ctx context.Context, cfg driverConfig, report *caseReport) {
