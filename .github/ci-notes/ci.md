@@ -1772,7 +1772,7 @@ The action's `state` output reports the plan state in plan mode and the evaluati
 Evaluate mode succeeds only for `proven`.
 
 What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
-A new test of the component's packages is outside the proof until its name is added to the appropriate target of `component-inputs` in `.github/ci/stable-proofs.json`.
+A new test of the component's packages is outside the proof until its name is added to the appropriate target of `.github/ci/stable-proofs.json#component-inputs`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
 The refusal names the list and its file.
