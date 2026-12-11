@@ -90,6 +90,8 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
 		"envoy-infra:aws:DispatchBroker",
+		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
+		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
 	}, slices.Collect(maps.Keys(s.Types)))
 	// One callout type for every NATS component, the AWS one's authorization and the hubs', so a
 	// consumer running both writes it alike; core refuses a callout without its issuer, its xkey or
@@ -499,6 +501,30 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["deletionProtection"].Type)
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
+	}
+}
+
+// aws:SecretsBroker requires only its image; its way in, certificateArn or tailnet, is the
+// resolver's to require, and every object input carries its own token.
+func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
+	schema := servedSchema(t)
+	broker, ok := schema.Resources["envoy-infra:aws:SecretsBroker"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:SecretsBroker")
+	require.True(t, broker.IsComponent)
+	require.ElementsMatch(t, []string{"image"}, broker.RequiredInputs)
+	for name, input := range broker.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	for in, ref := range map[string]string{
+		"existingDatabase": "SecretsBrokerDatabase", "tailnet": "SecretsBrokerTailnet", "privateDns": "SecretsBrokerPrivateDns",
+		"accessLogs": "SecretsBrokerAccessLogs", "keyUserAccessTag": "SecretsBrokerAccessTag",
+	} {
+		require.Equal(t, "#/types/envoy-infra:aws:"+ref, broker.InputProperties[in].Ref, in)
+	}
+	require.Equal(t, "string", broker.InputProperties["bootstrapSql"].Type)
+	require.Equal(t, "boolean", broker.InputProperties["retainRolesOnDelete"].Type)
+	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
+		require.Equal(t, "string", broker.Properties[output].Type, output)
 	}
 }
 
