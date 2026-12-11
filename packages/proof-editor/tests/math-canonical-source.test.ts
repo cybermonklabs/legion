@@ -368,6 +368,35 @@ test("a math fence's formula holds none of its last line ending, as Go's does", 
   }
 });
 
+// Go's shared kept texts: the creating engine reads each text's formulas from it as Go reads them
+// and writes the text exactly as the row says the browser does, Go's spelling where the row names
+// no browser spelling. Reading that writing back gives the same formulas and tree, and a second
+// save of it changes nothing.
+test("a kept text's formulas read as Go reads them and the text writes back exactly", async () => {
+  const engine = await creatingEngine();
+  expect(mathCanonicalData.kept_formula_texts.length).toBeGreaterThan(0);
+  for (const row of mathCanonicalData.kept_formula_texts) {
+    const { markdown, formulas, written, browser_written } = row;
+    const want = browser_written ?? written;
+    let current = markdown;
+    let previous: unknown;
+    for (const save of [1, 2]) {
+      const doc = engine.parseMarkdown(current);
+      expect([markdown, save, formulaSources(doc, "math_inline")]).toEqual([
+        markdown,
+        save,
+        formulas,
+      ]);
+      const tree = withoutIds(doc.toJSON());
+      if (previous !== undefined)
+        expect([markdown, save, tree]).toEqual([markdown, save, previous]);
+      previous = tree;
+      current = engine.serializeMarkdown(doc);
+      expect([markdown, save, current]).toEqual([markdown, save, want]);
+    }
+  }
+});
+
 // The shared boundary rows compare complete trees, including surrounding marks and later nodes.
 // Two writes retain every protective prose escape and every contextual source spelling. Go's
 // spelling, where Go writes the tree, reads here as Go reads it.

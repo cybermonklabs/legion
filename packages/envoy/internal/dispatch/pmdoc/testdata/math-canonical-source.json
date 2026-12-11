@@ -1426,6 +1426,16 @@
       "canonical": "\\text{\\char``\\(\\verb|}|\\)}"
     },
     {
+      "source": "\\text{\\char`\\char`$\\verb|}|$}",
+      "cell": false,
+      "canonical": "\\text{\\char`\\char`\\(\\verb|}|\\)}"
+    },
+    {
+      "source": "\\text{\\char`\\alpha`$\\verb|}|$}",
+      "cell": false,
+      "canonical": "\\text{\\char`\\alpha`\\(\\verb|}|\\)}"
+    },
+    {
       "source": "\\char`\\$x\\char`$",
       "cell": false,
       "canonical": "\\char`\\$x\\char`\\$"
@@ -7803,6 +7813,15 @@
       "markdown": "```math\n|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%\r\n```\n",
       "source": "|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%",
       "written": "$$\n|\\verb* =|b:/ \\\\\\text{\n\\alphaa\\verb*|\\+|\\verb %: \\verb*V$aV\\verb\r%\n$$\n"
+    }
+  ],
+  "kept_formula_texts": [
+    {
+      "markdown": "Before $\\verb|\\text{a|$ [link](u\\}) after.\n",
+      "formulas": [
+        "\\verb|\\text{a|"
+      ],
+      "written": "Before $\\verb|\\text{a|$ [link](u\\}) after.\n"
     }
   ]
 }

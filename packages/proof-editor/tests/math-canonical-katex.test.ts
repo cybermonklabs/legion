@@ -212,6 +212,8 @@ test("a dollar pair across a Markdown-held text group keeps its KaTeX math body"
     "\\fbox{$\\verb|\\text{|x$}",
     "\\text{\\char`$\\verb|}|$x$}",
     "\\text{\\char`$\\verb|}|\\char`$}",
+    "\\text{\\char`\\char`$\\verb|}|$}",
+    "\\text{\\char`\\alpha`$\\verb|}|$}",
     "\\text{$\\verb|}|\\verb|\\text{|x$}",
     " \\text{$\\verb|}|\\verb|\\text{|x$}",
     "\\text{$\\\\{}$}",

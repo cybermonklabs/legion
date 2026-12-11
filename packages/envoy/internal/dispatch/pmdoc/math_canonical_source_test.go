@@ -281,8 +281,10 @@ func mathReadBackIdentityRows() []mathCanonicalRow {
 // and the nested control whose outer held group still holds the whole pair. In the nested-brace
 // case the verb's brace moves that boundary to a brace after the verb; in the fbox case the held
 // group starts inside the verb and holds only the pair's second dollar.
-// A dollar that `\char` consumes is data rather than a member of a pair. A row whose dollar
-// spelling reads back keeps its bytes.
+// A dollar that `\char` consumes is data rather than a member of a pair. A token `\char` consumes
+// after its backtick, another `\char` or another control word, is data too, read as no command,
+// so a dollar after the next backtick is a member of a pair. A row whose dollar spelling reads
+// back keeps its bytes.
 func mathCrossHeldDollarRows() []mathCanonicalRow {
 	return []mathCanonicalRow{
 		{` \text{ $\verb*%}|ab}\$\verb|;}%;$|}`, false, `\text{ \(\verb*!}|ab}\$\verb|;}!;\)|}`},
@@ -317,6 +319,8 @@ func mathCrossHeldDollarRows() []mathCanonicalRow {
 		{"\\text{\\char` $\\verb|}|$}", true, "\\text{\\char` \\(\\verb|}|\\)}"},
 		{"\\text{\\char``$\\verb|}|$}", false, "\\text{\\char``\\(\\verb|}|\\)}"},
 		{"\\text{\\char``$\\verb|}|$}", true, "\\text{\\char``\\(\\verb|}|\\)}"},
+		{"\\text{\\char`\\char`$\\verb|}|$}", false, "\\text{\\char`\\char`\\(\\verb|}|\\)}"},
+		{"\\text{\\char`\\alpha`$\\verb|}|$}", false, "\\text{\\char`\\alpha`\\(\\verb|}|\\)}"},
 		{"\\char`\\$x\\char`$", false, "\\char`\\$x\\char`\\$"},
 		{"\\char`\\$x\\char`$", true, "\\char`\\$x\\char`\\$"},
 	}
@@ -954,6 +958,7 @@ type mathCanonicalSourceFile struct {
 	NamedTexts            []mathNamedTextRow        `json:"named_texts"`
 	CellVerbArguments     []mathCellVerbArgumentRow `json:"cell_verb_arguments"`
 	FenceEndings          []mathFenceEndingRow      `json:"fence_endings"`
+	KeptFormulaTexts      []mathKeptFormulaText     `json:"kept_formula_texts"`
 }
 
 // mathLargeCanonicalRow is a mathLargeCanonicalRows row as the shared file holds it: its source and
@@ -973,7 +978,7 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 		Canonical: mathCanonicalRows(), DollarMacros: mathDollarMacroRows(),
 		TakenDelimiters: mathTakenDelimiterRows(), LineEndings: mathLineEndingRows(),
 		NamedTexts: mathNamedTextRows(), CellVerbArguments: mathCellVerbArgumentRows(),
-		FenceEndings: mathFenceEndingRows(),
+		FenceEndings: mathFenceEndingRows(), KeptFormulaTexts: mathKeptFormulaTexts(),
 	}
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
@@ -1382,6 +1387,59 @@ func TestMathNamedSourcesReadAndWriteExactGoSpellings(t *testing.T) {
 					t.Errorf("save %d of %q writes %q, want the exact Go spelling %q: %v", save, markdown, written, want, err)
 					break
 				}
+			}
+		}
+	}
+}
+
+// mathKeptFormulaText is a whole Markdown text, the source of each inline formula a creating build
+// reads from it, in order, and the exact text each writer writes of the tree it reads: Written is
+// Go's, and the browser editor's too where BrowserWritten is empty.
+type mathKeptFormulaText struct {
+	Markdown       string   `json:"markdown"`
+	Formulas       []string `json:"formulas"`
+	Written        string   `json:"written"`
+	BrowserWritten string   `json:"browser_written,omitempty"`
+}
+
+// mathKeptFormulaTexts are whole texts whose formulas both writers write back with their bytes,
+// where the writer reads what follows a formula on its line after the formula's source is fixed.
+// An isolated source cannot show such a pass. In the first, the formula's `\text{` stands in a verb,
+// whose content KaTeX draws as written, and the link destination's `\}` closes no group of the
+// dollar scan, though the destination reads as `u}`: a space written into that `\text{` would
+// change both the formula's bytes and its drawing.
+func mathKeptFormulaTexts() []mathKeptFormulaText {
+	return []mathKeptFormulaText{
+		{
+			Markdown: "Before $\\verb|\\text{a|$ [link](u\\}) after.\n",
+			Formulas: []string{"\\verb|\\text{a|"},
+			Written:  "Before $\\verb|\\text{a|$ [link](u\\}) after.\n",
+		},
+	}
+}
+
+// Go reads each kept text's formulas from it and writes the text exactly as the row says. Reading
+// that writing back gives the same formulas and the same tree, and a second save of it changes
+// nothing.
+func TestMathKeptFormulaTextsReadTheirFormulasAndWriteBackExactly(t *testing.T) {
+	for _, row := range mathKeptFormulaTexts() {
+		written := row.Markdown
+		var previous *Node
+		for save := 1; save <= 2; save++ {
+			tree, err := ParseRendered(written, true)
+			if err != nil {
+				t.Fatalf("save %d of %q: %v", save, row.Markdown, err)
+			}
+			if got := formulaSources(tree, "math_inline"); !slices.Equal(got, row.Formulas) {
+				t.Errorf("save %d of %q reads the formulas %q, want %q", save, row.Markdown, got, row.Formulas)
+			}
+			if previous != nil && !tree.Equal(previous) {
+				t.Errorf("save %d of %q reads %q back as another tree", save, row.Markdown, written)
+			}
+			previous = tree
+			if written, err = Render(tree); err != nil || written != row.Written {
+				t.Errorf("save %d of %q writes %q, want %q: %v", save, row.Markdown, written, row.Written, err)
+				break
 			}
 		}
 	}

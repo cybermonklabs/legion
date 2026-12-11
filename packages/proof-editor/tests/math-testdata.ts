@@ -52,6 +52,12 @@ export interface MathCanonicalData {
   }[];
   cell_verb_arguments: MathCellVerbArgumentRow[];
   fence_endings: { markdown: string; source: string; written: string }[];
+  kept_formula_texts: {
+    markdown: string;
+    formulas: string[];
+    written: string;
+    browser_written?: string;
+  }[];
 }
 
 // Go writes these rows from pmdoc's canonical-source and property tests and holds the files to them.
