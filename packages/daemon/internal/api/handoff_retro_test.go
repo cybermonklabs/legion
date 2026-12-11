@@ -319,6 +319,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 // must reach the entry fence, not ask for another retro rating. Its refusal records nothing, the
 // rated retro report remains idempotent, and the same completion applies in the returned task's turn.
 func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTask(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, facts := newEntryHarness(t)
 	implementer, run := seedRetroBesideMergeClaim(t, h)

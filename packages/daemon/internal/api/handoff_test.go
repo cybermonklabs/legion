@@ -2546,6 +2546,7 @@ func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
 }
 
 func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		at      phase.Phase
