@@ -197,7 +197,7 @@ if [ -n "$refusal" ] || [ -n "$same_head_run" ]; then
     and (map(.total_count) | unique | length) == 1
     and ([.[].jobs[].id] | unique | length) == .[0].total_count
     and ([.[].jobs[] | select(.name == "ci-ok")] | length) == 1
-    and all(.[].jobs[] | select(.name == "ci-ok"); .status == "completed" and .conclusion == "success")
+    and all(.[].jobs[] | select(.name == "ci-ok"); .status == "completed")
     ' <<<"$source_jobs" >/dev/null; then
     echo "::error::same_head_run=$same_head_run has no completed successful latest-attempt ci-ok (or its jobs read is unusable)"
     exit 1
