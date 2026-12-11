@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -2651,6 +2653,55 @@ func (timingTestTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 }
 
+// timingTestJetStream answers each publish after its subject's next scripted delay, with the
+// scripted error or with a PubAck of the stream's next sequence. A subject with no script left is
+// acknowledged at once. It keeps no payload.
+type timingTestJetStream struct {
+	jetstream.JetStream
+	mu       sync.Mutex
+	outcomes map[string][]timingTestOutcome
+	sequence uint64
+}
+
+type timingTestOutcome struct {
+	delay time.Duration
+	err   error
+}
+
+func (s *timingTestJetStream) Publish(_ context.Context, subject string, _ []byte, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	s.mu.Lock()
+	var outcome timingTestOutcome
+	if script := s.outcomes[subject]; len(script) > 0 {
+		outcome, s.outcomes[subject] = script[0], script[1:]
+	}
+	s.mu.Unlock()
+	time.Sleep(outcome.delay)
+	if outcome.err != nil {
+		return nil, outcome.err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sequence++
+	return &jetstream.PubAck{Stream: bus.Stream, Sequence: s.sequence}, nil
+}
+
+// timingTestCore is a core NATS connection whose publish and flush each take their delay, and
+// whose flush answers flushErr.
+type timingTestCore struct {
+	publishDelay, flushDelay time.Duration
+	flushErr                 error
+}
+
+func (c timingTestCore) Publish(string, []byte) error {
+	time.Sleep(c.publishDelay)
+	return nil
+}
+
+func (c timingTestCore) FlushTimeout(time.Duration) error {
+	time.Sleep(c.flushDelay)
+	return c.flushErr
+}
+
 func timingTestWorkload(t *testing.T) (*loadWorkload, memoryStore) {
 	t.Helper()
 	store := newMemoryStore()
@@ -2701,6 +2752,16 @@ func timingTestLines(t *testing.T, store ObjectReader, parts []string) []timingT
 	return lines
 }
 
+// eventPartLineSchemaError is the schema's refusal of line as its part holds it, nil where the
+// schema takes it.
+func eventPartLineSchemaError(schema *jsonschema.Schema, line timingTestLine) error {
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(line)))
+	if err != nil {
+		return err
+	}
+	return schema.Validate(value)
+}
+
 // timingTestPhase runs the real HTTP collector and part writer. Callers can keep unrelated
 // counts and faults in their fixture without inventing request timing evidence.
 func timingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[string]any {
@@ -2717,6 +2778,54 @@ func timingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[
 		if err := timingTestRequest(t, w, ctx, request.path, request.body); err != nil {
 			t.Fatal(err)
 		}
+	}
+	ended := time.Now().UTC().Add(time.Nanosecond)
+	answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, started, ended})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]any{"name": name, "step": index, "started_at": started, "ramp_end_at": started,
+		"ended_at": ended, "answers": answers, "request_answers": parts}
+}
+
+// nativeTimingTestPhase is a phase as a real profile makes it, whose recipients make no HTTP topic
+// publish. Its send, role send and webhook go through the real HTTP collector; its publishes are
+// the harness's own native publishes through publishOffered, WaitStreamAccepts and publishFlushed,
+// acknowledged, refused and unflushed, and the real part writer writes them all.
+func nativeTimingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[string]any {
+	t.Helper()
+	refused := errors.New("the test stream refused the publish")
+	w.js = &timingTestJetStream{outcomes: map[string][]timingTestOutcome{
+		"notifications.load.other.refused": {{err: refused}},
+		"notifications.load.recovery":      {{err: refused}},
+	}}
+	scope := answerScope{name, index}
+	ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
+	started := time.Now().UTC().Add(-time.Second)
+	for _, request := range []struct{ path, body string }{
+		{"/v1/messages/send", `{"target_session":"s0"}`},
+		{"/v1/messages/publish", `{"topic":"notifications.role.holder"}`},
+		{"/webhook/github", `{}`},
+	} {
+		if err := timingTestRequest(t, w, ctx, request.path, request.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := json.RawMessage(`{"payload":"must-not-be-recorded"}`)
+	if err := w.publishOffered(ctx, "notifications.load.other.acknowledged", payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.publishOffered(ctx, "notifications.load.other.refused", payload); !errors.Is(err, refused) {
+		t.Fatalf("the refused publish answered %v", err)
+	}
+	if err := (workloadNodes{w}).WaitStreamAccepts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.publishFlushed(ctx, timingTestCore{}, "notifications.agent.load-flushed", payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.publishFlushed(ctx, timingTestCore{flushErr: nats.ErrTimeout}, "notifications.agent.load-unflushed", payload); !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("the unflushed publish answered %v", err)
 	}
 	ended := time.Now().UTC().Add(time.Nanosecond)
 	answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, started, ended})
@@ -2847,6 +2956,367 @@ func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
 			t.Fatalf("the failed attempt did not retain its timing parts and aggregates: %+v, %v", end, err)
 		}
 	})
+}
+
+// The harness's own publishes reach the same bounded collector and part writer as its HTTP
+// requests: each publish call is one row with its own measured time, its own transport's outcome
+// and its own window, a refusal too, and none of them is given an HTTP status. R4's publish_ack
+// keeps its population, the offered publishes JetStream acknowledged, at those operations' times.
+func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		w, store := timingTestWorkload(t)
+		refused := errors.New("the test stream refused the publish")
+		w.js = &timingTestJetStream{outcomes: map[string][]timingTestOutcome{
+			"notifications.load.other.preparing": {{delay: 3 * time.Millisecond}},
+			"notifications.load.other.ramping":   {{delay: 4 * time.Millisecond}},
+			"notifications.load.drive.slow":      {{delay: 40 * time.Millisecond}},
+			"notifications.load.other.fast":      {{delay: 5 * time.Millisecond}},
+			"notifications.load.other.refused":   {{delay: 9 * time.Millisecond, err: refused}},
+			"notifications.load.recovery":        {{2 * time.Millisecond, refused}, {3 * time.Millisecond, refused}, {6 * time.Millisecond, nil}},
+			"notifications.load.other.settling":  {{delay: 19 * time.Millisecond}},
+			"notifications.load.other.previous":  {{delay: 23 * time.Millisecond}},
+			"notifications.load.other.unscoped":  {{delay: 29 * time.Millisecond}},
+		}}
+		// The drive hooks read the run's knobs; the workload has no NATS connection.
+		w.oc.Run = &EffectiveRun{}
+		hookSubject := bus.KeptRoleSubject("load-hook")
+		scope := answerScope{"native-times", 1}
+		ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
+		payload := json.RawMessage(`{"payload":"must-not-be-recorded"}`)
+		if err := w.publishOffered(ctx, "notifications.load.other.preparing", payload); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now().UTC().Add(time.Nanosecond)
+		time.Sleep(time.Nanosecond)
+		if err := w.publishOffered(ctx, "notifications.load.other.ramping", payload); err != nil {
+			t.Fatal(err)
+		}
+		rampEnd := time.Now().UTC().Add(time.Nanosecond)
+		time.Sleep(time.Nanosecond)
+		slow := make(chan error, 1)
+		go func() {
+			slow <- w.publishStored(ctx, "notifications.load.drive.slow", payload)
+		}()
+		synctest.Wait()
+		if err := w.publishOffered(ctx, "notifications.load.other.fast", payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.publishOffered(ctx, "notifications.load.other.refused", payload); !errors.Is(err, refused) {
+			t.Fatalf("the refused publish answered %v", err)
+		}
+		if err := (workloadNodes{w}).WaitStreamAccepts(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.publishFlushed(ctx, timingTestCore{publishDelay: time.Millisecond, flushDelay: 10 * time.Millisecond}, "notifications.agent.load-flushed", payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.publishFlushed(ctx, timingTestCore{flushDelay: 15 * time.Millisecond, flushErr: nats.ErrTimeout}, "notifications.agent.load-unflushed", payload); !errors.Is(err, nats.ErrTimeout) {
+			t.Fatalf("the unflushed publish answered %v", err)
+		}
+		if err := w.driveHooks(&EventContext{}, nil, Schedule{}, nil).Publish(ctx, hookSubject, payload); !errors.Is(err, nats.ErrInvalidConnection) {
+			t.Fatalf("the drive's core publish with no connection answered %v", err)
+		}
+		if err := timingTestRequest(t, w, ctx, "/v1/messages/publish?delay=17ms&status=503", `{"topic":"notifications.load.topic"}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-slow; err != nil {
+			t.Fatal(err)
+		}
+		for range answerBatchSize {
+			if err := w.publishOffered(ctx, "notifications.load.other.batch", payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(w.answers) >= answerBatchSize || w.answerFile == nil {
+			t.Fatalf("native observations did not spill in bounded batches: %d, %v", len(w.answers), w.answerFile)
+		}
+		ended := time.Now().UTC().Add(time.Nanosecond)
+		time.Sleep(2 * time.Nanosecond)
+		if err := w.publishOffered(ctx, "notifications.load.other.settling", payload); err != nil {
+			t.Fatal(err)
+		}
+		other := context.WithValue(context.Background(), answerScopeKey{}, answerScope{"previous", 0})
+		if err := w.publishStored(other, "notifications.load.other.previous", payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.publishStored(context.Background(), "notifications.load.other.unscoped", payload); err != nil {
+			t.Fatal(err)
+		}
+		answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, rampEnd, ended})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(w.answers) != 0 || w.answerFile != nil {
+			t.Fatal("raw observations remain after their parts were written")
+		}
+		schema := resultsSchema(t, "#/$defs/event_part_line")
+		lines := timingTestLines(t, store, parts.Parts)
+		native := map[string][]workloadAnswer{}
+		seen, sequences := map[uint64]bool{}, map[uint64]bool{}
+		samples, statuses := map[string][]float64{}, map[string]map[string]int{}
+		acknowledged := 0
+		for _, line := range lines {
+			var answer workloadAnswer
+			if line.Kind != "request_answer" || json.Unmarshal(line.Value, &answer) != nil || answer.RequestID == 0 || seen[answer.RequestID] {
+				t.Fatalf("an observation lost its identity or was written twice: %s", line.Value)
+			}
+			seen[answer.RequestID] = true
+			if err := eventPartLineSchemaError(schema, line); err != nil {
+				t.Fatalf("a written row violates event_part_line: %v", err)
+			}
+			if strings.Contains(string(line.Value), "must-not-be-recorded") || strings.Contains(string(line.Value), "recovery_probe") {
+				t.Fatalf("a request's credentials or a publish's payload were retained: %s", line.Value)
+			}
+			if !line.At.Equal(answer.At) || math.Abs(float64(answer.At.Sub(answer.StartedAt))/float64(time.Millisecond)-answer.MS) > 0.001 || !answerOutcomeValid(answer) {
+				t.Fatalf("a row has another observation's time or another transport's outcome: %s", line.Value)
+			}
+			switch answer.Transport {
+			case answerHTTP:
+				if answer.Kind != "publish" || answer.Status != "503" || answer.Subject != nil || answer.Topic == nil || *answer.Topic != "notifications.load.topic" || answer.MS != 17 {
+					t.Fatalf("the HTTP topic publish lost its own answer: %s", line.Value)
+				}
+			case answerJetStream, answerCore:
+				if _, err := strconv.Atoi(answer.Status); err == nil || answer.Status == "transport_error" {
+					t.Fatalf("a native publish was given an HTTP outcome: %s", line.Value)
+				}
+				if answer.Status == answerPubAck {
+					acknowledged++
+					sequences[*answer.StreamSeq] = true
+				}
+				native[*answer.Subject] = append(native[*answer.Subject], answer)
+			default:
+				t.Fatalf("a row names no transport: %s", line.Value)
+			}
+			if answer.Window == "steady" && answer.Phase != nil && *answer.Phase == scope.phase {
+				samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
+				if statuses[answer.Kind] == nil {
+					statuses[answer.Kind] = map[string]int{}
+				}
+				statuses[answer.Kind][answer.Status]++
+			}
+		}
+		if len(lines) != answerBatchSize+15 || parts.Count != answerBatchSize+13 || len(sequences) != acknowledged || acknowledged != answerBatchSize+8 {
+			t.Fatalf("native publishes were lost, repeated or share a PubAck: %d lines, count %d, %d PubAcks at %d sequences", len(lines), parts.Count, acknowledged, len(sequences))
+		}
+		one := func(subject string) workloadAnswer {
+			if len(native[subject]) != 1 {
+				t.Fatalf("%s has %d rows, want one", subject, len(native[subject]))
+			}
+			return native[subject][0]
+		}
+		for _, want := range []struct {
+			subject, transport, status, window string
+			ms                                 float64
+		}{
+			{"notifications.load.other.preparing", answerJetStream, answerPubAck, "preparation", 3},
+			{"notifications.load.other.ramping", answerJetStream, answerPubAck, "ramp", 4},
+			{"notifications.load.drive.slow", answerJetStream, answerPubAck, "steady", 40},
+			{"notifications.load.other.fast", answerJetStream, answerPubAck, "steady", 5},
+			{"notifications.load.other.refused", answerJetStream, answerPublishError, "steady", 9},
+			{"notifications.agent.load-flushed", answerCore, answerFlushed, "steady", 11},
+			{"notifications.agent.load-unflushed", answerCore, answerPublishError, "steady", 15},
+			{hookSubject, answerCore, answerPublishError, "steady", 0},
+			{"notifications.load.other.settling", answerJetStream, answerPubAck, "settle", 19},
+		} {
+			got := one(want.subject)
+			if got.Transport != want.transport || got.Status != want.status || got.Window != want.window || got.MS != want.ms ||
+				got.Phase == nil || *got.Phase != scope.phase || got.Step == nil || *got.Step != scope.step {
+				t.Errorf("%s: %s %s in %s after %vms, want %s %s in %s after %vms", want.subject,
+					got.Transport, got.Status, got.Window, got.MS, want.transport, want.status, want.window, want.ms)
+			}
+		}
+		recovery := native["notifications.load.recovery"]
+		if len(recovery) != 3 || recovery[0].Status != answerPublishError || recovery[0].MS != 2 ||
+			recovery[1].Status != answerPublishError || recovery[1].MS != 3 || recovery[2].Status != answerPubAck || recovery[2].MS != 6 ||
+			recovery[1].StartedAt.Sub(recovery[0].At) != 50*time.Millisecond || recovery[2].StartedAt.Sub(recovery[1].At) != 50*time.Millisecond {
+			t.Fatalf("each recovery probe was not its own publish with its own outcome and time: %+v", recovery)
+		}
+		fast, slowest := one("notifications.load.other.fast"), one("notifications.load.drive.slow")
+		if !fast.At.Before(slowest.At) || !slowest.StartedAt.Before(fast.At) {
+			t.Fatalf("concurrent publishes did not keep their own times: fast %+v, slow %+v", fast, slowest)
+		}
+		if previous := one("notifications.load.other.previous"); previous.Phase == nil || *previous.Phase != "previous" || previous.MS != 23 {
+			t.Fatalf("another step's publish became this step's: %+v", previous)
+		}
+		if unscoped := one("notifications.load.other.unscoped"); unscoped.Phase != nil || unscoped.Step != nil || unscoped.Window != "outside_phase" || unscoped.MS != 29 {
+			t.Fatalf("an unscoped publish was assigned a phase: %+v", unscoped)
+		}
+		if batch := native["notifications.load.other.batch"]; len(batch) != answerBatchSize {
+			t.Fatalf("the spilled publishes were not all written: %d", len(batch))
+		}
+		for _, entry := range []struct {
+			kind    string
+			summary AnswerSummary
+		}{{"send_direct", answers.SendDirect}, {"send_role", answers.SendRole}, {"publish", answers.Publish}, {"webhook", answers.Webhook}} {
+			if !sameLatency(latencySummary(samples[entry.kind]), entry.summary.LatencySummary) || !maps.Equal(statuses[entry.kind], entry.summary.ByStatus) {
+				t.Errorf("%s aggregate is not computed from its written observations: %+v", entry.kind, entry.summary)
+			}
+		}
+		wantPublish := map[string]int{answerPubAck: answerBatchSize + 3, answerPublishError: 5, answerFlushed: 1, "503": 1}
+		if !maps.Equal(answers.Publish.ByStatus, wantPublish) || answers.Publish.Count != answerBatchSize+10 ||
+			answers.Publish.MaxMS == nil || *answers.Publish.MaxMS != 40 || answers.SendDirect.Count != 0 {
+			t.Fatalf("the publish aggregate does not keep each transport's own outcome: %+v", answers.Publish)
+		}
+		wantAcks := []time.Duration{3 * time.Millisecond, 4 * time.Millisecond, 5 * time.Millisecond}
+		wantAcks = append(wantAcks, make([]time.Duration, answerBatchSize)...)
+		wantAcks = append(wantAcks, 19*time.Millisecond)
+		if !slices.Equal(w.publishAcks, wantAcks) {
+			t.Fatalf("R4's publish_ack population or times changed: %v", w.publishAcks)
+		}
+	})
+}
+
+// timingTestEnvelope delays JSON encoding of the real production envelope.
+type timingTestEnvelope struct {
+	envelope listenerwire.Envelope
+	delay    time.Duration
+}
+
+func (e timingTestEnvelope) MarshalJSON() ([]byte, error) {
+	time.Sleep(e.delay)
+	return json.Marshal(e.envelope)
+}
+
+func TestOfferedPublishTimingIncludesEnvelopeEncoding(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		w, store := timingTestWorkload(t)
+		const offered, refused, stored = "notifications.load.other.encoded", "notifications.load.other.refused", "notifications.load.drive.stored"
+		refusal := errors.New("the test stream refused the encoded publish")
+		w.js = &timingTestJetStream{outcomes: map[string][]timingTestOutcome{
+			offered: {{delay: 7 * time.Millisecond}},
+			refused: {{delay: 11 * time.Millisecond, err: refusal}},
+			stored:  {{delay: 5 * time.Millisecond}},
+		}}
+		scope := answerScope{"encoding-times", 0}
+		ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
+		envelope := timingTestEnvelope{
+			envelope: listenerwire.Envelope{EventID: "encoded", Topic: offered, PayloadSummary: "must-not-be-recorded"},
+			delay:    13 * time.Millisecond,
+		}
+		started := time.Now()
+		if err := w.publishOffered(ctx, offered, envelope); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.publishOffered(ctx, refused, envelope); !errors.Is(err, refusal) {
+			t.Fatalf("the refused encoded publish answered %v", err)
+		}
+		// Non-offered callers encode before publishStored; only its publish is timed.
+		if err := w.publishStored(ctx, stored, workloadRaw(envelope)); err != nil {
+			t.Fatal(err)
+		}
+		answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started.UTC(), started.UTC(), time.Now().UTC().Add(time.Nanosecond)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := timingTestLines(t, store, parts.Parts)
+		if len(lines) != 3 || parts.Count != 3 {
+			t.Fatalf("encoded publishes lost their individual observations: %d lines, %+v", len(lines), parts)
+		}
+		samples := make([]float64, 0, len(lines))
+		statuses := map[string]int{}
+		for i, want := range []struct {
+			subject, status string
+			start, end      time.Duration
+		}{
+			{offered, answerPubAck, 0, 20 * time.Millisecond},
+			{refused, answerPublishError, 20 * time.Millisecond, 44 * time.Millisecond},
+			{stored, answerPubAck, 57 * time.Millisecond, 62 * time.Millisecond},
+		} {
+			var answer workloadAnswer
+			if lines[i].Kind != "request_answer" || json.Unmarshal(lines[i].Value, &answer) != nil ||
+				answer.Subject == nil || *answer.Subject != want.subject || answer.Status != want.status || !answerOutcomeValid(answer) ||
+				!answer.StartedAt.Equal(started.Add(want.start)) || !answer.At.Equal(started.Add(want.end)) ||
+				!lines[i].At.Equal(answer.At) || answer.MS != float64(want.end-want.start)/float64(time.Millisecond) || answer.Window != "steady" {
+				t.Fatalf("encoding or publishing escaped its real timing boundary: %s", lines[i].Value)
+			}
+			if strings.Contains(string(lines[i].Value), "must-not-be-recorded") {
+				t.Fatalf("an encoded payload was retained: %s", lines[i].Value)
+			}
+			samples = append(samples, answer.MS)
+			statuses[answer.Status]++
+		}
+		if !sameLatency(answers.Publish.LatencySummary, latencySummary(samples)) || !maps.Equal(answers.Publish.ByStatus, statuses) {
+			t.Fatalf("R3's publish aggregate is not computed from its written encoding-inclusive observations: %+v", answers.Publish)
+		}
+		if !slices.Equal(w.publishAcks, []time.Duration{20 * time.Millisecond}) {
+			t.Fatalf("R4 lost encoding time or counted a refusal or non-offered publish: %v", w.publishAcks)
+		}
+	})
+}
+
+func TestOfferedPublishTimingExcludesCollectorSpill(t *testing.T) {
+	t.Parallel()
+	w, store := timingTestWorkload(t)
+	w.js = &timingTestJetStream{}
+	scope := answerScope{"spill-times", 0}
+	ctx := context.WithValue(context.Background(), answerScopeKey{}, scope)
+	started := time.Now().UTC()
+	payload := json.RawMessage(`{"payload":"must-not-be-recorded"}`)
+	for range answerBatchSize - 1 {
+		if err := w.publishStored(ctx, "notifications.load.drive.batch", payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The next real observation fills a batch and cannot spill until this lock is released.
+	w.answerFileMu.Lock()
+	release := sync.OnceFunc(w.answerFileMu.Unlock)
+	defer release()
+	published := make(chan error, 1)
+	const subject = "notifications.load.other.spilling"
+	go func() { published <- w.publishOffered(ctx, subject, payload) }()
+	testwait.Until(t, "the offered publish's observation to fill the collector's spill batch", func() (int, bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return len(w.answers), len(w.answers) == 0
+	})
+	select {
+	case err := <-published:
+		t.Fatalf("the offered publish did not wait for the collector's held spill lock: %v", err)
+	default:
+	}
+	// This is an observed recorder boundary, not a synthetic publish completion time.
+	releasedAt := time.Now().UTC()
+	release()
+	if err := testwait.Receive(t, "the offered publish to finish its real spill", published); err != nil {
+		t.Fatal(err)
+	}
+	if w.answerFile == nil {
+		t.Fatal("the real collector did not spill the full native batch")
+	}
+	answers, parts, err := w.writeAnswers(ctx, &answerWindow{scope, started, started, time.Now().UTC().Add(time.Nanosecond)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := timingTestLines(t, store, parts.Parts)
+	if len(lines) != answerBatchSize || parts.Count != answerBatchSize {
+		t.Fatalf("the held spill lost observations: %d lines, %+v", len(lines), parts)
+	}
+	var samples []float64
+	offeredRows := 0
+	for _, line := range lines {
+		var answer workloadAnswer
+		if line.Kind != "request_answer" || json.Unmarshal(line.Value, &answer) != nil || !answerOutcomeValid(answer) {
+			t.Fatalf("the real spill lost a native observation: %s", line.Value)
+		}
+		samples = append(samples, answer.MS)
+		if answer.Subject != nil && *answer.Subject == subject {
+			offeredRows++
+			// publish_ack and answer_ms are the same monotonic duration; the wall timestamps
+			// agree with it within the judge's microsecond.
+			if !answer.At.Before(releasedAt) || !line.At.Equal(answer.At) || len(w.publishAcks) != 1 ||
+				answer.MS != float64(w.publishAcks[0])/float64(time.Millisecond) ||
+				math.Abs(float64(answer.At.Sub(answer.StartedAt))/float64(time.Millisecond)-answer.MS) > 0.001 {
+				t.Fatalf("recording or spilling extended the native row or R4 publish_ack: %s; released at %s, publish_ack %v",
+					line.Value, releasedAt, w.publishAcks)
+			}
+		}
+	}
+	if !sameLatency(answers.Publish.LatencySummary, latencySummary(samples)) ||
+		!maps.Equal(answers.Publish.ByStatus, map[string]int{answerPubAck: answerBatchSize}) || len(w.publishAcks) != 1 || offeredRows != 1 {
+		t.Fatalf("the spilled observations do not determine R3 and R4's populations: %+v; publish_ack %v", answers.Publish, w.publishAcks)
+	}
 }
 
 func TestFailedTimingSpillDoesNotLeakIntoAnotherStep(t *testing.T) {

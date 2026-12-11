@@ -1139,14 +1139,17 @@ func positiveDuration(field, value string) (time.Duration, error) {
 	return d, nil
 }
 
-// AnswerSummary is the answer times of one kind of request and its answers by HTTP status,
-// transport_error for a request that got no HTTP answer (results-v1.schema.json, answer_summary).
+// AnswerSummary is the answer times of one kind of request and its answers by outcome: an HTTP
+// status, or transport_error for a request that got no HTTP answer; and for a native publish
+// pub_ack, flushed or publish_error, never an HTTP status (results-v1.schema.json,
+// answer_summary).
 type AnswerSummary struct {
 	LatencySummary
 	ByStatus map[string]int `json:"by_status"`
 }
 
-// R3Answers is a phase's answer times by kind of request.
+// R3Answers is a phase's answer times by kind of request. Publish holds the listener's topic
+// publishes and the harness's own native publishes, each with its own transport's outcome.
 type R3Answers struct {
 	SendDirect AnswerSummary `json:"send_direct"`
 	SendRole   AnswerSummary `json:"send_role"`

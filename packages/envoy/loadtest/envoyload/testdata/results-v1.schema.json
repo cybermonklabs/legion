@@ -166,7 +166,7 @@
       }
     },
     "answer_summary": {
-      "$comment": "The answer times of one kind of request, and its answers by HTTP status, with transport_error for a request that got no HTTP answer.",
+      "$comment": "The answer times of one kind of request, and its answers by outcome: an HTTP status, or transport_error for a request that got no HTTP answer; and for a native publish its own transport's pub_ack, flushed or publish_error, never an HTTP status (request_answer).",
       "allOf": [{ "$ref": "#/$defs/latency_summary" }],
       "type": "object",
       "required": ["by_status"],
@@ -184,7 +184,7 @@
       }
     },
     "request_answer": {
-      "$comment": "The workload transport's individual answer, including HTTP refusals and transport failures. Timestamps are taken before recording or upload. Only non-secret target identifiers are retained. Completion time selects preparation, ramp, steady or settle; only this step's [ramp_end_at, ended_at) completions contribute to answers. Unscoped preparation probes use null phase/step and outside_phase.",
+      "$comment": "One individual answer: the workload's HTTP transport's, including HTTP refusals and transport failures, or one native publish's outcome. A profile message's native observation starts before workloadRaw encodes its envelope and ends when js.Publish returns; R4 publish_ack uses that same duration for successful offered publishes alone. Other JetStream observations time the publish call alone; core observations time the publish and its connection's flush. All completion timestamps are captured before recording, spill I/O or upload. Only non-secret target identifiers are retained, never a body, payload, endpoint or authorization. Completion time selects preparation, ramp, steady or settle; only this step's [ramp_end_at, ended_at) completions contribute to answers. Unscoped preparation probes use null phase/step and outside_phase. transport is absent from rows captured before it was written; such a row is an HTTP answer. A native publish (nats_jetstream, nats_core) is request_kind publish with its subject and null HTTP targets. Its status is its own transport's outcome, never an HTTP status: pub_ack is JetStream's acknowledgement that a stream stored the message, with that stream_seq; flushed is the server's answer to the core publish's connection flush after it, which acknowledges no storage; publish_error is any error of either. One native row is one outer publish call, whose SDK retries it includes.",
       "type": "object",
       "required": ["request_id", "started_at", "answered_at", "request_kind", "status", "answer_ms", "phase", "step", "window", "session_id", "topic", "route", "delivery_id"],
       "properties": {
@@ -192,7 +192,7 @@
         "started_at": { "$ref": "#/$defs/time" },
         "answered_at": { "$ref": "#/$defs/time" },
         "request_kind": { "enum": ["send_direct", "send_role", "publish", "webhook"] },
-        "status": { "type": "string", "pattern": "^([1-5][0-9][0-9]|transport_error)$" },
+        "status": { "type": "string" },
         "answer_ms": { "type": "number", "minimum": 0 },
         "phase": { "type": ["string", "null"] },
         "step": { "type": ["integer", "null"], "minimum": 0 },
@@ -200,8 +200,39 @@
         "session_id": { "type": ["string", "null"] },
         "topic": { "type": ["string", "null"] },
         "route": { "type": ["string", "null"] },
-        "delivery_id": { "type": ["string", "null"] }
-      }
+        "delivery_id": { "type": ["string", "null"] },
+        "transport": { "enum": ["http", "nats_jetstream", "nats_core"] },
+        "subject": { "type": "string", "minLength": 1 },
+        "stream_seq": { "type": "integer", "minimum": 1 }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["transport"], "properties": { "transport": { "enum": ["nats_jetstream", "nats_core"] } } },
+          "then": {
+            "required": ["subject"],
+            "properties": {
+              "request_kind": { "const": "publish" },
+              "session_id": { "type": "null" },
+              "topic": { "type": "null" },
+              "route": { "type": "null" },
+              "delivery_id": { "type": "null" }
+            }
+          },
+          "else": { "properties": { "status": { "pattern": "^([1-5][0-9][0-9]|transport_error)$" }, "subject": false, "stream_seq": false } }
+        },
+        {
+          "if": { "required": ["transport"], "properties": { "transport": { "const": "nats_jetstream" } } },
+          "then": {
+            "if": { "properties": { "status": { "const": "pub_ack" } } },
+            "then": { "required": ["stream_seq"] },
+            "else": { "properties": { "status": { "const": "publish_error" }, "stream_seq": false } }
+          }
+        },
+        {
+          "if": { "required": ["transport"], "properties": { "transport": { "const": "nats_core" } } },
+          "then": { "properties": { "status": { "enum": ["flushed", "publish_error"] }, "stream_seq": false } }
+        }
+      ]
     },
     "session_timing": {
       "$comment": "One acted-on session, including a missing observation as null observed_at/ms rather than zero or omission. A known origin_at remains present; it is null if the kill itself did not occur. current_again uses the reconnect event's started_at and its first successful registration at the assigned listener within the settle bound. next_delivery uses the actual killed_at and the session's FIRST frame received at or after it, through step end, not the storage time or only the post-move stored subset. listener_instance is a harness assignment, never a process inferred from a reply inbox.",
@@ -222,7 +253,7 @@
       }
     },
     "webhook_delivery": {
-      "$comment": "A corpus replay's existing delivery observation. Additional request_id, phase, step, window, started_at, answered_at and request_kind identify its phase timing sample; these are optional for old captured lines. It is not also written as request_answer. A null status is a transport failure.",
+      "$comment": "A corpus replay's existing delivery observation. Additional request_id, phase, step, window, started_at, answered_at and request_kind identify its phase timing sample; these are optional for old captured lines. It is not also written as request_answer. A null status is a transport failure. It is always an HTTP delivery: it names no native transport, subject or stream_seq.",
       "type": "object",
       "required": ["index", "route", "event", "delivery_id", "status", "answer_ms", "outcome", "foreign_secret"],
       "properties": {
@@ -240,7 +271,10 @@
         "window": { "enum": ["outside_phase", "preparation", "ramp", "steady", "settle"] },
         "started_at": { "$ref": "#/$defs/time" },
         "answered_at": { "$ref": "#/$defs/time" },
-        "request_kind": { "const": "webhook" }
+        "request_kind": { "const": "webhook" },
+        "transport": { "const": "http" },
+        "subject": false,
+        "stream_seq": false
       }
     },
     "event_part_line": {
@@ -781,6 +815,7 @@
       }
     },
     "answers": {
+      "$comment": "Each from the step's steady-window request_answer rows of its request_kind, and webhook from webhook_delivery rows in a corpus replay. publish holds the listener's HTTP topic publishes and the harness's native publishes alike, each counted under its own transport's outcome.",
       "type": "object",
       "required": ["send_direct", "send_role", "publish", "webhook"],
       "properties": {

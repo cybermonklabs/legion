@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -19,8 +20,9 @@ type ObservationParts struct {
 	Count int      `json:"count"`
 }
 
-// workloadAnswer is the transport's observation, before any lock or upload can extend its time.
-// Only selected non-secret identifiers are retained, never request bodies or authorization.
+// workloadAnswer is one answer of the HTTP transport, or one native publish's outcome, before any
+// lock or upload can extend its time. Only selected non-secret identifiers are retained, never
+// request bodies, payloads, endpoints or authorization.
 type workloadAnswer struct {
 	RequestID  uint64    `json:"request_id"`
 	StartedAt  time.Time `json:"started_at"`
@@ -35,6 +37,142 @@ type workloadAnswer struct {
 	Topic      *string   `json:"topic"`
 	Route      *string   `json:"route"`
 	DeliveryID *string   `json:"delivery_id"`
+	// Transport is answerHTTP, answerJetStream or answerCore. A captured row from before it was
+	// written names none and is an HTTP answer. Subject, and StreamSeq of a PubAck, belong to a
+	// native publish alone (answerOutcomeValid).
+	Transport string  `json:"transport,omitempty"`
+	Subject   *string `json:"subject,omitempty"`
+	StreamSeq *uint64 `json:"stream_seq,omitempty"`
+}
+
+// The transports of a workloadAnswer: the listener's or Dispatch's HTTP API, a JetStream publish,
+// and a core NATS publish with its connection's flush.
+const (
+	answerHTTP      = "http"
+	answerJetStream = "nats_jetstream"
+	answerCore      = "nats_core"
+)
+
+// The outcomes of a native publish, none of them an HTTP status. answerPubAck is JetStream's
+// acknowledgement that a stream stored the message, at StreamSeq. answerFlushed is the server's
+// answer to the flush the core publish's connection made after it: the server read the publish,
+// and nothing acknowledged that a stream stored it. answerPublishError is an error of either.
+const (
+	answerPubAck       = "pub_ack"
+	answerFlushed      = "flushed"
+	answerPublishError = "publish_error"
+)
+
+// answerOutcomeValid is whether answer's outcome is one its own transport has. An HTTP answer,
+// also a captured row that names no transport, has a three-digit HTTP status from 100 to 599 or
+// transport_error, and no native identity. A native publish is request kind publish with its
+// subject and no HTTP target; its outcome is its own transport's, and only a PubAck has a stream
+// sequence.
+func answerOutcomeValid(answer workloadAnswer) bool {
+	switch answer.Transport {
+	case "", answerHTTP:
+		status, err := strconv.Atoi(answer.Status)
+		return answer.Subject == nil && answer.StreamSeq == nil &&
+			(answer.Status == "transport_error" || len(answer.Status) == 3 && err == nil && status >= 100 && status <= 599)
+	case answerJetStream, answerCore:
+		if answer.Kind != "publish" || answer.Subject == nil || *answer.Subject == "" ||
+			answer.SessionID != nil || answer.Topic != nil || answer.Route != nil || answer.DeliveryID != nil {
+			return false
+		}
+		switch answer.Status {
+		case answerPubAck:
+			return answer.Transport == answerJetStream && answer.StreamSeq != nil && *answer.StreamSeq > 0
+		case answerFlushed:
+			return answer.Transport == answerCore && answer.StreamSeq == nil
+		case answerPublishError:
+			return answer.StreamSeq == nil
+		}
+	}
+	return false
+}
+
+// answered sets answer's times from the operation's start and end, captured before recording.
+// Offered publishes include envelope encoding; other native publishes time the call alone.
+func (answer *workloadAnswer) answered(start, end time.Time) {
+	answer.StartedAt, answer.At = start.UTC(), end.UTC()
+	answer.MS = float64(end.Sub(start)) / float64(time.Millisecond)
+}
+
+// scopeAnswer gives answer the phase and step of ctx's scope, labelled preparation until its
+// step's drain labels its window, or outside_phase where ctx has no scope.
+func scopeAnswer(ctx context.Context, answer *workloadAnswer) {
+	if scope, ok := ctx.Value(answerScopeKey{}).(answerScope); ok {
+		answer.Phase, answer.Step, answer.Window = new(scope.phase), new(scope.step), "preparation"
+	} else {
+		answer.Window = "outside_phase"
+	}
+}
+
+// nativeAnswer is a native publish's observation before its call: its transport, its subject and
+// the step of ctx. It holds no payload.
+func (w *loadWorkload) nativeAnswer(ctx context.Context, transport, subject string) workloadAnswer {
+	answer := workloadAnswer{RequestID: w.answerID.Add(1), Kind: "publish", Transport: transport, Subject: new(subject)}
+	scopeAnswer(ctx, &answer)
+	return answer
+}
+
+// publishStored publishes data on subject through w.js and records the call as one native
+// publish, from just before the call to its PubAck or its error. Retries the SDK makes within
+// the call are part of that one publish.
+func (w *loadWorkload) publishStored(ctx context.Context, subject string, data []byte) error {
+	answer := w.nativeAnswer(ctx, answerJetStream, subject)
+	start := time.Now()
+	ack, err := w.js.Publish(ctx, subject, data)
+	end := time.Now()
+	answer.Status = answerPublishError
+	if err == nil {
+		answer.Status, answer.StreamSeq = answerPubAck, new(ack.Sequence)
+	}
+	answer.answered(start, end)
+	w.recordAnswer(answer)
+	return err
+}
+
+// publishOffered times a profile message from before envelope encoding to the publish's return.
+// R4's publish_ack keeps only successes, at the same times as their native pub_ack rows.
+func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envelope any) error {
+	answer := w.nativeAnswer(ctx, answerJetStream, subject)
+	start := time.Now()
+	ack, err := w.js.Publish(ctx, subject, workloadRaw(envelope))
+	end := time.Now()
+	answer.Status = answerPublishError
+	if err == nil {
+		answer.Status, answer.StreamSeq = answerPubAck, new(ack.Sequence)
+		w.publishAcks = append(w.publishAcks, end.Sub(start))
+	}
+	answer.answered(start, end)
+	w.recordAnswer(answer)
+	return err
+}
+
+// corePublisher is the part of *nats.Conn a core publish uses.
+type corePublisher interface {
+	Publish(subject string, data []byte) error
+	FlushTimeout(timeout time.Duration) error
+}
+
+// publishFlushed publishes data on subject through conn, flushes conn, and records the two as
+// one native publish, from just before the publish to the flush's answer or the first error.
+func (w *loadWorkload) publishFlushed(ctx context.Context, conn corePublisher, subject string, data []byte) error {
+	answer := w.nativeAnswer(ctx, answerCore, subject)
+	start := time.Now()
+	err := conn.Publish(subject, data)
+	if err == nil {
+		err = conn.FlushTimeout(5 * time.Second)
+	}
+	end := time.Now()
+	answer.Status = answerPublishError
+	if err == nil {
+		answer.Status = answerFlushed
+	}
+	answer.answered(start, end)
+	w.recordAnswer(answer)
+	return err
 }
 
 type answerScope struct {
@@ -221,11 +359,7 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 // requestAnswerIdentity reads only target identifiers. It never stores the body or arbitrary
 // headers; request_id identifies even a request with no target, such as a preparation probe.
 func requestAnswerIdentity(req *http.Request, answer *workloadAnswer) {
-	if scope, ok := req.Context().Value(answerScopeKey{}).(answerScope); ok {
-		answer.Phase, answer.Step, answer.Window = new(scope.phase), new(scope.step), "preparation"
-	} else {
-		answer.Window = "outside_phase"
-	}
+	scopeAnswer(req.Context(), answer)
 	if answer.Kind == "webhook" {
 		answer.Route = new(req.URL.Path)
 		if id := req.Header.Get("X-GitHub-Delivery"); id != "" {

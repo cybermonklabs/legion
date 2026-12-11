@@ -1948,9 +1948,9 @@ func requestTimingIssues(ctx context.Context, in *JudgeInput, phase jvPhase) []s
 			return
 		}
 		seen[answer.RequestID] = true
-		status, statusErr := strconv.Atoi(answer.Status)
-		if answer.MS < 0 || answer.Status != "transport_error" && (statusErr != nil || status < 100 || status > 599) {
-			issues.addf("phase %s request %d has an invalid answer time or status", phase.Name, answer.RequestID)
+		if answer.MS < 0 || !answerOutcomeValid(answer) {
+			issues.addf("phase %s request %d has an invalid answer time or status: %s %q on %s",
+				phase.Name, answer.RequestID, answer.Kind, answer.Status, cmp.Or(answer.Transport, answerHTTP))
 		}
 		window := (&answerWindow{answerScope{phase.Name, *phase.Step}, phase.StartedAt, phase.RampEndAt, phase.EndedAt}).label(answer)
 		if answer.Window != window {

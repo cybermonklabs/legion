@@ -211,7 +211,7 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	case strings.HasPrefix(req.URL.Path, "/webhook/"):
 		kind = "webhook"
 	}
-	answer := workloadAnswer{Kind: kind}
+	answer := workloadAnswer{Kind: kind, Transport: answerHTTP}
 	if kind != "" {
 		answer.RequestID = t.work.answerID.Add(1)
 		requestAnswerIdentity(req, &answer)
@@ -224,8 +224,8 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if kind != "" {
 		// The answer's time is taken before the lock, so a wait for the lock never adds to it.
 		end := time.Now()
-		answer.StartedAt, answer.At, answer.Status = start.UTC(), end.UTC(), "transport_error"
-		answer.MS = float64(end.Sub(start)) / float64(time.Millisecond)
+		answer.answered(start, end)
+		answer.Status = "transport_error"
 		if response != nil {
 			answer.Status = strconv.Itoa(response.StatusCode)
 		}
@@ -939,9 +939,11 @@ func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
 	return err
 }
 
+// WaitStreamAccepts publishes a recovery probe until JetStream acknowledges one. Each probe is a
+// publish of its own, so each is recorded with its own outcome, the refused ones too.
 func (n workloadNodes) WaitStreamAccepts(ctx context.Context) error {
 	for {
-		_, err := n.work.js.Publish(ctx, "notifications.load.recovery", workloadRaw(map[string]any{"kind": "recovery_probe"}))
+		err := n.work.publishStored(ctx, "notifications.load.recovery", workloadRaw(map[string]any{"kind": "recovery_probe"}))
 		if err == nil {
 			return nil
 		}
@@ -2756,11 +2758,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
 			Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"}
-		publishAt := time.Now()
-		if _, err := w.js.Publish(ctx, subject, workloadRaw(envelope)); err != nil {
+		if err := w.publishOffered(ctx, subject, envelope); err != nil {
 			return err
 		}
-		w.publishAcks = append(w.publishAcks, time.Since(publishAt))
 		for _, group := range message.Recipients {
 			for _, recipient := range group.IDs {
 				switch group.Kind {
@@ -3343,11 +3343,8 @@ func (w *loadWorkload) driveHooks(e *EventContext, sessions *workloadSessions, s
 		}
 		return child.Snapshot(ctx, reader)
 	}
-	hooks.Publish = func(_ context.Context, subject string, data []byte) error {
-		if err := w.conn.Publish(subject, data); err != nil {
-			return err
-		}
-		return w.conn.FlushTimeout(5 * time.Second)
+	hooks.Publish = func(ctx context.Context, subject string, data []byte) error {
+		return w.publishFlushed(ctx, w.conn, subject, data)
 	}
 	if len(schedule.Roles) > 0 {
 		role := schedule.Roles[0]
@@ -4160,7 +4157,7 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			}
 			envelope := listenerwire.Envelope{EventID: eventID, TraceID: eventID, Source: "agent", SourceEventID: eventID,
 				Topic: subject, DedupeKey: eventID, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "takeover_stalled_handback"}
-			if _, err := w.js.Publish(ctx, subject, workloadRaw(envelope)); err != nil {
+			if err := w.publishStored(ctx, subject, workloadRaw(envelope)); err != nil {
 				return fmt.Errorf("store the held message: %w", err)
 			}
 			hold, err = nats.Connect(proxy.URL(), nats.Name("harness-drive handback hold"), nats.Timeout(5*time.Second), nats.NoReconnect())
@@ -4194,7 +4191,9 @@ func (w *loadWorkload) handbackHooks(e *EventContext) HandbackDriveHooks {
 			}
 			conn, message := hold, held
 			// The goroutine's writes end only when the drive closes the stalled proxy, so their
-			// errors answer nobody: the reads say whether the -NAK reached the server.
+			// errors answer nobody: the reads say whether the -NAK reached the server. The filler
+			// is no recorded publish: it fills the stalled socket, and no answer of the server
+			// ends it.
 			go func() {
 				_ = conn.Publish("notifications.load.drive.handback.filler", bytes.Repeat([]byte("x"), driveHandbackFiller))
 				_ = message.Nak()
@@ -4512,7 +4511,7 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: topic, DedupeKey: id,
 			IssuedAt: time.Now().UnixMilli(), PayloadSummary: "webhook_replay_in_process delivery exception", Payload: driveUnreadableMode}
 		exception.At = time.Now().UTC()
-		if _, err := w.js.Publish(ctx, topic, workloadRaw(envelope)); err != nil {
+		if err := w.publishStored(ctx, topic, workloadRaw(envelope)); err != nil {
 			return fmt.Errorf("store the message whose delivery exception is made in process: %w", err)
 		}
 		return nil

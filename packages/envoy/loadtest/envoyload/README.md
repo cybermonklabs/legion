@@ -884,7 +884,7 @@ Judges that do not check timings leave the transcripts undecoded.
 | R3 asks for | Field | Event-part lines |
 | --- | --- | --- |
 | the offered load | `phases[].offered` | `r3_summary` |
-| the answer time of each send and publish | `phases[].answers.send_direct`, `send_role` and `publish`, each with its answers by status; `request_answers` names the individual observations' parts | `request_answer`; aggregates in `r3_summary` |
+| the answer time of each send and publish | `phases[].answers.send_direct`, `send_role` and `publish`, each with its answers by outcome; `publish` holds the listener's HTTP topic publishes and the harness's native publishes; `request_answers` names the individual observations' parts | `request_answer`; aggregates in `r3_summary` |
 | the time until each session is current again after a reconnect of every session | `events.reconnect_all[].current_again`, with `not_current`; `timing_observations` names the individual observations' parts | `current_again`; aggregates in `event` and `r3_summary` |
 | the time from a replica's kill to the next delivery to each of its recipients | `events.kill_delivering_replica[].next_delivery`, with `no_delivery`; `timing_observations` names the individual observations' parts | `next_delivery`; aggregates in `event` and `r3_summary` |
 | the time until the stream accepts again after a server's loss | `events.kill_nats_server[].stream_accepts_again_ms` | `event` (the `kill_nats_server` record), `r3_summary` |
@@ -900,12 +900,26 @@ Each phase entry has its `step` index, `started_at`, `ramp_end_at` and `ended_at
 Its `request_answers` has `parts`, the event-part names, and `count`, the number of observations assigned to that phase and step across preparation, ramp, steady load and settling.
 Parts can also contain unscoped preparation probes; those rows keep null `phase` and `step` and do not count toward the phase.
 Each request carries its own phase and step, so another step's answers cannot become this step's offered traffic.
-The answer aggregates use only that step's completions in `[ramp_end_at, ended_at)`, including HTTP refusals and transport failures.
+The answer aggregates use only that step's completions in `[ramp_end_at, ended_at)`, including HTTP refusals, transport failures and native publish errors.
 The rows outside that steady window remain available with their `window` label.
 Corpus replay uses the same recorded delivery times for its phase aggregate and `replay.answers`; the latter includes all deliveries of that replay.
 
-The transport timestamps an answer before recording it.
-It buffers at most 256 raw observations before spilling a batch to a local file; concurrent callers can each be spilling one batch.
+The answer time of a publish covers the harness's own native publishes as well as the listener's HTTP topic publishes.
+A profile's recipient kinds are `session`, `role` and `service_durable` (`profileRecipientKinds` in `profiles.go`), none of them an HTTP topic publish, so the `publish` samples of a profile's own messages come from their native publishes.
+A drive's HTTP topic publishes still count as HTTP `publish` answers: `resend_in_process` posts its team and captured publishes to the listener's `/v1/messages/publish`.
+The harness's native publishes are each profile message's JetStream publish, each recovery probe until the stream accepts one again (`kill_nats_server`, and a drive's stream freeze), the stored messages of `takeover_stalled_handback` and `webhook_replay_in_process`, and the core publishes of `undecodable_role_envelope` and `unreadable_role_frame_kept`.
+Each native row records one outer publish, including the SDK's own retries within the call; it holds the call's `transport`, `subject` and outcome, never its payload.
+A profile message's observation starts before `workloadRaw` encodes its envelope and ends when `js.Publish` returns.
+Other JetStream observations start just before the publish call; core observations start just before the publish and end when its connection's flush answers or either call fails.
+A JetStream publish (`nats_jetstream`) ends in `pub_ack`, JetStream's acknowledgement that a stream stored the message, with its `stream_seq`, or in `publish_error`.
+A core publish (`nats_core`) ends in `flushed`, the server's answer to its connection's flush after the publish, which shows that the server read it and acknowledges no storage, or in `publish_error`.
+None of these is an HTTP status: the timing verdict refuses a row whose outcome is not its own transport's, such as an HTTP status on a native row or `pub_ack` on an HTTP row.
+An HTTP row names `transport: http`; a row captured before `transport` was written names none and is an HTTP row.
+The filler write of `takeover_stalled_handback` is not recorded: it only fills the stalled proxy's socket, and no answer of the server ends it.
+R4's `publish_ack` ("Step reads") keeps its own population, the profile messages' publishes that JetStream acknowledged, and takes the same encoding-inclusive time as each one's `pub_ack` row.
+
+The HTTP transport and each native publish capture completion before recording the answer, so recorder locks, spill I/O and uploads extend neither the observation nor R4's `publish_ack`.
+The recorder buffers at most 256 raw observations before spilling a batch to a local file; concurrent callers can each be spilling one batch.
 At step end the harness streams that file to event parts in batches of at most 256 rows, without holding the response-record mutex during file or object-storage I/O.
 It removes the local file after that drain.
 Only the numeric steady-window samples needed for the exact nearest-rank percentiles grow with the step's traffic; they are discarded after the aggregates are computed.
@@ -963,7 +977,7 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `dispatch_seed` | once in a run with Dispatch, after the harness makes its `LOAD` project and seed issue | `project` and `artifact_id` |
 | `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
 | `consumers` | at each sample of a step's sampler, and once more at each step's end | the read's `ConsumerReadRecord`: `at`, `values` (the consumers its last unit returned) and `error` for a missed read |
-| `request_answer` | at step end, in bounded batches, including failed and out-of-window requests | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status` (an HTTP status as a string, or `transport_error`), `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), and nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`; no bodies or authorization headers |
+| `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
 | `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
 | `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
@@ -991,6 +1005,8 @@ In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.AP
   A section that is missing (`memstats: null`) or does not sum fails the step.
 - **Latency.**
   Each step records the publish-acknowledgement and fetch latency (`publish_ack`, `fetch`).
+  `publish_ack` holds each profile message's publish that JetStream acknowledged, from before envelope encoding to the successful publish's return, excluding recording and spill I/O.
+  Its `pub_ack` row holds that same time; failed publishes and the harness's other publishes have only their `request_answer` rows.
 - **The audit run's reads.**
   The audit run's steps carry `including_audit_advisories: true`, so its reads stay apart from those of the run with no subscriber.
 

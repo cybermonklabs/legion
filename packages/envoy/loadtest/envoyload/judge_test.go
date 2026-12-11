@@ -1544,6 +1544,187 @@ func TestTimingVerdictsRequireIndividualObservations(t *testing.T) {
 	}
 }
 
+// A profile's recipients make no HTTP topic publish, so its publish timings are its native
+// publishes'. The verdict takes them, keeps each transport's outcome its own, and refuses a row
+// with another transport's outcome even where the aggregate agrees with the row.
+func TestTimingVerdictsKeepHTTPAndNativeOutcomesDistinct(t *testing.T) {
+	t.Parallel()
+	w, store := timingTestWorkload(t)
+	phase := nativeTimingTestPhase(t, w, "native-times", 0)
+	timingTestRecoveries(t, w, phase)
+	w.phases = append(w.phases, phase)
+	w.oc.Recorder.Run.Checks = []string{"h-v-event-faults"}
+	sections := w.sections(nil)
+	_, endRef, err := w.oc.Recorder.FinalizeAndPublish(context.Background(), FinalizeConfig{LoadOffered: true, Load: &sections})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() *EndRecord {
+		end := storedEnd(t, store, endRef.Object)
+		return &end
+	}
+	answers := phase["answers"].(R3Answers)
+	if !maps.Equal(answers.Publish.ByStatus, map[string]int{answerPubAck: 2, answerPublishError: 3, answerFlushed: 1}) ||
+		!maps.Equal(answers.SendDirect.ByStatus, map[string]int{"200": 1}) || !maps.Equal(answers.SendRole.ByStatus, map[string]int{"200": 1}) {
+		t.Fatalf("the aggregates do not keep each transport's own outcome: %+v", answers)
+	}
+	if verdict := timingTestVerdict(t, read(), store); verdict.Status != ClausePass {
+		t.Fatalf("the native publishes a profile makes did not establish its publish timings: %+v", verdict)
+	}
+	schema := resultsSchema(t, "#/$defs/event_part_line")
+	requests := 0
+	for _, line := range timingTestLines(t, store, phase["request_answers"].(ObservationParts).Parts) {
+		if line.Kind == "request_answer" {
+			requests++
+			if err := eventPartLineSchemaError(schema, line); err != nil {
+				t.Fatalf("a written request answer violates event_part_line: %v", err)
+			}
+		}
+	}
+	if requests != 9 {
+		t.Fatalf("the phase wrote %d request answers, want its 3 HTTP requests and 6 native publishes", requests)
+	}
+	// rewrite stores every part again with change applied to each request answer, without the rows
+	// change refuses, and makes the phase's aggregates and count agree with the rows it keeps, so
+	// that only a row itself can fail.
+	rewrite := func(t *testing.T, change func(row jobj) bool) (*EndRecord, ObjectReader, []timingTestLine) {
+		t.Helper()
+		end := read()
+		changed := newMemoryStore()
+		samples := map[string][]float64{}
+		statuses := map[string]map[string]int{"send_direct": {}, "send_role": {}, "publish": {}, "webhook": {}}
+		count := 0
+		var lines []timingTestLine
+		for i, ref := range end.EventParts {
+			var data strings.Builder
+			for _, line := range timingTestLines(t, store, []string{ref.Object}) {
+				if line.Kind == "request_answer" {
+					var row jobj
+					if err := json.Unmarshal(line.Value, &row); err != nil {
+						t.Fatal(err)
+					}
+					if !change(row) {
+						continue
+					}
+					line.Value = workloadRaw(row)
+					lines = append(lines, line)
+					if row["phase"] == "native-times" {
+						count++
+						if row["window"] == "steady" {
+							kind := row["request_kind"].(string)
+							samples[kind] = append(samples[kind], row["answer_ms"].(float64))
+							statuses[kind][row["status"].(string)]++
+						}
+					}
+				}
+				data.Write(workloadRaw(line))
+				data.WriteByte('\n')
+			}
+			replacement, err := changed.InsertOnce(context.Background(), ref.Object, "application/x-ndjson", []byte(data.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			end.EventParts[i] = replacement
+		}
+		var phases []map[string]any
+		if err := json.Unmarshal(end.Phases, &phases); err != nil {
+			t.Fatal(err)
+		}
+		summary := func(kind string) AnswerSummary {
+			return AnswerSummary{LatencySummary: latencySummary(samples[kind]), ByStatus: statuses[kind]}
+		}
+		phases[0]["answers"] = R3Answers{SendDirect: summary("send_direct"), SendRole: summary("send_role"), Publish: summary("publish"), Webhook: summary("webhook")}
+		phases[0]["request_answers"].(map[string]any)["count"] = count
+		end.Phases = workloadRaw(phases)
+		return end, changed, lines
+	}
+	nativeRow := func(transport, status string) func(jobj) bool {
+		return func(row jobj) bool { return row["transport"] == transport && row["status"] == status }
+	}
+	httpRow := func(kind string) func(jobj) bool {
+		return func(row jobj) bool { return row["transport"] == answerHTTP && row["request_kind"] == kind }
+	}
+	for _, control := range []struct {
+		name string
+		row  func(jobj) bool
+		edit func(jobj)
+	}{
+		{"a PubAck read as HTTP 200", nativeRow(answerJetStream, answerPubAck), func(row jobj) { row["status"] = "200"; delete(row, "stream_seq") }},
+		{"a PubAck with no stream sequence", nativeRow(answerJetStream, answerPubAck), func(row jobj) { delete(row, "stream_seq") }},
+		{"a refused publish read as an HTTP transport error", nativeRow(answerJetStream, answerPublishError), func(row jobj) { row["status"] = "transport_error" }},
+		{"a refused JetStream publish read as a core flush", nativeRow(answerJetStream, answerPublishError), func(row jobj) { row["status"] = answerFlushed }},
+		{"a core flush read as a PubAck", nativeRow(answerCore, answerFlushed), func(row jobj) { row["status"], row["stream_seq"] = answerPubAck, 1 }},
+		{"a native publish under an unknown transport", nativeRow(answerCore, answerFlushed), func(row jobj) { row["transport"] = "smtp" }},
+		{"a native publish with an HTTP target", nativeRow(answerJetStream, answerPubAck), func(row jobj) { row["route"] = "/v1/messages/publish" }},
+		{"an HTTP answer read as a PubAck", httpRow("send_direct"), func(row jobj) { row["status"] = answerPubAck }},
+		{"an HTTP status abc", httpRow("send_direct"), func(row jobj) { row["status"] = "abc" }},
+		{"an HTTP status +200", httpRow("send_direct"), func(row jobj) { row["status"] = "+200" }},
+		{"an HTTP status 0200", httpRow("send_direct"), func(row jobj) { row["status"] = "0200" }},
+		{"an HTTP answer that names a native subject", httpRow("send_role"), func(row jobj) { row["subject"] = "notifications.role.holder" }},
+		{"an HTTP answer claimed by a native transport", httpRow("webhook"), func(row jobj) { row["transport"] = answerJetStream }},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			edited := 0
+			end, reader, lines := rewrite(t, func(row jobj) bool {
+				if edited == 0 && control.row(row) {
+					control.edit(row)
+					edited++
+				}
+				return true
+			})
+			if edited != 1 {
+				t.Fatal("the control found no row to edit")
+			}
+			verdict := timingTestVerdict(t, end, reader)
+			if verdict.Status != ClauseFail || !strings.Contains(verdict.Detail, "invalid answer time or status") || strings.Contains(verdict.Detail, "aggregate differs") {
+				t.Fatalf("a row with another transport's outcome was not refused on its own: %+v", verdict)
+			}
+			refused := 0
+			for _, line := range lines {
+				if eventPartLineSchemaError(schema, line) != nil {
+					refused++
+				}
+			}
+			if refused != 1 {
+				t.Fatalf("event_part_line refused %d request answers, want the edited one", refused)
+			}
+		})
+	}
+	t.Run("captured HTTP rows that name no transport are still HTTP answers", func(t *testing.T) {
+		stripped := 0
+		end, reader, lines := rewrite(t, func(row jobj) bool {
+			if row["transport"] == answerHTTP {
+				delete(row, "transport")
+				stripped++
+			}
+			return true
+		})
+		if verdict := timingTestVerdict(t, end, reader); stripped != 3 || verdict.Status != ClausePass {
+			t.Fatalf("captured HTTP rows stopped reading as HTTP answers: %d stripped, %+v", stripped, verdict)
+		}
+		for _, line := range lines {
+			if err := eventPartLineSchemaError(schema, line); err != nil {
+				t.Fatalf("a captured HTTP row violates event_part_line: %v", err)
+			}
+		}
+	})
+	t.Run("without its native publishes the phase has no publish answer times", func(t *testing.T) {
+		dropped := 0
+		end, reader, _ := rewrite(t, func(row jobj) bool {
+			if row["transport"] == answerHTTP {
+				return true
+			}
+			dropped++
+			return false
+		})
+		verdict := timingTestVerdict(t, end, reader)
+		if dropped != 6 || verdict.Status != ClauseFail || !strings.Contains(verdict.Detail, "has no publish answer times") ||
+			strings.Contains(verdict.Detail, "aggregate differs") || strings.Contains(verdict.Detail, "individual request answers") {
+			t.Fatalf("the missing native publishes were not the failure: %d dropped, %+v", dropped, verdict)
+		}
+	})
+}
+
 func TestUnrelatedJudgesIgnoreTimingTranscriptShapes(t *testing.T) {
 	t.Parallel()
 	for _, check := range []string{"h-v-job", "h-v-memory", "h-v-profiles"} {

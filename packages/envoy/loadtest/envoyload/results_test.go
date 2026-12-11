@@ -534,8 +534,9 @@ func requireStoredRecordSchema(t *testing.T, store ObjectReader, object string) 
 	}
 }
 
-// storedRecordSchemaError is the schema's refusal of the stored object, nil where it takes it.
-func storedRecordSchemaError(t *testing.T, store ObjectReader, object string) error {
+// resultsSchema is results-v1.schema.json compiled at fragment, the whole schema where fragment
+// is empty.
+func resultsSchema(t *testing.T, fragment string) *jsonschema.Schema {
 	t.Helper()
 	schemaBytes, err := os.ReadFile("testdata/results-v1.schema.json")
 	if err != nil {
@@ -551,14 +552,21 @@ func storedRecordSchemaError(t *testing.T, store ObjectReader, object string) er
 	if err := compiler.AddResource(location, document); err != nil {
 		t.Fatal(err)
 	}
-	target := location
-	if object == startedObject {
-		target += "#/$defs/started"
-	}
-	schema, err := compiler.Compile(target)
+	schema, err := compiler.Compile(location + fragment)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return schema
+}
+
+// storedRecordSchemaError is the schema's refusal of the stored object, nil where it takes it.
+func storedRecordSchemaError(t *testing.T, store ObjectReader, object string) error {
+	t.Helper()
+	fragment := ""
+	if object == startedObject {
+		fragment = "#/$defs/started"
+	}
+	schema := resultsSchema(t, fragment)
 	data, err := store.ReadObject(context.Background(), object, "")
 	if err != nil {
 		t.Fatal(err)
