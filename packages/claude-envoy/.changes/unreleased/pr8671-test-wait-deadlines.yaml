@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Plugin tests wait for synchronization facts until the test deadline. Shell smoke checks use the caller's deadline. Real-Codex exit checks read process state for liveness. Roster reads that decide a case use that wait's deadline.
+  Plugin tests wait for synchronization facts until the test deadline. Shell smoke checks use the caller's deadline. Real-Codex exit checks read process state for liveness. Roster reads that decide a case use that wait's deadline. Real-Codex appended-log readers parse only newline-terminated lines.
 time: 2026-12-11T01:12:09Z
 custom:
   Issue: pr8671
