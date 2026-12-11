@@ -21,6 +21,7 @@
     "why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first"
   ],
   "hosted": [
+    {"script":"infra-8409-diagnose-daemon.sh","go_version_file":"packages/daemon/go.mod","apt":["tmux"],"bun":true,"omp":true,"evidence_variable":"","timeout_minutes":35,"why_hosted":"Scratch CI comparison.","dispatch_only":true,"jj":true},
     {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
