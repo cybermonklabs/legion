@@ -100,8 +100,7 @@ func (s *server) callerPrincipal(r *http.Request) string {
 // principal than the one actor's credential acts for (actsFor, callerPrincipal), are no reply it
 // allows. A lookup the listener did not answer (dispatchenvoy.ErrUnavailable) is the error, which
 // the route answers 503 ENVOY_UNAVAILABLE: whether this session may answer is the listener's to
-// say, and a refusal would end a reply its host could make again. The error names the route, or
-// the session the attempt was made for, and not the actor.
+// say, and a refusal would end a reply its host could make again.
 func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (roleHolderReply, error) {
 	verdict := roleHolderReply{route: route}
 	parsed, err := model.ParseRoute(route)

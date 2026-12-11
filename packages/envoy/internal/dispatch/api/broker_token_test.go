@@ -1814,11 +1814,6 @@ func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 	}
 }
 
-// TestAJobTokenWritesOnlyAsItsOwnSession: a job's token proved one session, and a write whose body
-// names another is refused 403 ACTOR_SESSION_MISMATCH, as for every broker token, so a job writes
-// under no session but its own. The refusal names no session and points the caller at
-// GET /api/v1/whoami for the one its token carries, as
-// TestABrokerTokenRefusesABodyActorNamingAnotherSession holds every broker token's.
 func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
