@@ -12,12 +12,14 @@
  *  are full-width and kana characters, which no fixture holds, so a document holds a step's text
  *  only once the step is in it.
  *
- *  The selection rows (`SELECTIONS`) also read the head's comment drawing its mark (`DrawnMark`,
- *  `./surfaces.ts`): ArrowRight from the caret before the comment and ArrowLeft from the caret
- *  after it put a node selection over it, and Shift+ArrowRight from before it a text selection,
- *  each as pinned main does. The page's selection then covers the comment, and its box draws its
- *  mark and still paints no glyph of it; it draws none at the start, nor once a further arrow key
- *  has moved the caret past the comment. */
+ *  The selection rows (`SELECTIONS`) put the head's selection over the comment: ArrowRight from
+ *  the caret before the comment and ArrowLeft from the caret after it put a node selection over
+ *  it, and Shift+ArrowRight from before it a text selection, each as pinned main does, and a
+ *  further arrow key then moves the caret past it. The comparison after each step holds the
+ *  comment's box to drawing its mark (`DrawnMark`, `./surfaces.ts`) and the page's selection to
+ *  covering it while that selection stands, and to neither at the start nor once the caret is
+ *  past the comment (`expectMarksFollowSelection`); the box paints no glyph of the comment in
+ *  any of them (`expectHtmlFollowsPredicate`). */
 
 import { baseUrl, createProject } from "../api";
 import { documentEditor } from "../editor";
@@ -30,7 +32,7 @@ import { compareStep, holdsForm, placeCaretInTask, type StepReading } from "./ke
 import { openLiveDocument } from "./mounts";
 import { PROJECT } from "./rows";
 import { seedDocument } from "./seed";
-import { markExtent, type RowEvidence, settledEditor } from "./surfaces";
+import { type RowEvidence, settledEditor } from "./surfaces";
 import { blockIdsOf, comparable } from "./trees";
 
 /** Two documents holding one fixture's tree, each open live on its build, writable and settled. */
@@ -295,36 +297,19 @@ export async function runTransition(
   expect(holdsForm(last.head.doc), `${name}: the hiding returns`).toBe(true);
 }
 
-/** Asserts the head draws its one comment as `marked` says: the page's selection covering it and
- *  its box drawing a mark no wider than a caret (`markExtent`), or neither. It paints no glyph of
- *  the comment either way. */
-function expectMark(reading: StepReading, marked: boolean): void {
-  expect(
-    reading.head.html.map((node) => ({
-      mark: markExtent(node),
-      selected: node.selected,
-      shown: node.shown,
-    })),
-    `${reading.step}: the selection ${marked ? "covers" : "leaves"} the comment, whose box ${
-      marked ? "draws its mark, the width of a caret," : "draws no mark"
-    } and no glyph`
-  ).toEqual([{ mark: marked ? "caret-wide" : "none", selected: marked, shown: false }]);
-}
-
 /** Runs `row` on `pair`: from the caret at the row's offset, compares and records the start, the
- *  row's key and its onward key, and asserts the head's selection after each key and its
- *  comment's mark at each reading: none at the start, the mark while the key's selection covers
- *  the comment, and none once the caret stands past it. */
+ *  row's key and its onward key, and asserts the head's selection after each key: the key's
+ *  selection over the comment, and then the caret past it. Each comparison holds the comment's
+ *  mark to that selection (`expectMarksFollowSelection`). */
 export async function runSelection(
   pair: KeyedPair,
   row: Selecting,
   evidence: RowEvidence
 ): Promise<void> {
-  const { position, start } = await startAt(pair, row.offset, row.name, evidence);
+  const { position } = await startAt(pair, row.offset, row.name, evidence);
   // The comment is a leaf of size one: right after the caret at offset 0, right before it at 1.
   const comment = row.offset === 0 ? position : position - 1;
   const past = row.offset === 0 ? comment + 1 : comment;
-  expectMark(start, false);
   const selecting = { key: row.key };
   const selected = await recordedStep(pair, evidence, stepName(row.name, 0, selecting), selecting);
   expect(
@@ -335,14 +320,12 @@ export async function runSelection(
       ? { anchor: comment, type: "node" }
       : { anchor: position, head: past, type: "text" }
   );
-  expectMark(selected, true);
   const onward = { key: row.onward };
   const moved = await recordedStep(pair, evidence, stepName(row.name, 1, onward), onward);
   expect(
     moved.head.selection,
     `${row.name}: ${row.onward} moves the caret past the comment`
   ).toEqual({ anchor: past, head: past, type: "text" });
-  expectMark(moved, false);
 }
 
 /** Runs the `remote-text` row on `pair`: a peer page of this tree, on the server of each build's

@@ -47,6 +47,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { createIssue, createProject, patchIssue } from "./api";
 import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-counting";
 import { searchPath } from "./search";
+import { settledValue } from "./settled";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import {
   excerptKeptRow,
@@ -59,7 +60,6 @@ import {
   sourceBytesRow,
 } from "./task-drawing/drawing-source-rows";
 import { formFixtures, negativeFixtures, originCase, slicedFixture } from "./task-drawing/fixtures";
-import { dragAcrossTask } from "./task-drawing/keys";
 import {
   askCardQuestion,
   expectCompleted,
@@ -119,7 +119,7 @@ import {
   htmlOccurrences,
   treeDifferences,
 } from "./task-drawing/trees";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 import { readStored, type StoredState, sameStored, storedForRecord } from "./witness/shadow";
 
@@ -365,6 +365,28 @@ test("task drawing/version-browser-parse: a version drawn from its own Markdown 
   }
   await evidence.attach();
 });
+
+/** Drags a selection with the mouse across the first paragraph of the first task `root` draws, as
+ *  a reader selects it, from the task's box into the block after the paragraph. The drag starts
+ *  just past the box, in its end margin, where the paragraph and its comment start: Chromium
+ *  starts no selection from a press on a checkbox. */
+async function dragAcrossTask(page: Page, root: Locator): Promise<void> {
+  const item = root.locator('li[data-item-type="task"]').first();
+  const box = item.locator('input[type="checkbox"]').first();
+  const block = item.locator("h1, h2, h3, h4, h5, h6, blockquote").first();
+  await expect(box, "the task's box is drawn").toBeVisible();
+  await expect(block, "the block after the task's first paragraph is drawn").toBeVisible();
+  await item.scrollIntoViewIfNeeded();
+  const { from, to } = await settledValue(
+    "where the task's box and the block after its first paragraph are drawn",
+    async () => ({ from: await box.boundingBox(), to: await block.boundingBox() })
+  );
+  if (from === null || to === null) throw new Error("the task form has no layout");
+  await page.mouse.move(from.x + from.width + 1, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.up();
+}
 
 // SLOW(>=2s): four documents written, each opened as its stored version and, its issue closed,
 // read-only, and a selection dragged with the mouse across each form in both.

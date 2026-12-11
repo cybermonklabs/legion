@@ -127,12 +127,15 @@ type PaintedRequest = { readonly read: "text" } | { readonly read: "editor"; rea
  *
  * An editor's read also gives each `html` node's element the outline it draws around its box
  * (`DrawnMark`): one whose style is neither `none` nor `hidden`, whose width is above zero and
- * whose colour is not wholly transparent, on a visible element, where the box it outsets has an
- * area above zero. The live editor draws the mark of a selected hidden comment as an outline,
- * which changes no layout and leaves the comment's glyphs clipped. It gives each element, too,
- * whether the page's selection covers it: whether the DOM range the browser selects starts at or
- * before the element and ends at or after it, as a reader's drag or ProseMirror's own selection
- * leaves it.
+ * whose colour is not wholly transparent, on a visible element whose effective opacity is above
+ * zero, where the box it outsets has an area above zero. The effective opacity is the element's
+ * computed `opacity` multiplied by each ancestor's up to the document element: an element at
+ * opacity 0, or inside an ancestor at opacity 0, draws its outline wholly transparent, though its
+ * own visibility and outline colour say nothing of it. The live editor draws the mark of a
+ * selected hidden comment as an outline, which changes no layout and leaves the comment's glyphs
+ * clipped. It gives each element, too, whether the page's selection covers it: whether the DOM
+ * range the browser selects starts at or before the element and ends at or after it, as a
+ * reader's drag or ProseMirror's own selection leaves it.
  */
 function paintedReading(root: Element, request: PaintedRequest): string | EditorState {
   const paints = (element: Element, look: CSSStyleDeclaration): boolean => {
@@ -157,6 +160,13 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
       return width > 0 && height > 0;
     });
   };
+  const opacity = (element: Element, look: CSSStyleDeclaration): number => {
+    let product = Number.parseFloat(look.opacity);
+    for (let at = element.parentElement; at !== null; at = at.parentElement) {
+      product *= Number.parseFloat(getComputedStyle(at).opacity);
+    }
+    return product;
+  };
   const marked = (element: Element, look: CSSStyleDeclaration): DrawnMark | null => {
     const width = Number.parseFloat(look.outlineWidth);
     const transparent =
@@ -166,7 +176,8 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
       look.outlineStyle === "none" ||
       look.outlineStyle === "hidden" ||
       !(width > 0) ||
-      transparent
+      transparent ||
+      !(opacity(element, look) > 0)
     ) {
       return null;
     }
@@ -209,15 +220,20 @@ function paintedReading(root: Element, request: PaintedRequest): string | Editor
     const html: DrawnHtml[] = [];
     view.state.doc.descendants((node, position) => {
       if (node.type.name !== "html") return true;
+      const value = String(node.attrs.value ?? "");
       const dom = view.nodeDOM(position);
       const element = dom instanceof Element ? dom : (dom?.parentElement ?? null);
-      const look = element?.isConnected ? getComputedStyle(element) : null;
+      if (element === null || !element.isConnected) {
+        html.push({ mark: null, position, selected: false, shown: false, value });
+        return false;
+      }
+      const look = getComputedStyle(element);
       html.push({
-        mark: element !== null && look !== null ? marked(element, look) : null,
+        mark: marked(element, look),
         position,
-        selected: element !== null && look !== null && selects(element),
-        shown: element !== null && look !== null && paints(element, look),
-        value: String(node.attrs.value ?? ""),
+        selected: selects(element),
+        shown: paints(element, look),
+        value,
       });
       return false;
     });
@@ -302,16 +318,19 @@ export function expectHtmlFollowsPredicate(
 export const CARET_MARK_MAX_WIDTH = 3;
 
 /** How an `html` node's element draws its mark: none, one no wider than a caret, or a wider one. */
-export function markExtent(node: DrawnHtml): "none" | "caret-wide" | "wider" {
+function markExtent(node: DrawnHtml): "none" | "caret-wide" | "wider" {
   if (node.mark === null) return "none";
   return node.mark.width <= CARET_MARK_MAX_WIDTH ? "caret-wide" : "wider";
 }
 
-/** Asserts that each `html` node the editor hides draws a mark the width of a caret exactly while
- *  the editor's own selection covers it whole - a node selection of it, or a text or
- *  whole-document selection across it - as the live editor marks it, and that no other `html`
- *  node draws one. A node is hidden where the tree's own occurrence at that place is the form's
- *  comment (`expectHtmlFollowsPredicate`). */
+/** Asserts that each `html` node the editor hides draws a mark the width of a caret, and that the
+ *  page's selection, its DOM range, covers the node's element, exactly while the editor's own
+ *  selection covers the node whole - a node selection of it, or a text or whole-document
+ *  selection across it - as the live editor marks it, and that no other `html` node draws one.
+ *  A node is hidden where the tree's own occurrence at that place is the form's comment
+ *  (`expectHtmlFollowsPredicate`, which also holds that a hidden node paints no glyph). Each
+ *  node is asserted on its own, so a failure names the node, and whether the editor's selection
+ *  covered it. */
 export function expectMarksFollowSelection(
   state: EditorState,
   occurrences: readonly HtmlOccurrence[],
@@ -329,15 +348,22 @@ export function expectMarksFollowSelection(
       position + 1 <= Math.max(anchor, head)
     );
   };
-  expect(
-    state.html.map((node) => ({ mark: markExtent(node), value: node.value })),
-    `${what}: each hidden html node draws a mark the width of a caret exactly while the selection covers it`
-  ).toEqual(
-    state.html.map((node, index) => ({
-      mark: occurrences[index]?.qualifies === true && covers(node.position) ? "caret-wide" : "none",
-      value: node.value,
-    }))
-  );
+  for (const [index, node] of state.html.entries()) {
+    const at = `${what}: the html node at ${node.position}`;
+    if (occurrences[index]?.qualifies !== true) {
+      expect(markExtent(node), `${at}, which the editor shows, draws no mark`).toBe("none");
+    } else if (covers(node.position)) {
+      expect(
+        { mark: markExtent(node), selected: node.selected },
+        `${at}, hidden and covered by the editor's selection, draws a mark the width of a caret, and the page's selection covers its element`
+      ).toEqual({ mark: "caret-wide", selected: true });
+    } else {
+      expect(
+        { mark: markExtent(node), selected: node.selected },
+        `${at}, hidden and left by the editor's selection, draws no mark, and the page's selection leaves its element`
+      ).toEqual({ mark: "none", selected: false });
+    }
+  }
 }
 
 /** The words of `root` a person sees, as the browser lays them out, without the text of any
