@@ -213,8 +213,8 @@ func TestPendingRefusalAndBrokerMovedEndsCommitTogether(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			capture, m, enr, key, _ := newGrantLogFixture(t, "private-pending-"+mode)
 			verifies, stale := staleAfterOneThatVerifies(t, m, enr, key)
-			// Use the real Replay, including synchronous prune, rather than the
-			// older fixture's insert-only replay mirror.
+			// Use the real Replay of a new Service, whose first pool Replay prunes,
+			// rather than the older fixture's insert-only replay mirror.
 			m.Replay = (&enroll.Service{Store: m.Store}).Replay
 			expired := uuid.NewString()
 			if _, err := m.Store.Pool.Exec(t.Context(), `insert into proof_jtis(jti,expires_at) values($1,now()-interval '1 minute')`, expired); err != nil {

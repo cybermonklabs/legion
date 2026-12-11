@@ -45,10 +45,10 @@
       "route": "POST /v1/requests; POST /v1/grants/{id}/values",
       "legacy": "No new code; PROOF_INVALID or REQUEST_INVALID only on a repeated JTI",
       "stage": "independent authentication maintenance",
-      "site": "enroll/enroll.go:Service.Replay (3141-3157)",
+      "site": "enroll/enroll.go:Service.Replay and Service.jtiPruneDue (3192-3236)",
       "inputs": "Fresh JTI and expiry; expired proof_jtis rows; ordinary context without an OAuth transaction",
-      "current": "Pool INSERT ON CONFLICT spends a fresh JTI, then synchronously prunes expires_at < now() on the pool, ignoring the prune error. An already-recorded JTI returns before pruning. No scheduling or background worker is used.",
-      "required": "Preserve the insert, synchronous pruning, ignored prune error and retention rule independently of the later deciding transaction. Positive reads must show spent and pruned rows after refusal-audit failure; do not clear a JTI to make signed bytes reusable.",
+      "current": "Pool INSERT ON CONFLICT spends a fresh JTI. The Replay then prunes expires_at < now() on the pool, ignoring the prune error, when jtiPruneDue answers true: at the Service's first pool Replay, then at most once a jtiPruneEvery (one minute). An already-recorded JTI returns before pruning. No background worker is used.",
+      "required": "Preserve the insert, the existing prune rule (first pool Replay of a Service, then at most once a jtiPruneEvery), ignored prune error and retention rule independently of the later deciding transaction. Positive reads must show spent and pruned rows after refusal-audit failure; do not clear a JTI to make signed bytes reusable.",
       "holder": "contract-refusals/replay-prune-boundary; native enroll/enroll.go:Service.Replay"
     },
     {
