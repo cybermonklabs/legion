@@ -1,6 +1,7 @@
 /** The test targets of `packages/dispatch` and `packages/proof-editor` that run a command of the
  *  two packages, read out of their `BUILD.bazel` files: each call of the Bun macros
- *  `bun_script_test` and `bun_test` (`bazel/bun/defs.bzl`) but one tagged `manual`.
+ *  `bun_script_test` and `bun_test` (`bazel/bun/defs.bzl`) and of `harness_test`
+ *  (`bazel/sh/defs.bzl`) but one tagged `manual`.
  *
  *  CI runs each of them: every test target of the graph is held by a unit of some job, which the
  *  every-test-target-in-a-unit case of `.github/scripts/ci-bazel-jobs.test.sh` holds, so a job runs
@@ -8,16 +9,19 @@
  *  workflow step's `run:` is one, and the census reads both: the `scripts` group's first kind of
  *  place, and `scripts/check-programs.ts`'s programs CI compiles.
  *
- *  The reader takes a target's command from five of its attributes, each written as a literal:
- *  `name`, `script` and `directory` a string (`script` may be `None`), `bun_args`, `command` and
- *  `tags` a list of strings. Any other form of one of those five (a variable, a concatenation, a
- *  `glob`, a call inside a list comprehension) is refused by name: the reader evaluates no
- *  Starlark, and a command it cannot read would make the census pass over a step it never saw. It
- *  reads no other attribute. The command is the macro's own, restated from `bazel/bun/defs.bzl`:
+ *  The reader takes a target's command from seven of its attributes, each written as a literal:
+ *  `name`, `script`, `directory` and `src` a string (`script` may be `None`), `bun_args`,
+ *  `command` and `tags` a list of strings. Any other form of one of those seven (a variable, a
+ *  concatenation, a `glob`, a call inside a list comprehension) is refused by name: the reader
+ *  evaluates no Starlark, and a command it cannot read would make the census pass over a step it
+ *  never saw. It reads no other attribute. The command is the macro's own, restated from
+ *  `bazel/bun/defs.bzl` and `bazel/sh/defs.bzl`:
  *
  *  - `bun_script_test`: `command` where given, else `bun run <script, else name> <bun_args...>`.
  *  - `bun_test`: `bun run <script> <bun_args...>`, `script` being `test` where not given, and
  *    `bun test <bun_args...>` where `script = None`.
+ *  - `harness_test`: `bash <src>`, where src is a file of the package; a src of another package
+ *    (`//...`) runs no command of the two packages, so the reader takes none from it.
  *
  *  Each runs from `directory` where given (a path from the repository's root, `.` the root
  *  itself), else from the directory of its `BUILD.bazel`. */
@@ -27,12 +31,12 @@ import { join } from "node:path";
 /** The two packages whose `BUILD.bazel` files the reader reads, repository-relative. */
 export const BAZEL_PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
 
-/** The Bun macros whose calls are targets the reader reads (`bazel/bun/defs.bzl`). */
-const MACROS = ["bun_script_test", "bun_test"] as const;
+/** The macros whose calls are targets the reader reads (bazel/bun/defs.bzl, bazel/sh/defs.bzl). */
+const MACROS = ["bun_script_test", "bun_test", "harness_test"] as const;
 type Macro = (typeof MACROS)[number];
 
 /** The attributes the reader takes a command from; it reads no other. */
-const READ = new Set(["name", "script", "directory", "bun_args", "command", "tags"]);
+const READ = new Set(["name", "script", "directory", "src", "bun_args", "command", "tags"]);
 
 /** One target: where it stands, the command it runs and the directory it runs that from. */
 export interface BazelStep {
@@ -164,7 +168,7 @@ function readCall(
   const tags = values.get("tags") ?? [];
   if (!isList(tags)) return refuse("its tags are no list");
   if (tags.includes("manual")) return null;
-  const directory = values.get("directory") ?? pkg;
+  const directory = macro === "harness_test" ? pkg : (values.get("directory") ?? pkg);
   if (typeof directory !== "string") return refuse("its directory is no string");
   const bunArgs = values.get("bun_args") ?? [];
   if (!isList(bunArgs)) return refuse("its bun_args are no list");
@@ -182,6 +186,10 @@ function readCall(
     } else {
       words = ["bun", "run", typeof script === "string" ? script : name, ...bunArgs];
     }
+  } else if (macro === "harness_test") {
+    const src = values.get("src");
+    if (typeof src !== "string" || src.startsWith("//")) return null;
+    words = ["bash", src];
   } else {
     if (values.has("command")) return refuse("bun_test takes no command");
     const bunScript: string | null = values.has("script") ? (script ?? null) : "test";

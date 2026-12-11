@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
 # contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
@@ -226,6 +226,55 @@ bun_script_test(
     git_index = True,
     script = "census:structure",
     tags = ["quality"],
+)
+
+# Job dispatch-ui's clone gate (`bun run check:clones`, web/scripts/clone-gate.ts): the scan and
+# the marks over the dashboard's and the proof editor's production sources, and the ratchet of the
+# baseline against the base's. The ratchet reads the base's baseline out of git's history and, on
+# a merge group, runs edited-migrations-base.sh, which fetches, so the gate runs in the checkout
+# outside the sandbox (web/scripts/check-clones.sh), with Bazel's Bun and the jscpd of Bazel's
+# install (JSCPD_BIN), so a checkout with no node_modules runs it too. BASE is a local run's base
+# (bazel/prepush.sh's merge base), CI_COMPARISON_KIND=none the no-base fact, and on CI the gate
+# reads GITHUB_EVENT_NAME and the payload at GITHUB_EVENT_PATH.
+harness_test(
+    name = "check_clones",
+    src = "web/scripts/check-clones.sh",
+    args = [
+        "$(rlocationpath @bun//:bun)",
+        "$(rlocationpath @bun_deps//:package.json)",
+    ],
+    checkout = True,
+    data = [
+        "bunfig.toml",
+        "package.json",
+        "web/scripts/clone-gate.ts",
+        "web/scripts/jscpd-baseline.json",
+        "//:.bun-version",
+        "//:bun_install_inputs",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
+        "//packages/proof-editor:srcs",
+        "@bun//:bun",
+        "@bun_deps//:package.json",
+    ] + glob(
+        ["web/src/**"],
+        exclude = [
+            "web/src/**/*.test.ts",
+            "web/src/**/*.test.tsx",
+            "web/src/**/__tests__/**",
+        ],
+    ),
+    env_inherit = [
+        "BASE",
+        "CI_COMPARISON_KIND",
+        "GITHUB_EVENT_NAME",
+        "GITHUB_EVENT_PATH",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
 )
 
 # What the web app's build reads: what every target reads, and every test file of web/. Tailwind
