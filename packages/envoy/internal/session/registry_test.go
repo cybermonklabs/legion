@@ -273,13 +273,16 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	// An expiring entry could hide a delete that removed nothing.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
-	reg.Put("ses_del", entry)
+	if err := reg.Put("ses_del", entry); err != nil {
+		t.Fatalf("seed ses_del: %v", err)
+	}
 
 	if err := reg.Delete(context.Background(), "ses_del"); err != nil {
 		t.Fatalf("delete failed: %v", err)

@@ -1,7 +1,8 @@
 package main
 
 // The files of testdata/golangci are the real executables' outputs, which prove's reader and
-// version rule must read. They were captured in the official image golang:1.27.3 at the digest
+// version rule must read. They were captured, the three golist files apart, in the official image
+// golang:1.27.3 at the digest
 // sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e (go1.27.3 linux/amd64),
 // with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0 installed by
 //
@@ -22,9 +23,9 @@ package main
 //	report-refusals.json      golangci-lint run -c config.yml --enable-only depguard --output.json.path report-refusals.json --output.text.path stderr ./refused/...  (exit 1)
 //	report-clean.json         the same over ./allowed/...  (exit 0)
 //	report-missing.json       the same over ./missing/...  (exit 0: depguard loads in syntax mode, so no typecheck finding)
-//	golist-missing.json       go list -e -json -deps ./missing/...
-//	golist-ok.json            go list -e -json -deps ./allowed/...
-//	golist-ignored.json       GOOS=linux go list -e -json -deps ./ignored/...
+//	golist-missing.json       go list -e -json=<fields> -deps ./missing/..., with the fields that goListJSON names
+//	golist-ok.json            the same over ./allowed/...
+//	golist-ignored.json       GOOS=linux, the same over ./ignored/...
 //	version-short-custom.txt  custom-gcl version --short
 //
 // where custom-gcl is what `golangci-lint custom -v --destination <dir>` built, over its
@@ -32,8 +33,10 @@ package main
 // bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
 // as the stock build, which the lint step passes by --golangci-lint.
 //
-// typecheck.json.out is copied from tools/quality/internal/tools/testdata/golangci/, where
-// TestGolangciTypecheckIsUnreadable reads it: what `GOWORK=off golangci-lint run --config
+// The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
+// GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.
+//
+// typecheck.json.out is what `GOWORK=off golangci-lint run --config
 // .golangci.yml --output.json.path typecheck.json.out --output.text.path stderr ./cmd/tidy` wrote,
 // with golangci-lint v2.15.0 and the repository's .golangci.yml, over a module example.com/capture
 // whose cmd/tidy/main.go holds `var count int = "three"`: one finding of the linter typecheck. It
@@ -240,9 +243,21 @@ while [ $# -gt 0 ]; do
   shift
 done
 `)
-		files := proofFiles()
-		files[golangciPinFile] = "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n"
-		root := proofRepo(t, proofModules(), files)
+		// Three modules populate both runs without loading stdlib or external package graphs.
+		modules := map[string]*moduleSpec{
+			"deploys":  {nil, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
+			"app":      {[]string{"dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
+			"loadtest": {nil, []string{tables.EnvoyTree + "/loadtest"}},
+		}
+		files := map[string]string{
+			claimPath("app/app.go"):                           "package app\n",
+			tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+			tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
+			tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+			tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
+			golangciPinFile: "package tools\n\nconst GolangciVersion = \"v2.15.0\"\n",
+		}
+		root := proofRepo(t, modules, files)
 		status, stdout, stderr := runCommandOutput(t, root, "prove", "--golangci-lint", stub)
 		if status != 1 {
 			t.Fatalf("prove with a stub that reports no finding exits %d, want 1: %s", status, stderr)

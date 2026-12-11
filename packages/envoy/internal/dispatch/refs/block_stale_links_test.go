@@ -136,7 +136,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 // requireCurrentOut fails unless the block node address holds exactly the current relations of
 // kind want names, each `<to_kind>/<to_id>`, in the store's order.
-func requireCurrentOut(t *testing.T, q Queryer, address, kind string, want []string, when string) {
+func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want []string, when string) {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), q, BlockNodeKind, address, []string{kind})
 	if err != nil {
