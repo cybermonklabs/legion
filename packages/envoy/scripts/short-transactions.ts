@@ -4110,7 +4110,7 @@ const SITES: Site[] = [
   },
   {
     id: "lens-invoke",
-    site: "api.invokeLens (POST /api/v1/issues/{key}/lenses)",
+    site: "api.invokeLensFrom (POST /api/v1/issues/{key}/lenses)",
     lock: "owner",
     key: issueKey,
     setup: ["issue"],
