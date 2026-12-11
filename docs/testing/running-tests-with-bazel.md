@@ -39,7 +39,7 @@ The tool names are `bun`, `bun_checkout`, `carry_typescript`, `curl`, `go`, `go_
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
 - `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
-  After Bun installs into the private `@bun_deps` tree, its creator completes missing cyclic peer-bin links from the resolved package links and their `bin` metadata.
+  After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
   It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
   Archive creation and verification never repair the input tree.
   The wrapper runs `bazel/tools/bun-checkout.sh`, which publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.

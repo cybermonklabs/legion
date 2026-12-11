@@ -177,7 +177,6 @@ runs:
           chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
-        python3 "$GITHUB_ACTION_PATH/runtime_inputs.py" runner >> "$GITHUB_ENV"
         # The caches every Bazel command of this job reads: `common` applies an option to each
         # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
         # cache as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps
@@ -305,6 +304,26 @@ runs:
         chmod +x "$binary"
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"
+
+    # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
+    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. bazel-test calls the
+    # copied binary for the service identities. A query-only job runs no test and skips it.
+    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+    - name: Record runner and service input identities
+      if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # As in bazel-test: Bazel writes its client's environment into its build events.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        started=$(date +%s%N)
+        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+        execution_root=$(bazel info --config=ci execution_root)
+        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
+        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+        echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache
       if: always()
