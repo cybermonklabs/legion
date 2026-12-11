@@ -37,7 +37,7 @@
     "x-auth": "any"
   },
   "put": {
-    "description": "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY.",
+    "description": "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "putApiV1SettingsNewIssue",
     "parameters": [
       {
@@ -99,10 +99,13 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-write-scope": "deployment"
   },
   "delete": {
-    "description": "Remove the stored new-issue defaults and restore the deployment's environment defaults. A bearer whose credential proves no session names its acting session in actor.",
+    "description": "Remove the stored new-issue defaults and restore the deployment's environment defaults. A bearer whose credential proves no session names its acting session in actor. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "deleteApiV1SettingsNewIssue",
     "parameters": [
       {
@@ -156,6 +159,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-write-scope": "deployment"
   }
 }

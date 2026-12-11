@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY.",
+    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "putApiV2ProjectsByKeyDeliveryRankOrder",
     "parameters": [
       {
@@ -70,6 +70,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
@@ -96,6 +99,7 @@
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_NOT_FOUND": 404,
@@ -113,7 +117,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Reset the project's delivery rank order to the database column default and answer the effective setting. A changed effective setting appends a project update event.",
+    "description": "Reset the project's delivery rank order to the database column default and answer the effective setting. A changed effective setting appends a project update event. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "deleteApiV2ProjectsByKeyDeliveryRankOrder",
     "parameters": [
       {
@@ -182,6 +186,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
@@ -207,6 +214,7 @@
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_NOT_FOUND": 404,

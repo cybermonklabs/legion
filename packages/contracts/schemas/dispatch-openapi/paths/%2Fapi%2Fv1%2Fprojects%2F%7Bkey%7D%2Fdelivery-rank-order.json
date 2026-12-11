@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY.",
+    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "putApiV1ProjectsByKeyDeliveryRankOrder",
     "parameters": [
       {
@@ -70,10 +70,13 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Reset the project's delivery rank order to the database column default and answer the effective setting. A changed effective setting appends a project update event.",
+    "description": "Reset the project's delivery rank order to the database column default and answer the effective setting. A changed effective setting appends a project update event. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "deleteApiV1ProjectsByKeyDeliveryRankOrder",
     "parameters": [
       {
@@ -142,6 +145,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-write-scope": "project"
   }
 }

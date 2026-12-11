@@ -13,11 +13,11 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/projects/{key}/delivery-rank-order", Auth: authAny,
 		Resource: "delivery-rank-order", Kind: kindSingleton,
-		Description: "Reset the project's delivery rank order to the database column default and answer the effective setting. A changed effective setting appends a project update event.",
+		Description: "Reset the project's delivery rank order to the database column default and answer the effective setting. A changed effective setting appends a project update event. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     s.deleteDeliveryRankOrder,
 		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape:       routeShape{Status: http.StatusOK, Response: deliveryRankOrder{}},
-		Scope:       scopeProject, ProjectOf: projectPathProject,
+		Scope:       scopeProject, ProjectOf: projectPathProject, OAuthScopes: settingsScope,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
 	}
 })

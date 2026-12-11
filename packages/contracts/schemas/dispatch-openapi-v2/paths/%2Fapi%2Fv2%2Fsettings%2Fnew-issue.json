@@ -80,7 +80,7 @@
     }
   },
   "put": {
-    "description": "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY.",
+    "description": "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "putApiV2SettingsNewIssue",
     "parameters": [
       {
@@ -142,6 +142,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
@@ -168,6 +171,7 @@
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
@@ -184,7 +188,7 @@
     "x-write-scope": "deployment"
   },
   "delete": {
-    "description": "Remove the stored new-issue defaults and restore the deployment's environment defaults. A bearer whose credential proves no session names its acting session in actor.",
+    "description": "Remove the stored new-issue defaults and restore the deployment's environment defaults. A bearer whose credential proves no session names its acting session in actor. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "deleteApiV2SettingsNewIssue",
     "parameters": [
       {
@@ -238,6 +242,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
@@ -263,6 +270,7 @@
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_SCOPE_DEPLOYMENT": 403,

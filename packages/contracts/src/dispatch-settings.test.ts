@@ -266,6 +266,138 @@ test("each declared setting has its v2 route or an explicit v1-only reason", () 
   expect(missing(withoutPatch)).toContain("PUT /api/v1/projects/{key}/default-repository");
 });
 
+interface ScopedOperation {
+  readonly "x-oauth-scopes"?: readonly string[];
+  readonly "x-authorities"?: readonly {
+    readonly in: string;
+    readonly name: string;
+    readonly value?: string;
+    readonly scopes: readonly string[];
+  }[];
+}
+
+// The members of PATCH /api/v2/projects/{key} that write the declared settings it carries.
+const PATCH_SETTING_MEMBERS: Record<string, string> = {
+  "PUT /api/v1/projects/{key}/default-assignee": "default_assignee",
+  "PUT /api/v1/projects/{key}/default-repository": "default_repository",
+  "PUT /api/v1/projects/{key}/proven-sessions": "proven_sessions",
+  "DELETE /api/v1/projects/{key}/proven-sessions": "proven_sessions",
+};
+
+function scopedOperation(paths: OpenApiPaths, operation: string): ScopedOperation | undefined {
+  const [method = "", path = ""] = operation.split(" ");
+  return paths[path]?.[method.toLowerCase()] as ScopedOperation | undefined;
+}
+
+function routeNeedsSettings(operation: ScopedOperation | undefined): boolean {
+  return operation?.["x-oauth-scopes"]?.includes("settings") ?? false;
+}
+
+// A rule on the member's presence, with no value, holds every value the member can carry.
+function memberNeedsSettings(operation: ScopedOperation | undefined, member: string): boolean {
+  return (
+    operation?.["x-authorities"]?.some(
+      (rule) =>
+        rule.in === "body" &&
+        rule.name === member &&
+        rule.value === undefined &&
+        rule.scopes.includes("settings")
+    ) ?? false
+  );
+}
+
+// Every write of a declared setting, on both versions, and the place each must name the
+// `settings` scope: the route's own scopes, or the PATCH member's authority.
+function settingsWritesWithoutScope(v1: OpenApiPaths, v2: OpenApiPaths): string[] {
+  const missing: string[] = [];
+  for (const operation of declaredOperations(Object.values(DISPATCH_SETTINGS))) {
+    if (operation.startsWith("GET ")) continue;
+    if (!routeNeedsSettings(scopedOperation(v1, operation))) missing.push(operation);
+    if (V1_ONLY[operation]) continue;
+    const member = PATCH_SETTING_MEMBERS[operation];
+    if (member !== undefined) {
+      if (!memberNeedsSettings(scopedOperation(v2, "PATCH /api/v2/projects/{key}"), member)) {
+        missing.push(`PATCH /api/v2/projects/{key} ${member}`);
+      }
+      continue;
+    }
+    const twin = operation.replace("/api/v1/", "/api/v2/");
+    if (!routeNeedsSettings(scopedOperation(v2, twin))) missing.push(twin);
+  }
+  return missing;
+}
+
+// The daemon publishes the gated steps at every boot with a credential that holds no scope, so
+// neither route that takes them may need `settings`.
+function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): string[] {
+  const needing: string[] = [];
+  const put = "PUT /api/v1/projects/{key}/gated-steps";
+  if (routeNeedsSettings(scopedOperation(v1, put))) needing.push(put);
+  const patch = scopedOperation(v2, "PATCH /api/v2/projects/{key}");
+  if (
+    routeNeedsSettings(patch) ||
+    patch?.["x-authorities"]?.some(
+      (rule) => rule.name === "gated_steps" && rule.scopes.includes("settings")
+    )
+  ) {
+    needing.push("PATCH /api/v2/projects/{key} gated_steps");
+  }
+  return needing;
+}
+
+test("every write of a declared setting needs the settings scope, in v1 and v2, and gated steps do not", () => {
+  const read = (file: string) =>
+    (JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as { paths: OpenApiPaths })
+      .paths;
+  const v1 = read("dispatch-openapi.json");
+  const v2 = read("dispatch-openapi-v2.json");
+  expect(settingsWritesWithoutScope(v1, v2)).toEqual([]);
+  expect(gatedStepsWritesNeedingSettings(v1, v2)).toEqual([]);
+
+  // Controls: the checks see a route that lost the scope, a PATCH member that lost its authority,
+  // and a gated-steps write that gained the scope.
+  const daemonPath = "/api/v2/projects/{key}/legion/daemon";
+  const withoutDaemonScope = {
+    ...v2,
+    [daemonPath]: {
+      ...v2[daemonPath],
+      put: { ...scopedOperation(v2, `PUT ${daemonPath}`), "x-oauth-scopes": [] },
+    },
+  };
+  expect(settingsWritesWithoutScope(v1, withoutDaemonScope)).toEqual([`PUT ${daemonPath}`]);
+  const patchPath = "/api/v2/projects/{key}";
+  const patch = scopedOperation(v2, `PATCH ${patchPath}`);
+  const withoutAssigneeRule = {
+    ...v2,
+    [patchPath]: {
+      ...v2[patchPath],
+      patch: {
+        ...patch,
+        "x-authorities": patch?.["x-authorities"]?.filter((rule) => rule.name !== "default_assignee"),
+      },
+    },
+  };
+  expect(settingsWritesWithoutScope(v1, withoutAssigneeRule)).toEqual([
+    "PATCH /api/v2/projects/{key} default_assignee",
+  ]);
+  const gatingSteps = {
+    ...v2,
+    [patchPath]: {
+      ...v2[patchPath],
+      patch: {
+        ...patch,
+        "x-authorities": [
+          ...(patch?.["x-authorities"] ?? []),
+          { in: "body", name: "gated_steps", scopes: ["settings"] },
+        ],
+      },
+    },
+  };
+  expect(gatedStepsWritesNeedingSettings(v1, gatingSteps)).toEqual([
+    "PATCH /api/v2/projects/{key} gated_steps",
+  ]);
+});
+
 test("both setting write routes declare INVALID_BODY in v1 and v2", () => {
   for (const [version, file] of [
     ["v1", "dispatch-openapi.json"],

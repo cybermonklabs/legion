@@ -15,7 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"setting change wakes the intake to read when due, unless the next message or an in-progress read " +
 			"supplies the starting point first. The URL points Dispatch at a host and belongs to the deployment. " +
 			"A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This " +
-			"write appends no event. The settings row records who created it and when it last changed.",
+			"write appends no event. The settings row records who created it and when it last changed. Needs " +
+			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler: s.putLegionSetting,
 		Body:    requestBody{Kind: bodyJSON, Type: putLegionSettingInput{}},
 		Shape:   routeShape{Status: http.StatusOK, Response: legion.Settings{}},
@@ -23,7 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 		// serves and does not belong to it: pointing Dispatch at a host is the deployment's
 		// write, so a credential whose scope names one project is refused it by name, the
 		// project its path names included.
-		Scope:      scopeDeployment,
-		OfINFRA979: true,
+		Scope:       scopeDeployment,
+		OAuthScopes: settingsScope,
+		OfINFRA979:  true,
 	}
 })

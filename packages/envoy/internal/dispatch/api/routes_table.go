@@ -197,10 +197,12 @@ type routeScopeSet []string
 
 // v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
 // routes acting as the caller's person, and person plus approve for routes that settle what a
-// person settles.
+// person settles. settingsScope is the set of a route that writes Dispatch settings alone, which
+// route files of both versions share.
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
+	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
