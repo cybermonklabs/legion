@@ -1,12 +1,16 @@
 kind: Changed
 body: |-
-  Three instructions join the role prompts. The step workers and the merger
+  Four instructions join the role prompts. The step workers and the merger
   (`mechanics/headless.md`) and the owners (`go/architect-common.md`) are told that a wait ends
   on the first outcome that settles it, failure included: a wait for a Kubernetes Job, a run or a
   check waits for it to finish whichever way it ends, never for its success alone, which sits out
   its whole timeout after a failure. Before a turn ends with a `WAITING` line that an earlier turn
   also ended with, the agent reads again what it waits on and acts in that turn on what has
-  already arrived. The phase workers' common core (`core/common.md`) says that before a command
+  already arrived. A worker whose work waits for another issue's change to merge tells its
+  architect, which adds that issue to the `blocked_by` of the worker's issue
+  (`dispatch issue-update --blocked-by`, which replaces the whole list), so the issue gives its
+  admission slot back until that issue is done; a wait on a deploy, a person or a CI run is not
+  such a wait. The phase workers' common core (`core/common.md`) says that before a command
   expected to run longer than half an hour, the agent makes sure the head, the base and the data
   it reads have settled and first runs the cheapest check that could make the result useless, and
   writes the command's whole output to a file rather than cutting it with `tail` or `head`. The
