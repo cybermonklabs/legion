@@ -7133,9 +7133,9 @@ The description of each GET row in `GET /api/v1` and in the OpenAPI document say
 For a route of kind answers it also says what the route answers at a cut (`readEntry.AtACut`), and names each member that its answer can leave out.
 A route that is not a GET row says nothing of `as_of`, and refuses it (below).
 
-**Each GET row has one of three kinds** (`readEntry.AsOf`, `internal/dispatch/api/read_classes.go`), which the route's own declaration states in its read class: `routeDecl.Read` in a route file, or `routeRow.Read` in the row file of an `/api/v2` row.
+**Each GET row has one of four kinds** (`readEntry.AsOf`, `internal/dispatch/api/read_classes.go`), which the route's own declaration states in its read class: `routeDecl.Read` in a route file, or `routeRow.Read` in the row file of an `/api/v2` row.
 `register` refuses to mount a GET row whose declaration leaves the kind unset, as it refuses a row with no read class.
-It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/v2/me`, a row of kind answers whose read class has no `AtACut`, and a row of another kind whose read class has one.
+It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/v2/me`, `asOfMemberReads` on each row but the two reads of several records, a row of kind answers whose read class has no `AtACut`, and a row of another kind whose read class has one.
 
 - *Answers* (`asOfAnswers`): the route answers `as_of` and the cut of a read-only token.
   The descriptions on the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) name the members each of these routes can leave out.
@@ -7143,7 +7143,7 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
   A client sends a search at a cut to `GET /api/v1/search/results`, as it sends there each member that `GET /api/v1/search` does not declare (`everyBuildReadsSearch`, `packages/contracts/src/dispatch-api-constants.ts`).
   `TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument` holds the committed OpenAPI document to these declarations.
 
-- *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
+- *No history* (`asOfNoHistory`): each other GET row but the caller rows and the reads of several records: most `/api/v2` rows are of this kind, since `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
   Such a route answers the present only, and refuses `as_of` with `400 AS_OF_NOT_SERVED` before its handler runs.
   A `/api/v2` row whose query the decoder reads declares no `as_of`, and refuses it with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare.
   A read of this kind (`readWritesNothing`) refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, except for a caller-introspection route, which answers with no cut.
@@ -7154,6 +7154,11 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
   Each describes the caller now.
   Whoami refuses `as_of` with `400 AS_OF_NOT_SERVED`, except from a read-only token that carries a cut, whose `as_of` Dispatch does not read; `GET /api/v2/me` refuses it with `400 QUERY_KEY_UNKNOWN`.
   Each answers a read-only token that carries a cut, and its `cut` member names that cut.
+
+- *Member reads* (`asOfMemberReads`): the reads of several records, which run other rows' single reads.
+  Such a route keeps no history of its own and answers no `as_of`: it decodes its query, so it refuses `as_of` with `400 QUERY_KEY_UNKNOWN`, as it refuses every key it does not declare.
+  It puts no cut on its own context and refuses no read-only token that carries a cut before its members run.
+  Each member answers what its single read answers that caller: at the token's cut where that read answers `as_of`, and with `403 AS_OF_TOKEN_NOT_SERVED` in the member's own body where it holds no history.
 
 A route of the route table that is not a GET row refuses `as_of` with `400 AS_OF_NOT_SERVED` too, or with `400 QUERY_KEY_UNKNOWN` where the decoder reads its query.
 `GET /ws/live` and `/ws/doc/{room}` are not rows of the table, and `asOfGate` does not read their `as_of`.
