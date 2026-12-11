@@ -602,6 +602,19 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	// google-beta/services/sql/resource_sql_database_instance.go:449-462), so switching between
 	// ZONAL and REGIONAL updates the instance in place: Cloud SQL restarts it once, and the change
 	// cannot be stopped once started.
+	//
+	// DatabaseFlags sets cloudsql.enable_pg_textsearch to on, which makes Cloud SQL load
+	// pg_textsearch in shared_preload_libraries. Dispatch's migrations create that extension
+	// (20261208053027_pg_textsearch.up.sql), and a server that does not preload it refuses the
+	// create, so Dispatch's boot stops at that migration. Cloud SQL offers the flag on POSTGRES_17
+	// and POSTGRES_18 alone and marks it requiresRestart (`gcloud sql flags list
+	// --database-version=POSTGRES_N`, read 2026-12-10: POSTGRES_15 and POSTGRES_16 list no such
+	// flag), so the apply that sets it restarts an instance where it was off, once. The provider
+	// declares settings.database_flags as an optional set that is not computed
+	// (resource_sql_database_instance.go:558-563 at the commit above), and its settings update
+	// sends the whole set (:3067-3069 and :3149), so the component declares the instance's whole
+	// list of flags: a flag set on the instance outside this program is removed by the next apply
+	// that updates the instance, unless the program declares it.
 	instance, err := sql.NewDatabaseInstance(ctx, s.hostname, &sql.DatabaseInstanceArgs{
 		DatabaseVersion: pulumi.String(s.databaseVersion), Region: pulumi.String(s.region), DeletionProtection: pulumi.Bool(s.deletionProtection),
 		Settings: &sql.DatabaseInstanceSettingsArgs{
@@ -609,6 +622,7 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 			Tier:                      pulumi.String(s.databaseTier), Edition: pulumi.String("ENTERPRISE"), AvailabilityType: pulumi.String(s.databaseAvailabilityType), DiskType: pulumi.String("PD_SSD"), DiskSize: pulumi.Int(10), DiskAutoresize: pulumi.Bool(true),
 			IpConfiguration:     &sql.DatabaseInstanceSettingsIpConfigurationArgs{Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: network.ID(), SslMode: pulumi.String("ENCRYPTED_ONLY")},
 			BackupConfiguration: &sql.DatabaseInstanceSettingsBackupConfigurationArgs{Enabled: pulumi.Bool(true), PointInTimeRecoveryEnabled: pulumi.Bool(true), StartTime: pulumi.String("08:00"), TransactionLogRetentionDays: pulumi.Int(7), BackupRetentionSettings: &sql.DatabaseInstanceSettingsBackupConfigurationBackupRetentionSettingsArgs{RetainedBackups: pulumi.Int(14)}},
+			DatabaseFlags:       sql.DatabaseInstanceSettingsDatabaseFlagArray{sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")}},
 		},
 	}, instanceOpts...)
 	if err != nil {

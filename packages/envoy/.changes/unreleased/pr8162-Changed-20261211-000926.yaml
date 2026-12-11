@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `envoy-infra:gcp:Dispatch`'s own Cloud SQL instance now carries the database flag `cloudsql.enable_pg_textsearch` set to `on`, which Dispatch's pg_textsearch migration needs.
+  The first apply restarts an instance where the flag was off.
+  The component declares the instance's whole list of database flags, so that apply also removes a flag set on the instance outside the program.
+  Cloud SQL offers the flag on POSTGRES_17 and POSTGRES_18 only, so a stack on an earlier `databaseVersion` must upgrade first.
+  An instance that `existingDatabaseInstance` names must carry the flag itself.
+time: 2026-12-11T00:09:26Z
+custom:
+    Issue: pr8162
