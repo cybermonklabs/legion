@@ -33,20 +33,10 @@ type bootSidecarDialer struct {
 }
 
 func (d *bootSidecarDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	diagnostics := d.diagnostics
-	diagnostics.mu.Lock()
-	if diagnostics.canceling {
-		diagnostics.mu.Unlock()
+	if !d.diagnostics.admitDial() {
 		return nil, context.Canceled
 	}
-	diagnostics.activeDials++
-	diagnostics.mu.Unlock()
-	defer func() {
-		diagnostics.mu.Lock()
-		diagnostics.activeDials--
-		diagnostics.connectionChangedLocked()
-		diagnostics.mu.Unlock()
-	}()
+	defer d.diagnostics.endDial()
 	if address != d.origin || len(d.sidecars) == 0 {
 		err := errors.New("sidecar dial does not name the configured origin or has no sidecars")
 		call, _ := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall)

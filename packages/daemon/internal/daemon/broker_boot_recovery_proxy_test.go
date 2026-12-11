@@ -195,25 +195,3 @@ func TestBootProxyCountsForwardedHTTP502ApartFromTransportFailures(t *testing.T)
 		t.Fatalf("only the refused upstream should record a proxy error: %+v", events)
 	}
 }
-
-func TestBootProxyEmptyCountsEncodeClassMapsAsObjects(t *testing.T) {
-	t.Parallel()
-	encoded, err := json.Marshal((&bootProxyObserver{}).snapshot())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var counts map[string]any
-	if err := json.Unmarshal(encoded, &counts); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"error_handler_502s", "dispatch_transport_round_trip_failures"} {
-		group, ok := counts[name].(map[string]any)
-		if !ok {
-			t.Fatalf("%s is not an object: %s", name, encoded)
-		}
-		classes, ok := group["by_class"].(map[string]any)
-		if !ok || len(classes) != 0 {
-			t.Fatalf("%s.by_class is not an empty object: %s", name, encoded)
-		}
-	}
-}

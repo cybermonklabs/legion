@@ -180,7 +180,6 @@ type bootRun struct {
 	dispatch         *scratchDispatch
 	reader           http.RoundTripper
 	baseTransport    *http.Transport
-	transportOnce    sync.Once
 	roleLog          *slog.Logger
 	start            time.Time
 	originals, fresh []*bootRole
@@ -236,6 +235,9 @@ func TestBrokerBootRecoveryLive(t *testing.T) {
 	r.startDiagnostics()
 	t.Cleanup(r.reportPassThrough502)
 	r.infra = newBootInfrastructure(t, r.dir, r.traffic, r.diagnostics)
+	r.baseTransport = &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
+		TLSHandshakeTimeout: 30 * time.Second, DialContext: r.infra.dialer.DialContext}
+	r.diagnostics.registerTransport(r.baseTransport)
 	r.roleLog = slog.New(slog.NewJSONHandler(bootEvidenceFile(t, r.dir, "roles.log"), nil))
 	r.startDispatch()
 	t.Cleanup(r.stopDiagnosticRoots)
@@ -313,7 +315,8 @@ func (r *bootRun) startDispatch() {
 			p.SetURL(target)
 			p.Out = p.Out.WithContext(context.WithValue(p.Out.Context(), bootDiagnosticRequestIDKey{}, &atomic.Int64{}))
 		},
-		Transport:      r.transport(bootTransport{caller: "dispatch", source: bootDispatchSource, limit: bootDispatchDeadline}),
+		Transport: r.transport(bootTransport{caller: "dispatch", source: bootDispatchSource, limit: bootDispatchDeadline,
+			failed: r.proxyObserver.recordTransportError}),
 		ModifyResponse: r.proxyObserver.modifyResponse,
 		ErrorHandler:   r.proxyObserver.errorHandler,
 	})
@@ -379,15 +382,7 @@ func (r *bootRun) direct(method, path string, person bool, body any, want int) {
 // transport is a caller's side of the broker, with the origin's URL and a TLS connection
 // directly to an alternating sidecar for each call, as the sidecars close after one answer.
 func (r *bootRun) transport(out bootTransport) http.RoundTripper {
-	r.transportOnce.Do(func() {
-		r.baseTransport = &http.Transport{Proxy: nil, TLSClientConfig: r.infra.tls, DisableKeepAlives: true, ForceAttemptHTTP2: false,
-			TLSHandshakeTimeout: 30 * time.Second, DialContext: r.infra.dialer.DialContext}
-		r.diagnostics.registerTransport(r.baseTransport)
-	})
 	out.base = r.baseTransport
-	if out.caller == "dispatch" {
-		out.failed = r.proxyObserver.recordTransportError
-	}
 	out.traffic = r.traffic
 	out.diagnostics = r.diagnostics
 	return out

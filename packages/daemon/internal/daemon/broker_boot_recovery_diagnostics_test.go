@@ -113,6 +113,10 @@ type bootErrorFacts struct {
 	TLS        bool               `json:"tls"`
 	ExitCode   *int               `json:"exit_code,omitempty"`
 	ExitSignal *int               `json:"exit_signal,omitempty"`
+	// peerTLSAlert marks a TLS alert received over TCP: crypto/tls keeps its unexported alert
+	// inside a net.OpError. Only a received alert identifies the peer; a locally sent alert and
+	// arbitrary remote errors do not. Unexported, so no record encodes it.
+	peerTLSAlert bool
 }
 
 // bootDiagnostic is one line of transport-errors.jsonl. Side is the end that failed where the
@@ -305,6 +309,25 @@ func (d *bootDiagnostics) cancelOrphanDials() {
 	}
 }
 
+// admitDial counts a dial callback unless cancelOrphanDials has closed admission. An admitted
+// callback calls endDial once, after its final capture.
+func (d *bootDiagnostics) admitDial() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.canceling {
+		return false
+	}
+	d.activeDials++
+	return true
+}
+
+func (d *bootDiagnostics) endDial() {
+	d.mu.Lock()
+	d.activeDials--
+	d.connectionChangedLocked()
+	d.mu.Unlock()
+}
+
 func (d *bootDiagnostics) connectionChangedLocked() {
 	if d.connectionChanged != nil {
 		close(d.connectionChanged)
@@ -473,39 +496,18 @@ func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) stri
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return caller
 	}
+	facts := bootDescribeError(err)
 	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-		bootPeerTLSAlert(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		facts.peerTLSAlert || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return "sidecar"
 	}
-	for _, operation := range bootDescribeError(err).NetOps {
+	for _, operation := range facts.NetOps {
 		if (operation.Operation == "read" || operation.Operation == "write") &&
 			(operation.Network == "tcp" || operation.Network == "tcp4" || operation.Network == "tcp6") {
 			return "sidecar"
 		}
 	}
 	return "unknown"
-}
-
-// TCP TLS alerts retain an unexported crypto/tls.alert inside a net.OpError. Only a
-// received alert identifies the peer; a locally sent alert and arbitrary remote errors do not.
-func bootPeerTLSAlert(err error) bool {
-	if operation, ok := err.(*net.OpError); ok && operation.Op == "remote error" && operation.Err != nil {
-		kind := reflect.TypeOf(operation.Err)
-		if kind.PkgPath() == "crypto/tls" && kind.Name() == "alert" {
-			return true
-		}
-	}
-	switch current := err.(type) {
-	case interface{ Unwrap() []error }:
-		for _, child := range current.Unwrap() {
-			if bootPeerTLSAlert(child) {
-				return true
-			}
-		}
-	case interface{ Unwrap() error }:
-		return bootPeerTLSAlert(current.Unwrap())
-	}
-	return false
 }
 
 func bootDiagnosticProcessState(state *os.ProcessState) *bootErrorFacts {
@@ -561,6 +563,11 @@ func bootDescribeError(err error) bootErrorFacts {
 				Operation: bootDiagnosticLabel(current.Op, "dial", "listen", "accept", "read", "write", "readfrom", "writeto", "close", "set"),
 				Network:   bootDiagnosticLabel(current.Net, "tcp", "tcp4", "tcp6", "unix", "unixpacket", "unixgram"),
 			})
+			if current.Op == "remote error" && current.Err != nil {
+				if alert := reflect.TypeOf(current.Err); alert.PkgPath() == "crypto/tls" && alert.Name() == "alert" {
+					facts.peerTLSAlert = true
+				}
+			}
 		case *os.SyscallError:
 			facts.Syscalls = append(facts.Syscalls, bootDiagnosticLabel(current.Syscall, "socket", "connect", "accept", "accept4",
 				"read", "write", "readv", "writev", "recvfrom", "sendto", "recvmsg", "sendmsg", "splice", "shutdown", "close",

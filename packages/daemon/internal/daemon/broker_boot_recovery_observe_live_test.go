@@ -933,7 +933,6 @@ func (r *bootRun) cancelControl() {
 	r.saveFixture("final-fixture.json")
 }
 
-// Reports copy counts under their memory-only lock and write after releasing it.
 func (r *bootRun) reportPassThrough502() {
 	data, err := json.Marshal(r.proxyObserver.snapshot())
 	if err != nil {
