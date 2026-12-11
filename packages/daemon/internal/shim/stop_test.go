@@ -14,8 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// commandBudget supplies the request budgets that commandBudgetMillis converts and the
-// inherited-pipe drain bound that useCommandBudget sets (procgroup.WaitDelayBound). Its value
+// commandBudget supplies the request budgets that commandBudgetMillis converts. Its value
 // is a minute longer than the real wait guards allow (testwait.Remaining) and exceeds the fake
 // stop spans these tests elapse. With an injected fake clock, request deadlines expire when
 // fake time reaches them, not as wall time passes.
@@ -23,12 +22,12 @@ func commandBudget(t *testing.T) time.Duration { return testwait.Remaining(t) + 
 
 func commandBudgetMillis(t *testing.T) int { return int(commandBudget(t).Milliseconds()) }
 
-// useCommandBudget gives inherited output pipes the command budget to drain.
+// useCommandBudget gives inherited output pipes the test's remaining wait budget to drain.
 // Stop tests keep the product bound because they check the command drain against it.
 func useCommandBudget(t *testing.T) {
 	t.Helper()
 	waitDelay := procgroup.WaitDelayBound
-	procgroup.WaitDelayBound = commandBudget(t)
+	procgroup.WaitDelayBound = testwait.Remaining(t)
 	t.Cleanup(func() { procgroup.WaitDelayBound = waitDelay })
 }
 
@@ -98,8 +97,9 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 			r, _, record, _ := shimRunningACommand(t, tc.workspace(t), tc.request)
 
 			r.cancel()
-			// A jj the stop did not reach would end only at the request's own budget, and the shim
-			// waits for its commands before it returns.
+			// A jj the stop did not reach would end at hangingJJ's minute of sleeps or cleanup's
+			// release(). Wall time does not expire its fake-clock request budget. The shim waits
+			// for its commands before it returns.
 			r.awaitExit(t)
 			for _, want := range []string{"the jj caught SIGTERM\n", "its child caught SIGTERM\n"} {
 				testwait.Until(t, "the request's jj to record "+strings.TrimSpace(want)+": the stop signals the command's whole process group", func() (string, bool) {
@@ -117,8 +117,9 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		})
 
 		p.send(t, shimwire.Shutdown{})
-		// A jj that outlived that stop would end only at the request's own budget, and the shim
-		// waits for its commands before it returns.
+		// A jj that outlived that stop would end at hangingJJ's minute of sleeps or cleanup's
+		// release(). Wall time does not expire its fake-clock request budget. The shim waits
+		// for its commands before it returns.
 		r.awaitExit(t)
 		for _, want := range []string{"the jj caught SIGTERM\n", "its child caught SIGTERM\n"} {
 			if !strings.Contains(recorded(t, record), want) {

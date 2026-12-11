@@ -145,6 +145,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 // the shim's read leaves it out: no work, where the read given no head counts H and the idle
 // release would keep the pod for ever.
 func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
+	useCommandBudget(t)
 	f := newWorkFixture(t)
 	f.write("feature.txt")
 	f.jj(f.ws, "commit", "-R", f.ws, "-m", "the pull request's change")
@@ -183,6 +184,7 @@ func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
 // remote has (its control: the read without the snapshot of each task's working copy, which reads
 // the edit as no work).
 func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
+	useCommandBudget(t)
 	for _, part := range []string{"read", "retry.2"} {
 		t.Run(part, func(t *testing.T) {
 			f := newWorkFixture(t)

@@ -2094,6 +2094,9 @@ func TestAdoptWorkingCopyNamesTheStaleGitLockItFailedOn(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the lock after the failed adoption: %v, want it left in place", err)
 			}
+			if got := lockAfter.ModTime(); got.Sub(written).Abs() > time.Second {
+				t.Errorf("the lock's mtime after the failed adoption is %v, want the planted time %v within a second", got, written)
+			}
 			wantGitLockAge(t, got.Error, lock, lockAfter.ModTime(), requested, answered)
 		})
 	}
@@ -2187,6 +2190,9 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 	lockAfter, err := os.Lstat(lock)
 	if err != nil {
 		t.Fatalf("the lock after the failed adoption: %v, want it left in place", err)
+	}
+	if got := lockAfter.ModTime(); got.Sub(written).Abs() > time.Second {
+		t.Errorf("the lock's mtime after the failed adoption is %v, want the planted time %v within a second", got, written)
 	}
 	wantGitLockAge(t, got.Error, lock, lockAfter.ModTime(), requested, answered)
 	p.send(t, shimwire.GetState{ID: "after"})
