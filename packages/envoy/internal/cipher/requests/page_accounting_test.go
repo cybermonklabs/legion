@@ -527,7 +527,9 @@ func accountingBodies(t *testing.T, m *Machine) ([]string, []string) {
 		t.Fatalf("body matrix signed=%d accepted=%d; want 602 inputs, one denial, four additional accepted controls", len(samples), len(ids))
 	}
 	storetest.BulkFixture(t, m.Store, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `update requests set state='pending',decided_at=null,pending_expires_at=now()+interval '12 hours' where record_id=any($1::text[])`, slices.Concat(ids, boundaryIDs))
+		_, err := tx.Exec(t.Context(), `with changed as (
+			update requests set state='pending',decided_at=null,pending_expires_at=now()+interval '12 hours' where record_id=any($1::text[]) returning record_id
+		) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, slices.Concat(ids, boundaryIDs))
 		return err
 	})
 	t.Logf("assertion=body_boundary_602 signed_inputs=602 empty_reason_denials=1 accepted_matrix=601 real_writer_controls=4 total_bodies=%d", len(ids))
@@ -560,38 +562,46 @@ func accountingObstructions(t *testing.T, f *accountingFixture, factor int, larg
 			insert into requests(id,enrollment_id,record_id,reason,state,decided_at,pending_expires_at,rules_version,created_at)
 			select h.request_id,cr.enrollment_id,h.record_id,'accounting obstruction',case when i%2=0 then 'expired' else 'granted' end,now()-interval '1 day',now()-interval '2 days','v1',now()-interval '30 days'
 			from accounting_obstructions h join credential_requests cr on cr.id=h.record_id;
-			insert into credential_request_dismissals(record_id,dismissed_by) select record_id,'broker' from accounting_obstructions where i%2=0`, pgx.QueryExecModeSimpleProtocol, factor, count*delta, f.bodyIDs[0])
+			insert into credential_request_dismissals(record_id,dismissed_by) select record_id,'broker' from accounting_obstructions where i%2=0;
+			insert into bulk_fixture_affected(record_id) select record_id from accounting_obstructions on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, factor, count*delta, f.bodyIDs[0])
 		if err != nil {
 			return err
 		}
 		if large && factor == 10 {
 			if _, err := tx.Exec(t.Context(), `create temporary table accounting_grants on commit drop as
-				select gen_random_uuid() request_id,gen_random_uuid() grant_id,h.enrollment_id,h.i
-				from hot_history h cross join generate_series(1,9) copies;
+				select h.*,replace(request_id::text,'-','')||replace(grant_id::text,'-','') record_id from (
+					select gen_random_uuid() request_id,gen_random_uuid() grant_id,h.enrollment_id,h.i
+					from hot_history h cross join generate_series(1,9) copies
+				) h;
 				insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
-				select replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'historical','agent_secret',
+				select record_id,'historical','agent_secret',
 					case when i%10=0 then (select approver from credential_requests where id=$1) else 'history@example.com' end,
 					enrollment_id,now()-interval '2 days',now()-interval '1 day' from accounting_grants;
 				insert into requests(id,enrollment_id,record_id,reason,state,rules_version,lifetime_seconds,created_at)
-				select request_id,enrollment_id,replace(request_id::text,'-','')||replace(grant_id::text,'-',''),'hot-history','granted','v1',
+				select request_id,enrollment_id,record_id,'hot-history','granted','v1',
 					case when i%4=0 then 43200 else 900 end,
 					case when i%4=0 then (select applied_at from broker_schema_migrations where version=13)-interval '1 hour' else now()-interval '1 day' end from accounting_grants;
 				insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from accounting_grants;
 				insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
 				select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
-					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from accounting_grants`,
+					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from accounting_grants;
+				insert into bulk_fixture_affected(record_id) select record_id from accounting_grants on conflict do nothing`,
 				pgx.QueryExecModeSimpleProtocol, f.bodyIDs[0]); err != nil {
 				return err
 			}
 		}
 		// Other approvers' newer live rows and sparse interleaved live keys
 		// obstruct a global scan without changing the measured candidate stream.
-		_, err = tx.Exec(t.Context(), `insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
+		_, err = tx.Exec(t.Context(), `with changed as (
+			insert into credential_requests(id,body,kind,approver,enrollment_id,created_at,expires_at)
 			select encode(sha256(('other-'||$1::text||'-'||i)::bytea),'hex'),'other approver live','agent_secret',cr.approver,cr.enrollment_id,now()+i*interval '1 microsecond',now()+interval '1 day'
-			from generate_series(1,$2::int) i cross join lateral(select * from credential_requests where id=$3) cr;
-			insert into requests(id,enrollment_id,record_id,reason,state,pending_expires_at,rules_version,created_at)
-			select gen_random_uuid(),cr.enrollment_id,cr.id,'other approver live','pending',now()+interval '1 day','v1',cr.created_at
-			from credential_requests cr where cr.body='other approver live' and not exists(select 1 from requests r where r.record_id=cr.id)`, pgx.QueryExecModeSimpleProtocol, factor, 5000*delta, f.otherSeed)
+			from generate_series(1,$2::int) i cross join lateral(select * from credential_requests where id=$3) cr returning id
+			) insert into bulk_fixture_affected(record_id) select id from changed on conflict do nothing;
+			with changed as (
+				insert into requests(id,enrollment_id,record_id,reason,state,pending_expires_at,rules_version,created_at)
+				select gen_random_uuid(),cr.enrollment_id,cr.id,'other approver live','pending',now()+interval '1 day','v1',cr.created_at
+				from credential_requests cr where cr.body='other approver live' and not exists(select 1 from requests r where r.record_id=cr.id) returning record_id
+			) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, pgx.QueryExecModeSimpleProtocol, factor, 5000*delta, f.otherSeed)
 		return err
 	})
 	if _, err := f.m.Store.Pool.Exec(t.Context(), `analyze pending_memberships,credential_requests,requests,grants,enrollments,request_secrets,credential_request_dismissals`); err != nil {

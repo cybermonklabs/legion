@@ -70,12 +70,16 @@ func hotReadFixtureOn(t *testing.T, st *store.Store) (*Machine, string, string) 
 			`insert into grants (id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
 		 select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
 		 case when i%2=0 then now() end,case when i%2=0 then 'broker' end from hot_history`,
+			`insert into bulk_fixture_affected(record_id)
+		 select replace(request_id::text,'-','')||replace(grant_id::text,'-','') from hot_history on conflict do nothing`,
 		} {
 			if _, err := tx.Exec(ctx, sql); err != nil {
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[])`, expired)
+		_, err := tx.Exec(ctx, `with changed as (
+			update requests set pending_expires_at=now()-interval '1 hour' where record_id=any($1::text[]) returning record_id
+		) insert into bulk_fixture_affected(record_id) select record_id from changed on conflict do nothing`, expired)
 		return err
 	})
 	initReuseSeedSequence(t, ctx, m.Store.Pool)

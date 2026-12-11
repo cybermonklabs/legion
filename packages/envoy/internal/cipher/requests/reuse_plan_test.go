@@ -941,7 +941,9 @@ func TestReuseColdEndingLargeCorpus(t *testing.T) {
 				insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from cold_reuse_history;
 				insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by)
 				select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',
-					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from cold_reuse_history`,
+					case when i%2=0 then now() end,case when i%2=0 then 'broker' end from cold_reuse_history;
+				insert into bulk_fixture_affected(record_id)
+					select replace(request_id::text,'-','')||replace(grant_id::text,'-','') from cold_reuse_history on conflict do nothing`,
 				pgx.QueryExecModeSimpleProtocol, login)
 			return err
 		})
