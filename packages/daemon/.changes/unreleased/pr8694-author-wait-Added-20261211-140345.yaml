@@ -2,16 +2,24 @@ kind: Added
 body: |-
   The record can now hold what the root's fresh-attester rule (R24) needs before a testing or
   review step starts a new run. That step can wait with the new step wait `author` while its
-  authorship read runs. The task holds the decision: the step's position, the count of starts,
-  the candidate claim, the fence digest, the default-branch commit the read used, the verdict,
-  the reason and the moment (`plan_tasks.author_decision`, migration 20261211140345_author_wait).
-  A carried run does not keep the decision, so it decides again. The record also gains the
-  read-only outbox payload `step_author` and a check of whether that read is queued. The fence
-  digest covers the step, its start count, its join attempt, the candidate claim, the judged
-  heads and every run of the tasks the screen reads. No workflow step queues the read yet. The
-  migration fills in nothing. Its way back is the last paragraph of its header: it ends each
-  `author` wait, deletes each queued `step_author` row, drops the column and restores the
-  earlier step-wait check.
+  authorship read runs. The task hands the decision from the read to the start
+  (`plan_tasks.author_decision`). The start keeps the decision and reason on its own run
+  (`step_starts.author_decision`): the step's position, the highest start count before this
+  start across generations, the candidate claim, the fence digest, the default-branch commit
+  the read used, the verdict, the reason and the moment. A restart or owed entry keeps the
+  run's decision; a new start decides again. A carried task does not keep the hand-off.
+  The record also gains the read-only outbox payload `step_author` and a check of whether
+  that read is queued. The fence digest covers the step, its start count, its join attempt,
+  the candidate claim, the judged heads and every run of the tasks the screen reads,
+  including each run's kept type. A historical step's kept type decides whether it
+  implemented work, even when a later plan changes the role at its place. Without a kept
+  type, only a candidate run whose stored role matches the current step can use that step's
+  type; another claim's untyped run adds no range. Retro and merge runs never count.
+  No workflow step queues the read yet. Migration 20261211140345_author_wait fills in
+  nothing. Its way back is the last paragraph of its header: it ends each `author` wait,
+  deletes each queued `step_author` row, drops both decision columns and restores the
+  earlier step-wait check. The earlier release names every column of both tables it reads
+  and writes, so it reads no row of either added column and writes none.
 time: 2026-12-11T14:03:45Z
 custom:
     Issue: pr8694

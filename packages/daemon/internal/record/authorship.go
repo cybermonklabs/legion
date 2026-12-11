@@ -56,12 +56,14 @@ type AuthorshipAnswer struct {
 // minus its start, or minus that same default-branch commit when the start is empty. The relevant
 // tasks are AttestedInputs and every implementing task they build on through needs.
 //
-// Only a step run whose stored role matches the current plan's implementation step at its place
-// counts; a retro, a merge and a place the plan lacks do not. An empty stored role at an
-// implementation place is unknown. No such run of the claim means no authorship and no reads;
-// an unknown role or a missing end of one of its runs means undecidable and no reads. Otherwise
-// the reads are every judged head, followed by every ended implementation range of those tasks,
-// of every claim, in input order. DecideAuthorship requires every read to succeed and be complete,
+// A step run's kept type decides whether it implemented work, even when the current plan puts
+// another role at its place. A run with no kept type can use the current step's type only when
+// its stored role matches that step's role. Otherwise a candidate's run is unknown, and the
+// screen is undecidable without reads. Another claim's untyped run supplies no range. Retros
+// and merges never count. No implementation run of the candidate means no authorship and no
+// reads; a missing end of one of its implementation runs means undecidable and no reads.
+// Otherwise the reads are every judged head, followed by every ended implementation range of
+// those tasks, in input order. DecideAuthorship requires every read to succeed and be complete,
 // and every judged commit to lie in a recorded range, before deciding whether any is the claim's.
 // Neither function reads a store or GitHub, or chooses the heads a step judges.
 func ScreenAuthorship(p *StoredPlan, task string, position int, candidate claim.Token, runs []Run, heads []string) (AuthorshipResult, []AuthorshipRead) {
@@ -72,9 +74,12 @@ func ScreenAuthorship(p *StoredPlan, task string, position int, candidate claim.
 		if !tasks[run.Ref.Task().String()] || run.Claim != candidate {
 			continue
 		}
-		implementation, unknownRole := authorshipImplementation(p, run)
-		if unknownRole {
-			return AuthorshipResult{AuthorshipUndecidable, "implementation place has no stored run role"}, nil
+		implementation, unknownType := authorshipImplementation(p, run)
+		if unknownType {
+			if run.Role == "" {
+				return AuthorshipResult{AuthorshipUndecidable, "step run has no kept type or stored run role"}, nil
+			}
+			return AuthorshipResult{AuthorshipUndecidable, "step run has no kept type and its stored role does not identify the current step"}, nil
 		}
 		if !implementation {
 			continue
@@ -93,7 +98,7 @@ func ScreenAuthorship(p *StoredPlan, task string, position int, candidate claim.
 	}
 	for i := range runs {
 		run := &runs[i]
-		if !tasks[run.Ref.Task().String()] || run.EndCommit == "" {
+		if !tasks[run.Ref.Task().String()] || run.EndCommit == "" || run.Kept.Type == "" && run.Claim != candidate {
 			continue
 		}
 		implementation, _ := authorshipImplementation(p, run)
@@ -106,17 +111,24 @@ func ScreenAuthorship(p *StoredPlan, task string, position int, candidate claim.
 	return AuthorshipResult{AuthorshipReadNeeded, "implementation ranges need commit reads"}, reads
 }
 
-// authorshipImplementation classifies a run by its stored role and the current plan's step at
-// its place. Its second answer marks an empty role at an implementation place, not a known run.
+// authorshipImplementation classifies step runs by their kept type, or, without one, by the
+// current step only when its role matches the run's stored role. Its second answer marks a run
+// whose type cannot be recovered. Retro and merge runs never implemented work.
 func authorshipImplementation(p *StoredPlan, run *Run) (bool, bool) {
-	if p == nil {
+	if run.Ref.Kind() != PlaceStep {
 		return false, false
+	}
+	if run.Kept.Type != "" {
+		return run.Kept.Type == string(plan.TypeImplementation), false
+	}
+	if p == nil {
+		return false, true
 	}
 	step, ok := StepAt(p.Steps[run.Ref.Task().String()], TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
-	if !ok || step.Type != plan.TypeImplementation {
-		return false, false
+	if !ok || run.Role != claim.Role(step.Role) {
+		return false, true
 	}
-	return run.Role == claim.Role(step.Role), run.Role == ""
+	return step.Type == plan.TypeImplementation, false
 }
 
 // DecideAuthorship joins the complete comparison answers to ScreenAuthorship's reads. A failed,
@@ -179,12 +191,14 @@ func authorshipTasks(p *StoredPlan, task string, position int) map[string]bool {
 }
 
 // AuthorshipFence is a stable hex SHA-256 digest of the store facts an authorship decision under
-// the root's fresh-attester rule (R24) rests on: the step's task, position, start count, join
-// attempt and candidate claim, the sorted judged heads, and every recorded run of a task in the
+// the root's fresh-attester rule (R24) rests on: the step's task, position, start count (the
+// place's highest count before the new start, AuthorDecision.Starts), join attempt and candidate
+// claim, the sorted judged heads, and every recorded run of a task in the
 // screen's task set (authorshipTasks), sorted deterministically across every hashed run field.
-// The digest does not depend on the order of runs or heads, and ignores runs of tasks outside
-// that set. A later fact applies a decision only while a fresh digest equals the one the outbox
-// row carried, so a stale read cannot start the author.
+// The kept type and the classification recovered from the current plan for an untyped run are
+// inputs too. The digest does not depend on the order of runs or heads, and ignores runs of tasks
+// outside that set. A later fact applies a decision only while a fresh digest equals the one the
+// outbox row carried, so a stale read cannot start the author.
 func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, attempt int, candidate claim.Token, runs []Run, heads []string) string {
 	tasks := authorshipTasks(p, task, position)
 	sortedHeads := slices.Clone(heads)
@@ -198,6 +212,8 @@ func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, att
 		starts      int64
 		mark        StepRun
 		role        claim.Role
+		keptType    string
+		typeClass   int64
 		claim       claim.Token
 		startCommit string
 		endCommit   string
@@ -209,6 +225,15 @@ func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, att
 		if !tasks[taskID] {
 			continue
 		}
+		var typeClass int64
+		if run.Kept.Type == "" {
+			implementation, unknownType := authorshipImplementation(p, run)
+			if implementation {
+				typeClass = 1
+			} else if unknownType {
+				typeClass = 2
+			}
+		}
 		relevant = append(relevant, fencedRun{
 			generation:  run.Ref.Generation(),
 			task:        taskID,
@@ -217,6 +242,8 @@ func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, att
 			starts:      run.Ref.Starts(),
 			mark:        run.Mark,
 			role:        run.Role,
+			keptType:    run.Kept.Type,
+			typeClass:   typeClass,
 			claim:       run.Claim,
 			startCommit: run.StartCommit,
 			endCommit:   run.EndCommit,
@@ -231,6 +258,8 @@ func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, att
 			cmp.Compare(a.starts, b.starts),
 			cmp.Compare(a.mark, b.mark),
 			cmp.Compare(a.role, b.role),
+			cmp.Compare(a.keptType, b.keptType),
+			cmp.Compare(a.typeClass, b.typeClass),
 			cmp.Compare(a.claim, b.claim),
 			cmp.Compare(a.startCommit, b.startCommit),
 			cmp.Compare(a.endCommit, b.endCommit),
@@ -270,6 +299,8 @@ func AuthorshipFence(p *StoredPlan, task string, position int, starts int64, att
 		writeInt64(run.starts)
 		writeString(string(run.mark))
 		writeString(string(run.role))
+		writeString(run.keptType)
+		writeInt64(run.typeClass)
 		writeString(string(run.claim))
 		writeString(run.startCommit)
 		writeString(run.endCommit)

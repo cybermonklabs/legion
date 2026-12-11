@@ -173,7 +173,8 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 // latest of its last step, the run's start and that moment (workflow.OwnerSilentSince); and the
 // commit its start named (StartCommit), the head of its task's own pull request then, and the
 // commit its end named (EndCommit, EndRun), each "" for none, and EndCommit "" until the run ends
-// (workflow's startStep and endRun).
+// (workflow's startStep and endRun); and the authorship decision its start kept (Author), nil
+// where none was made, which no later write changes.
 //
 // Role is the role the run's step runs as, which the run stores (pods.RunRoleSQL): its start wrote
 // it from the plan rows in force then, by the one rule of the role that works a place (PlaceRole),
@@ -205,6 +206,7 @@ type Run struct {
 	StartCommit   string
 	EndCommit     string
 	Wait          *RunWait
+	Author        *AuthorDecision
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -309,13 +311,15 @@ func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
 }
 
 // RunStart is what a start writes beside its task identity, place and allocated attempt:
-// the claim, the moment it started, the entry it raised, and the record built from its StepRef.
-// The task's generation is the only source of the run's generation.
+// the claim, the moment it started, the entry it raised, the record built from its StepRef and
+// the authorship decision for that start, if any (Author). The task's generation is the only
+// source of the run's generation.
 type RunStart struct {
 	Claim     claim.Token
 	StartedAt time.Time
 	Entry     RunEntry
 	Record    func(StepRef) StepRecord
+	Author    *AuthorDecision
 }
 
 // runRole is the role the run's step runs as, of a row of step_starts named by its table's name, as
@@ -327,7 +331,7 @@ var runRole = builtSQL(pods.RunRoleSQL("step_starts"))
 // alias, as runRole names it.
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait, ` + runRole
+	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait, author_decision, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -377,19 +381,31 @@ func startRefusal(task TaskID, place TaskPlace, start RunStart) error {
 // read from the plan rows in force at this start by the store's function of the rule PlaceRole
 // states (step_run_role, store migration 20261207052831), which no write changes after.
 // It answers the run. A start that names no claim is refused before anything is written: every run
-// names the claim that runs it. The lock every fact applies under holds two starts of one place
-// apart, and the key, and the one open run of a place (step_starts_open_run), refuse a second
-// insert where two race: a start first ends each run of its issue that is over, the open run of its
-// own place among them (workflow's settleStart).
+// names the claim that runs it. A start's Author must hold a decided verdict, name the place's
+// position and have Starts equal to the allocated run count minus one: the highest count before
+// this start, across generations (AuthorDecision.Starts). Its refusal writes nothing. The lock
+// every fact applies under holds two starts of one place apart, and the key, and the one open run
+// of a place (step_starts_open_run), refuse a second insert where two race: a start first ends each
+// run of its issue that is over, the open run of its own place among them (workflow's settleStart).
 func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (Run, error) {
 	describe := fmt.Sprintf("start a run of %s %s/%s/%d", task.issue, task.id, place.Kind, place.Position)
 	if err := startRefusal(task, place, start); err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
+	if err := authorDecisionRefusal(start.Author); err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	if start.Author != nil && start.Author.Position != place.Position {
+		return Run{}, fmt.Errorf("%s: the authorship decision names position %d, not this run's position %d", describe, start.Author.Position, place.Position)
+	}
 	var starts int64
 	if err := tx.QueryRow(ctx, `select coalesce(max(starts), 0) + 1 from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`,
 		task.issue, task.id, place.Kind, place.Position).Scan(&starts); err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	if start.Author != nil && start.Author.Starts != starts-1 {
+		return Run{}, fmt.Errorf("%s: the authorship decision names start count %d, not %d, the place's highest count before this run",
+			describe, start.Author.Starts, starts-1)
 	}
 	return insertRun(ctx, tx, describe, task, place, starts, start)
 }
@@ -407,6 +423,13 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	kept, err := json.Marshal(written)
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	var author []byte
+	if start.Author != nil {
+		author, err = json.Marshal(start.Author)
+		if err != nil {
+			return Run{}, fmt.Errorf("%s: encode its authorship decision: %w", describe, err)
+		}
 	}
 	var at *time.Time
 	if !start.StartedAt.IsZero() {
@@ -432,18 +455,18 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, role)
+		start_commit, end_commit, role, author_decision)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', step_run_role($1, $2, $3, $4, $5)
+			$18::text, '', step_run_role($1, $2, $3, $4, $5), $19::jsonb
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit)))
+		branch, prRepo, prNumber, textOf(written.StartCommit), author))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -852,16 +875,21 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit
 // the run takes the entry facts of that row, as that upgrade's fill takes them for a run of the
 // task's generation it finds (legacyRowEntry): the release before raised its worker's entry on that
 // row, and every reader of this release reads it from the run. An entry start names is the run's
-// in every case. No start read the run's agent, so the run keeps no start totals, and no owner-step
-// of it has reached anybody. The run's end is then the end of an open run (EndRun), under the id of that
-// count, and the next start of the place counts one more. It queues nothing. It answers false, and
-// writes nothing, where the place's latest run is open or ended: a start of this release counted
-// that run, or a boot before this one opened it. A start that names no claim is refused, as
-// StartRun refuses it. A zero task identity or a place with no kind is refused before any SQL.
+// in every case. No start read the run's agent or decided its authorship, so the run keeps no
+// start totals and no authorship decision, and no owner-step of it has reached anybody. The run's
+// end is then the end of an open run (EndRun), under the id of that count, and the next start of
+// the place counts one more. It queues nothing. It answers false, and writes nothing, where the
+// place's latest run is open or ended: a start of this release counted that run, or a boot before
+// this one opened it. A start that names no claim is refused, as StartRun refuses it, and so is a
+// start that names an authorship decision (RunStart.Author), since no read decided one for this
+// run. A zero task identity or a place with no kind is refused before any SQL, as is a decision.
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error) {
 	describe := fmt.Sprintf("open the uncounted step of %s %s/%s/%d", task.issue, task.id, place.Kind, place.Position)
 	if err := startRefusal(task, place, start); err != nil {
 		return false, fmt.Errorf("%s: %w", describe, err)
+	}
+	if start.Author != nil {
+		return false, fmt.Errorf("%s: the boot's open of an uncounted run keeps no authorship decision", describe)
 	}
 	latest := StepRef{task: task, kind: place.Kind, place: place.Position}
 	var mark StepRun
@@ -955,11 +983,11 @@ func scanRun(row pgx.Row) (Run, error) {
 	var repo *string
 	var number *int
 	var at, ended *time.Time
-	var kept, totals, waiting []byte
+	var kept, totals, waiting, author []byte
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
-		&waiting, &run.Role); err != nil {
+		&waiting, &author, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)
@@ -989,6 +1017,11 @@ func scanRun(row pgx.Row) (Run, error) {
 		if err := json.Unmarshal(waiting, run.Wait); err != nil {
 			return Run{}, fmt.Errorf("read the declared wait of %s: %w", run.Ref.describe(), err)
 		}
+	}
+	var err error
+	run.Author, err = authorDecisionFrom(author)
+	if err != nil {
+		return Run{}, fmt.Errorf("read the authorship decision of %s: %w", run.Ref.describe(), err)
 	}
 	return run, nil
 }

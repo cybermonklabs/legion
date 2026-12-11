@@ -265,16 +265,19 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
-// AuthorDecision is the recorded decision of the root's fresh-attester rule (R24) for one start of
-// a testing or review step of a task (PlanTask.AuthorDecision, plan_tasks.author_decision): which
-// step position and start count it was decided for, the candidate claim judged, the fence digest
-// (AuthorshipFence) the decision rests on, the default-branch commit the commit comparisons used
-// ("" where no comparison was read), the verdict (AuthorshipNotAuthor, AuthorshipAuthor or
-// AuthorshipUndecidable), its short reason, and the moment it was decided. A replay or restart
-// reuses a decision only while its fence still equals the store's current fence; CarryPlan does
-// not copy it to the next generation, so a carried run decides again.
+// AuthorDecision is the decision of the root's fresh-attester rule (R24) for one new start of a
+// testing or review step. The task's column (PlanTask.AuthorDecision, plan_tasks.author_decision)
+// hands the read's decision to StartRun, which keeps it on the run (Run.Author,
+// step_starts.author_decision). A restart or owed entry inserts no run and keeps that decision;
+// a new start decides again. CarryPlan does not copy the hand-off to the next generation.
+// Position is the step's place in its task and Candidate the claim judged. The fence
+// (AuthorshipFence) binds the read to its store facts; DefaultCommit is the default-branch commit
+// the comparisons used (empty where none were read). Verdict is AuthorshipNotAuthor,
+// AuthorshipAuthor or AuthorshipUndecidable, with its reason and the moment it was decided.
 type AuthorDecision struct {
-	Position      int               `json:"position"`
+	Position int `json:"position"`
+	// Starts is the place's highest allocated start count before this new start, across every
+	// generation (0 before its first run). StartRun allocates Starts+1 for the run's StepRef.
 	Starts        int64             `json:"starts"`
 	Candidate     claim.Token       `json:"candidate"`
 	Fence         string            `json:"fence"`
@@ -284,7 +287,7 @@ type AuthorDecision struct {
 	DecidedAt     time.Time         `json:"decidedAt"`
 }
 
-// authorDecisionFrom decodes a task's recorded authorship decision (plan_tasks.author_decision),
+// authorDecisionFrom decodes a task's hand-off or a run's kept authorship decision,
 // answering nil for SQL null.
 func authorDecisionFrom(raw []byte) (*AuthorDecision, error) {
 	if len(raw) == 0 {
@@ -297,25 +300,39 @@ func authorDecisionFrom(raw []byte) (*AuthorDecision, error) {
 	return &decision, nil
 }
 
-// SetAuthorDecision writes decision as the recorded authorship decision of task of the plan of
-// issue at generation (PlanTask.AuthorDecision, plan_tasks.author_decision), or clears it where
-// decision is nil. It changes no wait and no start: the reader of the decision compares its fence
-// with the store's (AuthorshipFence) to decide whether to reuse it. A decision names its step's
-// position, the candidate claim and the fence, and a decided verdict (AuthorshipNotAuthor,
-// AuthorshipAuthor or AuthorshipUndecidable): AuthorshipReadNeeded asks for reads and decides
-// nothing, so it is refused, and so is a task the plan does not hold, naming it.
+// authorDecisionRefusal is the one rule of a recorded decision, for a task's hand-off
+// (SetAuthorDecision) and a new run's decision (StartRun): a decided verdict, since
+// AuthorshipReadNeeded asks for reads and decides nothing, a position from 1, the candidate
+// claim and the fence. It answers nil for no decision.
+func authorDecisionRefusal(decision *AuthorDecision) error {
+	if decision == nil {
+		return nil
+	}
+	switch decision.Verdict {
+	case AuthorshipNotAuthor, AuthorshipAuthor, AuthorshipUndecidable:
+	default:
+		return fmt.Errorf("an authorship decision holds no decided verdict %q", decision.Verdict)
+	}
+	if decision.Position < 1 || decision.Candidate == "" || decision.Fence == "" {
+		return errors.New("an authorship decision names its step's position, the candidate claim and the fence")
+	}
+	return nil
+}
+
+// SetAuthorDecision writes the read's hand-off to the next start of task of the plan of issue at
+// generation (PlanTask.AuthorDecision, plan_tasks.author_decision), or clears it where decision
+// is nil. It changes no wait, start or run decision. The reader compares its fence with the
+// store's (AuthorshipFence) before using it. A decision names its step's position, the candidate
+// claim and the fence, and a decided verdict (AuthorshipNotAuthor, AuthorshipAuthor or
+// AuthorshipUndecidable): AuthorshipReadNeeded asks for reads and decides nothing, so it is
+// refused, and so is a task the plan does not hold, naming it.
 func (s *Postgres) SetAuthorDecision(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, decision *AuthorDecision) error {
 	describe := fmt.Sprintf("write the authorship decision of task %s of %s at generation %d", task, issue, generation)
+	if err := authorDecisionRefusal(decision); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
 	var encoded []byte
 	if decision != nil {
-		switch decision.Verdict {
-		case AuthorshipNotAuthor, AuthorshipAuthor, AuthorshipUndecidable:
-		default:
-			return fmt.Errorf("%s: an authorship decision holds no decided verdict %q", describe, decision.Verdict)
-		}
-		if decision.Position < 1 || decision.Candidate == "" || decision.Fence == "" {
-			return fmt.Errorf("%s: an authorship decision names its step's position, the candidate claim and the fence", describe)
-		}
 		var err error
 		encoded, err = json.Marshal(decision)
 		if err != nil {

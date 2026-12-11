@@ -4625,8 +4625,8 @@ type Store interface {
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
-	// SetAuthorDecision writes the recorded authorship decision of task of the plan of issue at
-	// generation (PlanTask.AuthorDecision), or clears it where decision is nil.
+	// SetAuthorDecision writes the authorship hand-off of task of the plan of issue at generation
+	// to its next new start (PlanTask.AuthorDecision), or clears it where decision is nil.
 	SetAuthorDecision(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, decision *AuthorDecision) error
 	// WaitForJoin writes that the step at a running task's place waits for the join of its task's
 	// needs, since at, and answers the attempt of that join, one more than the task's last.

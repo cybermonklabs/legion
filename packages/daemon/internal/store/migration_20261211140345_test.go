@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -100,6 +101,72 @@ func TestAuthorWaitMigrationRecordsDecisionsAndItsWayBackClearsThem(t *testing.T
 	exec(back)
 	exec(back)
 	exec(`drop table plan_tasks cascade`)
+	exec(back)
+	exec(back)
+}
+
+// runOfReleaseBefore is plain SQL: a run of key's tester at place 3 at the count 1, marked mark,
+// written with the column list the release before this migration names in its insert of a run
+// (record's insertRun), which holds no author_decision.
+func runOfReleaseBefore(key, mark string) string {
+	return fmt.Sprintf(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
+		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
+		start_commit, end_commit, role)
+		values ('%[1]s', 1, 'default', 'step', 3, 1, 'legion-legion-%[2]s-tester', '2026-12-11 14:03:45+00', '%[3]s',
+		'{"generation": 1}', 0, '', '', '', false, '', 0, 'legion/%[1]s', null, null, '', '', 'tester')`, key, strings.ToLower(key), mark)
+}
+
+// The decision a start keeps on its run (R24) is a nullable jsonb column of step_starts with no
+// default other than null. Before the migration the column is unknown, the negative control.
+// After it, a run the release before wrote reads null, and so does a run that release writes in
+// flight with its own column list. The way back drops the column and runs twice; a release-before
+// insert still succeeds. The roll forward adds the column again, null on every run, and the way
+// back runs twice more after a way back dropped step_starts.
+// One-site control in migrations/20261211140345_author_wait.up.sql:
+// old: -- alter table if exists step_starts drop column if exists author_decision;
+// new: -- alter table if exists step_starts drop column if exists author_decision_kept;
+// The way-back assertion fails with "the way back must drop step_starts.author_decision".
+func TestAuthorWaitMigrationAddsTheRunDecisionAndItsWayBackDropsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := emptyStore(t)
+	migrateThrough(t, st, authorWaitVersion-1)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(runOfReleaseBefore("LEGION-208", "ended"))
+	if _, err := st.Pool().Exec(ctx, `select author_decision from step_starts`); err == nil || !strings.Contains(err.Error(), "author_decision") {
+		t.Fatalf("reading the run decision before the migration = %v, want the unknown-column negative control", err)
+	}
+
+	migrateThrough(t, st, authorWaitVersion)
+	if got, want := columnShape(t, st, "step_starts", "author_decision"), "jsonb nullable=YES default="; got != want {
+		t.Fatalf("step_starts.author_decision after the migration is %q, want %q", got, want)
+	}
+	exec(runOfReleaseBefore("LEGION-209", "open"))
+	const decisions = `select issue || ':' || (author_decision is null)::text from step_starts order by issue`
+	if got := rowsAsText(t, st, decisions); !slices.Equal(got, []string{"LEGION-208:true", "LEGION-209:true"}) {
+		t.Fatalf("a run the release before wrote, before the migration or in flight after it, must read no decision: %v", got)
+	}
+	exec(`update step_starts set author_decision = '{"position":3,"starts":0,"candidate":"legion-legion-legion-209-tester","fence":"fence-a","verdict":"not_author","reason":"no overlap","decidedAt":"2026-12-11T14:03:45Z"}' where issue = 'LEGION-209'`)
+
+	back := wayBackOf(t, authorWaitVersion, "the author wait and its decision")
+	exec(back)
+	exec(back)
+	if got := columnShape(t, st, "step_starts", "author_decision"); got != "" {
+		t.Fatalf("the way back must drop step_starts.author_decision: %q", got)
+	}
+	exec(runOfReleaseBefore("LEGION-210", "open"))
+
+	migrateThrough(t, st, authorWaitVersion)
+	if got := rowsAsText(t, st, decisions); !slices.Equal(got, []string{"LEGION-208:true", "LEGION-209:true", "LEGION-210:true"}) {
+		t.Fatalf("the roll forward must add the run decision again, null on every run: %v", got)
+	}
+	// A selected shape, not a full release rollback sequence: a way back that dropped step_starts.
+	exec(`drop table step_starts cascade`)
 	exec(back)
 	exec(back)
 }

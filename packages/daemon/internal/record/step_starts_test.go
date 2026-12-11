@@ -1286,3 +1286,178 @@ func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testin
 		}
 	})
 }
+
+// runDecision is a decided authorship decision of the tester's step at place 3, for the start
+// after before, the place's highest count of starts before it (AuthorDecision.Starts).
+func runDecision(before int64, fence string, at time.Time) *AuthorDecision {
+	return &AuthorDecision{Position: 3, Starts: before, Candidate: "legion-legion-legion-1-tester", Fence: fence,
+		DefaultCommit: "default-branch-commit", Verdict: AuthorshipNotAuthor,
+		Reason: "claim ran no implementation of the attested tasks", DecidedAt: at}
+}
+
+// A start keeps its authorship decision and reason on the run it inserts, and every reader of a
+// run answers it, the start's and the end's own answers among them. Two starts of one place keep
+// their own decisions, while the task's column holds only the later hand-off (R24).
+// One-site control in step_starts.go:
+// old: 	run.Author, err = authorDecisionFrom(author)
+// new: 	run.Author, err = authorDecisionFrom(nil)
+// The reader assertion fails with "every run reader must answer the decision its start kept".
+func TestEveryRunReaderAnswersTheDecisionItsStartKept(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const issue = "LEGION-1"
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	testing3 := StepPlace{Task: "default", Kind: PlaceStep, Place: 3}
+	at := time.Date(2026, 12, 11, 14, 3, 45, 123456000, time.UTC)
+	first, second := runDecision(0, "fence-one", at), runDecision(1, "fence-two", at.Add(time.Minute))
+	want := map[StepRef]*AuthorDecision{}
+	kept := func(name string, runs ...Run) {
+		t.Helper()
+		if len(runs) == 0 {
+			t.Fatalf("%s answered no run", name)
+		}
+		for _, run := range runs {
+			decision, ok := want[run.Ref]
+			if !ok || !reflect.DeepEqual(run.Author, decision) {
+				t.Fatalf("%s answered %+v with decision %+v: every run reader must answer the decision its start kept", name, run.Ref, run.Author)
+			}
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		task := runTask(t, tx, issue, 1, testing3.Task)
+		for i, decision := range []*AuthorDecision{first, second} {
+			must(t, records.SetAuthorDecision(ctx, tx, issue, 1, testing3.Task, decision))
+			start := runStart(testing3, tester, at.Add(time.Duration(i)*time.Hour))
+			start.Author = decision
+			run, err := records.StartRun(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, start)
+			must(t, err)
+			want[run.Ref] = decision
+			kept("StartRun", run)
+			if i == 0 {
+				kept("EndRun", end(t, tx, run.Ref))
+			}
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for ref := range want {
+			run, found, err := records.Run(ctx, tx, ref)
+			if err != nil || !found {
+				t.Fatalf("Run of %+v = %t, %v; want the stored run", ref, found, err)
+			}
+			kept("Run", run)
+		}
+		latest, found, err := records.LatestRun(ctx, tx, issue, testing3)
+		if err != nil || !found {
+			t.Fatalf("LatestRun = %t, %v; want the second run", found, err)
+		}
+		kept("LatestRun", latest)
+		claimed, found, err := records.RunOfClaim(ctx, tx, issue, 1, tester)
+		if err != nil || !found {
+			t.Fatalf("RunOfClaim = %t, %v; want the open run", found, err)
+		}
+		kept("RunOfClaim", claimed)
+		open, err := records.OpenRuns(ctx, tx, []string{issue})
+		must(t, err)
+		kept("OpenRuns", open...)
+		latestRuns, err := records.Runs(ctx, tx, []string{issue})
+		must(t, err)
+		kept("Runs", latestRuns...)
+		all, err := records.AllRuns(ctx, tx, issue)
+		must(t, err)
+		if len(all) != 2 {
+			t.Fatalf("AllRuns = %+v; want both runs", all)
+		}
+		kept("AllRuns", all...)
+		if got := taskOf(t, tx, issue, 1, testing3.Task).AuthorDecision; !reflect.DeepEqual(got, second) {
+			t.Fatalf("the task's hand-off = %+v; the task column must hold only the later hand-off while each run keeps its own", got)
+		}
+	})
+}
+
+// A start refuses, before it writes, a decision that is not of the run it would insert: another
+// position, a count other than the place's highest before this start, or a verdict that decides
+// nothing. The refused start leaves no run, and the start with the run's own decision then
+// inserts it (R24).
+// One-site control in step_starts.go:
+// old: 	if start.Author != nil && start.Author.Starts != starts-1 {
+// new: 	if start.Author != nil && start.Author.Starts < 0 {
+// The count assertion fails with "a decision of another start count must be refused with nothing written".
+func TestAStartRefusesADecisionOfAnotherRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const issue = "LEGION-1"
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	testing3 := StepPlace{Task: "default", Kind: PlaceStep, Place: 3}
+	at := time.Date(2026, 12, 11, 14, 3, 45, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		task := runTask(t, tx, issue, 1, testing3.Task)
+		end(t, tx, start(t, tx, issue, testing3, tester, at).Ref)
+		for _, refused := range []struct {
+			name, refusal, message string
+			change                 func(*AuthorDecision)
+		}{
+			{"another position", "names position 2", "a decision of another position must be refused with nothing written",
+				func(d *AuthorDecision) { d.Position = 2 }},
+			{"the new run's count", "names start count 2", "a decision of another start count must be refused with nothing written",
+				func(d *AuthorDecision) { d.Starts = 2 }},
+			{"an earlier count", "names start count 0", "a decision of another start count must be refused with nothing written",
+				func(d *AuthorDecision) { d.Starts = 0 }},
+			{"read_needed", "no decided verdict", "an undecided verdict must be refused with nothing written",
+				func(d *AuthorDecision) { d.Verdict = AuthorshipReadNeeded }},
+		} {
+			decision := runDecision(1, "fence", at)
+			refused.change(decision)
+			attempt := runStart(testing3, tester, at.Add(time.Hour))
+			attempt.Author = decision
+			_, err := records.StartRun(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, attempt)
+			if err == nil || !strings.Contains(err.Error(), refused.refusal) || !reflect.DeepEqual(runsOf(t, tx, issue), []string{"step 3 1 ended"}) {
+				t.Fatalf("%s: StartRun = %v, runs %q: %s", refused.name, err, runsOf(t, tx, issue), refused.message)
+			}
+		}
+		attempt := runStart(testing3, tester, at.Add(time.Hour))
+		attempt.Author = runDecision(1, "fence", at)
+		run, err := records.StartRun(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, attempt)
+		if err != nil || run.Ref.Starts() != 2 || !reflect.DeepEqual(run.Author, attempt.Author) {
+			t.Fatalf("the start with its own run's decision = %+v, %v; want the count 2 keeping %+v", run, err, attempt.Author)
+		}
+	})
+}
+
+// The boot's open of a run that no start of this release counted keeps no authorship decision:
+// no read decided one for it, so a start that names one is refused with nothing written, and the
+// run it opens reads none (R24).
+// One-site control in step_starts.go:
+// old: 		return false, fmt.Errorf("%s: the boot's open of an uncounted run keeps no authorship decision", describe)
+// new: 		start.Author = nil
+// The refusal assertion fails with "the boot's open must refuse a decision with nothing written".
+func TestTheBootsOpenOfAnUncountedRunKeepsNoDecision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const issue = "LEGION-1"
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	testing3 := StepPlace{Task: "default", Kind: PlaceStep, Place: 3}
+	at := time.Date(2026, 12, 11, 14, 3, 45, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		task := runTask(t, tx, issue, 1, testing3.Task)
+		boot := runStart(testing3, tester, at)
+		boot.Author = runDecision(0, "fence", at)
+		opened, err := records.OpenUncountedStep(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, boot)
+		if err == nil || opened || !strings.Contains(err.Error(), "keeps no authorship decision") || len(runsOf(t, tx, issue)) != 0 {
+			t.Fatalf("OpenUncountedStep with a decision = %t, %v, runs %q: the boot's open must refuse a decision with nothing written",
+				opened, err, runsOf(t, tx, issue))
+		}
+		boot.Author = nil
+		if opened, err := records.OpenUncountedStep(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, boot); err != nil || !opened {
+			t.Fatalf("OpenUncountedStep = %t, %v; want the run opened at the count 0", opened, err)
+		}
+		run, found, err := records.LatestRun(ctx, tx, issue, testing3)
+		var stored bool
+		must(t, tx.QueryRow(ctx, `select author_decision is null from step_starts where issue = $1`, issue).Scan(&stored))
+		if err != nil || !found || run.Ref.Starts() != 0 || run.Author != nil || !stored {
+			t.Fatalf("the opened run = %+v, %t, %v, null column %t; want the count 0 with no decision", run, found, err, stored)
+		}
+	})
+}

@@ -30,12 +30,23 @@ func authorshipPlan() *StoredPlan {
 	}}
 }
 
-// authorshipRun supplies a recorded run's identity without a store; each test owns its runs.
+// authorshipRun supplies a recorded run without a store; each test owns its runs. The fixture
+// roles keep the type their step ran as: maker and implementer implemented, reviewer reviewed,
+// and tester tested. A test of an untyped historical row clears Kept.Type explicitly.
 func authorshipRun(task, kind string, position int, agent claim.Token, role claim.Role, start, end string) Run {
-	return Run{
+	run := Run{
 		Ref:   StepRef{task: TaskID{issue: "LEGION-1", generation: 1, id: task}, kind: kind, place: position, starts: 1},
 		Claim: agent, Role: role, StartCommit: start, EndCommit: end,
 	}
+	switch role {
+	case "maker", "implementer":
+		run.Kept.Type = "implementation"
+	case "reviewer":
+		run.Kept.Type = "review"
+	case "tester":
+		run.Kept.Type = "testing"
+	}
+	return run
 }
 
 // authorshipReads requires the screen to request reads, so a decision test cannot pass by taking
@@ -205,8 +216,8 @@ func TestAuthorshipCannotDecideAFailedComparison(t *testing.T) {
 // An empty stored role at an implementation place leaves the claim's authorship undecidable
 // without reading GitHub, because the plan cannot prove what role that run had.
 // One-site control in authorship.go:
-// old: 		if unknownRole {
-// new: 		if unknownRole && run.Role != "" {
+// old: 		if unknownType {
+// new: 		if unknownType && run.Role != "" {
 // The unknown-role assertion fails with "an empty role at implementation must be undecidable without reads".
 func TestAuthorshipScreenCannotDecideAnEmptyRoleAtImplementation(t *testing.T) {
 	t.Parallel()
@@ -217,16 +228,17 @@ func TestAuthorshipScreenCannotDecideAnEmptyRoleAtImplementation(t *testing.T) {
 	}
 }
 
-// An empty role at a review place, or at a place the current plan lacks, is not an
-// implementation run and does not make an otherwise unused claim undecidable.
+// A kept review type, even with an empty stored role at a place the current plan lacks, is not
+// an implementation run and does not make an otherwise unused claim undecidable.
 // One-site control in authorship.go:
-// old: 	if !ok || step.Type != plan.TypeImplementation {
-// new: 	if !ok || step.Type == plan.TypeImplementation {
+// old: 		return run.Kept.Type == string(plan.TypeImplementation), false
+// new: 		return run.Kept.Type != string(plan.TypeImplementation), false
 // The non-implementation assertion fails with "an empty role outside implementation must not count".
 func TestAuthorshipScreenIgnoresAnEmptyRoleOutsideImplementation(t *testing.T) {
 	t.Parallel()
 	for _, position := range []int{2, 3} {
 		run := authorshipRun("b", PlaceStep, position, authorshipCandidate, "", "", "end")
+		run.Kept.Type = "review"
 		got, reads := ScreenAuthorship(authorshipPlan(), "check", 1, authorshipCandidate, []Run{run}, []string{"judged"})
 		if got.Verdict != AuthorshipNotAuthor || got.Reason == "" || len(reads) != 0 {
 			t.Fatal("an empty role outside implementation must not count")
@@ -237,8 +249,8 @@ func TestAuthorshipScreenIgnoresAnEmptyRoleOutsideImplementation(t *testing.T) {
 // A retro or merge never counts as implementation, even if its stored claim and role are an
 // implementer's and its end is the judged head.
 // One-site control in authorship.go:
-// old: 	step, ok := StepAt(p.Steps[run.Ref.Task().String()], TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
-// new: 	step, ok := StepAt(p.Steps[run.Ref.Task().String()], TaskPlace{Kind: PlaceStep, Position: 1})
+// old: 	if run.Ref.Kind() != PlaceStep {
+// new: 	if run.Ref.Kind() == PlaceStep {
 // The run-kind assertion fails with "a retro or merge must not count as implementation".
 func TestAuthorshipScreenIgnoresRetroAndMergeRuns(t *testing.T) {
 	t.Parallel()
@@ -266,11 +278,13 @@ func TestAuthorshipReadsEveryRelevantHistoricalImplementationRange(t *testing.T)
 	own := authorshipRun("b", PlaceStep, 1, authorshipCandidate, "implementer", "own-start", "own-end")
 	own.Ref.task.generation, own.Ref.starts = 2, 3
 	other := authorshipRun("b", PlaceStep, 1, authorshipOther, "implementer", "other-start", "other-end")
+	missingPlace := authorshipRun("b", PlaceStep, 3, authorshipOther, "implementer", "", "missing-place")
+	missingPlace.Kept.Type = ""
 	runs := []Run{upstream, own, other,
 		authorshipRun("a", PlaceStep, 1, authorshipOther, "maker", "", ""),
 		authorshipRun("b", PlaceStep, 1, authorshipOther, "reviewer", "", "wrong-role"),
 		authorshipRun("b", PlaceStep, 2, authorshipOther, "reviewer", "", "review-end"),
-		authorshipRun("b", PlaceStep, 3, authorshipOther, "implementer", "", "missing-place"),
+		missingPlace,
 		authorshipRun("b", PlaceRetro, 0, authorshipOther, "implementer", "", "retro-end"),
 		authorshipRun("outside", PlaceStep, 1, authorshipOther, "implementer", "", "outside-end"),
 	}
@@ -293,11 +307,11 @@ func TestAuthorshipReadsEveryRelevantHistoricalImplementationRange(t *testing.T)
 	}
 }
 
-// A non-empty stored role must match the current plan's implementation role at that exact
-// place; a different role there is not a recorded implementation run.
+// A kept review run does not become an implementation run when the current plan gives its
+// place an implementation role. The stored review type, not that current role, decides.
 // One-site control in authorship.go:
-// old: 	return run.Role == claim.Role(step.Role), run.Role == ""
-// new: 	return run.Role != "", run.Role == ""
+// old: 		return run.Kept.Type == string(plan.TypeImplementation), false
+// new: 		return run.Kept.Type != "", false
 // The stored-role assertion fails with "a different stored role must not count as implementation".
 func TestAuthorshipScreenRequiresTheStoredImplementationRole(t *testing.T) {
 	t.Parallel()
@@ -380,6 +394,7 @@ func TestAuthorshipFenceChangesWithEachDecisionInput(t *testing.T) {
 		{"run starts", func(in *input) { in.runs[0].Ref.starts++ }},
 		{"run mark", func(in *input) { in.runs[0].Mark = RunOpen }},
 		{"run stored role", func(in *input) { in.runs[0].Role = "reviewer" }},
+		{"run kept type", func(in *input) { in.runs[0].Kept.Type = "review" }},
 		{"run claim", func(in *input) { in.runs[0].Claim = authorshipOther }},
 		{"run start commit", func(in *input) { in.runs[0].StartCommit = "another-start" }},
 		{"run end commit", func(in *input) { in.runs[0].EndCommit = "another-end" }},
@@ -447,5 +462,145 @@ func TestAuthorshipFenceIgnoresUnrelatedRunsAndInputOrder(t *testing.T) {
 	}
 	if digest(reorderedRuns, reorderedHeads) != baseline {
 		t.Fatal("reordering runs and heads together must not change the authorship fence")
+	}
+}
+
+// A kept implementation type still counts when a later plan version puts a review step with
+// another role at its place and moves implementation later, so task b still implements.
+// One-site control in authorship.go:
+// old: 		return run.Kept.Type == string(plan.TypeImplementation), false
+// new: 		return false, false
+// The historical-type assertion fails with "a kept implementation must count after the plan changes its role".
+func TestAuthorshipCountsAKeptImplementationAfterThePlanRoleChanges(t *testing.T) {
+	t.Parallel()
+	p := authorshipPlan()
+	p.Steps["b"] = []PlanStep{{Position: 1, Role: "reviewer", Type: "review"}, {Position: 2, Role: "implementer", Type: "implementation"}}
+	run := authorshipRun("b", PlaceStep, 1, authorshipCandidate, "implementer", "start", "end")
+	got, reads := ScreenAuthorship(p, "check", 1, authorshipCandidate, []Run{run}, []string{"judged"})
+	want := []AuthorshipRead{{Head: "judged"}, {Base: "start", Head: "end", Run: run.Ref, Own: true}}
+	if got.Verdict != AuthorshipReadNeeded || !reflect.DeepEqual(reads, want) {
+		t.Fatal("a kept implementation must count after the plan changes its role")
+	}
+	decision := DecideAuthorship(reads, []AuthorshipAnswer{
+		{Commits: []string{"made"}, AheadBy: 1}, {Commits: []string{"made"}, AheadBy: 1},
+	})
+	if decision.Verdict != AuthorshipAuthor {
+		t.Fatal("a kept implementation must count after the plan changes its role")
+	}
+}
+
+// A candidate's untyped run whose stored role differs from the current step is unknown, not
+// a known non-implementation. It needs no commit read and gives a reason distinct from no role.
+// One-site control in authorship.go:
+// old: 	if !ok || run.Role != claim.Role(step.Role) {
+// new: 	if !ok {
+// The unknown-type assertion fails with "an untyped candidate with another role must be undecidable without reads".
+func TestAuthorshipCannotClassifyAnUntypedCandidateWithAnotherRole(t *testing.T) {
+	t.Parallel()
+	run := authorshipRun("b", PlaceStep, 1, authorshipCandidate, "former-maker", "start", "end")
+	got, reads := ScreenAuthorship(authorshipPlan(), "check", 1, authorshipCandidate, []Run{run}, []string{"judged"})
+	if got.Verdict != AuthorshipUndecidable || len(reads) != 0 ||
+		got.Reason != "step run has no kept type and its stored role does not identify the current step" {
+		t.Fatal("an untyped candidate with another role must be undecidable without reads")
+	}
+}
+
+// An untyped candidate run can use the current step's type when their stored and current
+// roles agree, whether that step implements, reviews or tests.
+// One-site control in authorship.go:
+// old: 	return step.Type == plan.TypeImplementation, false
+// new: 	return false, false
+// The fallback assertion fails with "an untyped candidate with the current role must use that step's type".
+func TestAuthorshipClassifiesAnUntypedCandidateByAMatchingCurrentRole(t *testing.T) {
+	t.Parallel()
+	p := authorshipPlan()
+	p.Steps["b"] = append(p.Steps["b"], PlanStep{Position: 3, Role: "tester", Type: "testing"})
+	for _, step := range p.Steps["b"] {
+		t.Run(string(step.Type), func(t *testing.T) {
+			run := authorshipRun("b", PlaceStep, step.Position, authorshipCandidate, claim.Role(step.Role), "start", "end")
+			run.Kept.Type = ""
+			got, reads := ScreenAuthorship(p, "check", 1, authorshipCandidate, []Run{run}, []string{"judged"})
+			wantVerdict, wantReads := AuthorshipNotAuthor, 0
+			if step.Type == "implementation" {
+				wantVerdict, wantReads = AuthorshipReadNeeded, 2
+			}
+			if got.Verdict != wantVerdict || len(reads) != wantReads || got.Reason == "" {
+				t.Fatal("an untyped candidate with the current role must use that step's type")
+			}
+		})
+	}
+}
+
+// Another claim's untyped run supplies no read or range even if its role matches the current
+// implementation step. A judged commit known only to that run must stay uncovered.
+// One-site control in authorship.go:
+// old: 		if !tasks[run.Ref.Task().String()] || run.EndCommit == "" || run.Kept.Type == "" && run.Claim != candidate {
+// new: 		if !tasks[run.Ref.Task().String()] || run.EndCommit == "" {
+// The coverage assertion fails with "a judged commit of another claim's untyped run must remain uncovered".
+func TestAuthorshipLeavesAnUntypedOtherClaimsCommitUncovered(t *testing.T) {
+	t.Parallel()
+	own := authorshipRun("b", PlaceStep, 1, authorshipCandidate, "implementer", "start", "own-end")
+	other := authorshipRun("b", PlaceStep, 1, authorshipOther, "implementer", "start", "untyped-end")
+	other.Ref.starts, other.Kept.Type = 2, ""
+	got, reads := ScreenAuthorship(authorshipPlan(), "check", 1, authorshipCandidate, []Run{own, other}, []string{"judged"})
+	want := []AuthorshipRead{{Head: "judged"}, {Base: "start", Head: "own-end", Run: own.Ref, Own: true}}
+	if got.Verdict != AuthorshipReadNeeded || !reflect.DeepEqual(reads, want) {
+		t.Fatal("a judged commit of another claim's untyped run must remain uncovered")
+	}
+	decision := DecideAuthorship(reads, []AuthorshipAnswer{
+		{Commits: []string{"untyped-commit"}, AheadBy: 1}, {Commits: []string{"own-commit"}, AheadBy: 1},
+	})
+	if decision.Verdict != AuthorshipUndecidable || decision.Reason != "judged commit is outside every recorded implementation run" {
+		t.Fatal("a judged commit of another claim's untyped run must remain uncovered")
+	}
+}
+
+// A kept review or testing type never counts as implementation, even when the current plan
+// and the run's stored role both say implementer.
+// One-site control in authorship.go:
+// old: 		return run.Kept.Type == string(plan.TypeImplementation), false
+// new: 		return run.Kept.Type != string(plan.TypeImplementation), false
+// The kept-type assertion fails with "a kept review or testing run must never count as implementation".
+func TestAuthorshipIgnoresKeptReviewAndTestingRuns(t *testing.T) {
+	t.Parallel()
+	for _, keptType := range []string{"review", "testing"} {
+		t.Run(keptType, func(t *testing.T) {
+			run := authorshipRun("b", PlaceStep, 1, authorshipCandidate, "implementer", "start", "end")
+			run.Kept.Type = keptType
+			got, reads := ScreenAuthorship(authorshipPlan(), "check", 1, authorshipCandidate, []Run{run}, []string{"judged"})
+			if got.Verdict != AuthorshipNotAuthor || got.Reason == "" || len(reads) != 0 {
+				t.Fatal("a kept review or testing run must never count as implementation")
+			}
+		})
+	}
+}
+
+// An untyped run's fallback classification consults the current plan. A changed current role
+// or type that changes that classification must invalidate a decision even with equal runs.
+// The changed place is the review step, so task b still implements and the task set stays.
+// One-site control in authorship.go:
+// old: 		writeInt64(run.typeClass)
+// new: 		writeInt64(0)
+// The fallback-fence assertion fails with "changing an untyped run's fallback classification must change the authorship fence".
+func TestAuthorshipFenceChangesWithUntypedRunClassification(t *testing.T) {
+	t.Parallel()
+	run := authorshipRun("b", PlaceStep, 2, authorshipCandidate, "reviewer", "start", "end")
+	run.Kept.Type = ""
+	digest := func(p *StoredPlan) string {
+		return AuthorshipFence(p, "check", 1, 0, 0, authorshipCandidate, []Run{run}, []string{"judged"})
+	}
+	baseline := digest(authorshipPlan())
+	for _, field := range []string{"role", "type"} {
+		t.Run(field, func(t *testing.T) {
+			p := authorshipPlan()
+			if field == "role" {
+				p.Steps["b"][1].Role = "another-reviewer"
+			} else {
+				p.Steps["b"][1].Type = "implementation"
+			}
+			if digest(p) == baseline {
+				t.Fatal("changing an untyped run's fallback classification must change the authorship fence")
+			}
+		})
 	}
 }

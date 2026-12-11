@@ -105,9 +105,9 @@ const (
 	// StepWaitAuthor is a testing or review step whose start waits for the commit lists the root's
 	// fresh-attester rule (R24) reads (ScreenAuthorship, DecideAuthorship) to decide whether its
 	// agent authored the change the step judges: a StepAuthor row reads them outside the
-	// workflow's transaction, and the decision it applies is the task's AuthorDecision. The step
-	// starts its agent only on a decision whose fence (AuthorshipFence) still holds, so a read the
-	// store moved past starts no agent.
+	// workflow's transaction and hands its decision to the start in the task's AuthorDecision,
+	// which the start keeps on its run (Run.Author). The step starts its agent only on a decision
+	// whose fence (AuthorshipFence) still holds, so a read the store moved past starts no agent.
 	StepWaitAuthor StepWait = "author"
 )
 
@@ -339,11 +339,12 @@ type PlanTask struct {
 	// ends it (MoveTask), so does a stop of the task, which ends that run (StopTask), and a carry that
 	// carries the task's run keeps it (CarryPlan).
 	RerunsStale bool
-	// AuthorDecision is the recorded fresh-attester decision (R24) for a start of a testing or
-	// review step of the task (SetAuthorDecision, plan_tasks.author_decision), nil where none is
-	// recorded. A replay or restart reuses it only while its fence still equals the store's
+	// AuthorDecision is the fresh-attester decision (R24) the authorship read hands to the next
+	// new start of a testing or review step of the task (SetAuthorDecision,
+	// plan_tasks.author_decision), nil where none waits. That start keeps it on its run (Run.Author,
+	// step_starts.author_decision) and uses it only while its fence still equals the store's
 	// current fence (AuthorshipFence). CarryPlan does not copy it to the next generation, so a
-	// carried run decides again.
+	// start after the carry decides again.
 	AuthorDecision *AuthorDecision
 }
 
@@ -1394,7 +1395,7 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers and added-task records, tasks with the needs and attests their blocks gave, and steps. A
 // carried run keeps its places, holds, counts, branches, joins, waiting starts and stale reruns,
-// and drops any recorded authorship decision (PlanTask.AuthorDecision) so the carried run decides
+// and drops any authorship hand-off (PlanTask.AuthorDecision), so a start after the carry decides
 // again. The issue retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
