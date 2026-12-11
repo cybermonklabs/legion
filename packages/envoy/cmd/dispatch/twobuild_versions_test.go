@@ -945,11 +945,22 @@ type writtenVersion struct {
 // settleThroughTheSocket types paragraph at the end of the document through a document socket of
 // writer's process, opened with the page parameters writer's own page presents, as a person typing
 // in that build's page does, once the socket's copy holds held. The room's settlement then writes
-// the next version; it answers that version's number.
-func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide, artifactID, held, paragraph string) int {
+// the next version; it answers that version's number and true.
+//
+// Where the page admission's rule (admittedScope) admits writer's own page read-only while both
+// builds serve - as it does on both builds once the newer one creates elements of a manifest
+// version the older one cannot read, until the older build is gone - no person can type in that
+// page, so no settlement writes a version. Then it opens the socket, requires the server to admit
+// it read-only, as the rule says, and answers false.
+func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide, artifactID, held, paragraph string) (int, bool) {
 	t.Helper()
 	if scope := admittedScope(writer, writer, builds.fleet(t)); scope != writableScope {
-		t.Fatalf("the %s admits its own page's socket (%s) as %q while both builds serve, so no person could type in it", writer.name, writer.page, scope)
+		socket := openDocumentSocket(t, writer.process, artifactID, writer.page)
+		if socket.scope != scope {
+			t.Fatalf("the %s admits its own page's socket (%s) as %q while both builds serve, want %q", writer.name, writer.page, socket.scope, scope)
+		}
+		t.Logf("the %s admits its own page's socket (%s) as %q while both builds serve, so no settlement writes a version of %s", writer.name, writer.page, socket.scope, artifactID)
+		return 0, false
 	}
 	before, _ := latestVersionOf(t, writer.process, artifactID)
 	address := "ws://127.0.0.1:" + strconv.Itoa(writer.process.port) + "/ws/doc/" + artifactID + "?" + writer.page.query.Encode()
@@ -1003,9 +1014,10 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 // the plan, stored as a file by an older upload (seedFileUnderRoleName), a document with a Markdown
 // upload. Then each build writes a document of its own: an upload that creates it, an upload of its
 // next version, an edit, a named version, and a settlement through the document socket its own page
-// opens; the test records which build wrote each version. The other build reads each document and
-// each version through the routes that return version text (servedDocument.reads), and the current
-// build's answer to each read equals the previous build's, whichever build wrote, as
+// opens, where the page admission lets that page write (settleThroughTheSocket); the test records
+// which build wrote each version. The other build reads each document and each version through the
+// routes that return version text (servedDocument.reads), and the current build's answer to each
+// read equals the previous build's, whichever build wrote, as
 // answerDifference holds this build's answer to the previous release's: the test names in its
 // output each member the previous build does not send, and compares the rest of the answer. Each
 // version the other build reads holds what its writer wrote. No form row holds a delta
@@ -1063,7 +1075,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		edited, _ := latestVersionOf(t, p, id)
 		named := nameVersion(t, p, id, "The "+label+"'s edit, named")
 		typed := "Typed on the document socket of the " + label + "."
-		settled := settleThroughTheSocket(t, builds, *writer, id, edit, typed)
+		settled, settles := settleThroughTheSocket(t, builds, *writer, id, edit, typed)
 		waitForSettled(t, builds, id)
 		document := readServedDocument(t, p, id, issueArtifacts, twinRoute)
 		own[writer] = document
@@ -1072,8 +1084,10 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			writtenVersion{document: document, number: second, writer: writer, how: "an upload", holds: secondText},
 			writtenVersion{document: document, number: edited, writer: writer, how: "an edit", holds: edit},
 			writtenVersion{document: document, number: named, writer: writer, how: "a named version", holds: edit},
-			writtenVersion{document: document, number: settled, writer: writer, how: "a settlement through the document socket", holds: typed},
 		)
+		if settles {
+			written = append(written, writtenVersion{document: document, number: settled, writer: writer, how: "a settlement through the document socket", holds: typed})
+		}
 	}
 
 	// Each read below is made through both builds, one after the other, so every pass the writes
