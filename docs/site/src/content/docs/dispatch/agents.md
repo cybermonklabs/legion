@@ -95,6 +95,9 @@ on an open issue instead; it is then posted on that issue as a comment that ment
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send.
 
+Select words of a message in the row and choose **Quote reply** on the bar that appears over them, or press `q`.
+The message box then replies to that message, with the words quoted at the end of what it holds.
+
 A message straight to the agent that Dispatch has not confirmed after 30 seconds says **Still
 sending — Dispatch has not confirmed it yet. It keeps trying, and the message is delivered once.**
 The page keeps sending it under one key, so however many tries reach Dispatch, the agent gets the
@@ -120,11 +123,12 @@ If your sign-in lapses, nothing is lost: the page stops trying, keeps every mess
 the sign-in page, and sends them on once you sign in again. Signing out asks first — **Sign out and
 discard 2 unsent changes?**, each one listed, your other Dispatch tabs' among them — and drops them
 in every tab only once you confirm and Dispatch has signed you out; nothing is sent meanwhile, and a
-sign-out that fails leaves every message where it was. And a tab reopened more than five
-minutes later does not send it behind your back — it comes back as **Not sent: this page was closed
-before Dispatch confirmed it. Retry asks again under the same key, so it is delivered at most once
-if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry
-is a new write and may be delivered twice.**, with **Retry** and **Discard**.
+sign-out that fails leaves every message where it was. And a tab reopened more than five minutes
+later does not send it behind your back. One whose request went out comes back as **Dispatch has
+not confirmed your message: it may have been delivered.**, and one that never went out as **Not
+sent: this page was closed before your message went out.** Each is followed by **Retry sends it
+again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a
+Retry is a new write, and it can be delivered twice.**, and comes with **Retry** and **Discard**.
 
 ### Send, Aside, and BTW
 
@@ -234,10 +238,13 @@ offers **Retry**, which tries the same request again under the same key, and **R
 a refused one does. Broadcasts go out in the order you sent them: one still being tried holds back
 the ones you send after it, and one refused or stopped does not. A kept broadcast follows the same
 two rules a message to one agent does: it comes back for the person who pressed it and for nobody
-else, and one reopened more than five minutes later comes back as `Not sent: this page was closed
-before Dispatch confirmed it.` with the same note on a Retry within 24 hours, rather than going out on its
-own. A recipient Dispatch had not reached when it restarted or was deployed is reached by
-Dispatch itself within a few minutes, so every agent gets it exactly once.
+else, and one reopened more than five minutes later does not go out on its own. If its request went
+out, its row reads `Stopped sending to N agents: Dispatch has not confirmed your message: it may
+have been delivered.`; if nothing of it went out, `Not sent: this page was closed before your
+message went out.` Each is followed by the same Retry sentence a message to one agent gets, and the
+row offers **Retry**, **Restore draft** and **Discard**. A recipient Dispatch had not reached when
+it restarted or was deployed is reached by Dispatch itself within a few minutes, so every agent
+gets it exactly once.
 
 ![A broadcast page listing each recipient, its delivery state, and its reply](/legion/media/dispatch/broadcast.png)
 
@@ -458,7 +465,10 @@ If a different row holds focus, it keeps focus.
 - **Stop**, beside Send, ends the running turn without closing the session. It appears only when
   the session reports that the turn is running and can be stopped. Send still works while Stop
   waits for the session. The result stays visible until your next send or Stop press, even if a
-  queued message starts another turn in the meantime.
+  queued message starts another turn in the meantime. If you select **Stop trying** for the stop
+  itself in **Pending changes**, the result says `Dispatch has not confirmed the stop of this
+  turn: it may have been made. Pressing Stop again sends a new stop.` A second stop of the same
+  turn has nothing more to do, so pressing **Stop** again is safe.
 
   When no session listened for the stop, the result says "The stop reached no session. Nothing
   stopped."
@@ -473,6 +483,26 @@ If a different row holds focus, it keeps focus.
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored
   message takes its place. The agent's row on the Agents page shows the same turns.
+- The live view starts with the newest turns the session can replay.
+  If the session's transcript starts earlier, choose **Load earlier turns** above the first turn.
+  Each press adds one page above the turns shown and keeps your place.
+  If a request fails, choose **Load earlier turns** again.
+  You can read turns from before a compaction if the host still has them.
+  The control goes away at the first turn.
+  While the view is open, reconnecting to the same conversation keeps the turns it showed.
+  If turns are missing between those turns and the latest replay, the view loads them from the host.
+  If the session restarts and writes turns before it can stream them, the open view requests a new replay.
+  If a live turn arrives before the first replay, **Load earlier turns** waits for the session's reply.
+  If a replay has no turns, the next live turn or page can reveal a gap.
+  If a page fails, choose **Retry missing turns** at the gap, just above the first turn after it.
+  The view removes the notice as soon as any page shows there are no more missing turns there,
+  even a page you read with **Load earlier turns** at the top.
+  If the reconnecting session cannot send those turns, the view marks the possible gap in the
+  same place without a load button.
+  If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
+  Messages sent through Dispatch and any unsent text stay in the view.
+  If the session runs an older plugin, the view says it cannot send earlier turns.
+  You can still send messages and see new replies.
 - The live views you open stay open behind you. The one you are looking at is live; the one you
   left stays live for 30 seconds, in case you come straight back; the rest sleep, holding nothing
   — no connection to the session, and no conversation drawn. Each keeps the text you have not sent
@@ -564,10 +594,10 @@ Ten things it shows differently, or cannot show at all:
   It shows as `[image]`, as it does for an Oh My Pi session.
 
 - **A resumed session.**
-  The view holds the conversation since the session's process started, as an Oh My Pi session's
-  does.
-  Claude Code hands a mod no row ids for anything before that, so `claude --resume` starts the
-  view empty and it fills from the next turn on.
+  A Claude Code session that restarts with `claude --resume` replays the newest turns from its own transcript.
+  Use **Load earlier turns** to read the rest of the conversation that the host keeps.
+  Dispatch does not store either the replay or the earlier pages.
+  It still keeps messages and replies sent through Dispatch.
 
 ## How Dispatch shows an agent
 

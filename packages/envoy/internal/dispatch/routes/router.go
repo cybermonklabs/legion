@@ -1,8 +1,3 @@
-// Package routes assembles the Dispatch HTTP server routes.
-//
-// Authenticated people use a signed cookie issued when they sign in through a Cognito sign-in
-// pool or with Google directly. Test and local harnesses can inject header identity. The web
-// app's GitHub reads go to GitHub as the GitHub App.
 package routes
 
 import (
@@ -33,6 +28,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
+	"golang.org/x/time/rate"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -51,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -98,9 +95,18 @@ type AppContext struct {
 	eventHead func(context.Context) (int64, error)
 	// apiV1End is AppContextOptions.APIV1End, the instant /api/v1 ends; zero is no end.
 	apiV1End time.Time
-	// now is the clock the end of /api/v1 is read against on each request (endAPIV1): nil for
-	// time.Now, and a test's own clock where it moves the time past the end.
+	// now is the clock the router reads each request against, for the end of /api/v1 (endAPIV1)
+	// and the limit of POST /api/csp-reports (takeCSPReports): nil for time.Now, and a test's own
+	// clock where it moves the time past the end or holds it still.
 	now func() time.Time
+	// cspReports counts the reports POST /api/csp-reports takes, by directive and format, and
+	// cspReportsRefused the requests it takes none of, by reason (registerCSPReports): nil, which
+	// counts nothing, where AppContextOptions.Metrics names no registry.
+	cspReports, cspReportsRefused *metrics.Counter
+	// conversationFrame is the enforced Content-Security-Policy of an issue's conversation page,
+	// frame-ancestors and each of AppContextOptions.ConversationFrameOrigins, or "" where it names
+	// none, which leaves that page with no frame protection (conversationFramePolicy).
+	conversationFrame string
 	// rumScript is an inert configuration element for the index shell alone; nil runs no RUM.
 	rumScript []byte
 	// rumIntakeURL is fixed at boot; a zero URL means RUM is off.
@@ -170,7 +176,15 @@ type AppContextOptions struct {
 	Embedder embed.Embedder
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
-	Answerer      api.Answerer
+	Answerer api.Answerer
+	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
+	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
+	// api.Deps.RewriteDefine.
+	RewriteDefine *api.RewriteDefine
+	// TestModels are the models a test request may name in its Dispatch-Test-Model header
+	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
+	// api.Deps.TestModels.
+	TestModels    map[string]reviewer.Model
 	Events        *events.Broker
 	App           *auth.AppConfig
 	GitHubAPIBase string
@@ -253,6 +267,12 @@ type AppContextOptions struct {
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
 	// every caller keeps the address it always had.
 	TrustedProxyRanges []netip.Prefix
+	// ConversationFrameOrigins are the sites that may frame an issue's conversation page
+	// (cmd/dispatch: DISPATCH_CONVERSATION_FRAME_ORIGINS), each an https origin written as
+	// weborigin.Parse returns it: that page answers Content-Security-Policy: frame-ancestors and
+	// these origins, in this order, and no X-Frame-Options. None leaves that page with no frame
+	// protection; every other page refuses every frame (setPageHeaders).
+	ConversationFrameOrigins []string
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -288,6 +308,10 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
 	}
+	conversationFrame, err := conversationFramePolicy(opts.ConversationFrameOrigins)
+	if err != nil {
+		return nil, fmt.Errorf("BuildAppContext: %w", err)
+	}
 	// The API reads each build's source maps from the asset store (GET /api/v2/source-maps/{file}),
 	// one key at a time and under a miss of its own (apiAssets); a nil store stays nil, which the API
 	// reads as no store rather than as a store that fails.
@@ -313,6 +337,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Docs:                   opts.Docs,
 		Embedder:               opts.Embedder,
 		Answerer:               opts.Answerer,
+		RewriteDefine:          opts.RewriteDefine,
+		TestModels:             opts.TestModels,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,
@@ -353,6 +379,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if apiDeps.Store == nil {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
 	}
+	cspReports, cspReportsRefused := registerCSPReports(opts.Metrics)
 	var rumScript []byte
 	var rumIntakeURL url.URL
 	if opts.RUM != nil {
@@ -369,26 +396,29 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
-		SigningKey:      opts.SigningKey,
-		WebDistDir:      opts.WebDistDir,
-		AssetStore:      opts.AssetStore,
-		Sessions:        opts.Sessions,
-		People:          opts.People,
-		Identity:        opts.Identity,
-		Store:           opts.Store,
-		SignIn:          opts.SignIn,
-		SignInRule:      opts.SignInRule,
-		InsecureCookie:  opts.InsecureCookie,
-		devSignInHost:   devSignInHost,
-		devSignInOrigin: devSignInOrigin,
-		hosts:           hosts,
-		trustedProxies:  opts.TrustedProxyRanges,
-		apiDeps:         apiDeps,
-		eventHead:       eventHead,
-		lifetime:        opts.Lifetime,
-		apiV1End:        opts.APIV1End,
-		rumScript:       rumScript,
-		rumIntakeURL:    rumIntakeURL,
+		SigningKey:        opts.SigningKey,
+		WebDistDir:        opts.WebDistDir,
+		AssetStore:        opts.AssetStore,
+		Sessions:          opts.Sessions,
+		People:            opts.People,
+		Identity:          opts.Identity,
+		Store:             opts.Store,
+		SignIn:            opts.SignIn,
+		SignInRule:        opts.SignInRule,
+		InsecureCookie:    opts.InsecureCookie,
+		devSignInHost:     devSignInHost,
+		devSignInOrigin:   devSignInOrigin,
+		hosts:             hosts,
+		trustedProxies:    opts.TrustedProxyRanges,
+		apiDeps:           apiDeps,
+		eventHead:         eventHead,
+		lifetime:          opts.Lifetime,
+		apiV1End:          opts.APIV1End,
+		cspReports:        cspReports,
+		cspReportsRefused: cspReportsRefused,
+		conversationFrame: conversationFrame,
+		rumScript:         rumScript,
+		rumIntakeURL:      rumIntakeURL,
 	}, nil
 }
 
@@ -450,6 +480,32 @@ type router struct {
 	// eventHead is what GET /auth/whoami answers as event_head: the context's own (AppContext's
 	// eventHead) when it names one, else the registered API server's (api.Background's EventHead).
 	eventHead func(context.Context) (int64, error)
+	// pagePolicies keeps the report-only policy of each page servePage served, by the page's
+	// pageTag.
+	pagePolicies pagePolicies
+	// cspReportRate is the one limit of the reports POST /api/csp-reports takes from every caller
+	// of the process, cspReportsPerSecond with a burst of cspReportBurst (takeCSPReports).
+	cspReportRate *rate.Limiter
+}
+
+// newRouter is the router mount serves ctx with: its caches empty and its report limit full.
+func newRouter(ctx *AppContext) *router {
+	return &router{
+		ctx:           ctx,
+		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
+		assets:        newAssetCache(maxCachedAssetBytes),
+		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
+		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+	}
+}
+
+// now is the time the router reads a request against: the context's clock where a test set one
+// (AppContext.now), else time.Now.
+func (r *router) now() time.Time {
+	if r.ctx.now != nil {
+		return r.ctx.now()
+	}
+	return time.Now()
 }
 
 // New returns an http.Handler that serves all dispatch routes, and the API server's background
@@ -477,28 +533,25 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 // among them (api.Register), so a mux that keeps what is mounted on it reads the server's routes
 // from the mounting itself (TestAKeyedWriteNeverRunsUnkeyed).
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
-	r := &router{
-		ctx:          ctx,
-		retainedHeld: semaphore.NewWeighted(maxRetainedBytesHeld),
-		assets:       newAssetCache(maxCachedAssetBytes),
-	}
+	r := newRouter(ctx)
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
 	// dashboard's own files, served by staticHandler, write none.
-	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
-	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
-	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
+	authLogoutPath.HandleFunc(mux, accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))
+	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
+	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
+	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
-	mux.HandleFunc("/", r.staticHandler)
+	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
-		mux.HandleFunc("GET /auth/_dev/signin", accesslog.HandlerFunc("/auth/_dev/signin", r.authDevSignIn))
+		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
 	}
 	return r, background
 }
@@ -607,7 +660,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
-	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken); err != nil {
+	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name); err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return
@@ -776,6 +829,9 @@ const (
 )
 
 func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
+	// Every answer here, a page, a file, a favicon or a refusal, carries nosniff, so the router
+	// alone holds a browser to the type of each file it serves (cmd/dispatch sets it too).
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	requestedPath := req.URL.Path
 	// A rooted clean holds no `..`, so every path joined under the dist directory below stays in it.
 	normalized := filepath.Clean("/" + requestedPath)
@@ -820,11 +876,11 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	info, err := os.Stat(candidate)
 	if err == nil && !info.IsDir() {
 		if normalized == "/index.html" {
-			servePage(w, req, candidate, r.ctx.rumScript)
+			r.servePage(w, req, candidate, r.ctx.rumScript)
 			return
 		}
 		if filepath.Ext(candidate) == ".html" {
-			servePage(w, req, candidate, nil)
+			r.servePage(w, req, candidate, nil)
 			return
 		}
 		if isReservedPath(normalized, assetRoots) {
@@ -852,7 +908,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
-	servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
+	r.servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
 }
 
 // isMissingFile reports whether os.Stat's err means no file is there: the path does not exist,
@@ -1057,8 +1113,14 @@ func isReservedPath(normalized string, roots []string) bool {
 // whose pages' times say nothing about which build wrote them (a rollback serves the older file),
 // so a revalidation answered by If-Modified-Since could keep one build's page in front of another
 // build's assets. The page carries an ETag of its bytes and no Last-Modified, so a browser holding
-// another build's page, or one cached before this, gets the page this server has.
-func servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
+// another build's page, or one cached before this, gets the page this server has. head, where
+// it is not empty, goes in before the page's last </head> (the RUM configuration of the index
+// shell). The page carries the page headers (setPageHeaders), set before http.ServeContent so a
+// 304 keeps them too: the report-only policy of the bytes it serves, head included
+// (pagePolicies), and the frame protection of the request path as the browser sent it
+// (pageFramePolicy): the web app routes on that path, so the cleaned path the file lookup reads
+// never chooses a page's frame protection.
+func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
 	page, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
@@ -1075,9 +1137,11 @@ func servePage(w http.ResponseWriter, req *http.Request, path string, head []byt
 		}
 		page = slices.Insert(page, at, head...)
 	}
+	tag := pageTag(page)
+	setPageHeaders(w.Header(), r.pagePolicies.policy(tag, page), pageFramePolicy(req.URL.EscapedPath(), r.ctx.conversationFrame))
 	w.Header().Set("Content-Type", contentType(path))
 	w.Header().Set("Cache-Control", pageCacheControl)
-	w.Header().Set("ETag", `"`+pageTag(page)+`"`)
+	w.Header().Set("ETag", `"`+tag+`"`)
 	http.ServeContent(w, req, path, time.Time{}, bytes.NewReader(page))
 }
 
@@ -1278,14 +1342,18 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
 // Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
 // to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
-// reads only person identity, so an Authorization header there never skips this guard.
+// reads only person identity, so an Authorization header there never skips this guard. A POST
+// /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it carries, at a former
+// address's host too: a browser sends a page's CSP report with or without the reader's cookie and
+// with an Origin of its own choice, and the route reads no credential and writes nothing as anyone
+// (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
 		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == rumForwardPath)
-		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "")) ||
+		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
 			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
 			return
@@ -1308,6 +1376,11 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 		}
 		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 	})
+}
+
+// takesCSPReport reports whether req is a CSP report, POST /api/csp-reports.
+func takesCSPReport(req *http.Request) bool {
+	return req.Method == http.MethodPost && req.URL.Path == cspReportsRoute
 }
 
 func unsafeMethod(method string) bool {
@@ -1355,8 +1428,8 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-// The router's own refusal codes, for the /auth routes and the dashboard's files. They
-// are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
+// The router's own refusal codes, for the /auth routes, the dashboard's files and
+// /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
 	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
@@ -1388,6 +1461,18 @@ const (
 	codeAssetStoreUnavailable = "ASSET_STORE_UNAVAILABLE"
 	// codeAssetStoreBusy is a retained asset refused at the memory cap or past its fetch bound.
 	codeAssetStoreBusy = "ASSET_STORE_BUSY"
+	// codeCSPReportsRateLimited is a POST /api/csp-reports whose reports the process's report
+	// limit has no room for now (takeCSPReports).
+	codeCSPReportsRateLimited = "CSP_REPORTS_RATE_LIMITED"
+	// codeCSPReportTypeUnsupported is a POST /api/csp-reports whose Content-Type is none of
+	// application/csp-report, application/json and application/reports+json.
+	codeCSPReportTypeUnsupported = "CSP_REPORT_TYPE_UNSUPPORTED"
+	// codeCSPReportTooLarge is a POST /api/csp-reports whose body passes 64 KiB, or holds more
+	// reports than the report limit's burst, which it can never take at once.
+	codeCSPReportTooLarge = "CSP_REPORT_TOO_LARGE"
+	// codeCSPReportInvalid is a POST /api/csp-reports whose body does not decode as its type's
+	// shape, or holds no report.
+	codeCSPReportInvalid = "CSP_REPORT_INVALID"
 )
 
 // apiV2Roots is the path root of /api/v2, whose refusals the router writes under that version's
@@ -1441,10 +1526,6 @@ const apiV1Index = `</api/v2>; rel="successor-version"`
 // line names it, or unmatchedRoute, as the no-route answer's line does (endedRoute).
 func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 	end := r.ctx.apiV1End
-	now := r.ctx.now
-	if now == nil {
-		now = time.Now
-	}
 	// Written once, so a request formats nothing: Sunset is an IMF-fixdate, which is UTC, and the
 	// 410 names the end as the setting gave it.
 	var sunset string
@@ -1469,7 +1550,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header.Set("Deprecation", apiV1Deprecation)
 		header.Set("Link", apiV1Index)
 		if !end.IsZero() {
-			if !now().Before(end) {
+			if !r.now().Before(end) {
 				accesslog.HandlerFunc(endedRoute(mux, req), answerEnded)(w, req)
 				return
 			}
@@ -1506,7 +1587,8 @@ func underAPIV1(path string) bool {
 // the issuer where JSON would be unreadable, for a person the issuer vouched for but Dispatch does
 // not admit, with the reason: one outside the group or the domain, or whose email Google has not
 // verified, each named by email; a Google sign-in that carries no email; or a sign-in that names
-// nobody by email.
+// nobody by email. The page carries the page headers (setPageHeaders): it holds no script, so its
+// report-only policy names no hash source (unscriptedPagePolicy), and no site may frame it.
 func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 	message := "This sign-in does not name a person by email. Sign in again, or with a different account."
 	switch {
@@ -1519,6 +1601,7 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 	case errors.Is(reason, identity.ErrNoEmail):
 		message = "No email: this sign-in carries no email address Dispatch can name you by. Sign in with your Google Workspace account."
 	}
+	setPageHeaders(w.Header(), unscriptedPagePolicy, framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusForbidden)

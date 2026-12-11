@@ -30,11 +30,12 @@ func (d PriorityMemberDifference) censusFields() string {
 	return fmt.Sprintf("priority=%s issue=%s own=%t inherited=%t", d.PriorityID, d.IssueKey, d.Own, d.Inherited)
 }
 
-// PriorityMemberFields are the issue values priority_members stores on each row (migration
-// 20261206010100), as a row stores them or as its issue holds them: the project, the status,
-// when it closed, whether a session holds it (claimed_by is not null), its last_seq and its
-// newest-event pair (last_event_at, last_event_at_seq). A row written before that migration and
-// not yet filled holds them null.
+// PriorityMemberFields are the issue values priority_members stores on each row (migrations
+// 20261206010100 and 20261206095642), as a row stores them or as its issue holds them: the
+// project, the status, when it closed, whether a session holds it (claimed_by is not null), its
+// last_seq, its newest-event pair (last_event_at, last_event_at_seq), and the rank and the creation
+// time the listing orders by. A row written before those migrations and not yet filled holds them
+// null.
 type PriorityMemberFields struct {
 	Project        *string
 	Status         *string
@@ -43,17 +44,19 @@ type PriorityMemberFields struct {
 	LastSeq        *int64
 	LastEventAt    *time.Time
 	LastEventAtSeq *int64
+	Rank           *string
+	CreatedAt      *time.Time
 }
 
 func (f PriorityMemberFields) String() string {
-	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s",
+	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
 		fieldText(f.Project), fieldText(f.Status), fieldText(f.ClosedAt), fieldText(f.Claimed),
-		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq))
+		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq), fieldText(f.Rank), fieldText(f.CreatedAt))
 }
 
 // scanTargets are f's targets in the order priorityMemberFieldsDifferingQuery answers them.
 func (f *PriorityMemberFields) scanTargets() []any {
-	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq}
+	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq, &f.Rank, &f.CreatedAt}
 }
 
 // fieldText is the value p points to as the census prints it, and null for none.
@@ -114,13 +117,15 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 	r.writeVerdict(w, r.Differences())
 }
 
-// priorityMembersWalkCTE computes the authoritative `advances` membership from priority_tuples
-// and issues.parent_key with the priorities read's own downward walk
-// (prioritystore.AdvancesMemberWalk, which api/priority_queries.go's priorityMemberTerms splice),
-// over live and gone priorities alike and restricted to existing issues, bounded by
-// refs.IssueDepthCap (32).
-var priorityMembersWalkCTE = `
-with recursive member_children as materialized (
+// priorityMembersCensus is the census of priority_members against the authoritative `advances`
+// membership, which its walk computes from priority_tuples and issues.parent_key with the
+// priorities read's own downward walk (prioritystore.AdvancesMemberWalk, which
+// api/priority_queries.go's priorityMemberTerms splice), over live and gone priorities alike and
+// restricted to existing issues, bounded by refs.IssueDepthCap (32). No field of a pair is null,
+// and each side's digest reads the rows in (priority_id, issue_key) order under collate "C".
+var priorityMembersCensus = tableWalkCensus{
+	table: "priority_members",
+	terms: `member_children as materialized (
 	select parent_key, key from issues where parent_key is not null
 ),
 members_seed as (
@@ -131,39 +136,18 @@ members_seed as (
 	join issues i on i.key = newest.from_id
 	where newest.asserted
 ),
-` + prioritystore.AdvancesMemberWalk("member_children", refs.IssueDepthCap) + `,
-walk as materialized (
-	select priority as priority_id,
+` + prioritystore.AdvancesMemberWalk("member_children", refs.IssueDepthCap),
+	walk: `select priority as priority_id,
 	       key as issue_key,
 	       bool_or(depth = 0) as own,
 	       bool_or(depth > 0) as inherited
 	from members_spread
-	group by priority, key
-)`
-
-// priorityMembersDifferenceTerms follow priorityMembersWalkCTE: `tbl` is priority_members read
-// once, and `only_tbl` and `only_walk` are the rows each side holds that the other does not hold
-// with the same own and inherited, each with its own side's values.
-const priorityMembersDifferenceTerms = `,
-tbl as materialized (
-	select priority_id, issue_key, own, inherited from priority_members
-),
-only_tbl as (
-	select t.priority_id, t.issue_key, t.own, t.inherited
-	from tbl t
-	left join walk w on w.priority_id = t.priority_id and w.issue_key = t.issue_key
-	where w.priority_id is null
-	   or t.own is distinct from w.own
-	   or t.inherited is distinct from w.inherited
-),
-only_walk as (
-	select w.priority_id, w.issue_key, w.own, w.inherited
-	from walk w
-	left join tbl t on t.priority_id = w.priority_id and t.issue_key = w.issue_key
-	where t.priority_id is null
-	   or w.own is distinct from t.own
-	   or w.inherited is distinct from t.inherited
-)`
+	group by priority, key`,
+	keys:   []string{"priority_id", "issue_key"},
+	values: []string{"own", "inherited"},
+	digest: `priority_id, issue_key, own::text, inherited::text`,
+	sample: `priority_id, issue_key, own, inherited`,
+}
 
 // priorityMemberFieldsDifferingQuery reads the rows of priority_members whose stored fields are not
 // their issue's (PriorityMemberFields), each with both: the census counts them and takes its
@@ -171,28 +155,24 @@ only_walk as (
 // no issue to differ from, and the pairs' census names it (only_in_table).
 const priorityMemberFieldsDifferingQuery = `
 	select m.priority_id, m.issue_key,
-	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq,
-	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq
+	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at,
+	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at
 	from priority_members m
 	join issues i on i.key = m.issue_key
-	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq)
-	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq)`
+	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at)
+	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at)`
 
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
-// and issues on database, and the fields each of its rows stores against its issue's, in one
-// repeatable-read read-only transaction. Zero differences means the projection equals its sources,
-// counted and digested. No field of a pair is null, and each side's digest reads the rows in
-// (priority_id, issue_key) order under collate "C".
+// and issues on database (priorityMembersCensus), and the fields each of its rows stores against
+// its issue's, in one repeatable-read read-only transaction. Zero differences means the projection
+// equals its sources, counted and digested.
 func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
-	tx, err := beginCensus(ctx, database, "priority_members")
+	tx, err := beginCensus(ctx, database, priorityMembersCensus.table)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	walk, err := censusTableWalkIn[PriorityMemberDifference](ctx, tx, "priority_members",
-		priorityMembersWalkCTE+priorityMembersDifferenceTerms,
-		`priority_id, issue_key, own::text, inherited::text`,
-		`priority_id, issue_key, own, inherited`, `priority_id collate "C", issue_key collate "C"`)
+	walk, err := censusTableWalkIn[PriorityMemberDifference](ctx, tx, priorityMembersCensus)
 	if err != nil {
 		return nil, err
 	}

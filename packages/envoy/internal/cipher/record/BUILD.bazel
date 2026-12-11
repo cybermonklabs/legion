@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "record",
+    srcs = [
+        "chain.go",
+        "groups.go",
+        "record.go",
+        "sign.go",
+        "verify.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/record",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fold",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "record_test",
+    srcs = [
+        "canonical_login_test.go",
+        "groups_test.go",
+        "login_hint_test.go",
+        "origin_test.go",
+        "reason_projects_test.go",
+        "record_test.go",
+        "stored_text_test.go",
+    ],
+    embed = [":record"],
+    deps = [
+        "//packages/envoy/internal/cipher/groups/groupstest",
+        "//packages/envoy/internal/cipher/proof",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

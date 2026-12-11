@@ -322,7 +322,7 @@ function answer(
         type: "agent",
         sub,
         event: "replay",
-        data: { frames, session_id: session, v: 1 },
+        data: { earlier: null, frames, session_id: session, v: 1 },
       });
     }
   });
@@ -949,6 +949,46 @@ describe("Stop", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
+  // A stop the reader stopped once it was late may have reached the session: it says Dispatch
+  // has not confirmed it and that it may have been made, never that it failed, and that pressing
+  // Stop again sends a new stop, under a key of its own.
+  test("a stop the reader stopped may have been made, and Stop again sends a new one", async () => {
+    const interrupt = mockInterrupt().mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    const view = renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [RUNNING_TURN],
+      responding: true,
+    });
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      await user.click(stopButton());
+      await jump(SEND_DEADLINE_MS);
+      const late = writesOf(view)
+        .rows()
+        .find((row) => row.label === "Stop turn");
+      expect(late?.status).toBe("late");
+      act(() => writesOf(view).stop(late?.id ?? 0));
+      await jump(30 * 60_000);
+      expect(screen.getByTestId("agent-stop-outcome").textContent).toBe(
+        "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop."
+      );
+      const stopped = interrupt.mock.calls.length;
+      const next = Promise.withResolvers<AgentInterruptResponse>();
+      interrupt.mockReturnValueOnce(next.promise);
+      await user.click(stopButton());
+      await act(async () => next.resolve(STOPPED));
+      await tick(0);
+      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.");
+      expect(interrupt).toHaveBeenCalledTimes(stopped + 1);
+      const keys = new Set(interrupt.mock.calls.map(([, , bounds]) => bounds.key));
+      expect(keys.size).toBe(2);
+    });
+  });
+
   test("18: an idle replay after a restart ends the pressed turn even at a lower sequence", async () => {
     mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
     openStopView({ replay: [{ ...RUNNING_TURN, seq: 90 }] });
@@ -1344,6 +1384,31 @@ function userFrame(seq: number, at: number, text: string, dispatchMessageId?: st
     v: 1,
   } as const satisfies AgentStreamFrame;
 }
+
+test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+    new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+  );
+  spies.push(read);
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates(),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+
+  const live = userFrame(3, 3, "A turn before the replay");
+  view.frame(live);
+  const control = await thread.findByRole("button", { name: "Load earlier turns" });
+  expect(control).toHaveProperty("disabled", true);
+  expect(read).not.toHaveBeenCalled();
+
+  answer(sockets.latest(), [live]);
+  expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
 
 // A person's direct message becomes the session's own user turn, so the session streams it as a
 // user message tagged with its Dispatch id, and Dispatch stores it too. It shows once, where the
@@ -3305,11 +3370,9 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   expect(agentSubscription(second)).toBe(agentSubscription(first));
 });
 
-// Dispatch rotates every socket once it reaches its age (4001): the page reopens at once and sends
-// the live view again, and the session answers with its replay, everything it still holds. The
-// transcript is rebuilt from that replay rather than layered over the old one, whose oldest turns
-// may be gone from the session's ring, and nothing about the relay reads as lost.
-test("a rotation rebuilds from the replay and keeps status live", async () => {
+// Dispatch rotates every socket once it reaches its age. The new replay adds turns without
+// taking back any turn this view already showed.
+test("a rotation keeps older turns while the replay adds new turns", async () => {
   renderLiveView({
     agentState: {},
     messages: [],
@@ -3331,11 +3394,237 @@ test("a rotation rebuilds from the replay and keeps status live", async () => {
 
   answer(second, [assistantFrame(2, Date.parse("2026-09-27T21:17:16Z"), "After the rotation.")]);
   await within(thread).findByText("After the rotation.");
-  await waitFor(() =>
-    expect(within(thread).queryByText("Before the rotation.")).not.toBeInTheDocument()
-  );
+  expect(within(thread).getByText("Before the rotation.")).toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Live"]);
 });
+
+test("a gap shows before a streamed turn that borrowed its identically spelled stored key", async () => {
+  const body = "Where is the dashboard?";
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const tagged = userFrame(3, at, body, "m1");
+  const kept = "Before the rotation.";
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", body), replies: [] }],
+    putAgentState: answerAgentStates(),
+    replay: [userFrame(1, at - 2_000, kept)],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = (await thread.findByText(body)).closest("[data-message-id]");
+  expect(row).toHaveAttribute("data-message-id", "dispatch:m1");
+  expect(thread.queryByTestId("agent-history-gap")).toBeNull();
+
+  act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+  const second = sockets.latest();
+  act(() => {
+    second.open();
+    const sub = agentSubscription(second);
+    second.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+    second.receive({
+      type: "agent",
+      sub,
+      event: "replay",
+      data: {
+        frames: [{ ...tagged, message: { ...tagged.message, id: "dispatch:m1" } }],
+        session_id: SESSION,
+        v: 1,
+      },
+    });
+  });
+
+  const gap = await thread.findByTestId("agent-history-gap");
+  expect(gap).toHaveTextContent("Some turns may be missing.");
+  expect(gap.previousElementSibling).toBe(thread.getByText(kept).closest("[data-message-id]"));
+  expect(gap.nextElementSibling).toBe(row);
+});
+
+/** The tab's socket dropping and the next one replaying `frames`, which start after a gap unless
+ *  they reach the turns the view held. `earlier` is the host's cursor before them; left out, the
+ *  replay is from a plugin with no history to page. */
+async function replayAfterDrop(frames: AgentStreamFrame[], earlier?: string): Promise<void> {
+  act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+  const socket = sockets.latest();
+  // Awaited: with a cursor, the gap's own read starts from a microtask of the replay's effect.
+  await act(async () => {
+    socket.open();
+    const sub = agentSubscription(socket);
+    socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+    socket.receive({
+      type: "agent",
+      sub,
+      event: "replay",
+      data: { ...(earlier === undefined ? {} : { earlier }), frames, session_id: SESSION, v: 1 },
+    });
+  });
+}
+
+const GAP_AT = Date.parse("2026-09-27T21:16:16Z");
+/** The cursor a host gives before the first turn it replays at `GAP_AT`. */
+const GAP_CURSOR = `before:u${GAP_AT}`;
+const BEFORE_GAP = "The last turn before the socket dropped.";
+const AFTER_GAP = "A later turn the same replay carries.";
+const GAP_COMMAND = "!cat missing.txt";
+const GAP_OUTPUT = "cat: missing.txt: No such file or directory";
+const GAP_SEND = "Deploy the dashboard.";
+
+/** A transcript whose first turn after a gap is drawn in `row`, found by a text it shows and its
+ *  key: the turn's own row, or one standing in for it. */
+interface GapRowShape {
+  readonly name: string;
+  /** What Dispatch holds for the session when the view opens. */
+  readonly messages: AgentConversationRead[];
+  /** The first socket's replay after `BEFORE_GAP`, all before the drop. */
+  readonly replay: AgentStreamFrame[];
+  /** What happens once the first replay shows, before the socket drops. */
+  readonly before?: (view: LiveView) => Promise<void>;
+  /** The first turn the next socket replays: the newer side of the gap. */
+  readonly newer: AgentStreamFrame;
+  /** The next replay's cursor (`replayAfterDrop`). */
+  readonly earlier: string | undefined;
+  readonly row: { readonly text: string; readonly key: RegExp };
+}
+
+/** Sends `body`, which Dispatch makes as `sent`, and waits for its row to name that message.
+ *  Returns the stand-in that answered the POST. */
+async function sendMade(body: string) {
+  const post = answerAgentMessages().mockImplementation(async (_session, input) =>
+    message("sent", input.body)
+  );
+  await modeSettled("steer");
+  await sendFromLiveView(userEvent.setup(), body);
+  const row = screen.getByText(body).closest("[data-message-id]");
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", "dispatch:sent"));
+  return post;
+}
+
+/** The person's `!` line stored with the session's report of it, which its own row shows. */
+const storedCommandShape = (earlier: string | undefined, name: string): GapRowShape => ({
+  before: async () => {
+    await screen.findByText(GAP_OUTPUT);
+  },
+  earlier,
+  messages: [
+    { message: message("cmd", GAP_COMMAND), replies: [sessionReply("cmd", SHELL_REPORT)] },
+  ],
+  name,
+  newer: userFrame(3, GAP_AT, SHELL_REPORT, "cmd"),
+  replay: [],
+  row: { key: /^dispatch:cmd$/, text: GAP_COMMAND },
+});
+
+const GAP_ROW_SHAPES: GapRowShape[] = [
+  {
+    earlier: GAP_CURSOR,
+    messages: [],
+    name: "a turn typed at the session's terminal, in its own row",
+    newer: userFrame(3, GAP_AT, "Typed at the terminal."),
+    replay: [],
+    row: { key: new RegExp(`^u${GAP_AT}$`), text: "Typed at the terminal." },
+  },
+  storedCommandShape(GAP_CURSOR, "a `!` report whose stored command already shows it"),
+  storedCommandShape(undefined, "a `!` report its stored command shows, from an older plugin"),
+  {
+    before: async () => {
+      const row = screen.getByText(GAP_COMMAND).closest("[data-message-id]");
+      await waitFor(() => expect(row).toHaveAttribute("data-message-id", "dispatch:cmd"));
+    },
+    earlier: GAP_CURSOR,
+    messages: [{ message: message("cmd", GAP_COMMAND), replies: [] }],
+    name: "a second echo of one `!` command",
+    newer: userFrame(3, GAP_AT, SHELL_REPORT, "cmd"),
+    replay: [userFrame(2, GAP_AT - 1_000, SHELL_REPORT, "cmd")],
+    row: { key: /^dispatch:cmd$/, text: GAP_COMMAND },
+  },
+  {
+    before: async () => {
+      // Dispatch made the message but its answer was lost: the Send waits for its read.
+      answerAgentMessages().mockRejectedValue(
+        new ApiError(409, { code: "KEY_COMMITTED", error: "made" })
+      );
+      await modeSettled("steer");
+      await sendFromLiveView(userEvent.setup(), GAP_SEND);
+      const row = screen.getByText(GAP_SEND).closest("[data-message-id]");
+      await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+    },
+    earlier: GAP_CURSOR,
+    messages: [],
+    name: "a turn a Send holds back until a read names its message",
+    newer: userFrame(3, GAP_AT, GAP_SEND, "made"),
+    replay: [],
+    row: { key: /^send:/, text: GAP_SEND },
+  },
+  {
+    before: async (view) => {
+      await sendMade(GAP_SEND);
+      view.frame(userFrame(2, GAP_AT - 1_000, GAP_SEND, "sent"));
+    },
+    earlier: GAP_CURSOR,
+    messages: [],
+    name: "a repeat of a turn a Send already took",
+    newer: userFrame(3, GAP_AT, GAP_SEND, "sent"),
+    replay: [],
+    row: { key: /^send:/, text: GAP_SEND },
+  },
+  {
+    before: async (view) => {
+      const [key] = sentKeys(await sendMade(GAP_COMMAND));
+      if (key === undefined) throw new Error("Send did not reach Dispatch");
+      await view.storeThread([
+        {
+          message: { ...message("sent", GAP_COMMAND), send_request_key: key },
+          replies: [sessionReply("sent", SHELL_REPORT)],
+        },
+      ]);
+      await screen.findByText(GAP_OUTPUT);
+      view.frame(userFrame(2, GAP_AT - 1_000, SHELL_REPORT, "sent"));
+    },
+    earlier: GAP_CURSOR,
+    messages: [],
+    name: "a repeat of a `!` report a Send already took",
+    newer: userFrame(3, GAP_AT, SHELL_REPORT, "sent"),
+    replay: [],
+    row: { key: /^send:/, text: GAP_COMMAND },
+  },
+];
+
+// Every gap in the view shows its line. History names the turn after a gap by its frame, and a
+// frame the transcript draws in no row of its own - a report its stored command already shows, a
+// repeat of one turn, a turn a Send holds back or took - is shown by the row standing in for it,
+// so the line sits just before that row.
+test.each(GAP_ROW_SHAPES)(
+  "a gap's line is drawn just before the row that shows its newer turn: $name",
+  async ({ before, earlier, messages, newer, replay, row }) => {
+    // The gap's own read stays out, so the line stays as the replay drew it.
+    spies.push(
+      spyOn(api, "getAgentStreamHistory").mockReturnValue(new Promise<never>(() => undefined))
+    );
+    const view = renderLiveView({
+      agentState: {},
+      messages,
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP), ...replay],
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    await thread.findByText(BEFORE_GAP);
+    await before?.(view);
+
+    await replayAfterDrop([newer, assistantFrame(4, GAP_AT + 1_000, AFTER_GAP)], earlier);
+    await thread.findByText(AFTER_GAP);
+    const holder = thread.getByText(row.text).closest("[data-message-id]");
+    expect(holder?.getAttribute("data-message-id")).toMatch(row.key);
+    const lines = thread.queryAllByTestId("agent-history-gap");
+    expect(lines).toHaveLength(1);
+    const [line] = lines as [HTMLElement];
+    expect(line).toHaveTextContent("Some turns may be missing.");
+    // The replay's cursor decides the line: a page to read, or none from an older plugin.
+    if (earlier === undefined) {
+      expect(line).toHaveTextContent("This session cannot send earlier turns.");
+    } else {
+      expect(within(line).getByRole("button", { name: "Load missing turns" })).toBeTruthy();
+    }
+    expect(line.nextElementSibling).toBe(holder);
+  }
+);
 
 // Dispatch relays a session's conversation only to a credential holding the `person` scope, which
 // a signed-in browser holds. Refused, the view says it cannot reach the conversation, and that
@@ -3954,6 +4243,55 @@ test("a session not answering the live view shows Dispatch's messages under a li
   expect(connectionStatus()).toEqual(["Live"]);
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
+});
+
+// A view that showed turns the session streamed can lose the turns that came after them: Dispatch
+// ends a view whose session stops answering while the view waits for its replay, and the view the
+// page opens again hears that nobody answers. The line above the turns the view holds then says
+// that records may be missing, beside why the session is not answering.
+test("the not-answering line above turns the session streamed says records may be missing", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, 1, "Check the backfill.")],
+    responding: true,
+  });
+  const thread = await screen.findByTestId("agent-thread");
+  await within(thread).findByText("Check the backfill.");
+  view.frame(assistantFrame(2, 2, "Reading the backfill log."));
+  const streamed = await within(thread).findByText("Reading the backfill log.");
+  expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
+
+  // Dispatch ends the view, the page opens it again, and the relay says nobody answers.
+  const socket = sockets.latest();
+  const before = socket.subscribes().length;
+  act(() => socket.receive({ type: "ended", sub: agentSubscription(socket), reason: "behind" }));
+  await waitFor(() => expect(socket.subscribes().length).toBeGreaterThan(before));
+  view.respond(false);
+
+  const line = screen.getByTestId("agent-silence-line");
+  expect(line.textContent).toContain("This session is not answering the live view");
+  expect(line.textContent).toContain("Records may be missing.");
+  expect(line.compareDocumentPosition(streamed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(thread).getByText("Check the backfill.")).toBeInTheDocument();
+  expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
+  expect(connectionStatus()).toEqual(["Not answering"]);
+});
+
+// A session that never streamed a turn to the view has none to miss: the relay's word that nobody
+// answers keeps the line it had, above the messages Dispatch keeps.
+test("the not-answering line of a session that never streamed a turn says nothing of missing records", async () => {
+  renderLiveView({
+    agentState: {},
+    messages: conversation,
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: false,
+  });
+  await within(await screen.findByTestId("agent-thread")).findByText("Where is the dashboard?");
+  const line = screen.getByTestId("agent-silence-line");
+  expect(line.textContent).toBe(NOT_ANSWERING_NOTICE);
+  expect(line.textContent).not.toContain("Records may be missing.");
 });
 
 // R2. The relay's word that a session is silent outlives a lost socket: the header says the

@@ -20,8 +20,8 @@ body: |-
     out of the workflow whose checking role holds, or has queued, a task of that look that the
     daemon stores with no look id or another one. It gives no new id where a task of that look
     gives the current id.
-    The operator's claim view withholds a look's id. docs/kubernetes.md, "Rolling back the release
-    whose look report gives its look id", gives the way back.
+    The operator's claim view withholds a look's id. The way back of
+    `20261127171352_production_check_look_id` is the last paragraph of its header.
 time: 2026-11-27T19:01:20Z
 custom:
     Issue: report-gives-its-look-id

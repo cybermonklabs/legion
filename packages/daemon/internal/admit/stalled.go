@@ -22,7 +22,9 @@ import (
 
 // quietTrees is the pass's measure of its trees: how long each tree of the project has been
 // still and whether any claim of it is at work (record.QuietTrees), over the records the pass
-// has already read and one read of the claims of the project (record.Store.ProjectClaims). It
+// has already read and one read of the claims of the trees' member issues (record.TreeMember,
+// record.Store.ProjectClaims): a claim of an issue that is no member moves no tree, so it is not
+// read. It
 // is one query for the whole pass, like the issues and the slots beside it: a pass that judges
 // every tree of the project may make no read per tree. The claims it read are answered beside
 // the measure, so that R6's reading of a claim at work (workingTrees) is taken over the very
@@ -49,7 +51,13 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 	if err != nil {
 		return nil, nil, err
 	}
-	claims, err := a.store.ProjectClaims(ctx, tx, project)
+	members := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if record.TreeMember(issue) {
+			members = append(members, issue.Key)
+		}
+	}
+	claims, err := a.store.ProjectClaims(ctx, tx, project, members)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -156,8 +164,9 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		return nil
 	}
 	// A nonempty unread line gets one notice period from the daemon's stored
-	// wait start. If there is no stored wait yet, this pass starts one.
-	if !facts.RankCurrent && len(line) > 0 {
+	// wait start. If there is no stored wait yet, this pass starts one. A line that takes the
+	// order before the reader release, since Dispatch serves no delivery-rank route, moves.
+	if !facts.RankCurrent && !facts.RankFallback && len(line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
@@ -323,7 +332,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if len(unsent) == 0 {
 		return nil
 	}
-	requests, err := a.store.PullRequestsOf(ctx, tx, keys)
+	requests, err := a.store.PullRequestSetsOf(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
@@ -859,7 +868,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. A line whose every entry waits on
 //     another issue, needs a row while the cap is full, or has no current rank decision
-//     cannot move through this term.
+//     cannot move through this term, but a line Dispatch serves no delivery-rank route for,
+//     which takes the order before the reader release (record.LineFacts.RankFallback).
 //
 // The slot term is over every issue of the project, and never over the trees the pass is about
 // to tell. An issue of a tree nobody is telling — a tree inside the bound, a tree already
@@ -890,7 +900,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		// the slot back, so the project's line can move.
 		return true
 	}
-	if !facts.RankCurrent {
+	if !facts.RankCurrent && !facts.RankFallback {
 		return false
 	}
 	for _, entry := range holds.line {
@@ -980,7 +990,7 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // table (requests, keyed by issue), because the state a stopped tree is most often in is a
 // merged one — the tree whose work landed and whose roles then stopped — which no list of the
 // open pull requests could answer.
-func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string]record.PullRequest,
+func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string][]record.PullRequest,
 	stopped map[string]claim.Role,
 ) string {
 	var reason strings.Builder
@@ -998,8 +1008,13 @@ func stalledTreeReason(root string, measure record.TreeQuiet, members []record.I
 		for _, role := range roles {
 			fmt.Fprintf(&reason, "The %s has the turn. ", role)
 		}
-		if pr, recorded := requests[member.Key]; recorded {
-			fmt.Fprintf(&reason, "Pull request %d is %s.", pr.Number, pr.State)
+		if set := requests[member.Key]; len(set) > 0 {
+			for at, pr := range set {
+				if at > 0 {
+					reason.WriteString(" ")
+				}
+				fmt.Fprintf(&reason, "Pull request %s#%d is %s.", pr.Repo, pr.Number, pr.State)
+			}
 		} else {
 			reason.WriteString("The record holds no pull request.")
 		}

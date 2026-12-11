@@ -91,7 +91,7 @@ func writeMarkedDocuments(t *testing.T, database *store.Store, documents ...mark
 }
 
 // owedMentions is every mention row of refs owed an excerpt, as "document -> target", sorted.
-func owedMentions(t *testing.T, q Queryer) []string {
+func owedMentions(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select from_id || ' -> ' || to_kind || '/' || to_id from refs
@@ -108,7 +108,7 @@ func owedMentions(t *testing.T, q Queryer) []string {
 
 // freshnessRows is every row of reference_excerpt_freshness, by document, as its version and its
 // xmin, which every write of the row moves.
-func freshnessRows(t *testing.T, q Queryer) map[string]string {
+func freshnessRows(t *testing.T, q store.Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select artifact_id::text, version || ' (xmin ' || xmin::text || ')' from reference_excerpt_freshness`)
@@ -132,7 +132,7 @@ func freshnessRows(t *testing.T, q Queryer) map[string]string {
 
 // storedExcerptsOf is what StoredExcerpts, or main's where mains is set, serves of target for a
 // reader who sees all.
-func storedExcerptsOf(t *testing.T, q Queryer, mains bool, target string) map[string]model.GraphExcerpt {
+func storedExcerptsOf(t *testing.T, q store.Queryer, mains bool, target string) map[string]model.GraphExcerpt {
 	t.Helper()
 	read := StoredExcerpts
 	if mains {

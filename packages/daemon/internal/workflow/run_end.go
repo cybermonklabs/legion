@@ -602,21 +602,18 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // mergeCanLand says whether member's merge, which awaits its landing in the tree root lingers, can
-// still land there: while the linger runs and no fact has closed it, while the pull request of its
-// task that merges is open, or where the close of root's linger handed it over, whose re-admission
-// ends the merge's run instead. The pull request's state is all it reads, so it reads the row alone
-// (record.Store.MergePullRequestRow), with none of what the pull request remembers of its settled
-// heads; an open pull request of another task of member's plan is no merge that can land.
+// still land there: while the linger runs and no fact has closed it, while member is left with a
+// merge to land (mergeToLand: the pull request of its task that merges is open, or a link of its
+// set holds its close), in merging or held from it for any reason, or where the close of root's
+// linger handed it over, whose re-admission ends the merge's run instead. An open pull request of
+// another task of member's plan is no merge that can land.
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
 	if record.Lingering(root, e.now()) && !runs.closed[root.Tree] {
 		return true, nil
 	}
-	pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
-	if err != nil {
-		return false, err
-	}
-	if pr != nil && pr.State == record.PullRequestOpen {
-		return true, nil
+	toLand, err := e.mergeToLand(ctx, tx, member)
+	if err != nil || toLand {
+		return toLand, err
 	}
 	handover, err := e.store.Handover(ctx, tx, member.Key)
 	if err != nil {
@@ -633,8 +630,8 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 // step's end (endStep), as on every other line.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
 	at := func(stands record.TaskPlace, p phase.Phase) bool {
-		step, _, _, ok := placeOnWalk(w, placeNamed(stands, p))
-		return ok && step == place
+		s, ok := placeOnWalk(w, placeNamed(stands, p))
+		return ok && s.place == place
 	}
 	for i, p := range w.Line {
 		if at(placeAt(w.Line, i), p) {

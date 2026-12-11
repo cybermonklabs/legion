@@ -7,10 +7,10 @@ package api
 // The catalogue is the dispatch tools that write, all but the ones goingToolsLeftOut names: the
 // specs in packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all
 // day, each carried whole through contracts.DispatchTools — its own curated description, which is
-// what a model chooses on, and its own argument schema. That many actions is under the count
-// where a model's choice measurably falls apart, so the list is read whole: nothing searches it,
-// and no second schema is authored per route. goingToolsLeftOut holds each tool it leaves out on
-// purpose with its reason, and both versions' descriptions build their sentence from it.
+// what a model chooses on, and its own argument schema. The list is read whole: nothing searches
+// it, and no second schema is authored per route. How a model's choice among the actions holds up
+// as the list grows is unmeasured. goingToolsLeftOut holds each tool it leaves out on purpose with
+// its reason, and both versions' descriptions build their sentence from it.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -102,6 +102,7 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_premortem_convert", "dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place"},
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
+	{"dispatch_architecture_source", "dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources)"},
 	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them"},
 }
 

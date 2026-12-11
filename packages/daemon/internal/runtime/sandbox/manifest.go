@@ -862,14 +862,17 @@ func kubeletEscape(text string) string {
 
 // The gh volumes come from the same Secret as the launcher token, so the refresher's one Update
 // reaches the role's gh directory. A projection's items are fixed for the pod's life, so a pod
-// holds the directories of its creation. A launch with no directory gets an empty directory
-// instead, the pairs file included: a Secret projection with no items would project every key of
-// the Secret, the launcher token among them.
+// holds the directories of its creation. Beside the directories every projection holds the
+// bundle's pairs file and the deployment's trusted list in its root (ghconfig.PairsFile,
+// ghconfig.PrepushRepositoriesFile), at the volume's mode 0440, like every file of it. A launch
+// with no directory gets an empty directory instead, the pairs file and the list included: a
+// Secret projection with no items would project every key of the Secret, the launcher token
+// among them.
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
-	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+1)
+	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+2)
 	for _, dir := range l.gitHubDirs {
 		ghItems = append(ghItems,
 			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
@@ -877,7 +880,8 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 		)
 	}
 	if len(ghItems) > 0 {
-		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 	}
 	for _, role := range l.roles {
 		roleVolumes = append(roleVolumes,
@@ -1462,7 +1466,8 @@ var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]strin
 }, workspace.PackWindowConfig())
 
 // GitConfigPairs is the git settings every role process of a pod gets, for `legion gh`, which hands
-// the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
+// the git gh runs a caller's GIT_CONFIG pair only where it is one of these or of
+// workspace.ReviewGitConfig, key and value alike.
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
 // GitConfigEnv is gitConfigPairs as git's GIT_CONFIG_* environment, which git reads after every
@@ -1480,8 +1485,11 @@ func GitConfigEnv() []corev1.EnvVar {
 	return env
 }
 
-// The reviewer keeps gitConfigPairs for `legion gh`, which hands the git gh runs only the pairs
-// that are one of them, so that git keeps its fsmonitor off and its hooks at /dev/null too.
+// The reviewer keeps gitConfigPairs and reads workspace.ReviewGitConfig after them, which git
+// takes since it reads them last: the fsmonitor off, the hooks at /dev/null and no automatic
+// maintenance in its own clone, which neither the shared clone's configuration nor provisioning's
+// pins reach. `legion gh` hands the git gh runs only a caller's pairs that are one of either list,
+// so that git, which runs in the reviewer's clone, reads both too.
 func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
 	if role != claim.RoleReviewer {
 		return GitConfigEnv()

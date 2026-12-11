@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -83,7 +85,11 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // it is given the task, which it is sent once its agent is ready in a pod that runs its role. While
 // the project is paused it creates and launches nothing (refusedWhilePaused). The claim of the
 // request's issue and role is the claim of the agent that works that role's step now
-// (workerToken), a keyed agent on a step of another role included.
+// (workerToken, record.WorkerClaim). The claim is read before the
+// machine's lock, so the launch and the task run on its standing (worksStep, supervise.Standing):
+// a step that moved to another claim before the launch is refused 409 on the machine's refusal
+// alone. That request launches nothing and gives no task. If it stored the claim, it retires it
+// only while still unlaunched.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -134,12 +140,27 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
-	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
+	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, token))
+	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
+		if errors.Is(err, supervise.ErrStepLeft) {
+			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)
+			if created {
+				var refused *supervise.RefusedError
+				switch err := m.Handle(ctx, supervise.RequestSpawnRetire{Claim: token}); {
+				case err == nil:
+					message += " It retired the claim it stored."
+				case !errors.As(err, &refused):
+					s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
+				}
+			}
+			s.refuse(w, r, http.StatusConflict, message)
+			return
+		}
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
 	if req.Task != "" {
-		if err := m.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
+		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
 			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
 			return
 		}
@@ -545,8 +566,9 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 	// The tree's other claims are this route's decisions from before the root's close, which waits
 	// out the root's exit: a daemon's stop that begins meanwhile keeps their worker stream
 	// connections open, and each one's stop below sends its shutdown frame over its own
-	// (RouteDecisions). A claim the store gains later is recorded with the read the stops use.
-	claims, err := s.supervisor.Claims(ctx)
+	// (RouteDecisions). A claim the store gains later is recorded with the read the stops use. Each
+	// read is of the tree's live claims alone (Supervisor.TreeLiveClaims).
+	claims, err := s.supervisor.TreeLiveClaims(ctx, c.Tree)
 	if err != nil {
 		s.logFailure("api: read the claims of a tree the operator closes", "tree", c.Tree, "error", err)
 		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed nothing: the daemon could not read the claims of tree %s", c.Tree))
@@ -566,7 +588,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf("closed %s's root claim, but its durable tree cleanup could not be reserved: %v. Retry legion claims close once that is resolved", c.Tree, err))
 		return
 	}
-	claims, err = s.supervisor.Claims(ctx)
+	claims, err = s.supervisor.TreeLiveClaims(ctx, c.Tree)
 	if err != nil {
 		s.logFailure("api: read the claims of a tree the operator closed", "tree", c.Tree, "error", err)
 		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed %s's root claim %s, but the daemon could not read the tree's other claims to stop them", c.Tree, token))
@@ -633,11 +655,20 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 	return others
 }
 
-// list answers every claim the daemon supervises, in token order: as its machine last published it
+// list answers the claims the daemon supervises, in token order: as its machine last published it
 // (supervise.Machine.View), or, for a claim no machine supervises, as the store holds it. The
 // machine's is what knows whether a suspension is held. It never waits on a decision in flight: a
 // relaunch holds its machine for as long as the runtime waits out its pods, and with many claims
 // one is nearly always relaunching.
+//
+// A request names what it asks for, and the route reads only that:
+// `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
+// in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) claims whose token sorts
+// after `after` in byte order, whose answer names in `next` the token to ask after for the next
+// page while more follow. A request that names none of them, as the command-line tools already
+// deployed send, is answered every claim of the project, read in one statement. A token or an
+// issue beside another parameter, or a limit that is not a number from 1 to the page bound, is
+// refused with 400.
 //
 // The step record is the store's either way (supervise.Claim.Step), as it is in every other
 // operator answer (operatorAnswer). It is no part of a machine's state: the daemon writes it
@@ -655,7 +686,32 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 // answer this route writes carries the record, so an answer without it is an older daemon's and
 // nothing else (OperatorClaims.PodUpdateRounds).
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.supervisor.Claims(r.Context())
+	asked, refusal := operatorClaimsAsked(r.URL.Query())
+	if refusal != "" {
+		s.refuse(w, r, http.StatusBadRequest, refusal)
+		return
+	}
+	ctx := r.Context()
+	var claims []supervise.Claim
+	var next string
+	var err error
+	switch {
+	case asked.token != "":
+		var c supervise.Claim
+		var found bool
+		if c, found, err = s.supervisor.ClaimOfProject(ctx, asked.token); found {
+			claims = []supervise.Claim{c}
+		}
+	case asked.issue != "":
+		claims, err = s.supervisor.IssueClaims(ctx, asked.issue)
+	case asked.page:
+		var more bool
+		if claims, more, err = s.supervisor.ClaimsPage(ctx, asked.after, asked.limit); more && len(claims) > 0 {
+			next = string(claims[len(claims)-1].Token)
+		}
+	default:
+		claims, err = s.supervisor.EveryClaimOfProject(ctx)
+	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claims")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon could not read its claims")
@@ -674,19 +730,71 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	if s.podUpdateRounds != nil {
 		rounds = s.podUpdateRounds()
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{Claims: views, PodUpdateRounds: &rounds, Next: next})
+}
+
+// operatorClaimsRequest is what a request of the operator's list asks for: one token, one issue,
+// a keyset page, or, with none of them, every claim of the project.
+type operatorClaimsRequest struct {
+	token claim.Token
+	issue string
+	page  bool
+	after claim.Token
+	limit int
+}
+
+// operatorClaimsAsked reads the list's parameters, and the reason a request is refused where it
+// names a token or an issue beside another parameter, or a limit outside 1 to
+// store.ClaimsPageLimit. A page that names no limit holds store.ClaimsPageLimit claims.
+func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
+	var asked operatorClaimsRequest
+	named := 0
+	for _, key := range []string{"token", "issue", "after", "limit"} {
+		if query.Has(key) {
+			named++
+		}
+	}
+	switch {
+	case query.Has("token"):
+		asked.token = claim.Token(query.Get("token"))
+		if named > 1 || asked.token == "" {
+			return operatorClaimsRequest{}, "token names one claim, and takes no other parameter"
+		}
+	case query.Has("issue"):
+		asked.issue = query.Get("issue")
+		if named > 1 || asked.issue == "" {
+			return operatorClaimsRequest{}, "issue names one issue's claims, and takes no other parameter"
+		}
+	case named > 0:
+		asked.page, asked.after, asked.limit = true, claim.Token(query.Get("after")), store.ClaimsPageLimit
+		if query.Has("limit") {
+			limit, err := strconv.Atoi(query.Get("limit"))
+			if err != nil || limit < 1 || limit > store.ClaimsPageLimit {
+				return operatorClaimsRequest{}, fmt.Sprintf("limit is a number of claims from 1 to %d", store.ClaimsPageLimit)
+			}
+			asked.limit = limit
+		}
+	}
+	return asked, ""
 }
 
 // operationFailure answers an agent action its machine did not take, the operator's or the
-// controller's (by): 409 with the machine's reason when the claim's state does not allow it, and
-// otherwise a 500 that says what failed — the caller is the one who has to act on a launch the
-// runtime refused. The line it logs names the caller in its `by` field, so the operator's failures
-// are told from the controller's (operatorDone).
+// controller's (by): 409 with the machine's reason when the claim's state does not allow it, 409
+// when the request's first act found the step it read the claim on moved to another claim
+// (supervise.ErrStepLeft, agentDoor), with nothing of the claim changed, and otherwise a 500 that
+// says what failed — the caller is the one who has to act on a launch the runtime refused. The
+// line it logs names the caller in its `by` field, so the operator's failures are told from the
+// controller's (operatorDone).
 func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.SuspendSource, request string,
 	token claim.Token, err error) {
 	var refused *supervise.RefusedError
-	if errors.As(err, &refused) {
+	switch {
+	case errors.As(err, &refused):
 		s.refuse(w, r, http.StatusConflict, refused.Error())
+		return
+	case errors.Is(err, supervise.ErrStepLeft):
+		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
 		return
 	}
 	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)

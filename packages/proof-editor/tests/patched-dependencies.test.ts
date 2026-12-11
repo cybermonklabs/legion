@@ -4,20 +4,25 @@
  * resolves is a patch that applies to nothing, silently. And each patch of the editor or of its
  * markdown parsers changes behaviour this package relies on, so `docs/upstream.md` lists it with
  * the test file whose rows fail without it: a patch no row holds can be lost at the next upgrade
- * and nothing reports it. The last four rows are those of the two table patches:
- * `@milkdown/preset-gfm`'s two hunks and `prosemirror-tables`' two.
+ * and nothing reports it. The table rows exercise the two table patches:
+ * `@milkdown/preset-gfm`'s cell alignment and pasted-table width, and `prosemirror-tables`' cell
+ * selection across a missing slot and repair of an empty row. `tests/copy-selected-cells.test.ts`
+ * holds `prosemirror-tables`' copy of a missing slot as an empty cell.
  */
 
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { baseKeymap } from "@milkdown/kit/prose/commands";
+import { keymap } from "@milkdown/kit/prose/keymap";
 import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
-import { EditorState, type Transaction } from "@milkdown/kit/prose/state";
+import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection, fixTables } from "@milkdown/kit/prose/tables";
+import { EditorView } from "@milkdown/kit/prose/view";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
-import { pasteHtml, placeCaret, tableRows, withHTMLElementGlobal } from "./paste";
+import { cellAlignments, pasteHtml, placeCaret, tableRows, withHTMLElementGlobal } from "./paste";
 
 // Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
 // CI may run it from anywhere else.
@@ -116,7 +121,7 @@ test("every editor and parser patch in root package.json is listed in docs/upstr
 
 test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline style and round-trips through DOMParser", async () => {
   const { parseMarkdown, schema } = await createHeadlessProof();
-  const doc = parseMarkdown("| a | b |\n| ---: | --- |\n| c | d |\n");
+  const doc = parseMarkdown("| a | b | c |\n| ---: | --- | :--- |\n| d | e | f |\n");
   await withDomWindow((window) =>
     withHTMLElementGlobal(() => {
       const document = window.document as unknown as Document;
@@ -124,20 +129,38 @@ test("@milkdown/preset-gfm alignment uses data-proof-text-align without inline s
       drawn.appendChild(
         DOMSerializer.fromSchema(schema).serializeFragment(doc.content, { document })
       );
-      const header = drawn.querySelector("th");
       // An inline style is what a strict style-src policy refuses, so the alignment is a data
-      // attribute the stylesheet reads.
-      expect(header?.getAttribute("data-proof-text-align")).toBe("right");
-      expect(header?.getAttribute("style")).toBeNull();
+      // attribute the stylesheet reads. A column that aligns nowhere (`---`) holds `null`, as the
+      // preset's own Markdown parser reads it, and is drawn with neither.
+      const headers = [...drawn.querySelectorAll("th")].map((header) => ({
+        align: header.getAttribute("data-proof-text-align"),
+        style: header.getAttribute("style"),
+      }));
+      expect(headers).toEqual([
+        { align: "right", style: null },
+        { align: null, style: null },
+        { align: "left", style: null },
+      ]);
 
-      const alignments: unknown[] = [];
-      DOMParser.fromSchema(schema)
-        .parse(drawn)
-        .descendants((node) => {
-          if (node.type.name === "table_header") alignments.push(node.attrs.alignment);
-          return true;
-        });
-      expect(alignments).toEqual(["right", "left"]);
+      // Read back by the editor's parser, a header cell drawn with neither holds "none", the
+      // schema's default for a cell that aligns nowhere.
+      const parser = DOMParser.fromSchema(schema);
+      expect(cellAlignments(parser.parse(drawn))[0]?.[0]).toEqual(["right", "none", "left"]);
+
+      // Another page's `text-align` is read as the cell's alignment where it is one the editor
+      // draws, and any other value, of the style or of the data attribute, as "none".
+      const foreign = document.createElement("div");
+      foreign.innerHTML =
+        '<table><tr><th style="text-align: center">a</th><th style="text-align: justify">b</th>' +
+        '<th style="text-align: start">c</th><th data-proof-text-align="-webkit-center">d</th>' +
+        '<th data-proof-text-align="none">e</th></tr><tr><td>f</td></tr></table>';
+      expect(cellAlignments(parser.parse(foreign))[0]?.[0]).toEqual([
+        "center",
+        "none",
+        "none",
+        "none",
+        "none",
+      ]);
     })
   );
 });
@@ -207,4 +230,46 @@ test("prosemirror-tables cellsInRect skips a slot no cell fills, so a cell selec
   });
   // Without the patch the 0 reads as the cell at offset 0, which is the header row: `h1h2`.
   expect(cells).toEqual(["table_header:h2", "table_cell:b"]);
+});
+
+test("prosemirror-view editHandlers.keydown reads a caret move the page has not reported before Backspace at a paragraph's start", async () => {
+  const { schema } = await createHeadlessProof();
+  const abcdef = () => schema.node("paragraph", null, schema.text("abcdef"));
+  // Paragraph 1 spans 8 positions, its six characters and its two ends.
+  const secondStart = 9;
+  await withDomWindow((window) => {
+    const mount = window.document.body.appendChild(window.document.createElement("div"));
+    const view = new EditorView(mount as unknown as HTMLElement, {
+      state: EditorState.create({
+        doc: schema.node("doc", null, [abcdef(), abcdef()]),
+        plugins: [keymap(baseKeymap)],
+      }),
+    });
+    try {
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, secondStart)));
+      // The browser moves the caret before paragraph 2's `f`, as five ArrowRight do, and reports
+      // the move later: a capturing listener holds its `selectionchange` back from ProseMirror's.
+      window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
+      const { node, offset } = view.domAtPos(secondStart + 5);
+      view.dom.ownerDocument.getSelection()?.collapse(node, offset);
+      view.dom.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Backspace",
+          keyCode: 8,
+        }) as unknown as Event
+      );
+
+      // Without the patch ProseMirror's caret stays at paragraph 2's start, where the base
+      // keymap's Backspace joins the two paragraphs.
+      expect(view.state.doc.childCount, "Backspace joined the two paragraphs").toBe(2);
+      expect(view.state.selection.head, "ProseMirror's caret is not the page's").toBe(
+        secondStart + 5
+      );
+    } finally {
+      view.destroy();
+    }
+  });
 });

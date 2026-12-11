@@ -20,10 +20,13 @@
 # drop them when they end. It needs the vector extension in the databases it makes, as every
 # Postgres-backed Dispatch test does. The tests read the DSN as DISPATCH_TEST_DATABASE_URL with
 # Go's net/url, so it must also be a postgres:// URL from which net/url reads the host and port
-# libpq reads (require_loopback_url in lib/loopback-dsn.sh).
+# libpq reads (require_loopback_url_env in lib/loopback-dsn.sh).
+# The guard reads the DSN by name. The test child receives it only through its environment.
+# Only the export suppresses xtrace. The test command and the rest of the script keep the
+# caller's tracing setting.
 # DISPATCH_BIN names the envoy-dispatch every server but c-l-served (6)'s base one runs; unset, the
 # script builds ./cmd/dispatch from this checkout. The negative control names here the build of the
-# commit before INFRA-5491 that scripts/e2e/README.md names.
+# commit before INFRA-5491 that scripts/e2e/docs/dispatch-served-addresses.md names.
 # BASE_BIN names the base commit's envoy-dispatch, the build c-l-served (6) holds this build's
 # answers with no list equal to; unset, the script builds it from BASE_COMMIT, whose tree it takes
 # with `git archive` into its work directory, so the checkout is never touched and its history must
@@ -31,10 +34,10 @@
 # BASE_COMMIT defaults to the commit of main that the branch's latest merge of main took (the
 # default below): c-l-served (6) holds this build's answers with no list equal to that build's, so
 # the default answers what main answers, the code ORIGIN_REFUSED among them. It already serves the
-# address lists, so the negative control builds the earlier commit that scripts/e2e/README.md
+# address lists, so the negative control builds the earlier commit that scripts/e2e/docs/dispatch-served-addresses.md
 # names. A later merge of main into the branch moves the base: set the default below to the main
 # commit that merge took (the merge commit's second parent, `git rev-parse <merge>^2`);
-# scripts/e2e/README.md and .github/e2e-scripts.json name the default and repeat no commit.
+# scripts/e2e/docs/dispatch-served-addresses.md and .github/e2e-scripts.json name the default and repeat no commit.
 # ISSUER_BIN names dev-oidc-issuer; unset, the script builds ./cmd/dev-oidc-issuer.
 # DISPATCH_CLI names the bin/dispatch.ts c-l-cli runs, in a tree whose Bun dependencies are
 # installed; unset, it is this checkout's packages/envoy-client/bin/dispatch.ts. The command's
@@ -75,7 +78,6 @@ fail() {
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
 # The script's inputs, read before the sweep below drops every DISPATCH_* variable.
-dsn=${LEGION_TEST_PG_DSN:-}
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
 base_commit=${BASE_COMMIT:-0efdc26b5f217c6b1f0ffd29f46bc5181f6f24b1}
@@ -125,16 +127,16 @@ trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
 begin prerequisites
-[ -n "$dsn" ] ||
+[ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   fail "LEGION_TEST_PG_DSN is required: it names a loopback PostgreSQL server the tests make and drop their databases on (postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable)"
 tools=(go bun python3)
 [ -n "$base_bin" ] || tools+=(git tar)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-# require_loopback_url assigns db_host the host libpq reads, or its refusal (printf -v).
+# require_loopback_url_env assigns db_host the host libpq reads, or its refusal (printf -v).
 db_host=''
-require_loopback_url db_host LEGION_TEST_PG_DSN "$dsn" "the tests make and drop databases there" || fail "$db_host"
+require_loopback_url_env db_host LEGION_TEST_PG_DSN "the tests make and drop databases there" || fail "$db_host"
 for input in DISPATCH_BIN:"$dispatch_bin" BASE_BIN:"$base_bin" ISSUER_BIN:"$issuer_bin"; do
   value=${input#*:}
   if [ -n "$value" ]; then
@@ -194,13 +196,20 @@ log=$work/go-test.log
 status=0
 # TMPDIR is the work directory's, so every temporary file of the tests (the servers' homes, the
 # issuer's secret files, the CA the dispatch command trusts) goes with it.
-env DISPATCH_TEST_DATABASE_URL="$dsn" \
+(
+  export_test_database_url() {
+    local -
+    set +x
+    export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+  }
+  export_test_database_url
   SERVED_ADDRESSES_E2E_DISPATCH_BIN="$dispatch_bin" \
-  SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
-  SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
-  SERVED_ADDRESSES_E2E_DISPATCH_CLI="$dispatch_cli" \
-  TMPDIR="$work/tmp" \
-  go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch 2>&1 | tee "$log" || status=$?
+    SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
+    SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
+    SERVED_ADDRESSES_E2E_DISPATCH_CLI="$dispatch_cli" \
+    TMPDIR="$work/tmp" \
+    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch
+) 2>&1 | tee "$log" || status=$?
 # The verdict is the tests' own lines: a subtest that failed or was skipped is named, and a run
 # whose two tests did not each print `--- PASS` fails whatever go test exited with.
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)

@@ -8,7 +8,9 @@
  * with none:
  *
  * 1. A CI step runs it: a `run:` of a workflow under .github/workflows, with the text of each
- *    shell script under .github/scripts that the step runs. A file item's path, from the
+ *    shell script under .github/scripts that the step runs, or the command of a test target of
+ *    the two packages' BUILD.bazel files (../bazel-steps.ts reads them: every test target is in a
+ *    unit of some job, so a job runs it), with the same scripts. A file item's path, from the
  *    repository root or from the step's directory, is the first argument of a runner, or the step
  *    runs `bun run <name>` in the package's directory, or it runs the package script's own
  *    command there.
@@ -24,7 +26,7 @@
  *
  * Every command the group reads is split into the program it starts and that program's
  * arguments by the shell's rules, through the wrappers `exec`, `env`, `timeout`, `nice` and
- * `time` and the two scripts of .github/scripts that run the command they are given. A run is
+ * `time` and the script of .github/scripts that runs the command it is given. A run is
  * only the program `bun` with the arguments `run <name>`, or a runner (`bun`, `bash`, `sh`,
  * `node` or `python3`) with the item's path as its first argument. The group follows no variable
  * and evaluates no value: a word that holds an expansion names nothing, and after a `cd` to such
@@ -33,6 +35,7 @@
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import ts from "typescript";
+import { BAZEL_PACKAGES, bazelSteps } from "../bazel-steps";
 import type { CensusGroup, CensusHit } from "../census";
 
 const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
@@ -49,11 +52,9 @@ const GUIDE = /(^|\/)(README|AGENTS)\.md$|(^|\/)docs\/[^/]+\.md$/;
 const SHARED_GUIDE_RULES = /^docs\/testing\/[^/]+\.md$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const CI_SCRIPTS = ".github/scripts/";
-/** The two scripts of .github/scripts that run a command they are given:
- *  `bun_test_run.py <name> <command> …` and
- *  `harness-pool.sh start [--minutes <n>] <name> <command> …`. */
+/** The script of .github/scripts that runs a command it is given:
+ *  `bun_test_run.py <name> <command> …`. */
 const BUN_TEST_RUN = ".github/scripts/bun_test_run.py";
-const HARNESS_POOL = ".github/scripts/harness-pool.sh";
 const SHELL_SHEBANG = /^#![^\n]*\b(?:ba)?sh\b/;
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 
@@ -95,7 +96,7 @@ const DIRECTORY_READS = new Set(["readdir", "readdirSync", "opendir", "opendirSy
 const DIRECTORY_CHANGES = new Set(["cd", "pushd", "popd"]);
 
 const NO_PLACE =
-  "no CI step runs it, no item with a place runs it, no test names it, and no guide of its package names its command";
+  "no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command";
 
 /** A word of a command: its text as written, and its value with the quotes taken off, or null
  *  where it holds an expansion. */
@@ -308,9 +309,7 @@ function programWords(command: Command, dirs: readonly string[]): Word[] {
     }
     const script = namedPaths(rest[0], here);
     if (script.includes(BUN_TEST_RUN)) rest = rest.slice(2);
-    else if (script.includes(HARNESS_POOL) && rest[1]?.text === "start") {
-      rest = rest.slice(rest[2]?.text === "--minutes" ? 5 : 3);
-    } else return rest;
+    else return rest;
   }
   return rest;
 }
@@ -517,6 +516,12 @@ function stepDirectory(...candidates: unknown[]): string {
     : "";
 }
 
+/** A word of a target's command as the shell would read it back: as it is where it holds only
+ *  characters the shell takes literally, else in single quotes. */
+function shellWord(word: string): string {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
 const group: CensusGroup = {
   name: "scripts",
   async run(repoRoot) {
@@ -613,8 +618,10 @@ const group: CensusGroup = {
       return found;
     };
 
-    // Kind 1: each step with a `run:`, and each shell script of .github/scripts it runs, in turn.
-    const placeStep = (workflow: string, stepName: string, dir: string, run: string): void => {
+    // Kind 1: each step with a `run:`, and each test target's command, and each shell script of
+    // .github/scripts it runs, in turn. `where` names the step: its workflow and name, or its
+    // BUILD.bazel and label.
+    const placeStep = (where: string, dir: string, run: string): void => {
       const dirs = dir === "" ? [""] : [dir, ""];
       const sources: { script: string | null; commands: Command[] }[] = [
         { script: null, commands: shellCommands(run) },
@@ -622,7 +629,7 @@ const group: CensusGroup = {
       const followed = new Set<string>();
       for (let index = 0; index < sources.length; index++) {
         const { script, commands } = sources[index];
-        const place = `kind 1: ${workflow}, "${stepName}"${script === null ? "" : `, ${script}`}`;
+        const place = `kind 1: ${where}${script === null ? "" : `, ${script}`}`;
         for (const command of commands) {
           for (const item of ran(command, dirs, [dir])) addPlace(item, place);
           const next = ciScript(command, dirs);
@@ -654,9 +661,20 @@ const group: CensusGroup = {
             workflow?.defaults?.run?.["working-directory"]
           );
           const name = typeof step.name === "string" ? step.name : `Run ${step.run.split("\n")[0]}`;
-          placeStep(path, name, dir, step.run);
+          placeStep(`${path}, "${name}"`, dir, step.run);
         }
       }
+    }
+    // The Bazel form's steps: a test target of the two packages runs its command from its
+    // directory, as a step's `run:` runs from its working directory.
+    const { steps, missing } = bazelSteps(repoRoot);
+    for (const pkg of BAZEL_PACKAGES) if (!missing.includes(pkg)) read(`${pkg}/BUILD.bazel`);
+    for (const step of steps) {
+      placeStep(
+        `${step.build}, ${step.label}`,
+        step.directory,
+        step.words.map(shellWord).join(" ")
+      );
     }
 
     // Kind 2: what each item runs. A package script's paths are from its package; a file's,

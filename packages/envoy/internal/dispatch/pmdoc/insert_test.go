@@ -525,7 +525,7 @@ func TestMoveBlockRefusesABlockItsParentCannotHold(t *testing.T) {
 		var id string
 		Walk(doc, func(node *Node) bool {
 			if node.Type == "list_item" && TextContent(node) == text {
-				id, _ = node.Attrs[BlockIDAttr].(string)
+				id = node.ID()
 			}
 			return id == ""
 		})

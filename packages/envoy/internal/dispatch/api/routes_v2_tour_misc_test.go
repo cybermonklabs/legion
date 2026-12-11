@@ -11,9 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,6 +57,15 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.agentStream.SetHistory(plannerSessionID, "probe", agentstream.Frame(agentHistoryEmptyPage))
+				return tourRequest{
+					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
+				}
+			},
+		},
+		{
 			// The tour's recipient session and one no record names, which is answered no row.
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {tourRecipient, "session-nobody-recorded"}}),
@@ -77,6 +88,10 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/block-schema", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/openapi", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
 		},
 		{
@@ -294,7 +309,7 @@ func (tour *routeTour) sessionGroup(t *testing.T) string {
 // searchRecord is alice's search of a toured issue through GET /api/v2/search-results once its
 // record is stored: the record's id, which the answer carried as search_id, and the first hit the
 // search answered, the hit at rank 1.
-func (tour *routeTour) searchRecord(t *testing.T) (string, model.SearchResult) {
+func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
 	tour.issue(t)
 	response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
@@ -345,7 +360,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 }
 
 // searchedIssues is the keys of the issues a search answered, sorted.
-func searchedIssues(results []model.SearchResult) []string {
+func searchedIssues(results []displaymodel.SearchResult) []string {
 	var keys []string
 	for _, result := range results {
 		if result.Kind == "issue" {

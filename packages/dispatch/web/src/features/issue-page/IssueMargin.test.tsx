@@ -3475,12 +3475,10 @@ test("closing References or Details takes an open Referenced by list, and its re
   }
 });
 
-// Details' reads of the titles of the issues this one waits on, of what waits on it and the
-// titles of those, of what references it and of the projects, whose gated steps a top-level
-// issue's approvals name and whose default repository the Repository row suggests, are each read
-// again by the events that change them (`api/event-refresh.ts`), so in Details a window focus
-// past the app's 30 s staleness reads none of them again. The reader's state keeps the app's
-// defaults, so its second read shows the focus was handled.
+// Events refresh the blocker titles, Blocks, their titles, the Referenced by list and the
+// project list for Repository. Approval reads the gate from the issue instead. A window focus
+// past the app's 30 s staleness reads none of those lists again. The reader's state keeps the
+// default, so its second read shows that the focus was handled.
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
@@ -4897,6 +4895,83 @@ test("with no checkVisibility, Add still lists a control that takes a press", as
     if (checkVisibility !== undefined) {
       Object.defineProperty(Element.prototype, "checkVisibility", checkVisibility);
     }
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+// Details' history holds no control an entry of Add's reaches, and a long one keeps drawing names
+// into its entries while its reads answer. Each read of Add's asks of a control whether it is
+// drawn (`checkVisibility()`), which lays the page out, so a change made inside the history alone
+// reads nothing, and a change of a control outside it is still read.
+test("Add reads no control on a change inside Details' history, and reads one on a change of a control outside it", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  getIssue.mockResolvedValue(advancesOnly);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+  let visibility: Mock<Element["checkVisibility"]> | undefined;
+  try {
+    await screen.findByRole("link", { name: "CORE-3" });
+    const history = await screen.findByTestId("issue-history");
+    await waitFor(() =>
+      expect(
+        within(history).queryByText(ANSWER_LINES.loading_history),
+        "the history is still reading"
+      ).toBeNull()
+    );
+    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
+    await waitFor(() =>
+      expect(addMenuControl(), "Advances has no value, but Details draws no Add").not.toBeNull()
+    );
+    expect(
+      !history.contains(control) &&
+        (control.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      "the history is not drawn after the control of Advances"
+    ).toBe(true);
+    const heading = history.querySelector("h2");
+    if (heading === null) throw new Error("the history drew no heading");
+    await act(async () => {
+      await nextFrame();
+    });
+
+    visibility = spyOn(Element.prototype, "checkVisibility");
+    // An element drawn into the history, then named, styled and hidden, then taken out: each a
+    // change Add watches for (`WATCHED`), made inside the history.
+    const drawnName = document.createElement("span");
+    await act(async () => {
+      heading.append(drawnName);
+      drawnName.setAttribute("aria-label", "A name the history drew");
+      drawnName.setAttribute("class", "italic");
+      drawnName.setAttribute("aria-hidden", "true");
+    });
+    await act(async () => drawnName.remove());
+    expect(
+      visibility,
+      "a change inside the history alone read the controls Add reaches"
+    ).not.toHaveBeenCalled();
+    expect(addMenuControl(), "a change inside the history took Add away").not.toBeNull();
+
+    await act(async () => control.setAttribute("aria-disabled", "true"));
+    await waitFor(() =>
+      expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
+    );
+    await act(async () => control.removeAttribute("aria-disabled"));
+    await waitFor(() =>
+      expect(
+        addMenuControl(),
+        "the control of Advances takes a press again, but Details draws no Add"
+      ).not.toBeNull()
+    );
+    expect(
+      visibility,
+      "Add listed Advances again without asking whether its control is drawn"
+    ).toHaveBeenCalled();
+  } finally {
+    unmount();
+    visibility?.mockRestore();
+    getReferences.mockRestore();
     priorities.mockRestore();
     restore();
   }
@@ -8410,20 +8485,21 @@ test.each(TAKEN_AWAY)(
 // on the document that waits on the reader takes them to the header.
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
   const stale: IssueDetails = {
     ...issue,
-    artifacts: [
-      {
-        ...specArtifact,
-        approval: {
-          at: "2026-09-10T00:00:00Z",
-          by: { id: "alice", kind: "user" },
-          latest_version: 3,
-          state: "stale",
-          version: 2,
-        },
-      },
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
     ],
+    artifacts: [{ ...specArtifact, approval }],
   };
   getIssue.mockResolvedValue(stale);
   const { queryClient, unmount } = renderDetails();
@@ -8435,7 +8511,15 @@ test("a stale approval moves no approval control", async () => {
   try {
     await waitFor(() => expect(pinReads.asks).toHaveBeenCalledWith("CORE-1", "open"));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    await screen.findByTestId("issue-details-approval-steps");
+    const steps = await screen.findByTestId("issue-details-approval-steps");
+    expect(
+      Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
+        step.getAttribute("data-approval-step")
+      )
+    ).toEqual(["criteria", "spec"]);
+    expect(within(steps).getByText("Not requested")).not.toBeNull();
+    // The Repository control still reads the shared project list; Approval takes no second read.
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(actions().length, "the stale approval moved Details' approval controls").toBeGreaterThan(
       0
     );

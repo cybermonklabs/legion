@@ -8,34 +8,55 @@ The carry applies every map the target added since the branch's merge base B to 
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
 This build handles `file_rename`, `file_split` and `go_decl_extract`.
-A build older than a kind's transform refuses that kind's maps as an `unsupported-kind` ("Build `legion-carry`", below).
+A build that parses a kind but has no transform for it refuses that kind's maps as `unsupported-kind`.
+A build older than a map's kind or one of its fields refuses that map as `bad-move-map`, with a reason that says the kind is none of the kinds the build knows, or that the map is not the manifest schema because of an unknown field ("Build `legion-carry`", below).
 
 ## Build `legion-carry`
 
-Build it from `main`'s `tools/` module, not from the branch you carry, which may predate the tool or a transform a newer move needs:
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
+Build it yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+
+Build it from cybermonklabs/legion's `main`, not from the branch you carry, which may predate the tool or a transform a newer move needs.
+When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
 
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
-GOTOOLCHAIN=local go -C "$src/tools" mod download
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 git worktree remove "$src"
 ```
 
+When you carry a branch of another repository, that repository holds only its move maps under `tools/moves`.
+Build in a clone of cybermonklabs/legion of its own, outside the carried checkout, then run that binary in the carried checkout:
+
+```bash
+src=$(mktemp -d) && git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/cybermonklabs/legion.git "$src"
+git -C "$src" sparse-checkout set tools
+GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
+bin="$HOME/.local/bin/legion-carry"
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
+rm -rf -- "$src"
+```
+
+`GOWORK=off` builds the tools module alone: under the root `go.work`, `go mod download` would fetch the modules of every module the workspace uses.
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 
-In jj, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch`, extract the fetched target's `tools/` into `src` with `git --git-dir="$(jj git root)" archive "origin/$ref" tools | tar -x -C "$src"`, with `ref` set to the fetched branch name.
+In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools | tar -x -C "$src"`.
 Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
+A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
+Its first run installs TypeScript from the `bun.lock` embedded in the binary into `legion-carry/` under your user cache directory, with `bun install --frozen-lockfile`, which checks it against the hash the lock records and reads npm's registry once.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
-In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
+In a jj workspace, it uses the name and email from jj for the merge commit.
+It does not run Git commit hooks or use jj's signing configuration.
 In a partial clone a blob the merge needs is fetched with the repository's own configuration alone: for a private repository, set its credential helper in the repository (`git config credential.helper <helper>`).
 
 ## The map
@@ -46,10 +67,11 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   "kind": "file_rename",
   "sources": ["packages/envoy/internal/dispatch/asks"],
   "destinations": ["packages/envoy/internal/dispatch/modules/asks"],
-  "non_go_targets": [".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
+  "non_go_targets": [".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
   "symbols": {"internal/dispatch/asks": "internal/dispatch/modules/asks"},
+  "symbols_scope": "module",
   "reads": ["packages/envoy/**"],
-  "writes": ["packages/envoy", ".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
+  "writes": ["packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
 }
 ```
 
@@ -62,14 +84,50 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - A `file_rename` pairs each source (a file, or a directory and everything under it) with the destination at the same index.
   It moves every tracked path under the source, rewrites Go imports of the moved package and of the packages below it (the import path comes from the nearest `go.mod`), and, where the directory's last element changes, renames the package clause and names the import in each importer, so qualified references still compile.
   It rewrites each relative TypeScript and JavaScript specifier (one that starts with `./` or `../`, or is `.` or `..`) that names a moved file, in the moved files and in the files `reads` selects: `import` and `export … from`, `import()` and `typeof import()`, `require()` and `import x = require()`, `new URL(…, import.meta.url)`, and `mock.module()`.
-  It resolves a specifier to every file Bun or TypeScript (`moduleResolution: "Bundler"`) can choose for it, and writes the path from the file's new directory to the target's new path in the specifier's own form: its quote, its ending or none, `.js` for a `.ts` file, a directory without `/index`, and a `?…` or `#…` suffix.
+  It reads each file with TypeScript's parser (`createSourceFile`, at the version `tools/moves/internal/tsbridge/bun.lock` pins), every file in one Bun process.
+  It resolves a module specifier to the union of what `ts.resolveModuleName`, with the importer's own `tsconfig.json` read with its `extends`, and `Bun.resolveSync` choose for it, with its `?…` or `#…` suffix cut first; it resolves a `new URL(…, import.meta.url)` by WHATWG URL resolution, to the file or directory the URL names where the tree holds it.
+  It writes the path from the file's new directory to the target's new path in the specifier's own form: its quote, its ending or none, `.js` for a `.ts` file, a directory without `/index`, and a `?…` or `#…` suffix.
   Where that form cannot name the target, it writes the nearest form that does (`./lib/entry` for `./lib/widget` when `lib/widget/index.ts` becomes `lib/entry.ts`).
   A bare specifier, a specifier built at run time (a template with a substitution, or an argument that is no literal), and CSS and HTML are left as they are.
-  It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `unscanned-module` for a file it cannot read to its end, and `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again.
+  It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again, and `no-bun` when no `bun` is on `PATH`.
+  It refuses `unscanned-module` for a file TypeScript reports a syntax error in, a file nested too deep for TypeScript's parser, which runs out of stack on it, a specifier whose literal holds a byte that is not valid UTF-8 (the refusal names its line), a file that starts with a UTF-16 byte-order mark (the refusal names the mark), and a TS or JS file whose path is not valid UTF-8, since TypeScript's and Bun's resolvers take a path as text; a file that holds such a byte only outside its literals is carried.
+  It refuses `occupied-destination` where it would put a file on other content the tree already holds, at one of two moments: before the specifier pass, in one refusal that lists every such path, a moved path that a directory needs or that lies under a file, and a path on which files the pass does not read land with another mode or other bytes once the move rewrote them (their Go imports or `non_go_targets` text), since the pass changes none of their bytes, so the clash is certain whatever the pass gives (and where they are `.json` files, the one kind whose content the pass's skeleton holds, the pass would resolve through the file already there); and after the pass, a path on which a file the pass reads lands with another mode or other bytes, on the bytes the rewrite gives it (its specifiers or `non_go_targets` text).
+  Files that land on one path with the same mode and the same bytes are the move already made.
+  `legion-carry specifiers` prints what it reads and resolves ("See what the specifier pass reads", below).
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
-  `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
+
+- `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+  Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
+  With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
+  Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
+  A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`; a top-level key is the text before the first `:` of a line that starts with no space, tab, `#` or line end, trimmed of spaces and of one pair of matching quotes.
+  In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
+  A `#` comment line at column 0 ends no section: it stays in the section above it.
+  In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
+
+  ```yaml
+  packages/daemon:
+    daemon-go:
+      1:
+        - internal/redact
+  packages/envoy:
+    envoy-go:
+      1:
+        - internal/redact
+  ```
+
+  In every target, and in a module-keyed file only inside the sources' section, the module that owns a match decides whether the key is rewritten.
+  The path before the key is the run of ASCII letters, digits, `_`, `-`, `.` and `/` right before it; where that run is empty or does not end with `/`, no module owns the match, and otherwise its last `/` is dropped.
+  Of the module directories and module paths (the path each `go.mod` names) that the path before the key passes through as whole segments, the longest owns the match, the sources' own module included; at equal lengths, whichever comes first in the tree's order owns it.
+  The root's `.` never counts as a directory, but the root's module path counts.
+  The key is left alone where another module owns the match, and rewritten where the sources' module owns it or no module does.
+  So in this repository, a scoped envoy map leaves `internal/redact` alone in `'packages/daemon/internal/redact/**'`, in `packages/daemon/cmd/internal/redact` and in `github.com/sjawhar/legion/daemon/internal/redact`, and rewrites it in `packages/envoy/cmd/tools/internal/redact`: of the module texts that path passes through, `packages/envoy` and `tools`, `packages/envoy` is the longer.
+  In a tree whose only `go.mod` files are a root one that names `github.com/org/repo` and `packages/daemon/go.mod` that names `github.com/org/repo/daemon`, a root-module map rewrites the key in `https://github.com/org/repo/blob/main/packages/daemon/internal/redact`, since `github.com/org/repo` is longer than `packages/daemon`; with a root module path shorter than `packages/daemon` there, the daemon owns that match and the key is left alone.
+  A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root or its `go.mod`, since the map would move that `go.mod`.
+  A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
+  A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).
 
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
   A `file_rename` reads for their specifiers the TypeScript and JavaScript files `reads` selects, and every moved file whatever `reads` says.
@@ -88,6 +146,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   "sources": ["packages/envoy/cmd/dispatch/README.md"],
   "destinations": ["packages/envoy/cmd/dispatch/readme"],
   "splitter": ["go", "run", "split.go", "packages/envoy/cmd/dispatch/README.md", "packages/envoy/cmd/dispatch/readme", "^## "],
+  "joiner": ["go", "run", "join.go", "^@entry (.+)$", "packages/envoy/cmd/dispatch/README.md"],
   "reads": ["packages/envoy/cmd/dispatch/README.md"],
   "writes": ["packages/envoy/cmd/dispatch/README.md", "packages/envoy/cmd/dispatch/readme"]
 }
@@ -102,6 +161,9 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
   It runs with `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off` and `-trimpath` added to `GOFLAGS`, so a Go splitter builds from what the machine already has and downloads nothing.
+
+- `joiner`, which a map may leave out, is the command that joins a split back into the shared file.
+  It runs as `splitter` runs, from the same copy of the registry directory and with the same environment.
 
 - `writes` names the shared file and the entries' directories, not each entry: an entry a branch adds is then in `writes` too.
 
@@ -118,7 +180,46 @@ It also refuses a non-regular shared file (`malformed-split`) or an entry outsid
 When the splitter writes entries, the carry refuses an occupied destination (`occupied-destination`).
 Each destination must be free or contain the exact entry the splitter writes.
 Each refusal lists every offending line or path at once.
-A map that is not a file split the carry can run (more than one shared file, no splitter, an unknown settle rule) is refused as `bad-move-map`, and a splitter that cannot start at all stops the carry with a `FAILED` line naming its command.
+A map that is not a file split the carry can run (more than one shared file, no splitter, an empty joiner, an unknown settle rule) is refused as `bad-move-map`, and a splitter or a joiner that cannot start at all stops the carry with a `FAILED` line naming its command.
+
+The joiner reads a split on standard input as the splitter writes it: a path and a content for each entry, and last the skeleton at the shared file's path, each followed by a NUL byte.
+It writes, each followed by a NUL byte, the shared file, then a path and a start line for each entry, in the order it read the entries.
+The start line is the line of the shared file, counted from 1 and written in decimal, at which the entry's content starts.
+It is deterministic, and the skeleton it reads keeps the real syntax of its file: a Python skeleton, for one, keeps its `import` lines.
+`tools/moves/internal/splittest/testdata/join.go` is one: it puts each entry back at the skeleton line that names it.
+
+Where the map names a joiner, the carry joins each split of the merge base's copy and of the branch's, a split of a file with no entry included.
+A split that writes the skeleton alone beside files under the destinations finds a tree that is split already: the carry leaves that tree as it is and does not join it.
+It refuses the split as `malformed-split` unless the join gives back the copy's bytes and names the split's entries in their order; a joiner that exits non-zero, or writes output of another form, fails the join.
+The map test and `legion-carry apply` check each split they make the same way.
+Before it splits, `apply` joins a tree that holds the map's entry files: the skeleton and every file under the destinations, in path order.
+A tree that holds the whole shared file and no entry file, as a resolved whole-file conflict leaves it (below), splits as it is.
+
+Where the target or the branch moves an entry boundary inside lines that both change, a merge of the entries one by one moves lines between entry files, or between an entry and the skeleton, and adds a conflict that the merge before the move does not have.
+So after the merge, and before the settle rules, the carry merges the shared file of such a map whole:
+
+1. The target's whole file is the join of its skeleton and every file under the map's destinations, in path order.
+   The merge base's and the branch's are the copies their splits read.
+
+2. The target's and the branch's whole files are each aligned to the merge base's by the hunks of `git diff --histogram -U0`.
+   An anchor is an entry start of the merge base that both keep: its line is unchanged on both sides, and each side's joiner names an entry of the same path that starts at that line.
+   The start and the end of the file are anchors too, and two entries that start at one line with different paths are two starts.
+
+3. The map merges whole when, between two adjacent anchors, the target or the branch has an entry start that is not one of the merge base's, or lacks one of the merge base's, and both change lines there.
+   When no entry start of the merge base is an anchor, that holds for the whole file.
+
+4. Splitting the target's whole file must give back the target's paths under the map, with the same bytes and modes, an executable bit and a symbolic link included.
+   Otherwise a layout change of `main`'s, such as a renamed entry file or an entry made executable, would be undone by the split of the merge, with no conflict to show it.
+
+5. The three whole files merge as one file in one `git merge-tree`, the merge base's as the base and the target's first, as the carry's own merge takes them.
+   A clean result is split with the splitter, and its entries and its skeleton take the place of the map's paths: a file under the destinations that the split does not write leaves the tree.
+   A conflicted result goes to the shared file's path as one conflicted file, whose stages are the three whole files, and every file under the destinations leaves the tree, so the file stands as it did before the move.
+
+The carry prints `legion-carry: MERGED WHOLE [clean]: map <id>: <shared path>: base lines <lo>-<hi>`, or `[conflict]`, for each map it merges whole, where `<lo>-<hi>` is the first run of the merge base's lines between two anchors that decided it, or `before base line 1` where that run holds only lines added at the top of the file.
+For a conflict, the last `Next:` line gives the command that finishes the merge once you have resolved it and then splits the shared file ("Carry a branch across the moves", below).
+A map that merges its entries one by one for a reason prints `legion-carry: NOT MERGED WHOLE: map <id>: <reason>`: it names no joiner, a later map of the moves writes its shared file or its destinations, a side holds no copy of the shared file that its split read whole, the target does not join or does not split back to itself, or the clean merge does not split.
+A map whose entry boundaries agree wherever both sides change lines merges its entries one by one and prints nothing.
+The settle rules leave a map merged whole alone.
 
 After the merge, each rule a split declares settles one overlap on an entry file that git leaves in conflict:
 
@@ -177,12 +278,12 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
 
 ## Make a move
 
-1. Write the map, with a split's splitter beside it, and commit them alone.
+1. Write the map, with a split's splitter and the joiner it names beside it, and commit them alone.
 
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 
 3. Commit nothing else: the head must be exactly the map applied to its merge base.
-   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and in `symbols` for a module-relative name);
+   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and a module-relative name in `symbols`, with `"symbols_scope": "module"` where another module's text names the same path);
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
@@ -268,7 +369,16 @@ Use the Git store from `jj git root` to find the merge base of the issue bookmar
 From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
 For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
 
-When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
+When a case below needs the tool, select the binary on `PATH`:
+
+```bash
+bin=$(command -v legion-carry) || bin=
+```
+
+If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
+If the selected binary refuses a map as `unsupported-kind`, or refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, build it the same way and run the same command again with the new `"$bin"`.
+Build at most once for one carry.
+For any other refusal, failure or conflict, follow the handling below, and do not build.
 
 - If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
 
@@ -283,9 +393,9 @@ When a case below needs the tool, [build it from the fetched target](#build-legi
   In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
-legion-carry                  # target: origin/main under git, main@origin under jj
-legion-carry <parent head>    # a stacked branch: onto its parent's carried head
-legion-carry --base <sha>     # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
+"$bin"                       # target: origin/main under git, main@origin under jj
+"$bin" <parent head>         # a stacked branch: onto its parent's carried head
+"$bin" --base <sha>          # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```
 
 `-C <dir>` runs it in another checkout.
@@ -294,10 +404,18 @@ Outside the Legion procedure, `legion-carry` also makes an ordinary merge if the
 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
-| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge. Then push it as you push the branch. |
+| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge; then push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
 | 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
+
+A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`, "A file split", above) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
+Resolve that file whole, and under git `git add` it.
+The last `Next:` line then gives one command that finishes the merge and, for each map merged whole, runs `legion-carry apply <id>` and commits what it writes, so the resolved file is split into the move's layout: `git -C <root> commit --no-edit && legion-carry -C <root> apply <id> && git -C <root> commit --allow-empty -m 'legion-carry apply <id>'`, or in jj `jj -R <root> new && legion-carry -C <root> apply <id> && jj -R <root> describe -m 'legion-carry apply <id>' && jj -R <root> new`.
+Under git that commit may be empty: a resolution that keeps no entry leaves `apply` nothing to write.
+In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
+If an `apply` in that command refuses, do what its `Next:` line says, ending in the same `apply` command, then run the rest of the command after that `apply`.
+Push nothing before it has run: the merge alone holds the shared file whole, as before the move.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.
@@ -381,31 +499,24 @@ echo "checked $n open pull requests"
 
 The map may go when the last line reads `checked <N> open pull requests` and no `predates the move` line came before it; an `UNKNOWN` line means nothing was checked.
 
-## Check the scanner against TypeScript
+## See what the specifier pass reads
 
-The specifier rewrite of a `file_rename` reads each file with a scanner of its own, not with TypeScript's parser, so a TypeScript move wave checks the scanner before its map merges.
-`specifier-corpus` compares the two: for each file of a list, the relative specifiers the scanner finds, each with its byte range, its form and its text, must equal those a walk of TypeScript's `createSourceFile` tree finds.
-The list holds every tracked TypeScript and JavaScript file of a commit, set (a), and each such file that an open pull request adds or changes under `packages/dispatch`, `packages/proof-editor`, `docs/site/media`, `packages/pi-legion/scripts` or `scripts/e2e`, read at that pull request's head, set (b).
-It needs Bun on `PATH`, and TypeScript at the version `bun.lock` pins:
+`legion-carry specifiers` prints, one JSON object per line, each relative specifier of the TypeScript and JavaScript files of a commit's tree, and where the specifier pass of a `file_rename` resolves it in that tree.
+Before a TypeScript move, run it on the revision the move applies to, with the move's sources and the paths its `reads` selects, to see which files each specifier resolves to:
 
 ```bash
-set -euo pipefail
-run=$(mktemp -d)
-mkdir "$run/ts"
-bun add --cwd "$run/ts" typescript@<the version bun.lock pins>
-gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json number,headRefOid,baseRefOid \
-  --jq '.[] | [.number, .headRefOid, .baseRefOid] | @tsv' > "$run/prs.tsv" ||
-  { echo "UNKNOWN: gh could not list the open pull requests"; exit 1; }
-[ "$(wc -l < "$run/prs.tsv")" -lt 1000 ] || { echo "UNKNOWN: gh listed 1,000 pull requests, so the list may not be whole"; exit 1; }
-cut -f2,3 "$run/prs.tsv" | tr '\t' '\n' | sort -u | xargs -r -n 200 git fetch -q --no-tags origin
-go -C tools run ./moves/cmd/specifier-corpus list -C "$PWD" --head "$(git rev-parse origin/main)" --pull-requests "$run/prs.tsv" > "$run/list.tsv"
-go -C tools run ./moves/cmd/specifier-corpus -C "$PWD" --typescript "$run/ts/node_modules/typescript/lib/typescript.js" --out "$run/corpus" < "$run/list.tsv"
+go -C tools run ./moves/cmd/legion-carry specifiers -C "$PWD" HEAD -- packages/dispatch docs/site/media
 ```
 
-`list` exits 1, naming the pull request, where a head or a base commit is missing or the two have no single merge base, and writes no list.
-The comparison prints `files (a): <n>`, `files (b): <n>` and `specifiers: <n>`, then a `differs:` line, with both lists, for each file whose lists differ, that the scanner refuses, or that TypeScript reads with a parse error.
-A comparison that counts no file or no specifier prints an `UNKNOWN:` line, since it proves nothing.
-It exits 0 only when it counts both and no file differs.
-`specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists a run wrote again; it counts only the files that have a line in either list, so its file counts can be lower than the run's.
-For a file that TypeScript parses with no diagnostic, a difference between the two lists, or a refusal by the scanner, is a scanner defect: fix the scanner before the map merges, since a specifier the scanner misses keeps its old path.
-A file whose `differs:` line names a TypeScript parse diagnostic holds invalid source, which no scanner change fixes: its author fixes it.
+It reads the tree of the revision it is given (default `HEAD`), and the paths after `--` select the files at or under them (every file when none is given), each relative to the repository's root.
+The lines come in file path order, then in source order.
+Each line holds `file`, `form` (`import`, `export`, `import-call`, `import-type`, `import-equals`, `require`, `new-url` or `mock-module`), `start` and `end` (the literal's byte range, quotes included), `text`, `quote` and `value`.
+A module specifier (`"api":"module"`) adds `tsconfig` (the importer's own `tsconfig.json`, `""` for none), `configErrors`, `typescript` and `bun` (what each API resolves it to), and `targets`, their union.
+A `new URL` (`"api":"url"`) adds `url` (the URL it resolves to, relative to the tree's root, `""` for none) and `targets`, the file or directory it names in the tree.
+A line with two targets names files that a move must keep together: a move that takes them apart is refused as `ambiguous-specifier`.
+A file TypeScript cannot parse is one line, `{"file":…,"diagnostics":[…]}`, and a file the pass refuses for another cause (a file TypeScript's parser runs out of stack on, a path or a specifier's literal that is not valid UTF-8, or a UTF-16 byte-order mark) is one line, `{"file":…,"refused":"…"}`, with the refusal's reason.
+The command exits 1 after it prints every line when it prints either, and a carry refuses such a file as `unscanned-module`.
+It needs Bun on `PATH`, as a carry does.
+
+`tools/moves/internal/transform/testdata/specifiers` is its fixture: one importer for each form and each case of the pass, and `expected.jsonl`, what the command prints for it.
+Its `README.md` lists the rows and says how the test checks them.

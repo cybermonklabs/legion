@@ -9,10 +9,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// databaseNow is the moment a row hands LoadWindowSnapshot: the database's clock, which stamps the
+// repository's last complete read (mergewindowtest.NewHarness writes its merge_window_repositories
+// row with now(), and a pass stamps read_at with the database's clock_timestamp()), so the
+// snapshot's bound on that read's age (mergewindow.GitHubReadBound) compares two readings of one
+// clock. The harness's own clock (h.Clock, clocktest.Held) is the process's wall clock.
+func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := h.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
+
 func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 3, "A")
 	h.Issue("ACME-2", "ACME", 1, "B")
@@ -24,7 +40,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	h.Settle(1, base)
 	h.Approve(2, localHead)
 	h.Settle(2, localHead)
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,10 +54,22 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	if !local.Rank.Known || local.Rank.IssueKey != "ACME-2" || local.Rank.Priority == nil || *local.Rank.Priority != 1 {
 		t.Fatalf("selected layer's issue basis = %+v", local.Rank)
 	}
+	if len(local.Approvals) != 1 || local.Approvals[0].ReviewID != 2 || local.Approvals[0].Proof != (mergewindow.Readiness{}) {
+		t.Fatalf("selected layer's raw approval = %+v, want stored review ID 2 and no derived proof", local.Approvals)
+	}
+	h.Approve(2, localHead)
+	fresh, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh.PullRequests[1].Approvals; len(got) != 1 || got[0].ReviewID != 3 || got[0].Commit != localHead {
+		t.Fatalf("fresh approval at the same head = %+v, want stored review ID 3", got)
+	}
 }
 
 // Negative control: a loader that drops pull_request_window_facts.queue_head gives QueueHead "".
 func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	base := h.Origin.SHA("main")
@@ -57,7 +85,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-1", "title": "feat: pull request 1",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +105,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 // Negative control: with windowSubject keeping only an approved, queued or reviews-unread pull
 // request, #2 is not in the snapshot, Needed asks nothing about it, and #1 passes.
 func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 3, "A")
@@ -102,7 +131,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-2", "title": "feat: pull request 2",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +141,13 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	}
 	if pr := snapshot.PullRequests[at]; pr.Queued || len(pr.Approvals) != 0 || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) {
 		t.Fatalf("#2 = %+v; want Queued false, no approvals and Unread containing %q", pr, mergewindow.UnreadQueue)
+	}
+	// The loader keeps raw facts only. These clean-commit fixtures need no conflict-merge
+	// independence check; supply their proofs before exercising the pure verdict engine.
+	for i := range snapshot.PullRequests {
+		for j := range snapshot.PullRequests[i].Approvals {
+			snapshot.PullRequests[i].Approvals[j].Proof = mergewindow.Readiness{Ready: true}
+		}
 	}
 	needed := mergewindow.Needed(snapshot)
 	conflicting := conflicts.Question{Head: head1, Protected: head2}
@@ -155,6 +191,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 // GitHub's queue can take #2 on, landing #1's change unjudged, and #3 Free; one that ignores
 // mallory's approval judges #1 and the shared head Free before the refresh.
 func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "B")
@@ -170,7 +207,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	}
 	judge := func(when string) mergewindow.HeadVerdict {
 		t.Helper()
-		snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+		snapshot, err := delivery.NewAttributor(refs.Renames{}).LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,10 +247,13 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	}
 
 	// mallory, who cannot write to the repository, approves #1 beside alice's approval: GitHub
-	// holds her review, which a writers-only read leaves out, and its event records it.
+	// holds her review, in the opinions and the review history alike, which a writers-only read of
+	// the opinions leaves out, and its event records it.
 	nonWriterAt := time.Now().UTC()
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
-		p.Approvals = append(slices.Clone(p.Approvals), mergewindowtest.Review{Reviewer: "mallory", Commit: head, ID: 98, SubmittedAt: nonWriterAt})
+		review := mergewindowtest.Review{Reviewer: "mallory", Commit: head, ID: 98, SubmittedAt: nonWriterAt}
+		p.Approvals = append(slices.Clone(p.Approvals), review)
+		p.History = append(slices.Clone(p.History), review)
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "mallory", "review_id": "98",
 		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": nonWriterAt.Format(time.RFC3339Nano)})
@@ -230,11 +270,14 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	h.Settle(3, lower)
 	posted("#3 beside a ready #1", lower, "failure", "Held by #1")
 
-	// alice approves #1 again: GitHub holds her new review, and its event overwrites the row the
-	// writers-only read wrote; the refresh it wakes has not run yet.
+	// alice approves #1 again: GitHub holds her new review, beside her earlier one in the review
+	// history, and its event overwrites the row the writers-only read wrote; the refresh it wakes
+	// has not run yet.
 	at := time.Now().UTC().Add(time.Minute)
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
-		p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: 99, SubmittedAt: at}}
+		review := mergewindowtest.Review{Reviewer: "alice", Commit: head, WriteAccess: true, ID: 99, SubmittedAt: at}
+		p.Approvals = []mergewindowtest.Review{review}
+		p.History = append(slices.Clone(p.History), review)
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "alice", "review_id": "99",
 		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": at.Format(time.RFC3339Nano)})

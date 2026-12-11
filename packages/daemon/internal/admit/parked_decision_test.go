@@ -754,12 +754,12 @@ func TestAGateOpenedByPolicyNamesNoPerson(t *testing.T) {
 		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateOff.Steps()}, nil)
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
-	seedSlotted(t, pool, "LEGION-ROOT", "A")
+	seedSlotted(t, pool, "LEGION-4020", "A")
 	if _, err := applyRankedFact(t, context.Background(), pool, "api", "registered-off",
-		intake.GateRegistered{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, engine, admission); err != nil {
+		intake.GateRegistered{Issue: "LEGION-4020", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, engine, admission); err != nil {
 		t.Fatalf("register the gate: %v", err)
 	}
-	assertGateNotice(t, pool, "LEGION-ROOT", "design-approved", "", "dispatch://LEGION-ROOT/spec")
+	assertGateNotice(t, pool, "LEGION-4020", "design-approved", "", "dispatch://LEGION-4020/spec")
 }
 
 // A registration Dispatch already shows reviewed names the reviewer: an approval of the latest
@@ -771,18 +771,18 @@ func TestARegistrationAlreadyReviewedNamesTheReviewer(t *testing.T) {
 		fact intake.GateRegistered
 		kind record.NoticeKind
 	}{
-		{"approved", intake.GateRegistered{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, "design-approved"},
-		{"changes requested", intake.GateRegistered{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", Version: 3, ChangesRequestedVersion: 3,
+		{"approved", intake.GateRegistered{Issue: "LEGION-4021", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, "design-approved"},
+		{"changes requested", intake.GateRegistered{Issue: "LEGION-4021", ArtifactID: "artifact-root", Version: 3, ChangesRequestedVersion: 3,
 			ChangesReason: "name the rollback path", ReviewedBy: alice}, "design-changes-requested"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
-			seedSlotted(t, pool, "LEGION-ROOT", "A")
+			seedSlotted(t, pool, "LEGION-4021", "A")
 			if _, err := applyRankedFact(t, context.Background(), pool, "api", "registered", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("register the gate: %v", err)
 			}
-			assertGateNotice(t, pool, "LEGION-ROOT", tc.kind, "user:alice", "dispatch://LEGION-ROOT/spec")
+			assertGateNotice(t, pool, "LEGION-4021", tc.kind, "user:alice", "dispatch://LEGION-4021/spec")
 		})
 	}
 }
@@ -796,23 +796,23 @@ func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 		fact intake.DispatchArtifact
 		kind record.NoticeKind
 	}{
-		{"approved", intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, "design-approved"},
-		{"changes requested", intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3,
+		{"approved", intake.DispatchArtifact{Key: "LEGION-4022", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, "design-approved"},
+		{"changes requested", intake.DispatchArtifact{Key: "LEGION-4022", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3,
 			Reason: "name the rollback path", Actor: alice}, "design-changes-requested"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
-			seedSlotted(t, pool, "LEGION-ROOT", "A")
+			seedSlotted(t, pool, "LEGION-4022", "A")
 			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
+				if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: "LEGION-4022", ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
 					t.Fatalf("put the gate: %v", err)
 				}
 			})
 			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "review", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("apply the review: %v", err)
 			}
-			notice := assertGateNotice(t, pool, "LEGION-ROOT", tc.kind, "user:alice", "dispatch://LEGION-ROOT/spec")
+			notice := assertGateNotice(t, pool, "LEGION-4022", tc.kind, "user:alice", "dispatch://LEGION-4022/spec")
 			if notice.Version != 3 || notice.Reason != tc.fact.Reason {
 				t.Fatalf("notice %#v, want version 3 and reason %q", notice, tc.fact.Reason)
 			}

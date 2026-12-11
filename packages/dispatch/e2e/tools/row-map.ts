@@ -4,9 +4,10 @@
  *
  *  dispatch://INFRA-1407's k2 asks, for every row the change moved, what it asserted before and
  *  what it asserts after, and for every row it did not move, the server behaviour its assertion
- *  depends on. At 994 declared rows the second half is hundreds of lines, and GitHub refuses a
- *  pull-request body over 65,536 characters, so the map is not in the body. A reader generates
- *  it.
+ *  depends on. At 994 declared rows the second half is hundreds of lines, and past about 48,000
+ *  characters a pull-request body links its evidence rather than inlining it
+ *  (`skills/legion-worker/references/pr-body.md`), so the map is not in the body. A reader
+ *  generates it.
  *
  *  The map is generated, and git does not keep it. A map that git kept would change on each
  *  pull request that adds a row, and two such pull requests would conflict in it.
@@ -74,12 +75,11 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
 // the bus project (`busProjectNames`, the same module), in one listing.
 // They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
-// `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
-// this head's wall-clock listing - and with the default listing alone this generation refused
-// outright: "the listing names no real-stack row in them: heavy-bodies.e2e.ts,
-// nested-directive.e2e.ts", measured by running the tool before the second listing was added,
-// when those two were the whole of the set. Neither listing names a process count, so both run
+// project holds none of the 53 clock rows in five files, including
+// `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
+// listing, this tool originally refused with "the listing names no real-stack row in them:
+// heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
+// Neither listing names a process count, so both run
 // one Dispatch process, which is the only mode whose project list declares these projects at all.
 const [defaultListing, clockListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
@@ -94,11 +94,11 @@ const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 
-// One entry per moved row and not one per project it runs in: `stub` runs every stubbed row
-// and `stub-phone` runs the `@phone` ones again at a phone's width, so each of those rows is
-// listed twice by the listing and once here. What the map says of a row - the file it lives
-// in, what the move did to what it asserts, and why a recording can answer it - is true of the
-// row rather than of the viewport it ran at.
+// One entry per moved row and not one per project it runs in: `stub` runs every stubbed row but
+// the layout rows, which `stub-layout` runs, and `stub-phone` runs the `@phone` ones again at a
+// phone's width, so each of those rows is listed twice by the listing and once here. What the
+// map says of a row - the file it lives in, what the move did to what it asserts, and why a
+// recording can answer it - is true of the row rather than of the viewport it ran at.
 //
 // The usual sentence is that the move touched no line of what the row asserts, which is what
 // k2 is read from. A row where that is false carries its own note instead
@@ -280,7 +280,7 @@ if (process.argv.includes("--search")) {
   for (const file of files) {
     const source = readFileSync(`${suiteDirectory}${file}`, "utf8");
     const family = familyOf(file);
-    // A row that runs in both stubbed projects has a recording under each, so a family's
+    // A row that runs in both `stub` and `stub-phone` has a recording under each, so a family's
     // recordings are every committed path the layout reads that family out of.
     const recorded = new Map<string, string>();
     for (const name of committed.filter((path) => recordingFamily(path) === family)) {
