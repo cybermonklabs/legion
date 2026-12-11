@@ -5379,7 +5379,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Unlike a typed turn or card, a sendUserMessage turn names no Dispatch message. Match it
     // at the actual write, independently of the delivery claim, which may already have settled
     // or have no identity. Earlier stream events only memoize this match; they prove no take.
-    const dispatchMessage = matchInjectedUserTurn(host, message);
+    // A tagged controller start and an untagged daemon RPC prompt take no pending Send, even
+    // one with the same words (`matchStreamTurn`).
+    const dispatchMessage = matchStreamTurn(host, message, !mayMatchDispatch);
     if (dispatchMessage !== undefined && messageTag(message) === undefined) {
       recordTake(host, dispatchMessage, message);
     }
