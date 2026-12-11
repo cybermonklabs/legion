@@ -22,7 +22,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
@@ -512,7 +511,7 @@ func requireRefusedByEach(t *testing.T, url string, services []isolationService,
 // answer, and a delete's success. No answer carries a status or a JetStream error.
 func requireServed(t *testing.T, request isolationRequest, reply *nats.Msg, durable string, sequence uint64, payload []byte) {
 	t.Helper()
-	require.Empty(t, reply.Header.Get("Status"), "admin's %s failed: %s", request.name, reply.Data)
+	require.Empty(t, reply.Header.Get("Status"), "%s failed: %s", request.name, reply.Data)
 	switch request.name {
 	case "consumer create":
 		var answer struct {
@@ -567,12 +566,7 @@ func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolation
 	for _, durable := range []string{fresh, spare} {
 		made := revisionsRow(t).Consumers[0].Config
 		made.Durable = durable
-		create := "$JS.API.CONSUMER.CREATE." + topology.CIRevisionsStream + "." + durable + "." + made.FilterSubject
-		info := "$JS.API.CONSUMER.INFO." + topology.CIRevisionsStream + "." + durable
-		require.NoError(t, testnats.SendCreate(t, h.adminConn, "create consumer "+durable, 10*time.Second, []string{info, create}, func() error {
-			_, err := h.admin.AddConsumer(topology.CIRevisionsStream, &made, nats.MaxWait(10*time.Second))
-			return err
-		}))
+		h.addConsumer(t, topology.CIRevisionsStream, made)
 		testnats.AwaitConsumerCopies(t, h.admin, topology.CIRevisionsStream, durable, made.Replicas)
 	}
 	var payloads [][]byte
