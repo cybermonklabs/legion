@@ -141,8 +141,8 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
 # (jj-vcs/jj#6369). sjawhar/jj#5 makes a `jj git import` that brings in many conflicted merges of
 # many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
-# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour
-# (INFRA-5926). Only the fork's tests hold #5's change: no Legion test bounds the import's time.
+# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour.
+# Only the fork's tests hold #5's change: no Legion test bounds the import's time.
 # sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
 # new file once, with its mode, and read and write files across the process's available CPUs with
 # a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
@@ -216,8 +216,8 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # daemon, which, under that setting, reads the check at it and pushes it to the launcher, and the
 # launcher installs it under the issue's scratch before any role's agent starts
 # (packages/daemon/internal/leakguard's
-# Source and InstallServed). R5 of dispatch://INFRA-1527 requires the newest
-# `leak-check-v<n>` tag at the time the pin is written, never a number a spec fixed, read with
+# Source and InstallServed). The pin is the newest
+# `leak-check-v<n>` tag at the time it is written, never a number a spec fixed, read with
 # `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v`; a bump
 # reads that list again. The runtime stage exports it as
 # LEGION_LEAK_CHECK_TAG, which
@@ -225,7 +225,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v40
+ARG LEAK_CHECK_TAG=leak-check-v44
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -1319,8 +1319,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # also brings ssh, scp, sftp, ssh-agent and ssh-add, which reach no host that curl, wget, git, python3
 # and socat on this line could not already reach (git's ssh transport is what they make runnable; a
 # pod's git speaks https with its role's App token through gh): what a pod may reach is set by the
-# cited issue, the capability table's withheld `network` row
-# (packages/daemon/internal/capabilities/capabilities.go, dispatch://LEGION-5: the pod is the
+# capability table's withheld `network` row
+# (packages/daemon/internal/capabilities/capabilities.go: the pod is the
 # boundary, except a workload a role starts where its deployment's cluster admits it and the
 # Service fronting it, docs/kubernetes.md "Running a workload in the cluster from a role"), a
 # declaration the report renders, not a network control this repository ships. The
@@ -1749,7 +1749,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE
 
 # ------------------------------------------------------------------------------------------------
-# webkit-check (build only): the check R7 of dispatch://INFRA-3257 asks for. It downloads the
+# webkit-check (build only): the launch check of Playwright's WebKit build. It downloads the
 # WebKit build of the Playwright packages/dispatch locks (about 90 MB, from Playwright's CDN) and
 # launches it once, headless, through Playwright's own host validation
 # (packages/daemon/docker/webkit-launch.mjs), so a change that moves packages/dispatch to a
@@ -2020,7 +2020,7 @@ RUN rm -f /opt/codegraph/node /usr/bin/chromium /usr/lib/chromium/chromium \
 # this image, must never phone home for an automatic, non-opt-in tool. CODEGRAPH_NO_WAL_DEFER=1:
 # CodeGraph keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing
 # index, where it would turn the interval off and fold the write-ahead log through a background
-# valve. Measured on CodeGraph 1.6.4 in a Job of an issue pod's shape (INFRA-5717 R3): a `sync` of
+# valve. Measured on CodeGraph 1.6.4 in a Job of an issue pod's shape: a `sync` of
 # 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB without
 # it and to 165 MiB with it, and took 254 s with it against 137 s without; on 1.5.0 the log passed
 # 1 GiB in 9 s, and in an issue pod on 2026-11-26 it passed 15 GB and filled the disk. The warm-up
@@ -2494,9 +2494,8 @@ ARG BAZEL_VERSION
 # under HOME (the toolchain step's XDG_CONFIG_HOME does not reach a probe that runs as a pod would).
 # It keeps one file Oh My Pi writes: `legion probe-image`'s Oh My Pi run creates the legion
 # profile's agent/agent.db, which the image must keep while Oh My Pi holds its create race on that
-# file (18 failures in 300 starts in a fresh home, 0 in 300 when the file exists;
-# dispatch://INFRA-4226/artifact/open-items-md). So the step's last command fails a build whose
-# image lacks that file or holds it empty.
+# file (18 failures in 300 starts in a fresh home, 0 in 300 when the file exists). So the step's
+# last command fails a build whose image lacks that file or holds it empty.
 # Each plugin root's package.json must name the version of this checkout's manifest (bind-mounted
 # from the build context, so the image keeps no copy), or the release version a release passes
 # (PI_ENVOY_VERSION, PI_LEGION_VERSION): an image whose plugin roots name any other version, or no
