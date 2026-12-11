@@ -1,4 +1,14 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "ci-test-results_test",
+    srcs = [
+        "reports_test.go",
+        "samesuite_test.go",
+        "source_test.go",
+    ],
+    embed = [":ci-test-results_lib"],
+)
 
 go_library(
     name = "ci-test-results_lib",

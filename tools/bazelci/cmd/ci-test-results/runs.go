@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,16 +79,14 @@ type runRecord struct {
 	reports     []preparedReport
 }
 
-// checkoutCommits reads the commits actions/checkout printed in a job log: the line after each
-// `[command]<git> log -1 --format=%H`, which checkout runs with no shell.
-func checkoutCommits(name string) ([]string, error) {
+// scanLog calls each with every line of a job log, without the runner's timestamp and byte-order
+// mark, until each returns an error.
+func scanLog(name string, each func(line string) error) error {
 	f, err := os.Open(name)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	var commits []string
-	expect := false
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for scanner.Scan() {
@@ -98,25 +97,90 @@ func checkoutCommits(name string) ([]string, error) {
 				line = rest
 			}
 		}
+		if err := each(line); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+// checkoutCommits reads the commits actions/checkout printed in a job log: the line after each
+// `[command]<git> log -1 --format=%H`, which checkout runs with no shell.
+func checkoutCommits(name string) ([]string, error) {
+	var commits []string
+	expect := false
+	err := scanLog(name, func(line string) error {
 		if expect {
 			expect = false
 			if !commitPattern.MatchString(line) {
-				return nil, fmt.Errorf("checkout printed %q, not a commit", line)
+				return fmt.Errorf("checkout printed %q, not a commit", line)
 			}
 			commits = append(commits, line)
-			continue
+			return nil
 		}
 		if strings.HasPrefix(line, "[command]") && strings.HasSuffix(line, " log -1 --format=%H") {
 			expect = true
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	if expect {
 		return nil, fmt.Errorf("job log ends before the checkout's commit")
 	}
 	return commits, nil
+}
+
+// usesLine is the line a job log of a reusable workflow's job opens with:
+// `Uses: <owner>/<repo>/<workflow path>@<ref> (<commit>)`.
+var usesLine = regexp.MustCompile(`^Uses: ([^/ ]+/[^/ ]+)/([^@ ]+)@\S+ \([0-9a-f]{40}\)$`)
+
+// producingStep names the step of a job log that printed a native report's declared command, as
+// <workflow path>:<job>:<step>. The workflow path is the log's Uses: line. The step is the display
+// name of its `##[start-action display=...]` line where it runs inside a composite action, else the
+// log's `Run <first script line>` header of the step, the only name a job log gives a run step.
+// Only the header group of a step, where the runner prints its script, is read, and exactly one
+// step must print the command.
+func producingStep(name, job string, command []string) (string, error) {
+	want := strings.Join(command, " ")
+	var workflow, step, found string
+	composite, header, matched, steps := false, false, false, 0
+	err := scanLog(name, func(line string) error {
+		switch {
+		case workflow == "" && strings.HasPrefix(line, "Uses: "):
+			m := usesLine.FindStringSubmatch(line)
+			if m == nil || m[1] != proofRepository {
+				return fmt.Errorf("job log's Uses: line names no workflow of %s", proofRepository)
+			}
+			workflow = m[2]
+		case strings.HasPrefix(line, "##[start-action display="):
+			step, _, _ = strings.Cut(strings.TrimPrefix(line, "##[start-action display="), ";id=")
+			composite = true
+		case strings.HasPrefix(line, "##[end-action "):
+			composite = false
+		case strings.HasPrefix(line, "##[group]Run "):
+			if !composite {
+				step = strings.TrimPrefix(line, "##[group]")
+			}
+			header, matched = true, false
+		case strings.HasPrefix(line, "##[endgroup]"):
+			header = false
+		case header && !matched && strings.Contains(line, want):
+			matched, found = true, step
+			steps++
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case workflow == "":
+		return "", fmt.Errorf("job log has no Uses: line naming its workflow")
+	case steps != 1:
+		return "", fmt.Errorf("%d steps of the job log print %q, not one", steps, want)
+	}
+	return workflow + ":" + job + ":" + found, nil
 }
 
 func readEventFields(name string) (*eventFields, error) {
@@ -417,10 +481,8 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 			if len(info.Parents) != 1 || info.Parents[0] != m.BaseSHA {
 				r.Problems = append(r.Problems, fmt.Sprintf("measurement commit has parents %v, not the sole parent base_sha", info.Parents))
 			}
-			for _, h := range hunks {
-				if h.Class == "other" {
-					r.Problems = append(r.Problems, "measurement changes "+h.Path+" beyond an external tag or the upload overlay")
-				}
+			if other := otherPaths(hunks); len(other) > 0 {
+				r.Problems = append(r.Problems, "measurement has other hunks, beyond an external tag or the upload overlay, in "+strings.Join(other, ", "))
 			}
 		}
 	}
@@ -477,8 +539,28 @@ func runRunsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, 
 		failed++
 		lines[0] = line + " FAIL: " + strings.Join(candidate.Problems, "; ")
 	}
+	var suites []string
+	for _, s := range m.Suites {
+		class := "fast"
+		if s.Slow {
+			class = "slow"
+		}
+		suites = append(suites, s.Suite+"="+class)
+	}
+	lines = append(lines, "SUITES "+strings.Join(suites, " ")+" (each class is the consumer's declaration, not read from ci.yaml)")
 	for _, r := range runs {
-		line := fmt.Sprintf("RUN %d/%d side=%s event=%s commit=%s suites=%s checkouts=%d reports=%d", r.RunID, r.Attempt, r.Side, r.Event, r.Commit, strings.Join(r.Suites, ","), len(r.Checkouts), len(r.Reports))
+		// The live API lists every job of the attempt, kept whole in runs.json; a diagnostic has none.
+		jobs := "unread"
+		if r.Jobs != nil {
+			executed := 0
+			for _, j := range r.Jobs {
+				if j.Conclusion != "skipped" {
+					executed++
+				}
+			}
+			jobs = strconv.Itoa(executed)
+		}
+		line := fmt.Sprintf("RUN %d/%d side=%s event=%s commit=%s suites=%s checkouts=%d reports=%d executed_jobs=%s", r.RunID, r.Attempt, r.Side, r.Event, r.Commit, strings.Join(r.Suites, ","), len(r.Checkouts), len(r.Reports), jobs)
 		if len(r.Problems) == 0 {
 			lines = append(lines, line+" ok")
 			continue

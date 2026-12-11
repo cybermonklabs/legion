@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -291,8 +292,7 @@ type hunkRecord struct {
 	Class string `json:"class"`
 }
 
-// measurementHunks reads the complete diff from base to commit and classifies every hunk. A file
-// change that has no text hunk, such as a mode change or a binary file, is other.
+// measurementHunks reads the complete diff from base to commit and classifies every hunk.
 func (r *sourceRepo) measurementHunks(ctx context.Context, base, commit string) ([]hunkRecord, error) {
 	for _, sha := range []string{base, commit} {
 		if err := r.have(ctx, sha); err != nil {
@@ -303,6 +303,12 @@ func (r *sourceRepo) measurementHunks(ctx context.Context, base, commit string) 
 	if err != nil {
 		return nil, err
 	}
+	return diffHunks(out), nil
+}
+
+// diffHunks classifies each hunk of a `git diff --unified=0`. A file change that has no text
+// hunk, such as a mode change or a binary file, is other.
+func diffHunks(diff []byte) []hunkRecord {
 	var hunks []hunkRecord
 	var file string
 	var removed, added []string
@@ -321,7 +327,7 @@ func (r *sourceRepo) measurementHunks(ctx context.Context, base, commit string) 
 		}
 		fileHunks = 0
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(string(diff), "\n") {
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
 			endFile()
@@ -337,7 +343,18 @@ func (r *sourceRepo) measurementHunks(ctx context.Context, base, commit string) 
 		}
 	}
 	endFile()
-	return hunks, nil
+	return hunks
+}
+
+// otherPaths names, once each and in diff order, the paths of the hunks classified other.
+func otherPaths(hunks []hunkRecord) []string {
+	var paths []string
+	for _, h := range hunks {
+		if h.Class == "other" && !slices.Contains(paths, h.Path) {
+			paths = append(paths, h.Path)
+		}
+	}
+	return paths
 }
 
 // uploadLines are the lines of the go-test-events-upload step a measurement may add to a job.
@@ -355,7 +372,9 @@ func classifyHunk(file string, removed, added []string) string {
 				}
 				return r
 			}, s)
-			return strings.ReplaceAll(s, "tags=[]", ""), had
+			// A tags attribute added for the tag alone, and Gazelle's `# keep` marker on it, are part
+			// of the tag change.
+			return strings.ReplaceAll(strings.ReplaceAll(s, "#keep", ""), "tags=[]", ""), had
 		}
 		r, rh := strip(removed)
 		a, ah := strip(added)

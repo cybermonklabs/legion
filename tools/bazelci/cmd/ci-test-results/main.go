@@ -281,7 +281,7 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sourceReposi
 		}
 		status, err = runRaceReader(ctx, &m, files, head, work, r.output, r)
 	case "same-suite-v1":
-		status, err = runSameSuite(ctx, &m, reports, src, r.output, r)
+		status, err = runSameSuite(ctx, &m, files, reports, src, r.output, r)
 	case "runs-recorded-v1":
 		status, err = runRunsRecorded(ctx, &m, files, reports, src, mode == "proof", r.output, r)
 	}

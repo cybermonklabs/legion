@@ -239,11 +239,12 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, f
 	d := json.NewDecoder(bufio.NewReader(f))
 	for {
 		var e struct {
-			Package string
-			Test    string
-			Action  string
-			Elapsed *float64
-			Output  string
+			Package    string
+			ImportPath string
+			Test       string
+			Action     string
+			Elapsed    *float64
+			Output     string
 		}
 		err = d.Decode(&e)
 		if err == io.EOF {
@@ -252,6 +253,15 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, f
 		}
 		if err != nil {
 			return
+		}
+		// go test -json reports the build of the package's test binary under its ImportPath, with
+		// no Package. Such an event is no test event; a failed build still fails the package below.
+		if e.Package == "" && (e.Action == "build-output" || e.Action == "build-fail") {
+			if e.ImportPath != pkg && e.ImportPath != pkg+".test" && e.ImportPath != pkg+" ["+pkg+".test]" {
+				err = fmt.Errorf("events contain a build of another package %q", e.ImportPath)
+				return
+			}
+			continue
 		}
 		if e.Package != pkg || e.Action == "" || strings.Contains(e.Output, "(cached)") {
 			err = fmt.Errorf("events contain another package, cached data or no action")
@@ -276,8 +286,13 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, f
 			}
 		}
 	}
-	if events == 0 || terminal == "" {
+	switch {
+	case events == 0 || terminal == "":
 		err = fmt.Errorf("empty or incomplete go test report")
+	case terminal == "fail" && failedTests == 0:
+		err = fmt.Errorf("package failed without test-level fail events")
+	case terminal != "fail" && failedTests > 0:
+		err = fmt.Errorf("test-level fail events disagree with package terminal %s", terminal)
 	}
 	return
 }
@@ -491,12 +506,6 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 		if err != nil {
 			return nil, fmt.Errorf("report %s: %w", r.Name, err)
 		}
-		if obs.Terminal == "fail" && obs.FailedTests == 0 {
-			return nil, fmt.Errorf("report %s: package failed without test-level fail events", r.Name)
-		}
-		if obs.Terminal != "fail" && obs.FailedTests > 0 {
-			return nil, fmt.Errorf("report %s: test-level fail events disagree with package terminal %s", r.Name, obs.Terminal)
-		}
 		if result != nil {
 			if (result.Status == "FAILED") != (obs.Terminal == "fail") {
 				return nil, fmt.Errorf("report %s: BEP status %s disagrees with package terminal %s", r.Name, result.Status, obs.Terminal)
@@ -561,10 +570,8 @@ func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) e
 	if err != nil {
 		return err
 	}
-	for _, h := range hunks {
-		if h.Class == "other" {
-			return fmt.Errorf("measurement commit %s changes %s beyond an external tag or the upload overlay", b.MeasurementCommit, h.Path)
-		}
+	if other := otherPaths(hunks); len(other) > 0 {
+		return fmt.Errorf("measurement commit %s has other hunks, beyond an external tag or the upload overlay, in %s", b.MeasurementCommit, strings.Join(other, ", "))
 	}
 	return nil
 }

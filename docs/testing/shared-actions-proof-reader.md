@@ -12,8 +12,8 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | --- | --- | --- |
 | `kept-go-v9` | Unchanged `kept.py` version 9, embedded here | Implemented for executed base/head Go reports. |
 | `race-api-976` | Unchanged `go_legs.py` and `go_legs_groups.py` at `976cd88e15921d426577d38402f347fe4b63d36b`, embedded here | Implemented for the exact-head API model, three groups and parallelism eight. |
-| `same-suite-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each moved test passes at the head in the suite that ran it at the base, with the same race setting and tags. |
-| `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each bound run's claimed commit, event, selection and counted jobs' checked-out trees. |
+| `same-suite-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each moved test passes at the head in the suite that ran it at the base, for Bazel units with the same race setting and tags, and for native reports as a `DECLARED` row naming each side's producing step. |
+| `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
 
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
 The executable embeds only the unchanged public kept and race sources, not a second implementation of their algorithms.
@@ -108,11 +108,17 @@ Top-level fields:
 - `sources`: bound artifacts or job logs, described below.
 
 - `reports`: one entry per individual native run or executed BEP result, never concatenated reports.
-  Every profile but runs-recorded requires at least one.
+  Every profile requires at least one.
 
 - `race`: required for `race-api-976`; contains `test_list`, `parallel_test` and `pass_log`.
 
 - `moves`: required for `same-suite-v1` and refused elsewhere; each is `{"test", "from", "to"}`, described below.
+
+- `pull_request`: required for `runs-recorded-v1` and refused elsewhere; `{"number", "base_ref"}` names the candidate pull request and the branch it merges into.
+
+- `suites`: required for `runs-recorded-v1` and refused elsewhere; each is `{"suite", "slow"}`, a `ci.yaml` caller job the consumer's check needs and the class the consumer declares for it, described below.
+
+- `input_exceptions`: optional for `runs-recorded-v1` and refused elsewhere; each is `{"reports", "keys"}`, described below.
 
 - `binding`: the reviewed consumer and population declarations.
 
@@ -159,17 +165,23 @@ Each report binds its own distinct physical source and member path; a repeated i
 `native_command` records the actual producer's argument array, beginning `go`, `test`, and containing `-json` and `-count=1`.
 It is never executed by this reader.
 The provider rejects cached output, missing package terminals, mixed packages, package-level failures that carry no test-level `fail` event and test-level `fail` events whose package terminal is not `fail`.
+An event with no `Package` stands only as the `build-output` or `build-fail` event that `go test -json` writes for the package's test binary, with `ImportPath` the report's package, `<package>.test` or `<package> [<package>.test]`; it counts as no test event, and kept.py ignores it.
+A test binary that fails to build therefore still fails as a package failure with no test-level `fail` event.
 It preserves the source configuration and command declarations; it does not infer service settings, execution closure or approval from them.
-Only `same-suite-v1` reads a native report's race setting and tags, from this recorded command.
+No profile reads a native report's race setting or tags from this declared command: `same-suite-v1` prints it in a `DECLARED` row with the step that ran it.
 
 `binding` requires `consumer` and `population`, a description of the complete reviewed population.
 It optionally records `checkout_sha`, `original_base_sha`, `measurement_commit`, `sole_parent_sha`, `runner_jobs`, `seeds`, `counts` and bound `evidence` references.
 A measurement declaration requires the original base, checkout and that base as sole parent.
-The provider retains these declarations; it does not approve a measurement overlay or establish its source closure.
+The provider retains these declarations; it does not approve a measurement overlay or establish its source closure, but it does classify the measurement's diff, below.
 A head report's source head must equal `head_sha`.
 A base report's source head must equal `base_sha`, or the bound `measurement_commit`.
 For a base report from the measurement commit, the provider requires `original_base_sha` to equal `base_sha` and reads the commit itself: its only parent must be `base_sha`.
-Kept and same-suite do not read its diff; runs-recorded lists its changed paths, and whether those changes are only the permitted tags is the consumer's source check.
+It also reads the complete `git diff --unified=0` from `base_sha` to the measurement commit and classifies every hunk.
+A hunk of a `BUILD.bazel` or `BUILD` file is `external-tag` when it adds or removes the `external` tag and nothing else: removing every `"external"`, blank, comma, empty `tags = []` and Gazelle `# keep` marker leaves its removed and added lines equal.
+A hunk that only adds lines to a file under `.github/workflows/` is `upload-overlay` when its lines are only the `go-test-events-upload` step: a `- name:`, `if:`, `with:`, comment or blank line, one `uses: ./.github/actions/go-test-events-upload` and `check-run-id: ${{ job.check_run_id }}`.
+Every other hunk, and a file change with no text hunk such as a mode change or binary file, is `other`.
+Any `other` hunk refuses a base report from the measurement commit before any comparison, and fails a runs-recorded measurement row, naming each path that holds one.
 `runner_jobs` cannot exceed 98.
 Supplied seeds are distinct and nonnegative; kept requires a report for every declared seed, package and side, except the base side of a package the provider found absent at the base, so a 30-seed daemon population is not silently shortened.
 Counts have names and nonnegative values.
@@ -305,37 +317,81 @@ A report's suite is the caller job of `ci.yaml`: its Actions job name up to the 
 Its unit is its BEP artifact's name for a Bazel unit, or its job name for a native step.
 A Bazel report's race setting and tags come from the canonical command line of the invocation that ran it, rules_go's `go/config:race` and `go/config:tags` settings, which `--config=race` and the tag configurations expand to.
 The provider also reads the target package's `BUILD` file at the report's own commit and refuses a rule that sets `race` or `gotags`, which the command line would not show.
-A native report's race setting and tags come from its recorded `native_command`.
+A native report's race setting and tags are not read: no bound input holds a native step's `go test` arguments, since its events carry none and its job log shows only the step's script.
+Instead the provider names the step that ran the report's declared `native_command`, read from the job log the manifest binds for the report's own run, attempt and job.
+The name is `<workflow path>:<job>:<step>`.
+The workflow path comes from the log's `Uses: cybermonklabs/legion/<path>@<ref> (<commit>)` line.
+The step is the one step whose header group prints the declared command, its arguments joined by single spaces, in its script.
+Inside a composite action the step is the display name of the action's `##[start-action display=<name>;...]` line; otherwise it is the log's own `Run <first script line>` group header, the only name a job log gives a run step.
+A consumer finds that step's source at both commits from this name: the workflow file at that path, the job, and the step whose script begins with that first line or the composite action's step of that display name.
+A report has no step identity when its job has no bound log, the log has no `Uses:` line, or no step or more than one prints the command.
 
-For each move, every base report whose package is `from` and where the test passed or failed names a suite, race setting and tag set that ran it.
-For each of these, the head reports of that suite, race setting and tag set whose package is `to` must hold a `pass` of the test and no `fail`.
-`report.txt` prints one `SAME` line for each, with `unit=changed` where the units differ, `MISSING` with `result=` the head's result (`absent`, `fail`, `skip` or `unfinished`) where the test does not pass there, and `NOBASE` for a move no base report ran.
-The last line is `SAME-SUITE moves=<n> failed=<n>`, counting moves, and the exit status is 0 only when no move failed.
-`same-suite.json` keeps each move's suites, flags and the base and head units.
+For each move, every base report whose package is `from` and where the test passed or failed names a suite and, for a Bazel unit, a race setting and tag set that ran it; the native base reports of one suite form one native pair.
+For each of these, the head reports of that suite, and for a Bazel pair of that race setting and tag set, whose package is `to` must hold a `pass` of the test and no `fail`.
+A native pair also needs the same units at both commits and a step identity for every report.
+`report.txt` prints one line for each pair:
+
+- `SAME` for a passing Bazel pair, with `unit=changed` where the units differ.
+
+- `DECLARED <test> suite=<suite> unit="<unit>" native_command="<declared command>" step="<step>" base=<commit> head=<commit>` for a passing native pair, adding `head_native_command=` or `head_step=` where the head's differ.
+  A `DECLARED` row passes and claims no flag read: the consumer reads the named step's source at both commits and records that read.
+
+- `MISSING` with `result=` the head's result (`absent`, `fail`, `skip` or `unfinished`) where the test does not pass there; a native pair's line adds each base report's `base_step=`.
+
+- `UNIT` for a native pair whose units differ, and `NOSTEP` for a native pair with a report that has no step identity, naming why.
+
+- `NOBASE` for a move no base report ran.
+
+The last line is `SAME-SUITE moves=<n> failed=<n> declared=<n>`, counting failed moves and `DECLARED` rows, and the exit status is 0 only when no move failed.
+`same-suite.json` keeps each move's pairs with their status, suite, flags, and base and head units, and each native report's declared command and step or the reason it has none.
 
 ### Run-provenance model
 
-Use `profile: "runs-recorded-v1"`, distinct `base_sha` and `head_sha`, `options: {}` and the run sources; reports are optional.
+Use `profile: "runs-recorded-v1"`, distinct `base_sha` and `head_sha`, `options: {}`, `pull_request`, `suites`, the run sources and the executed reports those runs supplied.
 Each run attempt that a source names is one row.
 Its commit is its sources' `head_sha`, which a proof checks against the live run and job: `head_sha` makes it a head run, `base_sha` a base run and the bound `measurement_commit` a measurement run.
 Any other commit fails the row.
 
+The first line is the candidate.
+A proof reads the pull request with its job token: its current head and the branch it merges into, and the merge base that GitHub's comparison of that branch with the head names.
+A diagnostic reads the same from the local repository: `refs/pull/<number>/head`, `refs/remotes/origin/<base_ref>` as a fetch left them, and their `git merge-base`.
+`CANDIDATE pr=<number> base_ref=<branch> head=<commit> merge_base=<commit>` is `ok` only when the pull request merges into `base_ref`, `head_sha` is its current head and `base_sha` is the actual merge base, so an older head or another base fails the invocation.
+
+`suites` names each suite the consumer's check needs, with the class the consumer declares for it.
+The class is declared, not read from `ci.yaml`: the `SUITES` line prints each suite with its class and says so, and the consumer's reviewer checks each class against `ci.yaml` at the run's creation commit.
+A report from a suite outside `suites` fails its row.
+
 Each run needs one source whose artifact is named `event-fields`, with member `event-fields.json`; without it the row fails.
-A head run is a `pull_request` run whose event fields name a pull request and whose commit has the head's tree, or a `workflow_dispatch` of the head itself.
+A head run is a `pull_request` run whose event fields name `pull_request.number` and whose commit has the head's tree, or a `workflow_dispatch` of the head itself.
 A base or measurement run is a `workflow_dispatch` of that commit that names no pull request.
 A merge-group run, an every-job dispatch and any other event fail.
 An every-job dispatch is ci.yaml's own: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which runs its job alone.
 The provider reads the ref from the event fields for this rule only.
 A proof also compares the event fields' event with the live run's and requires a run of `.github/workflows/ci.yaml`.
 
-Each job-log source is a counted job: every commit actions/checkout printed in it must have the tree of its run's commit, and a log with none fails.
-A run with no job-log source fails, each report's job needs its own job-log source, and a report's side must match its run.
-A measurement run's commit must have `base_sha` as its only parent, and the binding must name `base_sha` as its original base and sole parent; the row lists its changed paths.
-A proof row also keeps the run's path, event, creation time and every job of the attempt.
-`report.txt` prints one `RUN` line for each row, `ok` or `FAIL` with its reasons, and last `RUNS-RECORDED runs=<n> failed=<n>`; the exit status is 0 only when no row failed.
-`runs.json` keeps each row with its selection: event, commit, pull request number, labels, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch.
+Each head report takes its suite's route.
+A fast suite's head report comes from the pull request's own `pull_request` run.
+A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
+No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs the fast suites the build graph selects, such as `lint` and `text-checks`.
+A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
+The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here: `ci.yaml` on `main` declares no `job` input, so the slow-suite route is `as-pull-request-labels` as above, and a `job` input on `main` needs a rule of its own here before this profile can judge such a run.
 
-The profile does not read the pull request's current head, the inputs `ci.yaml` declared at the run's commit, the run's title or a measurement diff's content: those are metadata or source reads the consumer makes itself, and a title can hold a private identifier.
+A base dispatch and a head dispatch that supply reports of one suite need equal dispatch inputs.
+A difference stands only in the keys an `input_exceptions` entry names for a report.
+Those keys may be only `as-pull-request-labels` and `migration-base`, and the report must be a native report of an `envoy-go` or `envoy-go-race-docs` leg job, `<suite> / <job> (leg <n>)`.
+That covers the ruling that these two inputs may differ between one base run and one head run of those native legs, and names no run.
+Any other difference fails the head row, naming the report, the keys and the base run.
+
+Each job-log source is a counted job: every commit actions/checkout printed in it must have the tree of its run's commit, and a log with none fails.
+A run with no job-log source fails, each report's job needs its own job-log source, each counted job must supply an executed report, and a report's side must match its run.
+A proof also fails a row whose attempt or counted job did not conclude `success`.
+Every report is executed evidence, as the report rules above require: a reused BEP result or a native command without `-count=1` is refused before any row.
+A measurement run's commit must have `base_sha` as its only parent, its diff must have no `other` hunk, as above, and the binding must name `base_sha` as its original base and sole parent.
+A proof row also keeps the run's path, event and creation time.
+`report.txt` prints the `CANDIDATE` line, the `SUITES` line and one `RUN` line for each row, `ok` or `FAIL` with its reasons, and last `RUNS-RECORDED runs=<n> failed=<n>`, counting the candidate and each row that failed; the exit status is 0 only when nothing failed.
+`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, labels, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch.
+
+The profile does not read the inputs `ci.yaml` declared at the run's commit, the suite classes `ci.yaml` gives or the run's title: those are source and metadata reads the consumer makes itself, and a title can hold a private identifier.
 
 ## Outputs and failures
 

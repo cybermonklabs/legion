@@ -60,42 +60,6 @@ func bepFlags(stream *bep.Stream) (goFlags, error) {
 	return f, nil
 }
 
-// nativeFlags reads them from the native producer's recorded go test command.
-func nativeFlags(command []string) (goFlags, error) {
-	f := goFlags{Tags: []string{}}
-	for i := 2; i < len(command); i++ {
-		arg := command[i]
-		if arg == "-args" || arg == "--args" {
-			break
-		}
-		if !strings.HasPrefix(arg, "-") {
-			continue
-		}
-		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-		switch name {
-		case "race":
-			switch {
-			case !hasValue || value == "true" || value == "1":
-				f.Race = true
-			case value == "false" || value == "0":
-				f.Race = false
-			default:
-				return goFlags{}, fmt.Errorf("unrecognized race flag %q", arg)
-			}
-		case "tags":
-			if !hasValue {
-				if i+1 >= len(command) {
-					return goFlags{}, fmt.Errorf("tags flag has no value")
-				}
-				i++
-				value = command[i]
-			}
-			f.Tags = goTags(value)
-		}
-	}
-	return f, nil
-}
-
 // testActions reads which actions each test of a validated report's events has.
 func testActions(name string) (map[string]map[string]bool, error) {
 	f, err := os.Open(name)
@@ -128,13 +92,24 @@ func testActions(name string) (map[string]map[string]bool, error) {
 // suiteUnit names where one report's results ran: the suite is the caller job of ci.yaml, the
 // first part of the Actions job name; the job and its artifact name the unit within it.
 type suiteUnit struct {
-	Report   string `json:"report"`
-	Suite    string `json:"suite"`
-	Job      string `json:"job"`
-	Artifact string `json:"artifact,omitempty"`
-	RunID    int64  `json:"run_id"`
-	Attempt  int    `json:"attempt"`
-	JobID    int64  `json:"job_id"`
+	Report   string      `json:"report"`
+	Suite    string      `json:"suite"`
+	Job      string      `json:"job"`
+	Artifact string      `json:"artifact,omitempty"`
+	RunID    int64       `json:"run_id"`
+	Attempt  int         `json:"attempt"`
+	JobID    int64       `json:"job_id"`
+	Commit   string      `json:"commit"`
+	Native   *nativeStep `json:"native,omitempty"`
+}
+
+// nativeStep is a native report's declared go test command and the step of its job log that
+// printed it. The reader reads no race setting or tag from it: the consumer reads that step's
+// source at both commits.
+type nativeStep struct {
+	Command []string `json:"native_command"`
+	Step    string   `json:"step,omitempty"`
+	Problem string   `json:"problem,omitempty"`
 }
 
 // unit is the identity two runs of the same unit share: a Bazel unit's BEP artifact name, or a
@@ -150,20 +125,24 @@ type sameSuiteReport struct {
 	unit    suiteUnit
 	side    string
 	pkg     string
-	flags   goFlags
-	key     string // suite, race setting and tags
+	flags   *goFlags // a Bazel unit's, read from its BEP canonical command line
+	key     string   // suite, and a Bazel unit's race setting and tags
 	actions map[string]map[string]bool
 }
 
-// sameSuitePair is one suite, race setting and tag set that ran a moved test at the base.
+// sameSuitePair is one suite that ran a moved test at the base: with one race setting and tag
+// set for Bazel units, or as native reports, whose flags the reader does not read.
 type sameSuitePair struct {
 	Suite       string      `json:"suite"`
-	Flags       goFlags     `json:"flags"`
+	Flags       *goFlags    `json:"flags,omitempty"`
+	Native      bool        `json:"native,omitempty"`
 	Base        []suiteUnit `json:"base"`
 	Head        []suiteUnit `json:"head"`
 	HeadResult  string      `json:"head_result"`
 	UnitChanged bool        `json:"unit_changed"`
-	key         string
+	// Status is same or declared, which pass, or missing, unit-changed or no-step, which fail.
+	Status string `json:"status"`
+	key    string
 }
 
 type sameSuiteMove struct {
@@ -172,10 +151,11 @@ type sameSuiteMove struct {
 	Pairs  []sameSuitePair `json:"pairs"`
 }
 
-// readSameSuiteReports gathers each report's suite, unit, flags and test actions. The flags of a
-// BEP result come from its invocation's canonical command line, with the target package's BUILD
-// file at the report's own commit read for rule attributes that would override them.
-func readSameSuiteReports(ctx context.Context, m *proofManifest, reports []preparedReport, src *sourceRepo) ([]sameSuiteReport, error) {
+// readSameSuiteReports gathers each report's suite, unit and test actions. The flags of a BEP
+// result come from its invocation's canonical command line, with the target package's BUILD file
+// at the report's own commit read for rule attributes that would override them. A native report
+// keeps its declared command and the step of its bound job log that printed it.
+func readSameSuiteReports(ctx context.Context, m *proofManifest, files *sourceFiles, reports []preparedReport, src *sourceRepo) ([]sameSuiteReport, error) {
 	var out []sameSuiteReport
 	checked := make(map[[2]string]bool)
 	for _, p := range reports {
@@ -187,14 +167,14 @@ func readSameSuiteReports(ctx context.Context, m *proofManifest, reports []prepa
 			return nil, fmt.Errorf("report %s: package %s is no move's %s package", p.input.Name, pkg, map[string]string{"base": "from", "head": "to"}[p.input.Side])
 		}
 		suite, _, _ := strings.Cut(p.source.JobName, " / ")
-		unit := suiteUnit{Report: p.input.Name, Suite: suite, Job: p.source.JobName, RunID: p.source.RunID, Attempt: p.source.Attempt, JobID: p.source.JobID}
+		unit := suiteUnit{Report: p.input.Name, Suite: suite, Job: p.source.JobName, RunID: p.source.RunID, Attempt: p.source.Attempt, JobID: p.source.JobID, Commit: p.source.HeadSHA}
 		if p.source.Artifact != nil {
 			unit.Artifact = p.source.Artifact.Name
 		}
-		var flags goFlags
-		var err error
+		r := sameSuiteReport{unit: unit, side: p.input.Side, pkg: pkg, key: suite + " native"}
 		if p.input.BEP != nil {
-			if flags, err = bepFlags(p.stream); err != nil {
+			flags, err := bepFlags(p.stream)
+			if err != nil {
 				return nil, fmt.Errorf("report %s: %w", p.input.Name, err)
 			}
 			directory, err := labelDirectory(p.input.BEP.Result.Label)
@@ -207,16 +187,40 @@ func readSameSuiteReports(ctx context.Context, m *proofManifest, reports []prepa
 				}
 				checked[place] = true
 			}
-		} else if flags, err = nativeFlags(p.input.NativeCommand); err != nil {
-			return nil, fmt.Errorf("report %s: %w", p.input.Name, err)
+			r.flags, r.key = &flags, suite+" "+flags.key()
+		} else {
+			r.unit.Native = declaredStep(files, m.Sources, p)
 		}
 		actions, err := testActions(p.path)
 		if err != nil {
 			return nil, fmt.Errorf("report %s: %w", p.input.Name, err)
 		}
-		out = append(out, sameSuiteReport{unit, p.input.Side, pkg, flags, suite + " " + flags.key(), actions})
+		r.actions = actions
+		out = append(out, r)
 	}
 	return out, nil
+}
+
+// declaredStep finds the job log bound for a native report's own job and the step in it that
+// printed the report's declared command. A missing log or step is the report's problem, which
+// fails its row.
+func declaredStep(files *sourceFiles, sources []sourceInput, p preparedReport) *nativeStep {
+	n := &nativeStep{Command: p.input.NativeCommand}
+	i := slices.IndexFunc(sources, func(s sourceInput) bool {
+		return s.Log != nil && s.RunID == p.source.RunID && s.Attempt == p.source.Attempt && s.JobID == p.source.JobID
+	})
+	if i < 0 {
+		n.Problem = fmt.Sprintf("no step identity: no job log of job %d is bound", p.source.JobID)
+		return n
+	}
+	name, err := files.get(inputRef{Source: sources[i].Key})
+	if err == nil {
+		n.Step, err = producingStep(name, p.source.JobName, p.input.NativeCommand)
+	}
+	if err != nil {
+		n.Problem = "no step identity: " + err.Error()
+	}
+	return n
 }
 
 // units names a pair's distinct units, in order.
@@ -233,9 +237,10 @@ func unitSet(us []suiteUnit) []string {
 	return slices.Compact(names)
 }
 
-// sameSuite finds, for each moved test, each suite that ran it at the base with its race setting
-// and tags, and requires the test to pass at the head in a report of that suite, with the same
-// race setting and tags, in the test's new package.
+// sameSuite finds, for each moved test, each suite that ran it at the base and requires the test
+// to pass at the head in a report of that suite, in the test's new package. A Bazel unit's pair
+// also needs the same race setting and tags. A native pair needs the same unit and each report's
+// producing step: it is DECLARED, never compared on flags.
 func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 	var moves []sameSuiteMove
 	for _, mv := range m.Moves {
@@ -250,7 +255,7 @@ func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 			if !ok {
 				i = len(move.Pairs)
 				index[r.key] = i
-				move.Pairs = append(move.Pairs, sameSuitePair{Suite: r.unit.Suite, Flags: r.flags, key: r.key})
+				move.Pairs = append(move.Pairs, sameSuitePair{Suite: r.unit.Suite, Flags: r.flags, Native: r.flags == nil, key: r.key})
 			}
 			move.Pairs[i].Base = append(move.Pairs[i].Base, r.unit)
 		}
@@ -283,8 +288,24 @@ func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 				pair.HeadResult = "absent"
 			}
 			pair.UnitChanged = !slices.Equal(unitSet(pair.Base), unitSet(pair.Head))
-			if pair.HeadResult != "pass" {
-				move.Status = "missing"
+			stepless := slices.ContainsFunc(append(slices.Clone(pair.Base), pair.Head...), func(u suiteUnit) bool { return u.Native != nil && u.Native.Problem != "" })
+			switch {
+			case stepless:
+				pair.Status = "no-step"
+			case pair.HeadResult != "pass":
+				pair.Status = "missing"
+			case !pair.Native:
+				pair.Status = "same"
+			case pair.UnitChanged:
+				pair.Status = "unit-changed"
+			default:
+				pair.Status = "declared"
+			}
+			switch {
+			case pair.Status != "same" && pair.Status != "declared":
+				move.Status = "failed"
+			case pair.Status == "declared" && move.Status == "same":
+				move.Status = "declared"
 			}
 		}
 		moves = append(moves, move)
@@ -292,16 +313,43 @@ func sameSuite(m *proofManifest, reports []sameSuiteReport) []sameSuiteMove {
 	return moves
 }
 
-func runSameSuite(ctx context.Context, m *proofManifest, reports []preparedReport, src *sourceRepo, output string, record *invocation) (int, error) {
-	read, err := readSameSuiteReports(ctx, m, reports, src)
+// declaredLine is a native pair's DECLARED row: the declared command and producing step of its
+// base report and, where they differ, of its head report.
+func declaredLine(move sameSuiteMove, pair sameSuitePair) string {
+	b, h := pair.Base[0], pair.Head[0]
+	line := fmt.Sprintf("DECLARED %s suite=%s unit=%q native_command=%q", move.Test, pair.Suite, b.unit(), strings.Join(b.Native.Command, " "))
+	if !slices.Equal(b.Native.Command, h.Native.Command) {
+		line += fmt.Sprintf(" head_native_command=%q", strings.Join(h.Native.Command, " "))
+	}
+	line += fmt.Sprintf(" step=%q", b.Native.Step)
+	if b.Native.Step != h.Native.Step {
+		line += fmt.Sprintf(" head_step=%q", h.Native.Step)
+	}
+	return line + fmt.Sprintf(" base=%s head=%s", b.Commit, h.Commit)
+}
+
+// baseSteps names the producing step of each native base report of a failing pair, so a consumer
+// can read it.
+func baseSteps(pair sameSuitePair) string {
+	var s string
+	for _, u := range pair.Base {
+		if u.Native != nil {
+			s += fmt.Sprintf(" base_step=%q", u.Native.Step)
+		}
+	}
+	return s
+}
+
+func runSameSuite(ctx context.Context, m *proofManifest, files *sourceFiles, reports []preparedReport, src *sourceRepo, output string, record *invocation) (int, error) {
+	read, err := readSameSuiteReports(ctx, m, files, reports, src)
 	if err != nil {
 		return -1, err
 	}
 	moves := sameSuite(m, read)
 	var lines []string
-	failed := 0
+	failed, declared := 0, 0
 	for _, move := range moves {
-		if move.Status != "same" {
+		if move.Status != "same" && move.Status != "declared" {
 			failed++
 		}
 		if move.Status == "no-base-run" {
@@ -309,18 +357,36 @@ func runSameSuite(ctx context.Context, m *proofManifest, reports []preparedRepor
 			continue
 		}
 		for _, pair := range move.Pairs {
-			line := fmt.Sprintf("%s %s->%s suite=%s %s base=%s head=%s", move.Test, move.From, move.To, pair.Suite, pair.Flags.key(), units(pair.Base), units(pair.Head))
+			flags := "native"
+			if pair.Flags != nil {
+				flags = pair.Flags.key()
+			}
+			line := fmt.Sprintf("%s %s->%s suite=%s %s base=%s head=%s", move.Test, move.From, move.To, pair.Suite, flags, units(pair.Base), units(pair.Head))
 			if pair.UnitChanged {
 				line += " unit=changed"
 			}
-			if pair.HeadResult == "pass" {
+			switch pair.Status {
+			case "same":
 				lines = append(lines, "SAME "+line)
-			} else {
-				lines = append(lines, "MISSING "+line+" result="+pair.HeadResult)
+			case "declared":
+				declared++
+				lines = append(lines, declaredLine(move, pair))
+			case "missing":
+				lines = append(lines, "MISSING "+line+baseSteps(pair)+" result="+pair.HeadResult)
+			case "unit-changed":
+				lines = append(lines, "UNIT "+line+baseSteps(pair))
+			case "no-step":
+				var problems []string
+				for _, u := range append(slices.Clone(pair.Base), pair.Head...) {
+					if u.Native.Problem != "" {
+						problems = append(problems, u.Report+": "+u.Native.Problem)
+					}
+				}
+				lines = append(lines, "NOSTEP "+line+" "+strings.Join(problems, "; "))
 			}
 		}
 	}
-	lines = append(lines, fmt.Sprintf("SAME-SUITE moves=%d failed=%d", len(moves), failed))
+	lines = append(lines, fmt.Sprintf("SAME-SUITE moves=%d failed=%d declared=%d", len(moves), failed, declared))
 	model := struct {
 		Moves []sameSuiteMove `json:"moves"`
 	}{moves}
