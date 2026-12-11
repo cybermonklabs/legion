@@ -620,12 +620,16 @@ check "keeps it a failure" \
 # `!cancelled()` and a producing job of the file planning its proof, an output that job writes from
 # a ci-unit-result step in plan mode. That plan step names the evaluation's own proof (or unit) and
 # `changes` input, carries no `continue-on-error`, and runs with no `if:`, with `!cancelled()`, or
-# with `!cancelled()` beside a `changes` that succeeded. That last guard skips the plan only where
-# `changes` did not succeed, and ci-ok fails such a run whatever the other jobs did
-# (`.github/scripts/ci-ok.sh#rows`: "changes ended <result>; ... ci-ok passes only when it
-# succeeded"). So the job ends skipped only where the plan of its own proof found the target
-# unselected, or in a run ci-ok fails anyway, and with no unit it has nothing to run then; a job
-# with a unit is held to the whole rule.
+# with `!cancelled()` beside a `changes` that succeeded. Both steps name exactly one of proof and
+# unit, as a literal string with no expression in it, and both pass `changes` as
+# `${{ inputs.ci-ok-changes }}` itself: an expression is evaluated in each job's own step context,
+# so two equal texts, such as one that reads a step only the producing job has, can give the two
+# jobs different values, and only a literal or the one input both jobs read proves them equal.
+# The `!cancelled()` and `changes` guard skips the plan only where `changes` did not succeed, and
+# ci-ok fails such a run whatever the other jobs did (`.github/scripts/ci-ok.sh#rows`: "changes
+# ended <result>; ... ci-ok passes only when it succeeded"). So the job ends skipped only where the
+# plan of its own proof found the target unselected, or in a run ci-ok fails anyway, and with no
+# unit it has nothing to run then; a job with a unit is held to the whole rule.
 # gate_facts <caller> <legs job> <removed job> [<workflows directory>]: one line of facts read off
 # ci.yaml and the file the caller calls: whether ci-ok needs the caller, the file, the job ids of
 # the file whose `if:` is anything but a test of its own units' presence in `bazel_units` (each a
@@ -657,15 +661,22 @@ STEP_KEYS = {"name", "uses", "with"}
 PLAN_IFS = {"", "!cancelled()", "!cancelled() && fromJSON(inputs.ci-ok-changes || '{}').result == 'success'"}
 def condition_of(step):
     return str(step.get("if", "")).strip().removeprefix("${{").removesuffix("}}").strip()
+# The one `changes` value both steps may pass, as an expression of the caller's input.
+CHANGES = "inputs.ci-ok-changes"
 def names(step):
     given = step.get("with") or {}
-    return str(given.get("proof", "")), str(given.get("unit", "")), str(given.get("changes", ""))
+    return str(given.get("proof") or ""), str(given.get("unit") or ""), str(given.get("changes") or "")
+def literal(evaluation):
+    proof, unit, changes = names(evaluation)
+    value = changes.strip()
+    return (bool(proof) != bool(unit) and "${{" not in proof + unit
+            and value.startswith("${{") and value.endswith("}}")
+            and value.removeprefix("${{").removesuffix("}}").strip() == CHANGES)
 def plans(producer, output, evaluation):
     job = called.get(producer) or {}
     written = re.fullmatch(r"\$\{\{ steps\.([A-Za-z0-9_-]+)\.outputs\.state \}\}",
                            str((job.get("outputs") or {}).get(output, "")))
-    proof, unit, _ = names(evaluation)
-    return bool(written) and bool(proof) != bool(unit) and any(
+    return bool(written) and literal(evaluation) and any(
         isinstance(step, dict) and step.get("id") == written[1] and step.get("uses") == PROOF_ACTION
         and (step.get("with") or {}).get("mode") == "plan" and names(step) == names(evaluation)
         and condition_of(step) in PLAN_IFS and step.get("continue-on-error", False) is False
@@ -871,6 +882,19 @@ check "  nor where its if: is any other condition" \
   "$(contains "$(proof_gate other-condition "$proof_job" "$(plan_step "\${{ !cancelled() && github.event_name == 'merge_group' }}" a-proof "$changes")")" '|if=unit-proof|')"
 check "  nor where it carries continue-on-error: true" \
   "$(contains "$(proof_gate continue-plan "$proof_job" "$(plan_step "$guard" a-proof "$changes" 'continue-on-error: true')")" '|if=unit-proof|')"
+# A step only gate-legs has, so an expression that reads it gives gate-legs that step's value and
+# the proof job its fallback.
+identity_step=$(cat <<'YAML'
+      - id: identity
+        run: printf 'proof=component-inputs\nchanges={}\n' >> "$GITHUB_OUTPUT"
+YAML
+)
+proof_expression="\${{ steps.identity.outputs.proof || 'a-proof' }}"
+changes_expression="\${{ steps.identity.outputs.changes || inputs.ci-ok-changes }}"
+check "  nor where both steps name the proof by one expression text, which each job evaluates in its own steps" \
+  "$(contains "$(proof_gate expression-proof "${proof_job/"proof: a-proof"/"proof: $proof_expression"}" "$identity_step"$'\n'"$(plan_step "$guard" "$proof_expression" "$changes")")" '|if=unit-proof|')"
+check "  nor where both steps pass changes as one expression text other than the caller's input" \
+  "$(contains "$(proof_gate expression-changes "${proof_job/"changes: $changes"/"changes: $changes_expression"}" "$identity_step"$'\n'"$(plan_step "$guard" a-proof "$changes_expression")")" '|if=unit-proof|')"
 
 echo "case: a dispatch naming as-pull-request-labels is judged as a pull request is"
 # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request.) The EVENT ci.yaml's verdict
