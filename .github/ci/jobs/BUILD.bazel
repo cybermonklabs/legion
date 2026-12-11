@@ -272,7 +272,7 @@ filegroup(
 )
 
 # check-ci-images.sh's shared inputs: its tree mode scans image references for lint, and its
-# package mode hashes the shared publishing workflow and both registered image contexts.
+# package mode hashes each registered image's build workflow, helper and context files.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -280,6 +280,7 @@ filegroup(
         "//:.bun-version",
         "//:.github/ci-images.yaml",
         "//:.github/docker/browser.Dockerfile",
+        "//:.github/workflows/browser-image.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
         "//:docs/kubernetes.md",
@@ -290,6 +291,8 @@ filegroup(
         "//.github/actions/pull-test-images:all_files",
         "//.github/scripts:check-ci-images.sh",
         "//.github/scripts:ci_images.py",
+        "//.github/scripts:browser-image.sh",
+        "//.github/scripts:pgvector-textsearch-image.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         "//.github/scripts:mirror-ci-images.sh",
         "//:github_docker",
@@ -452,14 +455,15 @@ job_steps_test(
     ],
 )
 
-# browser-image: .github/workflows/ci-image-build.yaml.
+# browser-image: .github/workflows/browser-image.yaml.
 job_steps_test(
     name = "browser-image_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_install_crane",
         "//:.github/ci-images.yaml",
-        "//:.github/workflows/ci-image-build.yaml",
+        "//:.github/workflows/browser-image.yaml",
+        "//:.github/workflows/browser-image-publish.yaml",
+        "//.github/scripts:browser-image.sh",
         "//.github/scripts:ci_images.py",
         "//:github_docker",
     ],
@@ -488,6 +492,8 @@ job_steps_test(
         ":check_ci_images",
         "//:.github/workflows/ci-job-ci-images.yaml",
         "//.github/scripts:mirror-ci-images.sh",
+        "//.github/scripts:edited-migrations-base.sh",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:mirror-ci-tools.sh",
     ],
 )
@@ -1077,15 +1083,17 @@ job_steps_test(
     ],
 )
 
-# pgvector-textsearch-image: .github/workflows/ci-image-build.yaml.
+# pgvector-textsearch-image: .github/workflows/browser-image.yaml.
 job_steps_test(
     name = "pgvector-textsearch-image_steps",
     data = [
         ":action_ci_ok_report",
-        ":action_install_crane",
         "//:.github/ci-images.yaml",
+        "//:.github/workflows/browser-image.yaml",
         "//:.github/workflows/ci-image-build.yaml",
+        "//:.github/workflows/pgvector-textsearch-image-publish.yaml",
         "//.github/scripts:ci_images.py",
+        "//.github/scripts:pgvector-textsearch-image.sh",
         "//:github_pgvector_textsearch",
     ],
 )

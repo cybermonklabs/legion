@@ -33,6 +33,12 @@ set -euo pipefail
 # the case reports on whatever is there.
 shopt -s inherit_errexit
 
+while read -r name; do unset "$name"; done < <(compgen -e GIT_)
+while read -r name; do unset "$name"; done < <(compgen -e LEGION_)
+unset RECIPE_BASE CI_BASE_SHA
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git_fixture() { git -c user.name='CI test' -c user.email=ci-test@example.com "$@"; }
+
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repository=$(cd "$script_dir/../.." && pwd)
 mirror_script="$script_dir/mirror-ci-images.sh"
@@ -89,9 +95,16 @@ case "${1:-}" in
       echo "crane: this test's stand-in reads config with --platform, not ${1:-nothing}" >&2
       exit 1
     fi
+    platform=$2
     shift 2
     # The reference comes last, after the platform the branch above read off the front.
     printf '%s\n' "${1:-}" >> "$state/references"
+    if [ -f "$state/pin-mode" ]; then
+      printf '%s\n' "$platform" >> "$state/platforms"
+      [ "${1:-}" = "$(cat "$state/immutable")" ] || exit 1
+      cat "$state/config-${platform#*/}.json"
+      exit
+    fi
     version=$(awk -F'\t' -v reference="${1:-}" '$1 == reference { print $2 }' "$state/configs")
     if [ -z "$version" ]; then
       echo "crane: ${1:-} is in no config of this test" >&2
@@ -181,7 +194,7 @@ YAML
 }
 
 # browser_row <root>: appends the row this repository builds rather than copies, the image
-# .github/workflows/ci-image-build.yaml pushes. The stand-in registry is given no tag and no
+# main's registered browser publisher pushes. The stand-in registry is given no tag and no
 # upstream for it: a run that read either would be a run that reached a registry for a row
 # nothing copies.
 browser_row() {
@@ -230,8 +243,8 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/ci-image-build.yaml builds the image from,
-# and that workflow pushes it: this script copies nothing for it and asks no registry about it.
+# A built row names its registered Dockerfile. Main's publisher pushes it:
+# this script copies nothing for it and asks no registry about it.
 # The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
 browser_row "$root"
@@ -360,7 +373,7 @@ import sys
 
 import yaml
 
-from ci_images import BUILT_WORKFLOW, recipe_sha256
+from ci_images import recipe_sha256
 
 repository, state = sys.argv[1], sys.argv[2]
 document = yaml.safe_load(open(f"{repository}/.github/ci-images.yaml"))
@@ -406,7 +419,7 @@ os.chdir(repository)
 with open(f"{state}/labels", "w") as labels:
     for row in rows:
         if "built" in row:
-            recipe = recipe_sha256(row["built"], BUILT_WORKFLOW)
+            recipe = recipe_sha256(row["built"])
             labels.write(f"{row['digest']}\t{recipe}\n")
 print(held_back["tag"])
 PY
@@ -433,5 +446,360 @@ status=$?
 set -e
 check "the gate passes after the copy" "$(is "$status" 0)"
 check "with every row in the package" "$(contains "$out" "holds .* row(s), .* of them in the package")"
+
+# ---------------------------------------------------------------- per-image pin-built
+cat > "$work/bin/gh" <<'PY'
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+state = Path(os.environ["CRANE_STATE"])
+args = sys.argv[1:]
+with (state / "gh-calls").open("a") as calls:
+    calls.write(json.dumps(args) + "\n")
+if args != json.loads((state / "expected-argv.json").read_text()):
+    sys.exit("gh: verification policy differs from the registered main-only signer")
+attestation = json.loads((state / "attestation.json").read_text())
+if (
+    attestation.get("subject") != args[2]
+    or attestation.get("identity") != args[6]
+    or attestation.get("ref") != "refs/heads/main"
+    or attestation.get("runner") != "github-hosted"
+):
+    sys.exit("gh: no attestation satisfies this subject, signer, source ref and runner policy")
+print("verified")
+PY
+chmod +x "$work/bin/gh"
+
+pin_snapshot() {
+  python3 - "$1" <<'PY'
+import hashlib
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+files = {}
+for directory, dirs, names in os.walk(root):
+    dirs[:] = [name for name in dirs if name not in (".git", "state")]
+    for name in names:
+        path = Path(directory, name)
+        mode = stat.S_IMODE(path.lstat().st_mode)
+        files[path.relative_to(root).as_posix()] = (
+            [mode, "link", os.readlink(path)] if path.is_symlink()
+            else [mode, hashlib.sha256(path.read_bytes()).hexdigest()]
+        )
+print(json.dumps(files, sort_keys=True))
+PY
+}
+
+pin_fixture() {
+  local root image=$2
+  root=$(fixture "$1")
+  browser_row "$root"
+  mkdir -p "$root/.github/docker" "$root/.github/pgvector-textsearch" \
+    "$root/.github/workflows" "$root/scripts" "$root/configs" "$root/packages/pins" "$root/tests"
+  cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+    tag: pgvector-textsearch-718293a4
+    digest: sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
+YAML
+  printf 'FROM %s@%s\n' "$REGISTRY" "$NATS" > "$root/.github/docker/browser.Dockerfile"
+  cp "$root/.github/docker/browser.Dockerfile" \
+    "$root/.github/pgvector-textsearch/pgvector-textsearch.Dockerfile"
+  printf '# browser build\n' > "$root/.github/workflows/browser-image.yaml"
+  printf '# PostgreSQL build\n' > "$root/.github/workflows/ci-image-build.yaml"
+  printf '# browser probe\n' > "$root/.github/scripts/browser-image.sh"
+  printf '# PostgreSQL probe\n' > "$root/.github/scripts/pgvector-textsearch-image.sh"
+  : > "$root/state/pin-mode"
+  : > "$root/state/platforms"
+  : > "$root/state/gh-calls"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" \
+    python3 - "$root" "$image" "$OTHER" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+from ci_images import built_image, recipe_sha256, recipe_tag
+root, selected, digest = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+os.chdir(root)
+dockerfile = (
+    ".github/docker/browser.Dockerfile" if selected == "browser"
+    else ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"
+)
+image = built_image(dockerfile)
+recipe = recipe_sha256(dockerfile)
+registry = "ghcr.io/cybermonklabs/legion/ci"
+signer = (
+    ".github/workflows/browser-image-publish.yaml" if selected == "browser"
+    else ".github/workflows/ci-image-build.yaml"
+)
+identity = f"https://github.com/cybermonklabs/legion/{signer}@refs/heads/main"
+subject = f"oci://{registry}@{digest}"
+state = Path("state")
+state.joinpath("dockerfile").write_text(dockerfile)
+state.joinpath("immutable").write_text(f"{registry}@{digest}")
+state.joinpath("tags").write_text(f"{registry}:{recipe_tag(dockerfile, recipe)}\t{digest}\n")
+state.joinpath("expected-argv.json").write_text(json.dumps([
+    "attestation", "verify", subject, "--repo", "cybermonklabs/legion",
+    "--cert-identity", identity, "--source-ref", "refs/heads/main",
+    "--deny-self-hosted-runners",
+]))
+state.joinpath("attestation.json").write_text(json.dumps({
+    "subject": subject, "identity": identity, "ref": "refs/heads/main", "runner": "github-hosted",
+}))
+for platform in image.platforms:
+    os_name, arch = platform.split("/")
+    state.joinpath(f"config-{arch}.json").write_text(json.dumps({
+        "os": os_name, "architecture": arch, "config": {"Labels": {image.label: recipe}},
+    }))
+old = (
+    "sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7"
+    if selected == "browser" else
+    "sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8"
+)
+consumers = {
+    ".github/workflows/service.yaml": f"jobs:\n  test:\n    services:\n      db:\n        image: {registry}@{old}\n",
+    ".github/scripts/same.sh": f"# inside .github\nimage={registry}@{old}\n",
+    "scripts/same.sh": f"# outside .github\nimage={registry}@{old}\n",
+    ".bazelrc": f"# image: {registry}@{old}\n",
+    "configs/compose.yaml": f"services:\n  db:\n    image: {registry}@{old}\n",
+    "configs-a.yaml": f"image: {registry}@{old}\n",
+    "packages/pins/image.go": f'package pins\nconst Image = "{registry}@{old}"\n',
+    "tests/bare.txt": f"{old}\n{old}f\n",
+}
+for name, text in consumers.items():
+    Path(name).write_text(text)
+Path("tests/binary.dat").write_bytes(b"\xff" + old.encode())
+Path("tests/nul.dat").write_bytes(b"\0" + old.encode())
+Path("tests/linked").symlink_to("../scripts/same.sh")
+state.joinpath("consumers.json").write_text(json.dumps(consumers))
+state.joinpath("old-digest").write_text(old)
+PY
+  printf '/state/\n' > "$root/.gitignore"
+  chmod +x "$root/scripts/same.sh"
+  git_fixture -C "$root" init -q
+  git_fixture -C "$root" add .
+  git_fixture -C "$root" commit -qm fixture
+  cp "$root/scripts/same.sh" "$root/untracked.sh"
+  echo "$root"
+}
+
+run_pin() {
+  local root=$1
+  shift
+  set +e
+  out=$(PATH="$work/bin:$PATH" CRANE_STATE="$root/state" \
+    GITHUB_REPOSITORY=untrusted/other \
+    "$root/.github/scripts/mirror-ci-images.sh" pin-built "$@" 2>&1)
+  status=$?
+  set -e
+}
+
+for image in browser pgvector-textsearch; do
+  echo "case: pin-built moves every tracked $image consumer"
+  root=$(pin_fixture "pin-$image" "$image")
+  dockerfile=$(cat "$root/state/dockerfile")
+  run_pin "$root" "./$dockerfile"
+  check "the verified image pins successfully" "$(is "$status" 0)"
+  result=$(python3 - "$root" "$OTHER" <<'PY'
+import json
+import sys
+from pathlib import Path
+root, digest = Path(sys.argv[1]), sys.argv[2]
+state = root / "state"
+old = state.joinpath("old-digest").read_text()
+consumers = json.loads(state.joinpath("consumers.json").read_text())
+for name, original in consumers.items():
+    expected = original.replace(old, digest) if name != "tests/bare.txt" else f"{digest}\n{old}f\n"
+    assert root.joinpath(name).read_text() == expected, name
+assert root.joinpath("untracked.sh").read_text() == consumers["scripts/same.sh"]
+assert root.joinpath("tests/binary.dat").read_bytes() == b"\xff" + old.encode()
+assert root.joinpath("tests/nul.dat").read_bytes() == b"\0" + old.encode()
+assert root.joinpath("tests/linked").is_symlink()
+assert root.joinpath("tests/linked").readlink().as_posix() == "../scripts/same.sh"
+print("\n".join(f"changed {name}" for name in sorted([".github/ci-images.yaml", *consumers])))
+PY
+  )
+  check "all and only planned paths are reported in sorted order" \
+    "$(is "$(grep '^changed ' <<< "$out")" "$result")"
+  if [ "$image" = browser ]; then expected=linux/amd64; else expected=$'linux/amd64\nlinux/arm64'; fi
+  check "every native platform was read" "$(is "$(cat "$root/state/platforms")" "$expected")"
+  before=$(pin_snapshot "$root")
+  run_pin "$root" "$dockerfile"
+  check "already-pinned still verifies successfully" "$(is "$status" 0)"
+  check "already-pinned writes no files" "$(is "$(pin_snapshot "$root")" "$before")"
+  check "already-pinned makes a second attestation verification" \
+    "$(is "$(wc -l < "$root/state/gh-calls")" 2)"
+
+  for refusal in missing-tag invalid-digest missing-label wrong-label wrong-platform \
+    missing-child unreadable-child missing-attestation wrong-attestation wrong-ref cross-image self-hosted bad-row; do
+    echo "case: $image refuses $refusal without writes"
+    root=$(pin_fixture "pin-$image-$refusal" "$image")
+    dockerfile=$(cat "$root/state/dockerfile")
+    python3 - "$root" "$refusal" "$image" <<'PY'
+import json
+import sys
+from pathlib import Path
+root, refusal, image = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+state = root / "state"
+if refusal == "missing-tag":
+    state.joinpath("tags").write_text("")
+elif refusal == "invalid-digest":
+    path = state / "tags"
+    path.write_text(path.read_text().split("\t")[0] + "\tinvalid\n")
+elif refusal in ("missing-label", "wrong-label", "wrong-platform", "missing-child", "unreadable-child"):
+    arch = "arm64" if image != "browser" and refusal in ("missing-child", "unreadable-child") else "amd64"
+    path = state / f"config-{arch}.json"
+    if refusal == "missing-child":
+        path.unlink()
+    elif refusal == "unreadable-child":
+        path.write_text("not JSON")
+    else:
+        config = json.loads(path.read_text())
+        if refusal == "missing-label":
+            config["config"]["Labels"] = {}
+        elif refusal == "wrong-label":
+            config["config"]["Labels"] = {key: "wrong" for key in config["config"]["Labels"]}
+        else:
+            config["architecture"] = "wrong"
+        path.write_text(json.dumps(config))
+elif refusal == "bad-row":
+    path = root / ".github/ci-images.yaml"
+    text = path.read_text()
+    old = state.joinpath("old-digest").read_text()
+    path.write_text(text.replace(f"digest: {old}", f"digest: {old}\n    digest: {old}"))
+else:
+    path = state / "attestation.json"
+    attestation = json.loads(path.read_text())
+    if refusal == "missing-attestation":
+        attestation = {}
+    elif refusal == "wrong-attestation":
+        attestation["subject"] = "oci://another/image@sha256:" + "0" * 64
+    elif refusal == "wrong-ref":
+        # An image attested on a PR, even with plausible recipe labels, must never be pinned.
+        digest = "sha256:b12f94e6637c3358b843a67f785cf7b21265b7f57f9b85a7b231f39cb0cc157f"
+        tag = state.joinpath("tags").read_text().split("\t")[0]
+        state.joinpath("tags").write_text(f"{tag}\t{digest}\n")
+        state.joinpath("immutable").write_text(f"ghcr.io/cybermonklabs/legion/ci@{digest}")
+        args = json.loads(state.joinpath("expected-argv.json").read_text())
+        args[2] = f"oci://ghcr.io/cybermonklabs/legion/ci@{digest}"
+        state.joinpath("expected-argv.json").write_text(json.dumps(args))
+        attestation["subject"] = args[2]
+        attestation["ref"] = "refs/pull/123/merge"
+    elif refusal == "cross-image":
+        other = "ci-image-build.yaml" if image == "browser" else "browser-image-publish.yaml"
+        attestation["identity"] = f"https://github.com/cybermonklabs/legion/.github/workflows/{other}@refs/heads/main"
+    else:
+        attestation["runner"] = "self-hosted"
+    path.write_text(json.dumps(attestation))
+PY
+    before=$(pin_snapshot "$root")
+    run_pin "$root" "$dockerfile"
+    check "the invalid publication refuses" "$(is "$(is "$status" 0)" false)"
+    check "the complete tree is unchanged, keyed by relative path" \
+      "$(is "$(pin_snapshot "$root")" "$before")"
+    if [ "$refusal" = missing-tag ]; then
+      check "a missing recipe tag makes no gh call" "$(is "$(cat "$root/state/gh-calls")" "")"
+    fi
+  done
+done
+
+echo "case: pin-built rejects bad arguments and a non-Git tree"
+root=$(fixture pin-no-git)
+before=$(pin_snapshot "$root")
+run_pin "$root" .github/docker/browser.Dockerfile
+check "a non-Git tree refuses" "$(is "$(is "$status" 0)" false)"
+check "non-Git refusal changes no files" "$(is "$(pin_snapshot "$root")" "$before")"
+root=$(pin_fixture pin-bad-arguments browser)
+before=$(pin_snapshot "$root")
+for arguments in "" unregistered.Dockerfile; do
+  run_pin "$root" "$arguments"
+  check "an unregistered or empty Dockerfile refuses" "$(is "$(is "$status" 0)" false)"
+  check "bad Dockerfile changes no files" "$(is "$(pin_snapshot "$root")" "$before")"
+done
+run_pin "$root" .github/docker/browser.Dockerfile extra
+check "extra arguments refuse" "$(is "$(is "$status" 0)" false)"
+check "argument-count refusal changes no files" "$(is "$(pin_snapshot "$root")" "$before")"
+
+echo "case: missing pin-built tools refuse without writes"
+root=$(pin_fixture pin-missing-tools browser)
+before=$(pin_snapshot "$root")
+for missing in crane gh git python3; do
+  tools="$work/no-$missing"
+  mkdir -p "$tools"
+  for tool in bash dirname python3 git; do
+    if [ "$tool" != "$missing" ]; then ln -s "$(command -v "$tool")" "$tools/$tool"; fi
+  done
+  if [ "$missing" != crane ]; then ln -s "$work/bin/crane" "$tools/crane"; fi
+  if [ "$missing" != gh ]; then ln -s "$work/bin/gh" "$tools/gh"; fi
+  set +e
+  out=$(PATH="$tools" CRANE_STATE="$root/state" \
+    "$root/.github/scripts/mirror-ci-images.sh" pin-built .github/docker/browser.Dockerfile 2>&1)
+  status=$?
+  set -e
+  check "missing $missing refuses" "$(is "$(is "$status" 0)" false)"
+  check "missing $missing writes no files" "$(is "$(pin_snapshot "$root")" "$before")"
+done
+
+echo "case: real-tree pin-built followed by tree mode"
+root="$work/real-tree"
+python3 - "$repository" "$root" <<'PY'
+import shutil
+import sys
+shutil.copytree(sys.argv[1], sys.argv[2], ignore=shutil.ignore_patterns(
+    ".git", ".jj", "node_modules", ".venv", "vendor", ".legion", ".codegraph", "__pycache__", "bazel-*",
+))
+PY
+mkdir -p "$root/state"
+printf '/state/\n' >> "$root/.gitignore"
+git_fixture -C "$root" init -q
+git_fixture -C "$root" add .
+git_fixture -C "$root" commit -qm fixture
+# Set up only registry data; the actual recipes, manifest and consumers stay as copied.
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$root" "$OTHER" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+from ci_images import built_image, recipe_sha256, recipe_tag
+os.chdir(sys.argv[1])
+digest = sys.argv[2]
+dockerfile = ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"
+image = built_image(dockerfile)
+recipe = recipe_sha256(dockerfile)
+registry = "ghcr.io/cybermonklabs/legion/ci"
+state = Path("state")
+state.joinpath("pin-mode").touch()
+state.joinpath("platforms").touch()
+state.joinpath("gh-calls").touch()
+state.joinpath("references").touch()
+state.joinpath("immutable").write_text(f"{registry}@{digest}")
+state.joinpath("tags").write_text(f"{registry}:{recipe_tag(dockerfile, recipe)}\t{digest}\n")
+identity = "https://github.com/cybermonklabs/legion/.github/workflows/ci-image-build.yaml@refs/heads/main"
+subject = f"oci://{registry}@{digest}"
+state.joinpath("expected-argv.json").write_text(json.dumps([
+    "attestation", "verify", subject, "--repo", "cybermonklabs/legion", "--cert-identity",
+    identity, "--source-ref", "refs/heads/main", "--deny-self-hosted-runners",
+]))
+state.joinpath("attestation.json").write_text(json.dumps({
+    "subject": subject, "identity": identity, "ref": "refs/heads/main", "runner": "github-hosted",
+}))
+for platform in image.platforms:
+    system, arch = platform.split("/")
+    state.joinpath(f"config-{arch}.json").write_text(json.dumps({
+        "os": system, "architecture": arch, "config": {"Labels": {image.label: recipe}},
+    }))
+PY
+run_pin "$root" .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+check "the real-tree mover succeeds" "$(is "$status" 0)"
+set +e
+out=$("$root/.github/scripts/check-ci-images.sh" tree 2>&1)
+status=$?
+set -e
+check "the moved real tree passes tree mode" "$(is "$status" 0)"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 
 summary "mirror-ci-images.sh"

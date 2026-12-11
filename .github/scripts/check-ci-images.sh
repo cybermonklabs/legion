@@ -6,12 +6,9 @@
 # reference names it by digest. .github/ci-images.yaml holds one row per image, and a row is
 # one of two kinds. A row carrying `upstream:` is a copy of a third-party image:
 # .github/scripts/mirror-ci-images.sh makes it with `crane copy`, which keeps the manifest
-# digest. A row carrying `built:` is an image this repository builds itself, from the
-# Dockerfile that key names, and .github/workflows/ci-image-build.yaml builds and pushes it. A
-# row carries exactly one of the two keys, because each of them says where the row's bytes came
-# from. ci.yaml's ci-images job runs the copy script and then the package mode of this check,
-# in that order. That job is the one copy path, and it runs on every event ci.yaml runs on. This
-# check holds the two sides to each other.
+# digest. A row carrying `built:` names a registered Dockerfile. Its per-image entry workflow
+# publishes from main; ci.yaml builds and probes candidates without publishing them.
+# ci.yaml's ci-images job copies upstream rows, then runs this check's package mode.
 #
 # THE TWO MODES. This check takes one mode argument, and runs that half alone. A call that names
 # no mode, or that names more than one, fails naming both.
@@ -25,10 +22,9 @@
 #            the tool reaches one of its targets, whose data hold every file that decides what
 #            the copy and these reads do: .github/ci-images.yaml, the two scripts,
 #            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
-#            Dockerfiles it registers), each registered build context (rule 10 hashes it),
-#            .github/workflows/ci-image-build.yaml (rule 10 hashes it too) and
-#            .github/actions/install-crane. The package can also change under a run that touches
-#            none of them, and a re-run reads it again.
+#            Dockerfiles it registers), each registered build context, build workflow and
+#            helper (rule 10 hashes them) and .github/actions/install-crane.
+#            The package can also change under a run that touches none of them.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -76,19 +72,10 @@
 #      other row: that stage would build with the other Go, and the worker's toolchain stage
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
 #      passes. .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
-#   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
-#      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
-#      a row built from anything else is a row nothing builds and nothing pushes: no image of
-#      the package was ever pushed from it, and rule 10 below would hold the row to the hash of
-#      a build recipe no build ever ran. Rule 10 does refuse such a row, in the package mode and
-#      over the network, including one naming another file of a registered context, because
-#      the recipe hash folds in the Dockerfile's own path and not only the files of the
-#      directory it sits in; the argument for that path is .github/scripts/ci_images.py's
-#      recipe_sha256 docstring, which is where this repository makes it. This rule is that same
-#      refusal made in lint, which reads the files of this tree alone and runs on every change,
-#      so a row nothing builds is refused where it is written rather than in the one job that
-#      reads the package. Another image this repository builds is another BUILT_IMAGES entry
-#      and another ci.yaml job that calls the shared workflow with its Dockerfile.
+#   8. a `built` row naming a Dockerfile .github/scripts/ci_images.py's BUILT_IMAGES does not
+#      register. Each registration fixes its build workflow, helper, main-only entry, signer,
+#      recipe label and native platforms. A row naming anything else is an image no registered
+#      publisher builds, even if another Dockerfile shares a registered context.
 #
 # IN PACKAGE MODE:
 #
@@ -97,37 +84,27 @@
 #      build pushes it there. The message of an `upstream` row names .github/ci-images.yaml and
 #      says that ci.yaml's ci-images job copies a row before this mode reads the package, so
 #      the usual remedy is to merge the row and let that job run. The message of a `built` row
-#      names its Dockerfile and .github/workflows/ci-image-build.yaml instead: that build runs
-#      in the push that adds the Dockerfile, and the row carrying the digest it pushed lands in
-#      a later push.
+#      names its Dockerfile and registered publisher instead. Main publishes a changed recipe
+#      after merge; pin-built verifies and records that publication in a later pin-only change.
 #      A row ghcr.io gave no answer for is refused too, as a row this mode could not read and
 #      never as one the package lacks: "CHECKS 9 AND 10 AND THE NETWORK" below says which tries
 #      are made again, and for how long.
-#  10. a `built` row whose published image was built from another build recipe than the one
-#      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
-#      path, every file of the build context directory that Dockerfile sits in,
-#      .github/workflows/ci-image-build.yaml, and the registered platforms. One function hashes it,
-#      .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
-#      holds and why each part of it is in there are written; that workflow stamps the hash
-#      into the image it pushes, under the label BUILT_IMAGES registers for that Dockerfile, and
-#      this rule reads that label back out of every registered platform at the row's digest
-#      and holds it equal to the hash of the recipe this tree holds.
-#      Without it an edit to the recipe merges green and changes nothing CI runs: the row still
-#      names a digest the package holds, so rule 9 passes, the tag still matches that digest,
-#      so rule 2 passes, and every `shard` and `alone` leg keeps running the image built before
-#      the edit. The tree mode cannot make this comparison, because the label is on the
-#      published image and only a read of the registry can see it.
-#      The remedy is the build: let .github/workflows/ci-image-build.yaml push the image this
-#      recipe makes, then move the row's digest onto what it pushed.
-#      What this rule does NOT prove is where the published bytes came from: it reads only the
-#      image's label, which the run that published the image writes, so it passes any image at
-#      the row's digest whose label carries this tree's recipe hash, whatever built its bytes.
-#      On a pull request that run executes the pull request's own copy of that workflow, and of
-#      the install-crane action and ci_images.py it runs before the build, none of which is
-#      checked against the bytes it pushed. What it catches is a row left behind at an old
-#      digest. A gate on the bytes would read the attestation's source commit; none exists, by
-#      the controller's decision, no such attack having been seen, and no by-hand reading stands
-#      in for it (one was written and withdrawn).
+#  10. a `built` row whose published image carries another recipe on any native platform.
+#      recipe_sha256 hashes the Dockerfile path, context files, registered build workflow and
+#      helper, and native platforms. It does not hash ci_images.py or the entry workflow bytes.
+#      Main's publisher stamps the recipe into each platform's own registered label.
+#
+#      A recipe-changing head can retain the immutable base's pin while main's publication
+#      waits for merge. On every run, the ci-images job selects and fetches that base with
+#      edited-migrations-base.sh and passes its full SHA through Bazel as both CI_BASE_SHA and
+#      RECIPE_BASE. A direct run can set either; RECIPE_BASE takes precedence.
+#      .github/ci-notes/ci.md, "Publishing and pinning registered CI images", gives the procedure.
+#      The base's own hash implementation runs over the base's inputs, including old hash
+#      signatures. Only differing base/head hashes AND an unchanged base digest admit the
+#      exception, and every native child must carry exactly the base recipe hash.
+#      Missing, unreadable and stale children still refuse. An unedited recipe or substituted
+#      digest cannot borrow old labels. Current labels pass without needing a base.
+#      After main publishes, pin-built verifies main's attestation before moving any pin.
 #
 # CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
 # other file a CI job runs that names an image. The first two kinds come from those two globs;
@@ -223,6 +200,7 @@
 # also give the recipe label for the requested platform: rule 10 refuses a status without a
 # label rather than passing over that platform, because a seam that could turn a rule off is a
 # seam that hides what the rule would have said.
+# The stand-in must exit successfully, even when stdout carries a status and recipe label.
 # check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
 # rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
 # case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
@@ -272,10 +250,10 @@ import yaml
 from ci_images import (
     BUILT,
     BUILT_IMAGES,
-    BUILT_WORKFLOW,
     DIGEST,
     UPSTREAM,
     built_image,
+    recipe_inputs,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -327,14 +305,8 @@ REPOSITORY = "cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "ci.yaml's ci-images job"
-# The workflow that publishes a row of the second kind, and the Dockerfiles it builds with the
-# label each build writes the hash of its whole build recipe into, are ci_images.py's
-# BUILT_WORKFLOW and BUILT_IMAGES: the build reads the same table. Rule 8 holds every `built`
-# row to a registered file, because a row naming another is a row no build pushes, which the
-# hash says too: the path is in it, so a row naming another file of a context directory hashes
-# to something other than the label the published image carries. Rule 10 reads the label back
-# out of the image the row's digest names, and so is the only half of this check that can tell
-# an edited recipe from the bytes the package serves.
+RECIPE_BASE = os.environ.get("RECIPE_BASE") or os.environ.get("CI_BASE_SHA", "")
+# BUILT_IMAGES fixes each row's recipe inputs and publisher; every reader uses that table.
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
 # naming the platform selects the child config when the row names an index.
 # MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
@@ -374,6 +346,7 @@ CRANE_TIMEOUT = 120
 # grow a file this check never read.
 REACH = (
     *BUILT_IMAGES,
+    *(image.helper for image in BUILT_IMAGES.values()),
     "packages/envoy/docker/Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
@@ -424,6 +397,14 @@ IMAGE_FROM = {
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
         "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
+    ),
+    (".github/scripts/browser-image.sh", "candidate"): (
+        "browser-image.yaml loads this local candidate with its Docker exporter; the helper "
+        "uses --pull=never, so its probe fetches nothing"
+    ),
+    (".github/scripts/pgvector-textsearch-image.sh", "candidate"): (
+        "the native PostgreSQL probe workflow loads this local candidate; the helper uses "
+        "--pull=never, so its probe fetches nothing"
     ),
 }
 
@@ -752,6 +733,10 @@ def seam_once(command: str, *args: str) -> Reply:
     header's seam paragraph says: a status and the label after it, or else a line naming a
     transport error."""
     done = subprocess.run([command, *args], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise ValueError(
+            f"the CI_IMAGES_MANIFEST_HEAD stand-in exited {done.returncode}: {one_line(done.stderr)}"
+        )
     words = done.stdout.split()
     if not words:
         raise ValueError(
@@ -885,6 +870,81 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     return out
 
 
+def base_recipe(dockerfile: str) -> tuple[str, str]:
+    """Run the immutable base's own hash code on its own archived inputs."""
+    import io
+    import tarfile
+    import tempfile
+
+    if not re.fullmatch(r"[0-9a-f]{40}", RECIPE_BASE):
+        return "", "RECIPE_BASE must be an immutable full commit SHA"
+    module = ".github/scripts/ci_images.py"
+    # The base chooses its own workflow and helper names; head may rename either.
+    paths = [
+        Path(dockerfile).parent.as_posix(), ".github/workflows", ".github/scripts",
+    ]
+    listed = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", RECIPE_BASE, "--", *paths],
+        capture_output=True, text=True, check=False,
+    )
+    if listed.returncode:
+        return "", f"git could not read RECIPE_BASE {RECIPE_BASE}: {one_line(listed.stderr)}"
+    names = listed.stdout.splitlines()
+    if module not in names or Path(dockerfile).as_posix() not in names:
+        return "", f"RECIPE_BASE {RECIPE_BASE} has no complete recipe for {dockerfile}"
+    with tempfile.TemporaryDirectory(prefix="check-ci-images-base.") as scratch:
+        archive = subprocess.run(
+            ["git", "archive", "--format=tar", RECIPE_BASE, "--", *names],
+            capture_output=True, check=False,
+        )
+        if archive.returncode:
+            return "", f"git could not archive RECIPE_BASE: {one_line(archive.stderr.decode(errors='replace'))}"
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+                tar.extractall(scratch, filter="data")
+        except (tarfile.TarError, OSError) as error:
+            return "", f"RECIPE_BASE could not be extracted: {one_line(error)}"
+        hashed = subprocess.run(
+            [sys.executable, "-c",
+             "import inspect, sys\nimport ci_images as recipe\n"
+             "hash_recipe = recipe.recipe_sha256\n"
+             "args = [sys.argv[1]]\n"
+             "if len(inspect.signature(hash_recipe).parameters) == 2:\n"
+             "    args.append(vars(recipe).get('BUILT_WORKFLOW'))\n"
+             "print(hash_recipe(*args))",
+             Path(dockerfile).as_posix()],
+            cwd=scratch, capture_output=True, text=True, check=False,
+            env={**os.environ, "PYTHONPATH": str(Path(scratch, ".github/scripts")),
+                 "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        value = hashed.stdout.strip()
+        if hashed.returncode or not re.fullmatch(r"[0-9a-f]{64}", value):
+            return "", f"RECIPE_BASE's own hash rule did not hash its recipe: {one_line(hashed.stderr)}"
+        return value, ""
+
+
+def base_pin(dockerfile: str) -> tuple[str, str]:
+    result = subprocess.run(
+        ["git", "show", f"{RECIPE_BASE}:{CI_IMAGES}"], capture_output=True, text=True, check=False,
+    )
+    if result.returncode:
+        return "", f"git could not read {CI_IMAGES} at RECIPE_BASE: {one_line(result.stderr)}"
+    try:
+        inventory = yaml.safe_load(result.stdout)
+    except yaml.YAMLError as error:
+        return "", f"{CI_IMAGES} at RECIPE_BASE is not valid YAML: {one_line(error)}"
+    rows = inventory.get("images") if isinstance(inventory, dict) else None
+    if not isinstance(rows, list) or inventory.get("registry") != REGISTRY:
+        return "", f"{CI_IMAGES} at RECIPE_BASE has no valid inventory"
+    pins = [
+        row.get("digest") for row in rows
+        if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]) == Path(dockerfile)
+    ]
+    if len(pins) != 1 or not isinstance(pins[0], str) or not DIGEST.fullmatch(pins[0]):
+        return "", f"{CI_IMAGES} at RECIPE_BASE has no single valid pin for {dockerfile}"
+    return pins[0], ""
+
+
 if MODE == PACKAGE:
     # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
     # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows
@@ -893,6 +953,7 @@ if MODE == PACKAGE:
     problems = []
     held = 0
     compared = 0
+    behind = 0
     if readable:
         reads = package_reads(readable)
         for line, kind, source, tag, digest in readable:
@@ -922,15 +983,12 @@ if MODE == PACKAGE:
                     f"pins the digest."
                 )
             else:
-                # A built row is in the package like any other, because the build pushes it
-                # there; nothing copies it, so the remedy names the build and not the mirror.
+                publisher = image.entry if image else "the registered main-only publisher"
                 problems.append(
-                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the image "
-                    f"{BUILT_WORKFLOW} builds from {one_line(source)}) is not in the package: a "
-                    f"manifest HEAD answered {read.status}. That build runs in the push that "
-                    f"adds {one_line(source)}, and the row carrying the digest it pushed lands "
-                    f"in a later push, so let that build run, or re-run it, before a job pins "
-                    f"the digest."
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, built from "
+                    f"{one_line(source)}) is not in the package: a manifest HEAD answered "
+                    f"{read.status}. Let {publisher} publish from main, then run "
+                    f"{MIRROR_SCRIPT} pin-built {one_line(source)}."
                 )
             # Rule 10: the published image carries the hash of the build recipe the row's
             # Dockerfile belongs to, because the build writes it there. Every `built` row the
@@ -942,23 +1000,17 @@ if MODE == PACKAGE:
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is built from "
                     f"{one_line(source)}, for which .github/scripts/ci_images.py's BUILT_IMAGES "
-                    f"registers no label, so no build of {BUILT_WORKFLOW} stamped this recipe's "
+                    f"registers no label, so no registered build stamped this recipe's "
                     f"hash into an image and there is nothing to compare. Name a registered "
                     f"Dockerfile, or register this one."
                 )
                 continue
             label_name = image.label
-            # A tree without the workflow cannot hash a row against it.
-            if not Path(BUILT_WORKFLOW).is_file():
-                problems.append(
-                    f"{CI_IMAGES}:{line}: this tree holds no {BUILT_WORKFLOW}, and that "
-                    f"workflow's own text is part of the build recipe this row's published "
-                    f"image is held to, so there is nothing to compare its {label_name} "
-                    f"label with. Restore that workflow, or delete the row nothing builds."
-                )
+            try:
+                tree_sha256 = recipe_sha256(source)
+            except OSError as error:
+                problems.append(f"{CI_IMAGES}:{line}: this tree cannot hash its recipe: {one_line(error)}")
                 continue
-            recipe = Path(source).parent.as_posix()
-            tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
             carried = read.trouble
             if not carried:
                 for platform in image.platforms:
@@ -972,22 +1024,40 @@ if MODE == PACKAGE:
             if not carried:
                 compared += 1
                 continue
+            base_note = "" if RECIPE_BASE else " No immutable RECIPE_BASE was given."
+            if RECIPE_BASE and not read.trouble:
+                base_sha256, trouble = base_recipe(source)
+                if trouble:
+                    problems.append(f"{CI_IMAGES}:{line}: {trouble}")
+                    continue
+                if base_sha256 != tree_sha256:
+                    original_digest, trouble = base_pin(source)
+                    if trouble:
+                        problems.append(f"{CI_IMAGES}:{line}: {trouble}")
+                        continue
+                    if digest == original_digest and all(
+                        read.labels.get(platform) == base_sha256 for platform in image.platforms
+                    ):
+                        behind += 1
+                        continue
+                    base_note = (
+                        f" A recipe edit can retain only base pin {original_digest}, with "
+                        f"base recipe {base_sha256} on every native platform."
+                    )
+                else:
+                    base_note = " This change leaves the base recipe unedited."
             problems.append(
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
-                f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
-                f"{BUILT_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them "
-                f"with platforms {', '.join(image.platforms)}, and "
-                f"{carried}. "
-                f"{BUILT_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
-                f"as that label, so the two differ when a file of the recipe changed and no "
-                f"build pushed the change: every job pinning this row would keep running the "
-                f"image built before it. Let that build push the image this recipe makes, then "
-                f"move this row's digest onto what it pushed."
+                f"build recipe makes: {', '.join(path.as_posix() for path in recipe_inputs(source))} "
+                f"hash to sha256 {tree_sha256} with platforms {', '.join(image.platforms)}, and "
+                f"{carried}.{base_note} Once {image.entry} publishes this recipe from main, run "
+                f"{MIRROR_SCRIPT} pin-built {one_line(source)} and merge the pin-only change."
             )
     verdict(
         f"between {CI_IMAGES} and the package",
         f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
-        f"{compared} built row(s) at the build recipe this tree holds",
+        f"{compared} built row(s) at the build recipe this tree holds, "
+        f"{behind} built row(s) behind the recipe this change edits",
     )
 
 
@@ -1031,21 +1101,21 @@ for row in readable:
 
 
 # Rule 8: a `built` row names a Dockerfile BUILT_IMAGES registers. Rule 1 has already held
-# `built` to a file this tree holds; this rule holds it to a file the shared workflow builds,
+# `built` to a file this tree holds; this rule holds it to a registered per-image build,
 # because a row built from any other file is a row no build pushes — so rule 10, which reads
 # the published image's recipe hash back out of the registry, would hold the row to a recipe
 # no build ever ran, and refuse it there. That holds for a file of a registered Dockerfile's
 # own directory as much as for one anywhere else, because recipe_sha256 folds the Dockerfile's
 # path in beside the files of the context; the argument for that path is written in
 # recipe_sha256's own docstring, beside the fold. This rule is that refusal made in lint: the
-# tree alone says which files the workflow builds, so the row is refused on every change
+# tree alone says which files the registered workflows build, so the row is refused on every change
 # rather than in the one job that reads the package. The path is compared as a path, which is
 # how the build reads the same key when it looks its own row up.
 for row in readable:
     if row.kind == BUILT and built_image(row.source) is None:
         problems.append(
             f"{CI_IMAGES}:{row.line}: this row is built from {one_line(row.source)}, and "
-            f"{BUILT_WORKFLOW} builds only the Dockerfiles .github/scripts/ci_images.py's "
+            f"the per-image workflows build only the Dockerfiles .github/scripts/ci_images.py's "
             f"BUILT_IMAGES registers ({', '.join(BUILT_IMAGES)}), so nothing builds "
             f"this row: no build ever pushed an image from {one_line(row.source)}, and rule 10 "
             f"refuses this row in the package mode, where it holds the published image to the "
@@ -1054,7 +1124,7 @@ for row in readable:
             f"refused there too (.github/scripts/ci_images.py's recipe_sha256 says why the "
             f"path is in it). This is that refusal in lint, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
-            f"in BUILT_IMAGES and give it a ci.yaml job that calls {BUILT_WORKFLOW}."
+            f"in BUILT_IMAGES with its recipe and main-only publisher."
         )
 
 

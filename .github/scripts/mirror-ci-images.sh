@@ -2,11 +2,11 @@
 # Copies every image .github/ci-images.yaml names an upstream for into the package that file's
 # `registry:` names, so no CI job fetches an image from a third-party registry
 # (sjawhar/legion#2512). `crane copy` keeps the manifest digest, so a copy's digest is its
-# upstream's digest, and every consumer names that one string. A row carrying `built:` where a
-# copied row carries `upstream:` is an image this repository builds rather than copies:
-# .github/workflows/ci-image-build.yaml builds and pushes it, this script copies nothing for it,
-# and the package mode of .github/scripts/check-ci-images.sh is what reads whether the package
-# holds it.
+# upstream's digest, and every consumer names that one string. Registered `built:` rows are
+# published by their main-only entry workflows, not copied here.
+#
+# `pin-built <Dockerfile>` verifies main's image of this tree's registered recipe, then moves
+# that row and every tracked text consumer of its old digest. Every refusal precedes writes.
 #
 # Per row: `crane digest <registry>:<tag>` reads the digest the tag points at now. A tag that
 # already points at the row's digest is held, and nothing is copied, so the common run copies
@@ -67,9 +67,155 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+case "$#:${1:-}" in
+  0: | 2:pin-built) ;;
+  *) echo 'usage: mirror-ci-images.sh [pin-built <registered-Dockerfile>]' >&2; exit 2 ;;
+esac
+
 if ! command -v crane >/dev/null 2>&1; then
   echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
   exit 1
+fi
+
+# Resolve the registered recipe tag, verify every native child and the immutable subject's
+# attestation, then prepare all edits before writing any.
+pin_built() {
+  DOCKERFILE="$1" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import yaml
+
+from ci_images import (
+    BUILT, DIGEST, TAG, attestation_verify_args, built_image, publisher_identity,
+    recipe_sha256, recipe_tag, row_kind, row_tag, split_reference,
+)
+
+
+def refuse(message):
+    raise SystemExit(f"::error::{message}")
+
+
+def run(*args):
+    done = subprocess.run(args, capture_output=True, text=True, check=False)
+    if done.returncode:
+        refuse(f"{' '.join(args)} exited {done.returncode}: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+for tool in ("crane", "gh", "git"):
+    if not shutil.which(tool):
+        refuse(f"{tool} is not on PATH; pin-built needs it before changing any file")
+if run("git", "rev-parse", "--is-inside-work-tree") != "true":
+    refuse("pin-built requires a Git worktree")
+if Path(run("git", "rev-parse", "--show-toplevel")).resolve() != Path.cwd().resolve():
+    refuse("pin-built must run at this script's Git worktree root")
+dockerfile = Path(os.environ["DOCKERFILE"]).as_posix()
+image = built_image(dockerfile)
+if image is None:
+    refuse(f"{dockerfile} is not a registered Dockerfile")
+images = Path(".github/ci-images.yaml")
+original = images.read_bytes().decode("utf-8")
+document = yaml.safe_load(original)
+if not isinstance(document, dict) or not isinstance(document.get("images"), list):
+    refuse(f"{images} must hold a registry and image rows")
+registry = document.get("registry")
+parts = split_reference(registry) if isinstance(registry, str) else None
+if parts is None or parts[2] or parts[3]:
+    refuse(f"{images} has no registry repository without a tag or digest")
+selected = [
+    index for index, row in enumerate(document["images"])
+    if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]).as_posix() == dockerfile
+]
+if len(selected) != 1:
+    refuse(f"{len(selected)} rows are built from {dockerfile}; pin-built moves exactly one")
+row = document["images"][selected[0]]
+old_digest, old_tag = row.get("digest"), row.get("tag")
+if not isinstance(old_digest, str) or not DIGEST.fullmatch(old_digest):
+    refuse("the selected row has no valid old digest")
+if not isinstance(old_tag, str) or not TAG.fullmatch(old_tag):
+    refuse("the selected row has no valid old tag")
+recipe = recipe_sha256(dockerfile)
+tag = recipe_tag(dockerfile, recipe)
+print(f"recipe {recipe} of {dockerfile}")
+digest = run("crane", "digest", f"{registry}:{tag}")
+if not DIGEST.fullmatch(digest):
+    refuse(f"{registry}:{tag} returned no valid digest; wait for {image.entry} on main")
+for platform in image.platforms:
+    config = json.loads(run("crane", "config", "--platform", platform, f"{registry}@{digest}"))
+    actual = f"{config.get('os')}/{config.get('architecture')}"
+    if actual != platform:
+        refuse(f"{registry}@{digest} returned platform {actual}, not {platform}")
+    carried = (config.get("config") or {}).get("Labels") or {}
+    if carried.get(image.label) != recipe:
+        refuse(f"{registry}@{digest} on {platform} has no matching {image.label} recipe label")
+repository = "cybermonklabs/legion"
+run("gh", *attestation_verify_args(dockerfile, registry, digest, repository))
+print(f"verified {registry}@{digest}: attested by {publisher_identity(dockerfile, repository)}")
+if digest == old_digest:
+    print(f"the row already pins {registry}@{digest}")
+    raise SystemExit(0)
+
+# YAML node offsets select this row's own scalar values, not another row or a comment.
+tree = yaml.compose(original)
+row_lists = [value for key, value in tree.value if key.value == "images"]
+if len(row_lists) != 1 or not isinstance(row_lists[0], yaml.SequenceNode):
+    refuse("the manifest must have exactly one images sequence")
+node = row_lists[0].value[selected[0]]
+edits = []
+for key, old, new in (
+    ("tag", old_tag, row_tag(BUILT, dockerfile, digest)),
+    ("digest", old_digest, digest),
+):
+    values = [value for name, value in node.value if name.value == key]
+    if len(values) != 1 or not isinstance(values[0], yaml.ScalarNode) or values[0].value != old:
+        refuse(f"the selected row must have exactly one {key} scalar")
+    value = values[0]
+    edits.append((value.start_mark.index, value.end_mark.index, new))
+text = original
+for start, end, value in sorted(edits, reverse=True):
+    text = text[:start] + value + text[end:]
+changed = {images: text.encode("utf-8")}
+tracked = subprocess.run(
+    ["git", "ls-files", "--stage", "-z"], capture_output=True, check=True,
+).stdout
+old_pin = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(old_digest) + r"(?![A-Za-z0-9_])")
+old_digest_bytes = old_digest.encode("ascii")
+for entry in tracked.split(b"\0"):
+    if not entry:
+        continue
+    metadata, name = entry.split(b"\t", 1)
+    mode, _, stage = metadata.split()
+    if stage != b"0":
+        refuse("pin-built refuses an unmerged Git index")
+    if mode not in (b"100644", b"100755"):
+        continue
+    path = Path(os.fsdecode(name))
+    if path == images or any(parent.is_symlink() for parent in (path, *path.parents)):
+        continue
+    content = path.read_bytes()
+    if old_digest_bytes not in content or b"\0" in content:
+        continue
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        continue
+    replacement = old_pin.sub(digest, text)
+    if replacement != text:
+        changed[path] = replacement.encode("utf-8")
+for path, content in sorted(changed.items(), key=lambda item: item[0].as_posix()):
+    path.write_bytes(content)
+    print(f"changed {path.as_posix()}")
+PY
+}
+
+if [ "${1:-}" = pin-built ]; then
+  pin_built "$2"
+  exit
 fi
 
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
@@ -103,10 +249,7 @@ for row in document["images"]:
             "which shape it is."
         )
     kind, source = kind_and_source
-    # A row this repository builds names a Dockerfile where a copied row names an upstream, and
-    # nothing here copies it: .github/workflows/ci-image-build.yaml builds and pushes it. That
-    # Dockerfile goes in the source column, so the line the loop below prints names the thing
-    # that exists, and the kind column is what keeps the row away from `crane copy`.
+    # Registered publishers push built rows from main; this copy leaves them alone.
     if kind == BUILT:
         print("\t".join((registry, row["tag"], row["digest"], source, kind, "")))
         continue
@@ -158,10 +301,7 @@ copied=0
 built=0
 while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   if [ "$kind" = "built" ]; then
-    # Nothing to copy, and nothing to read: .github/workflows/ci-image-build.yaml builds this
-    # row's image and pushes it into the package, so this script writes no tag for it and
-    # `crane digest` here would read one nothing writes. `check-ci-images.sh package` is what
-    # reads whether the package holds this row, as it does for every other row.
+    # Registered publishers push this row. Package mode reads whether its digest exists.
     echo "built  $registry:$tag $digest ($source)"
     built=$((built + 1))
     continue

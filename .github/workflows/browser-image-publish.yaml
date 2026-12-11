@@ -1,0 +1,86 @@
+name: Browser Image Publish
+
+# Only main publishes and signs the OCI archive built and probed without publish credentials.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/docker/**
+      - .github/workflows/browser-image.yaml
+      - .github/scripts/browser-image.sh
+      - .github/workflows/browser-image-publish.yaml
+      - .github/scripts/ci_images.py
+
+permissions: {}
+concurrency:
+  group: browser-image-publish-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/browser-image.yaml
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    with:
+      dockerfile: .github/docker/browser.Dockerfile
+      context: .github/docker
+      native-platforms: '["linux/amd64"]'
+      job: browser-image
+      export: true
+  push:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      packages: write
+    cache-mode: none
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: browser-image-oci
+          path: ${{ runner.temp }}/browser-image
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the image and check the digest the registry serves
+        env:
+          ARCHIVE: ${{ runner.temp }}/browser-image/browser-image.oci.tar
+          REGISTRY: ${{ needs.build.outputs.registry }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          TAG: ${{ needs.build.outputs.tag }}
+          RECIPE_TAG: ${{ needs.build.outputs.recipe-tag }}
+        run: |
+          skopeo --version
+          for tag in "$TAG" "$RECIPE_TAG"; do
+            skopeo copy --preserve-digests "oci-archive:$ARCHIVE" "docker://$REGISTRY:$tag"
+            served="sha256:$(skopeo inspect --raw "docker://$REGISTRY:$tag" | sha256sum | cut -d' ' -f1)"
+            if [ "$served" != "$DIGEST" ]; then
+              echo "::error::$REGISTRY:$tag serves $served, not the exported manifest $DIGEST; nothing may attest this image." >&2
+              exit 1
+            fi
+            echo "pushed $REGISTRY:$tag at $DIGEST"
+          done
+          {
+            echo '### Browser image published from main'
+            echo "\`$REGISTRY@$DIGEST\`, tagged \`$TAG\` and \`$RECIPE_TAG\`."
+            echo 'Pin from a checkout of main with the same recipe:'
+            echo '`.github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile`'
+          } >> "$GITHUB_STEP_SUMMARY"
+  attest:
+    needs: [build, push]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.build.outputs.registry }}
+          subject-digest: ${{ needs.build.outputs.digest }}

@@ -20,6 +20,9 @@
 # requests from it to the group's head for the two checks that read them: priority-conflicts.sh,
 # which runs that script in a repository it fetched, and find-pr-payload.sh, through which the
 # pr-title job checks each one's text.
+# The ci-images job runs it on every run too, for rule 10's immutable recipe-base pin exception
+# (.github/workflows/ci-job-ci-images.yaml). It passes the resolved SHA through Bazel as both
+# CI_BASE_SHA and RECIPE_BASE; an unavailable base admits no old recipe labels.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run

@@ -31,6 +31,11 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: Explicit base for a dispatch; otherwise edited-migrations-base.sh selects it
+        type: string
+        required: false
+        default: ""
 
 jobs:
   ci-images:
@@ -67,15 +72,29 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      - name: Select the immutable base for recipe edits
+        id: recipe-base
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          if ! base=$(.github/scripts/edited-migrations-base.sh); then
+            echo '::warning::No recipe base was available; rule 10 admits no old recipe labels.'
+            base=
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
       # check-ci-images.sh package, after the copy above: its reads of the package are anonymous
       # (its header, "CHECKS 9 AND 10 AND THE NETWORK"), with the crane install-crane put on PATH.
       - name: Check the package holds every row of .github/ci-images.yaml
         uses: ./.github/actions/bazel-test
+        env:
+          CI_BASE_SHA: ${{ steps.recipe-base.outputs.base }}
+          RECIPE_BASE: ${{ steps.recipe-base.outputs.base }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: ci-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: ci-images
+          flags: --test_env=CI_BASE_SHA --test_env=RECIPE_BASE
 
       # After a failed check too: a stale row of the images above says nothing about the tool
       # copies, which the tool-fallback jobs after this one read, so it must not leave them unfilled.
