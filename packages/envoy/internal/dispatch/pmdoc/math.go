@@ -43,26 +43,25 @@ type mathInlineParser struct{}
 var readMathKey = parser.NewContextKey()
 var keepMathCodeKey = parser.NewContextKey()
 var dollarLineKey = parser.NewContextKey()
-var dollarLinePieceKey = parser.NewContextKey()
 
-// dollarLine shares held-group indexes between the tries of one line, in bytes from from.
-// A try records the ends of groups it skips. If it fails, a later opener inside a skipped group
-// must still be tried, but fails on reaching that group's end: the remaining scan is the earlier
-// try's. A successful try consumes its groups, so later tries cannot reach their ends. These stops
-// keep nested failed tries linear without hiding formulas such as `$\text{$x$}`.
+// dollarLine is what the tries of one piece of a physical line share. A piece runs from its first
+// try's opener to the line's first CR after it, or to the line's end (to): goldmark ends a
+// paragraph's line only at an LF, and no formula crosses a CR either. The parent, the physical
+// line's segment stop (stop) and an opener between from and to identify it, so the piece's tries
+// scan for its CR once, and a try after that CR starts a new piece.
+//
+// The piece's held-group indexes count in bytes from from, which the first try to pass the early
+// checks moves to its own opener when it builds them (index). A try records the ends of groups it
+// skips. If it fails, a later opener inside a skipped group must still be tried, but fails on
+// reaching that group's end: the remaining scan is the earlier try's. A successful try consumes
+// its groups, so later tries cannot reach their ends. These stops keep nested failed tries linear
+// without hiding formulas such as `$\text{$x$}`.
 type dollarLine struct {
-	parent   ast.Node
-	from, to int
-	held     map[int]int
-	passed   map[int]struct{}
-}
-
-// dollarLinePiece caches the first CR or physical line end from from. The parent, physical
-// segment stop and piece start identify it: later tries up to end reuse the scan, while a try
-// after that CR starts a new piece.
-type dollarLinePiece struct {
-	parent          ast.Node
-	from, stop, end int
+	parent         ast.Node
+	from, to, stop int
+	indexed        bool
+	held           map[int]int
+	passed         map[int]struct{}
 }
 
 // textGroupOpener lets lines without held-group candidates avoid a copy to string.
@@ -312,11 +311,9 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	line, segment := reader.PeekLine()
 	// Goldmark ends a paragraph's line only at an LF, so the try's line ends at its first CR too:
 	// neither the closing dollar nor a held text group is read past it, and a try after that CR
-	// reads a line of its own (dollarLineOf).
-	if end := dollarLineEnd(pc, parent, line, segment); end < segment.Stop {
-		line = line[:len(line)-(segment.Stop-end)]
-		segment.Stop = end
-	}
+	// reads a piece of its own (dollarLineOf).
+	tries := dollarLineOf(pc, parent, line, segment)
+	line = line[:len(line)-(segment.Stop-tries.to)]
 	// A `$` written as a backslash escape is text, as one written as a character reference is,
 	// and keeps no following `$` from opening a formula, as Pandoc reads it: `a\$$y$` is the text
 	// `a$` and the formula `y`. Only a `$` written bare keeps it from opening.
@@ -327,7 +324,7 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	if unicode.IsSpace(next) {
 		return nil
 	}
-	tries := dollarLineOf(pc, parent, line, segment)
+	tries.index(line, segment.Start)
 	end := closingDollar(tries, line, segment.Start-tries.from)
 	if end < 0 {
 		return nil
@@ -339,43 +336,40 @@ func (mathInlineParser) Parse(parent ast.Node, reader gmtext.Reader, pc parser.C
 	return &mathInline{value: string(line[1:end])}
 }
 
-// dollarLineEnd scans for a CR only on a new parent, physical line or piece after a cached CR.
-func dollarLineEnd(pc parser.Context, parent ast.Node, line []byte, segment gmtext.Segment) int {
-	piece, _ := pc.Get(dollarLinePieceKey).(*dollarLinePiece)
-	if piece != nil && piece.parent == parent && piece.stop == segment.Stop &&
-		segment.Start >= piece.from && segment.Start <= piece.end {
-		return piece.end
-	}
-	if piece == nil {
-		piece = &dollarLinePiece{}
-		pc.Set(dollarLinePieceKey, piece)
-	}
-	piece.parent, piece.from, piece.stop, piece.end = parent, segment.Start, segment.Stop, segment.Stop
-	if cr := bytes.IndexByte(line, '\r'); cr >= 0 {
-		piece.end -= len(line) - cr
-	}
-	return piece.end
-}
-
-// dollarLineOf reuses the indexes of an earlier try on this line, or builds them from this opener
-// to the line's end, at a CR or an LF. The same parent and segment end identify a line within its
-// container.
+// dollarLineOf is the piece of the physical line that holds this opener: an earlier try's, or one
+// read from this opener, whose end is the line's first CR after it or the line's end. A piece read
+// here holds no held-group indexes yet (index).
 func dollarLineOf(pc parser.Context, parent ast.Node, line []byte, segment gmtext.Segment) *dollarLine {
 	tries, _ := pc.Get(dollarLineKey).(*dollarLine)
-	if tries != nil && tries.parent == parent && tries.to == segment.Stop && segment.Start >= tries.from {
+	if tries != nil && tries.parent == parent && tries.stop == segment.Stop &&
+		segment.Start >= tries.from && segment.Start <= tries.to {
 		return tries
 	}
 	if tries == nil {
 		tries = &dollarLine{}
 		pc.Set(dollarLineKey, tries)
 	}
-	tries.parent, tries.from, tries.to, tries.held = parent, segment.Start, segment.Stop, nil
+	tries.parent, tries.from, tries.to, tries.stop = parent, segment.Start, segment.Stop, segment.Stop
+	tries.indexed, tries.held = false, nil
 	clear(tries.passed)
+	if cr := bytes.IndexByte(line, '\r'); cr >= 0 {
+		tries.to -= len(line) - cr
+	}
+	return tries
+}
+
+// index builds the piece's held-group indexes once, from opener, the first of its tries to pass
+// the early checks, whose line up to the piece's end is line: the tries before it read none of
+// them, and the later tries share them.
+func (tries *dollarLine) index(line []byte, opener int) {
+	if tries.indexed {
+		return
+	}
+	tries.indexed, tries.from = true, opener
 	// heldTextGroups reads a string, which a line holding no `\text{` is not copied into.
 	if bytes.Contains(line, textGroupOpener) {
 		tries.held = heldTextGroups(string(line))
 	}
-	return tries
 }
 
 // pass records that a try went past the held group that ends at end.

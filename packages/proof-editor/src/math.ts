@@ -87,6 +87,16 @@ export function canonicalInlineSource(source: string, cell = false): string {
   return canonical;
 }
 
+/**
+ * One inline source between dollars in a paragraph, or in a one-column table cell where `cell`
+ * says, with each `|` written `\|` there (escapeCellPipes), which the cell's reader takes off
+ * again: pmdoc's inlineFormulaMarkdown, and the spelling readsBackAsItself reads.
+ */
+export function inlineFormulaMarkdown(source: string, cell: boolean): string {
+  const markdown = `Before $${cell ? escapeCellPipes(source) : source}$ after.\n`;
+  return cell ? `| h |\n| --- |\n| ${markdown.slice(0, -1)} |\n` : markdown;
+}
+
 let inlineSourceReader: Processor<Root, Root, Root> | undefined;
 
 /**
@@ -97,8 +107,7 @@ let inlineSourceReader: Processor<Root, Root, Root> | undefined;
  */
 export function readsBackAsItself(source: string, cell: boolean): boolean {
   if (/[\r\n]/.test(source)) return false;
-  let markdown = `Before $${cell ? escapeCellPipes(source) : source}$ after.\n`;
-  if (cell) markdown = `| h |\n| --- |\n| ${markdown.slice(0, -1)} |\n`;
+  const markdown = inlineFormulaMarkdown(source, cell);
   inlineSourceReader ??= unified()
     .use(remarkParse)
     .use(remarkGfm)

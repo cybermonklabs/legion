@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -53,15 +52,28 @@ type Node struct{ Kind, ID string }
 // retain sha256(text), so existing base Keeps remain valid. Dollar-bearing words in the math
 // grammar instead hash mathTextSumDomain followed by text: equal bytes read as text and as a
 // formula must not share a Keep. Both checksums are 64 hex digits, served by readers and posted
-// back unchanged by clients.
+// back unchanged by clients. The base sum hashes text in one call (sha256.Sum256), which holds
+// no hash state past it; only the math sum writes its prefix and text through one hash.
 func TextSum(text string, math bool) string {
-	hash := sha256.New()
-	if pmdoc.GrammarOf(text, math) {
-		_, _ = io.WriteString(hash, mathTextSumDomain)
+	if !pmdoc.GrammarOf(text, math) {
+		sum := sha256.Sum256([]byte(text))
+		return hex.EncodeToString(sum[:])
 	}
-	_, _ = io.WriteString(hash, text)
+	hash := sha256.New()
+	_, _ = hash.Write([]byte(mathTextSumDomain))
+	_, _ = hash.Write([]byte(text))
 	var sum [sha256.Size]byte
 	return hex.EncodeToString(hash.Sum(sum[:0]))
+}
+
+// WordsSum is the TextSum of words in the grammar their render wrote them in, as the Decisions read
+// sums a decision's words (renderedWordsOf): content is the blocks whose render wrote words, or
+// wrote the rendering words are cut from, without the readings a decision closes with. Docs'
+// heading sections and converted Keeps sum through it, so each holds the sum a read serves and a
+// Keep posts back.
+func WordsSum(words string, content []*pmdoc.Node) string {
+	rendered := renderedWordsOf(words, content)
+	return TextSum(rendered.text, rendered.math)
 }
 
 // mathTextSumDomain opens what TextSum hashes for words the math grammar wrote that hold a `$`, so

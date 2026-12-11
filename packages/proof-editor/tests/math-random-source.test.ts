@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createHeadlessProof } from "../src/lib-headless";
-import { canonicalInlineSource } from "../src/math";
+import { canonicalInlineSource, inlineFormulaMarkdown } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { drawingException, drawn } from "./math-canonical-drawing";
@@ -226,9 +226,10 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
         counts.fixedPointFailures++;
         fail("fixed point", row, `${JSON.stringify(canonical)} -> ${JSON.stringify(again)}`);
       }
-      const written = row.cell ? canonical.replaceAll("|", "\\|") : canonical;
-      let markdown = canonical === "" ? "Before after.\n" : `Before $${written}$ after.\n`;
-      if (row.cell) markdown = `| h |\n| --- |\n| ${markdown.trimEnd()} |\n`;
+      // An empty canonical form is no formula, which the writer leaves out: its line holds the
+      // words around it alone.
+      const empty = row.cell ? "| h |\n| --- |\n| Before after. |\n" : "Before after.\n";
+      const markdown = canonical === "" ? empty : inlineFormulaMarkdown(canonical, row.cell);
       const sources: string[] = [];
       try {
         engine.parseMarkdown(markdown).descendants((node) => {

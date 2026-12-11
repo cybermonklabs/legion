@@ -952,8 +952,7 @@ func (r *issueRestore) writeFacts(ctx context.Context, cause int64) error {
 			// DecisionWords renders only TypedContent, excluding closing readings. Its grammar
 			// follows that content, not the converted document's renderer stamp.
 			content, _ := pmdoc.TypedContent(converted.decision)
-			math := !pmdoc.ReadsAlikeInEitherGrammar(words) && pmdoc.WritesMath(&pmdoc.Node{Type: "doc", Children: content})
-			sum := decisionread.TextSum(words, math)
+			sum := decisionread.WordsSum(words, content)
 			login := model.CanonicalLogin(converted.keep.keptBy)
 			keeper := converted.keep.keeper
 			person(login, r.at, cause)

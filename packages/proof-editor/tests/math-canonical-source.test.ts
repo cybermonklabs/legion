@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import { canonicalInlineSource, readsBackAsItself } from "../src/math";
+import { canonicalInlineSource, inlineFormulaMarkdown, readsBackAsItself } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, growthStep, parsedWithinCostBounds } from "./cpu-time";
 import {
@@ -61,12 +61,6 @@ function formulaSources(doc: ProseMirrorNode, type: "math_inline" | "math_block"
     if (node.type.name === type) sources.push(node.textContent);
   });
   return sources;
-}
-
-function inlineFormulaMarkdown(source: string, cell: boolean): string {
-  const written = cell ? source.replaceAll("|", "\\|") : source;
-  const markdown = `Before $${written}$ after.\n`;
-  return cell ? `| h |\n| --- |\n| ${markdown.slice(0, -1)} |\n` : markdown;
 }
 
 // Each generated source, written in each place a formula stands by the creating engine's writer,
