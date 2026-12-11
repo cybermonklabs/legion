@@ -3,6 +3,9 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
+import { getAskThread as readAskThread } from "../ask-body/ask-writes";
+import { useReadsTogether } from "../refs/reference-reads-together";
+import { askQuery, readTogetherOptions } from "../refs/reference-target";
 import type { AskThreadQuery } from "./AskThread";
 import {
   clearPendingAskThreadInvalidation,
@@ -29,6 +32,12 @@ interface UseAskThreadReadOptions {
  * them. It is shared by every view of the ask's thread - the card, its edit-version history, its
  * collapsed disclosure (`AskThreadDisclosure`), and its inline thread (`AskThread`), which the
  * approval request draws alone.
+ *
+ * The thread is the ask's own single read (`GET /api/v1/asks/{id}`, `askQuery`'s path), so on a
+ * page that gathers its reads (`ReadTogether`) a host that reads it the client's own way
+ * (`getAskThread` of `ask-writes.ts`) sends it inside the page's read of several records, under
+ * this same key and with its replies, and an event's refresh of the thread goes there too
+ * (`readTogetherOptions`). A host with a read of its own keeps it.
  */
 export function useAskThreadRead({
   ask,
@@ -58,14 +67,21 @@ export function useAskThreadRead({
       threadBeforeSeed.data === undefined &&
       threadBeforeSeed.fetchStatus !== "idle"
   );
-  const threadQuery = useQuery<AskRead, Error>({
-    enabled,
-    initialData: refreshInitialThread ? undefined : initialThread,
-    initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
-    queryKey: ["ask-thread", ask.id],
-    queryFn: () => getAskThread(ask.id),
-    staleTime: Number.POSITIVE_INFINITY,
-  });
+  const together = useReadsTogether();
+  const threadQuery = useQuery<AskRead, Error>(
+    readTogetherOptions(
+      {
+        enabled,
+        initialData: refreshInitialThread ? undefined : initialThread,
+        initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
+        queryKey: ["ask-thread", ask.id],
+        queryFn: () => getAskThread(ask.id),
+        staleTime: Number.POSITIVE_INFINITY,
+        ...(getAskThread === readAskThread ? { meta: askQuery(ask.id).meta } : {}),
+      },
+      together
+    )
+  );
   // In a layout effect, so that no answer from the network lands between the commit that drew the
   // seed and this write. Cancelling the read puts its query back as it stood before that read,
   // with no data, so the seed is written after the cancel; and with a read cancelled,

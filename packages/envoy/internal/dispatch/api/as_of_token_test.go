@@ -1,9 +1,10 @@
 // as_of_token_test.go holds Dispatch to the cut a read-only token carries (model.Credential.Cut,
 // decision 6 of INFRA-4620's plan). A row of kind answers answers such a token as of its cut,
 // whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
-// and GET /api/v2/me name the cut. Caller-introspection routes answer with no cut. Every other
-// read and GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED naming the cut, and never read as_of.
-// Every other row outside the read class and the caller-introspection routes answers 403
+// and GET /api/v2/me name the cut. Caller-introspection routes answer with no cut, and the reads
+// of several records leave each member's own route to answer the token. Every other read and
+// GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED naming the cut, and never read as_of. Every
+// other row outside the read class and the caller-introspection routes answers 403
 // READ_ONLY_TOKEN, as it answers every read-only token.
 package api
 
@@ -224,8 +225,9 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 //     no as_of; on a pass with as_of, GET /api/v2/me, whose query the decoder reads and declares no
 //     as_of since /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2), answers 400
 //     QUERY_KEY_UNKNOWN, and its handler does not run;
-//   - a caller-introspection route runs its handler once with no cut and no Dispatch-As-Of
-//     header; an as_of is refused 400 QUERY_KEY_UNKNOWN before the handler runs;
+//   - a caller-introspection route or a read of several records runs its handler once with no
+//     cut and no Dispatch-As-Of header; an as_of is refused 400 QUERY_KEY_UNKNOWN before the
+//     handler runs, at the /api/v1 path of the read of several records as at its /api/v2 path;
 //   - every other read answers 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the row, and never
 //     a 400, and its handler does not run;
 //   - every other row outside the read class, every other write among them, answers 403
@@ -262,6 +264,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				recorder := &cutRecorder{}
 				route.Handler = recorder.handler
 				callerRow := name == asOfCallerRow || name == asOfCallerV2Row
+				memberReadsRow := name == asOfMemberReadsRow || name == asOfMemberReadsV2Row
 				if callerRow {
 					// The row's own handler, of the rig's server: whoami, or GET /api/v2/me's.
 					own := rig.served.whoami
@@ -311,14 +314,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
-				case (route.CallerIntrospection || name == asOfCallerV2Row) && pass.asOf != "":
+				case (route.CallerIntrospection || name == asOfCallerV2Row || memberReadsRow) && pass.asOf != "":
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := gateRefusalOf(response); len(recorder.runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",
 							name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.runs), unknownKey)
 					}
 					undeclared++
-				case route.CallerIntrospection:
+				case route.CallerIntrospection || memberReadsRow:
 					if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) ||
 						response.Header().Get(contracts.DispatchAsOfHeader) != "" {
 						t.Errorf("%s answered %d %s with its handler's runs seeing the cuts %q and %s header %q, want one run with no cut or header and 204",

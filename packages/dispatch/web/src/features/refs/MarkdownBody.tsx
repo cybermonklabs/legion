@@ -7,6 +7,7 @@ import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markd
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
@@ -294,7 +295,13 @@ function PaintedBody({
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source);
-  const { isFallback, isPending, portals } = useRenderedMarkdown(
+  // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
+  // reads the page's reads wait until this body has drawn the links of its current references -
+  // however long its engine, its worker or its slices take - and the titles those links read
+  // join the page's last request, which this held back (`useHoldReadsTogether`). Only such a page
+  // tracks what each paint drew; elsewhere the hold does nothing and a paint sets no state for it.
+  const gathered = useReadsTogether() !== undefined;
+  const { drawnReferences, isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
@@ -307,8 +314,10 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      tracksDrawnReferences: gathered,
     }
   );
+  useHoldReadsTogether(drawnReferences !== references);
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;

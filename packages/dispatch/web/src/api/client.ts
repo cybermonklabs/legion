@@ -278,7 +278,9 @@ const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
  *  (`referenceTargetsMax` in `packages/envoy/internal/dispatch/api/reference_targets.go`). Past
- *  it the read is refused `400 CAP_EXCEEDED`, so a caller holding more reads them in batches. */
+ *  it the read is refused `400 CAP_EXCEEDED`, so a caller holding more reads them in batches.
+ *  `getReferenceReads` takes the same cap, as does its route, and its batches keep the query
+ *  budget below too (`fullBatches` in `features/refs/reference-reads-together.ts`). */
 export { REFERENCE_TARGETS_MAX };
 
 /** The budget, in characters of query string, that the batches of `referenceTargetsQuery` keep
@@ -1019,13 +1021,20 @@ function artifactUploadBody(
   return form;
 }
 
-/** The wait `Retry-After` names, in milliseconds: its delta-seconds form, which is the one
- *  Dispatch sends. An HTTP-date (Dispatch never sends one) or any other value is no delay. */
-function retryAfterMs(response: Response): number | undefined {
-  const retryAfter = response.headers.get("Retry-After")?.trim();
+/** The wait a `Retry-After` value names, in milliseconds: its delta-seconds form, which is the
+ *  one Dispatch sends. An HTTP-date (Dispatch never sends one), any other value or none is no
+ *  delay. A member of a read of several records carries its single read's value as
+ *  `retry_after`, read here too (`features/refs/reference-reads-together.ts`). */
+export function retryAfterDelayMs(value: string | null | undefined): number | undefined {
+  const retryAfter = value?.trim();
   return retryAfter !== undefined && /^\d+$/.test(retryAfter)
     ? Number(retryAfter) * 1_000
     : undefined;
+}
+
+/** The wait a response's `Retry-After` names (`retryAfterDelayMs`). */
+function retryAfterMs(response: Response): number | undefined {
+  return retryAfterDelayMs(response.headers.get("Retry-After"));
 }
 
 async function errorFrom(response: Response): Promise<ApiError> {
@@ -2421,6 +2430,16 @@ export class DispatchApiClient {
    *  past that the server answers `400 CAP_EXCEEDED`. */
   getReferenceTargets(refs: readonly string[]) {
     return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+  }
+
+  /** The single reads of several records in one request (`GET /api/v1/reference-reads`): `reads`
+   *  names each single read by the path and query this client sends it at (`routeUrl`), and the
+   *  answer holds one member per read, in order, each the status and the JSON body that single
+   *  read's route answers this caller, its refusal included. At most `REFERENCE_TARGETS_MAX`
+   *  reads: past that the server answers `400 CAP_EXCEEDED`. A page reads its references through
+   *  it in batches that keep both bounds (`features/refs/reference-reads-together.ts`). */
+  getReferenceReads(reads: readonly string[]) {
+    return this.read("/api/v1/reference-reads", {}, { read: [...reads] });
   }
 
   /** The edges at a node; `kind` keeps those of one kind - `part_of` lists a document's blocks,

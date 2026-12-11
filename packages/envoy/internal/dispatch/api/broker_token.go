@@ -153,7 +153,8 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
 // account and everything else the route does. A token that carries a cut is answered as of its
 // cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
-// (asOfCaller), and caller-introspection routes answer with no cut. Every other read and GET
+// (asOfCaller), caller-introspection routes answer with no cut, and the reads of several records
+// (asOfMemberReads) leave each single read's own layers to answer it. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,
 // reading as that session does.
 //

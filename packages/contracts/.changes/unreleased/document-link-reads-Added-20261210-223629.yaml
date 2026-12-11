@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents describe `GET /api/v1/reference-reads` and
+  `GET /api/v2/reference-reads`, the read of many single reads in one request: `read` repeated, at
+  most `REFERENCE_TARGETS_MAX` of them, answered as the list envelope of
+  `{read, status, body, retry_after?}` members, each required `body` the JSON object that single
+  read's own route answers, and `retry_after` the `Retry-After` of that answer, in whole seconds,
+  where it carries one. No existing field is added, removed or retyped.
+time: 2026-12-10T22:36:29Z
+custom:
+    Issue: document-link-reads

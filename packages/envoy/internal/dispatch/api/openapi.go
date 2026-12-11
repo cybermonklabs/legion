@@ -927,9 +927,10 @@ var callerCodes = []apicode.Code{
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
 //     a read without that mark that holds no history (asOfNoHistory), which refuses a token
-//     that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route without the mark that does not state
-//     ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark that the approve list does not
-//     name whole: APPROVE_ONLY_TOKEN;
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, asOfMemberReads,
+//     leaves that refusal in each member's body, not the envelope's code list); a route without
+//     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
+//     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
