@@ -30,11 +30,12 @@
 # fails prints `FAIL <name> at <assertion>` instead and the next check still runs, and the run ends
 # non-zero.
 #
-# The whole job took MEASURED-DURATION measured on a GitHub-hosted runner; its row in
-# .github/e2e-scripts.json gives it 35 minutes, and the driver runs under a 30-minute deadline. Nine
-# panes each start Oh My Pi once, each tester's pane only once its check has the implementer in a
-# turn; the third check boots the daemon a second time with every pane still running, and one of
-# its other implementers is relaunched onto this daemon's plugin.
+# The whole job took 6 min 36 s measured on a GitHub-hosted runner, the proof 155 s of it; its row
+# in .github/e2e-scripts.json gives it 35 minutes, and the driver runs under a 30-minute deadline.
+# Nine panes each start Oh My Pi once, each tester's pane only once its check has the implementer in
+# a turn; the third check ends one other implementer's process and boots the daemon a second time
+# with every other pane still running, and one of its other implementers is relaunched onto this
+# daemon's plugin.
 #
 # Run it from a checkout on a Linux host with go, git, jj (the worker image's, which
 # packages/daemon/docker/worker.Dockerfile's ARG JJ_TOOL names: the adoption reads jj's debug

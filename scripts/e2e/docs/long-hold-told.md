@@ -23,7 +23,7 @@ A check that fails prints `FAIL <name> at <assertion>` in place of its `ok` line
 
 ## How long it takes
 
-The whole job took MEASURED-DURATION measured on a GitHub-hosted runner; its row in `.github/e2e-scripts.json` gives it 40 minutes.
+The whole job took 18 min 45 s measured on a GitHub-hosted runner, the proof 825 s of it; its row in `.github/e2e-scripts.json` gives it 40 minutes.
 Four panes each start Oh My Pi once, each tester's pane only once its check has the implementer in a turn, and the two checks hold their testers' tasks for three minutes and for more than ten, by the real clock.
 
 ## The run

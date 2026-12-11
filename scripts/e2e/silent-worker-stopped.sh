@@ -31,8 +31,8 @@
 #                     while it runs and leaves the task unconfirmed; the task, sent again, retires
 #                     its process only at its third silent prompt, and the claim does not fail
 #
-# MEASURED-DURATION: the whole job and the driver on a GitHub-hosted runner, measured at the head
-# that first passed; its row in .github/e2e-scripts.json gives it 30 minutes.
+# The whole job took 11 min 29 s measured on a GitHub-hosted runner, the proof 405 s of it; its row
+# in .github/e2e-scripts.json gives it 30 minutes.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk, bash, node and
 # python3; a role's PATH is the adapter's directory and then the image's, so where node or jj is in

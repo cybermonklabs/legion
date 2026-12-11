@@ -103,7 +103,7 @@ A GitHub-hosted runner and a `builds` Job run it.
 
 ## Measured duration
 
-MEASURED-DURATION: the whole job and the driver on a GitHub-hosted runner, measured at the head that first passed.
+The whole job took 11 min 29 s measured on a GitHub-hosted runner, the proof 405 s of it.
 Its row in `.github/e2e-scripts.json` gives it 30 minutes, and the driver runs under a 25-minute deadline.
 
 ## Negative controls
