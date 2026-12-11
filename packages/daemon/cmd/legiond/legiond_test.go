@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/statelock"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -61,13 +63,20 @@ func TestLegionStopStopsLegiond(t *testing.T) { daemonLifecycle(t) }
 
 func daemonLifecycle(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
+	fixtureenv.Unset(t, "OMP_CONFIG_ROOT", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_DATA_HOME", "PI_PROFILE")
+	t.Setenv("OMP_PROFILE", "legion")
 	legions := legionState(t)
 	dsn := testpg.Clone(t, "state_lock")
 	plantBrokenSidecars(t, legions)
 	_, natsURL := testnats.StartInProcess(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	home := t.TempDir()
-	plugins := filepath.Join(home, ".omp", "plugins", "node_modules", "@sjawhar")
+	profile := filepath.Dir(testbin.WriteOMPProfile(t, home, "", ""))
+	plugins := filepath.Join(profile, "plugins", "node_modules", "@sjawhar")
+	pluginRel, err := filepath.Rel(home, plugins)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, plugin := range []string{"pi-legion", "pi-envoy"} {
 		p := filepath.Join(plugins, plugin)
 		if err := os.MkdirAll(p, 0700); err != nil {
@@ -81,10 +90,10 @@ func daemonLifecycle(t *testing.T) {
 	omp := filepath.Join(home, "omp")
 	script := "#!/bin/sh\nif [ \"$1\" = models ]; then\n" +
 		"echo LEGION_PLUGIN_LOADED=yes >&2\n" +
-		"echo \"LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js\" >&2\n" +
+		fmt.Sprintf("echo \"LEGION_PLUGIN_LOADED_FROM=file://$HOME/%s/pi-legion/dist/legion.js\" >&2\n", pluginRel) +
 		"echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2\n" +
 		"echo LEGION_ENVOY_INTERFACE=1 >&2\n" +
-		"echo \"LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js\" >&2\n" +
+		fmt.Sprintf("echo \"LEGION_ENVOY_LOADED_FROM=file://$HOME/%s/pi-envoy/dist/envoy.js\" >&2\n", pluginRel) +
 		"[ -z \"$LEGION_PROMPT_AGENTS\" ] || echo LEGION_PROMPT_AGENTS=resolved >&2\n" +
 		"[ -z \"$LEGION_PROMPT_AGENTS\" ] || echo LEGION_AGENT_MODELS=resolved >&2\n" +
 		"[ -z \"$LEGION_PROMPT_SKILLS\" ] || echo LEGION_PROMPT_SKILLS=resolved >&2\nexit 0\nfi\nexit 1\n"
@@ -260,13 +269,23 @@ func daemonLifecycle(t *testing.T) {
 	for {
 		id, err := control.Ask(ctx, filepath.Join(dir, control.SocketName))
 		if err == nil && id.PID == third.Process.Pid {
-			break
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, health, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := probe.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					break
+				}
+			}
 		}
 		select {
 		case err := <-thirdDone:
-			t.Fatalf("new legiond exited before taking the lock: %v", err)
+			t.Fatalf("new legiond exited before health: %v", err)
 		case <-ctx.Done():
-			t.Fatal("new legiond did not take the state lock")
+			t.Fatal("new legiond did not become healthy after taking the state lock")
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
