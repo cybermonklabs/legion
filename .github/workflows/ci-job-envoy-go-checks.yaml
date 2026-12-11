@@ -131,7 +131,7 @@ jobs:
       # 144997790564, 145055836244, 145334578050 and 145842733003). 2 minutes is more than six
       # times the longest, so a stalled mirror ends this step there and not at the job's 33
       # minutes.
-      - name: Install zsh for the zsh row of packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts
+      - name: Install zsh for the zsh row of packages/envoy/scripts/dispatch-acceptance/outside-edge-refusals-input.test.ts
         timeout-minutes: 2 # 120 s > 6 × 18 s = 108 s.
         run: |
           if ! zsh --version 2>/dev/null; then
@@ -143,7 +143,7 @@ jobs:
       # server, detached on a socket of its own, and skips without one. No other row of the job's
       # acceptance files needs the host's tmux.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
-      - name: Install tmux for the bound's-stop row of packages/dispatch/e2e/acceptance/outside-agent-acceptance.test.ts
+      - name: Install tmux for the bound's-stop row of packages/envoy/scripts/dispatch-acceptance/outside-agent-acceptance.test.ts
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
       - name: Set up Bazel
