@@ -237,8 +237,26 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	}
 
 	results := make(chan walkResult, 1)
-	go func() { results <- walkOf(root, clock, ticks, measure).run(context.Background()) }()
-	<-reached
+	// The walk runs under a context of its own, which the case's end cancels before it waits for
+	// the walk, so a case that fails at the offer or at the result wait leaves no walk behind.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); results <- walkOf(root, clock, ticks, measure).run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(cleanupBeforeDeadline(t)):
+			t.Errorf("the walk did not return after the case cancelled it, by the teardown's bound")
+		}
+	})
+	select {
+	case <-reached:
+	case result := <-results:
+		t.Fatalf("the walk ended before it reached its third directory: %+v", result)
+	case <-time.After(beforeDeadline(t)):
+		t.Fatal("the walk did not reach its third directory")
+	}
 
 	if period := ticks.periodOf(0); period != volumeWalkBudget {
 		t.Errorf("the walk asked for a budget of %s, want the %s the rule names", period, volumeWalkBudget)

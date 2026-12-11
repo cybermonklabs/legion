@@ -154,7 +154,7 @@ func seedAnsweredQuestion(
 
 // crossProjectInput is the input of one check whose write is a question, as an ask create runs it.
 func crossProjectInput(project string) relatedInput {
-	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true}
+	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true, viewer: fixedRelatedViewer(everyProjectViewer)}
 }
 
 // crossProjectCheckOnTheSide runs one check whose write is a question (crossProjectInput) on ctx,
