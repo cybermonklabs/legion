@@ -6,4 +6,4 @@ body: |-
   temporary directory. The seedless control keeps a separate transport-initialized signal.
 time: 2026-12-11T10:15:18Z
 custom:
-    Issue: role-takeover-claude-readiness
+    Issue: pr8941
