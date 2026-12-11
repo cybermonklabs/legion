@@ -570,17 +570,22 @@ AUDITED_GO_SCRIPTS = {
         "749f5d5e840e097be3b573241407eb4ba2a5693322314502f292bb481dcea34a", (),
         "the matches are lines of the fixture workflows it writes for check-workflow-files.sh's rules "
         "18 and 19 to read, and the messages it expects of them; it runs no go"),
+    ".github/actions/setup-bazel/remote-cache.test.sh": AuditedScript(
+        "fcb2d98f65392530f7ed82b3aafca7a186e21797b1946095083580d0fedc67dd", (),
+        "its one go test, of testdata/remote-cache_test.go, runs with GOWORK=off on that file alone, "
+        "which imports the standard library alone: it builds outside every module, and no module of "
+        "this repository holds it"),
     "bazel/bazel-select.test.sh": AuditedScript(
-        "0f116b92d617f44de05834b400b8f8d026748479a922f54bec4eb2f1fe27ea42", (),
+        "939891cbe220e58735b6ec514847f197e5d78e048fc2f1ee2943211de89eeff0", (),
         "the match is bazel-select.sh's leg verb, leg <file> <legs> <leg> <command>, given the leg "
         '"$n" and the Bazel command test, against a stand-in bazel; it runs no go'),
     "bazel/coverage-list.py": AuditedScript(
-        "8a16eb0a14613626c52d648bcd689c5b5f929bba01b90f6eba9f2f029b5086ed", (),
+        "6099bd859f4d80e27933fb23cf59a464823128779cecb8d00a28c2f36aa648d9", (),
         "the matches are its docstrings; native_command, its one subprocess call, runs a native "
         "step's inventory alone: the go_legs.py lister before the step's pipe (whose reading holds "
         "its commands) and bun run <script> --list, never the step's go test"),
     "bazel/coverage-list.test.sh": AuditedScript(
-        "a8f03e967adae47cf74df9cf5e1c4f3b1dd186a57a9c5fc45ca316809d1f7066", (),
+        "2fa340ecafef869d62f585ff3a70cf2d0b0f17b9feaf0bf597d8042f2b702974", (),
         "the matches are the listing lines it expects; its native cases run coverage-list.py with "
         "PATH=$work/native-bin:$PATH, whose go is a stand-in answering env GOROOT, list -e and "
         "test -list, and no other case reaches a go"),
