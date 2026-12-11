@@ -39,3 +39,6 @@ func countDocumentRender(string) {}
 // countBlockReadBack does nothing: the production build counts no read-back of a block. The
 // testhooks build's twin counts each on the count a test installed.
 func countBlockReadBack() {}
+
+// latePublicationStamped is false: production publishes at the late pass's own event.
+func latePublicationStamped(context.Context) bool { return false }

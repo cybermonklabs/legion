@@ -1431,7 +1431,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 // graphstore.LatestEvent, the id of the references.published event it appends, or under the
 // test control StampLateReferencesWithVersionEventForTest the indexed version's own event.
 func latePublicationSequence(ctx context.Context, versionEvent int64) int64 {
-	if control, _ := ctx.Value(versionPublicationForTest{}).(bool); control {
+	if latePublicationStamped(ctx) {
 		return versionEvent
 	}
 	return graphstore.LatestEvent

@@ -610,8 +610,8 @@ type Service struct {
 	// renderPaths counts how the renderings the rooms' commit notes and the document writes need
 	// were had (renderPathCounts); every room counts on it (keepRendering).
 	renderPaths renderPathCounts
-	// commitHooks are the test hooks of the rooms' commit notes, deliveries and queued classes
-	// (commitHooks); every room reads them (keepRendering).
+	// commitHooks holds the tagged build's room callbacks (keepRendering). Its production twin
+	// is empty and its methods do nothing.
 	commitHooks commitHooks
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).

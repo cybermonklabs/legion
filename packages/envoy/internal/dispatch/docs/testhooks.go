@@ -556,7 +556,7 @@ func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	var notes [][]byte
 	if live, rendering := s.residentRoom(artifactID); rendering != nil {
-		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes) })
+		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes.raw) })
 	}
 	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
 }

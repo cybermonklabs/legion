@@ -271,22 +271,12 @@ type sessionRegistryOpts struct {
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
 	clock envoyclock.Clock
-	// bucketWrap wraps the session bucket's legacy handle (WithSessionBucketWrap), nil unless a
-	// test sets it.
-	bucketWrap func(nats.KeyValue) nats.KeyValue
+	// bucketWrap is the test build's bucket wrapper, empty in production.
+	bucketWrap bucketWrapHook
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
-}
-
-// WithSessionBucketWrap wraps the legacy handle of the session bucket OpenSessionRegistry opens, so
-// a test sees or holds each call the registry makes through it: wrap is given the handle
-// bus.EnsureKeyValue opened, and what it answers is paired with that handle's own connection
-// (bus.NewKeyValue). A watcher's move to another connection (Rewatch) opens a handle of its own,
-// which the wrap does not reach. The listener passes none.
-func WithSessionBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) SessionRegistryOption {
-	return func(o *sessionRegistryOpts) { o.bucketWrap = wrap }
 }
 
 // BucketMaxAge is the maximum age OpenSessionRegistry creates the envoy_sessions bucket with: the
@@ -585,9 +575,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = bus.NewKeyValue(opts.bucketWrap(kv.Legacy()), kv.WatchHandle(), kv.Streams())
-	}
+	kv = opts.bucketWrap.apply(kv)
 	// The deployment's maximum age is written before the bucket's own is read, so the TTL below is
 	// the age the bucket carries from here on. A bucket created by an older build at the 5-minute
 	// default is raised here, and a record then stands past the gone horizon instead of being
