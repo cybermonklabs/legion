@@ -1,11 +1,5 @@
 package textcheck
 
-// The branch of dispatch://INFRA-2614 wrote this check in internal/workflow's role_for_test.go;
-// it moved here because it walks every .go file of the module, test files included, and a row
-// keyed on a file of internal/workflow would put every test file of packages/daemon - this
-// package's and the live tests' among them - on daemon-go's filter (dispatch://INFRA-1413).
-//ci:reads packages/daemon/**/*.go walks every .go file under packages/daemon (../..,) and TestEveryReaderOfRoleForLeavesTheArchitectUnchanged parses each one
-
 import (
 	"go/ast"
 	"go/parser"
@@ -16,15 +10,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// The list of every reader of phase.RoleFor stands here, and not beside the table of what RoleFor
-// answers (internal/workflow's role_for_test.go, TestRoleForAnswersEveryPhaseOfPhaseAll), because
-// the check reads every Go file of packages/daemon, test files included, for the test names the
-// list points at. A test of internal/workflow that read them would put every test file of the
-// module on the filter of the daemon's Go job, this package's and the live tests' among them, so
-// an edit to one of those would start that job's whole suite. This package's job already reads
-// that set for TestEveryCreatedDatabaseIsAFileCopy, and the check needs nothing a product package
-// compiles: it parses source.
 
 // readerSite is one function of the daemon that a reader list of this package holds - a reader of
 // phase.RoleFor or one of its forwarders (readsRoleFor), or a reader of an issue's pull request
@@ -100,7 +85,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/phase/phase.go", fn: "Of"}:                             {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
 	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake"}},
 	{file: "internal/record/design_news.go", fn: "untold"}:                  {calls: 1, tests: []string{"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
-	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                {calls: 2, tests: []string{"TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands"}},
+	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                {calls: 2, tests: []string{"TestRoleRowAtIsTheRowOfARolesStepWhereTheTaskStands"}},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:             {calls: 1, tests: []string{"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
 	{file: "internal/record/record.go", fn: "RunningOf"}:                    {calls: 1, tests: []string{"TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}:               {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
@@ -120,7 +105,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, tests: []string{"TestTwoTasksOfTwoRolesKeepTheirOwnCounts"}},
 	// The role of a held task's step at the phase its hold is from, which a retry of a held claim
-	// names its task by (api's heldTaskOfRole); no hold is from admitted.
+	// names its task by (api's heldTaskOfClaim); no hold is from admitted.
 	{file: "internal/record/record.go", fn: "HeldTasks"}: {calls: 1, tests: []string{"TestARetryOfAClaimRetriesTheHeldTaskOfItsRole"}},
 	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
 	// rows: an unheld running step of that task at implementing, which no step at admitted is.

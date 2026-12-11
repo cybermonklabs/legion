@@ -34,10 +34,9 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
 # merge-group-cancels.sh reads beside the RUNS this act exports. The cancel-started job's `# why:`
 # line names the notes section that says what this act is for and the rules the job follows. The
-# list goes through gh-read.sh's gh_read, its three-attempt ladder over gh_wait_reset, so one
-# refusal GitHub lifts by itself is read again rather than failing the merge group: merge-group run
-# 45467602844 (pull request #5331's second group) went red whole when the list answered HTTP 500
-# once, in job 138706588845. A list still refused after the three attempts fails the step. Each
+# list goes through gh-read.sh's gh_read, with up to three attempts for transient failures.
+# A known permanent answer ends the read at once. A list still refused when the helper stops
+# fails the step. Each
 # cancel goes through gh_wait_reset alone, which waits out a spent API budget within the step's
 # JOB_TIMEOUT_MINUTES and fails by name past it, and a cancel that fails leaves a warning and not a
 # red job: the run it names may have completed between the list and the call.
@@ -215,7 +214,9 @@ removal_act() {
 # runs, read 2 is empty, or no deletion can be judged yet; 1 when deletions were judged, none has
 # a canceller run and none is pending (the delete trigger starts no run); 2 when a judged branch
 # is not acted or missing, a non-queue deletion's run did not conclude `skipped`, or a row says
-# NO CAUSE; 0 otherwise.
+# NO CAUSE; 0 otherwise. A webhook cancel that ends a removed group's run before its canceller acts
+# leaves that canceller nothing to cancel, so the report can say `UNKNOWN: no removal since <since>
+# cancelled a run` because such cancels acted first.
 
 # utc <epoch>: that second as an RFC3339 UTC time.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }

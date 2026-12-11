@@ -46,6 +46,7 @@ async function selectRow(page: Page, id: string): Promise<Locator> {
   const row = page.locator(`[data-inbox-row="${id}"]`);
   await expect(row).toBeVisible();
   await row.locator("time").first().click();
+  await page.mouse.move(0, 0);
   await expect(row).toHaveAttribute("data-inbox-selected", "true");
   return row;
 }
@@ -370,15 +371,25 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     await reply.fill("Then we widen the window.");
     await expect(reply).toHaveValue("Then we widen the window.");
     await pane.getByRole("button", { name: "Send" }).click();
-    await expect(pane.getByText("Then we widen the window.", { exact: true })).toBeVisible();
+    await expect(page.locator(`[data-inbox-row="${replyRowId(root.id)}"]`)).toHaveCount(0);
 
     // A reply to an Agent thread goes to the session in the mode the Agents page would use.
-    await selectRow(page, agentRowId(agent));
+    await expect(page.locator(`[data-inbox-row="${agentRowId(agent)}"]`)).toHaveAttribute(
+      "data-inbox-selected",
+      "true"
+    );
+    await expect(page.getByTestId("inbox-pane-scroller")).toBeFocused();
     await expect(pane.getByText("Green.", { exact: true })).toBeVisible();
     const comment = pane.getByRole("textbox", { name: "Comment" });
     await comment.fill("Hold the mirror for an hour.");
     await expect(comment).toHaveValue("Hold the mirror for an hour.");
     await pane.getByRole("button", { name: "Send" }).click();
+    await expect(page.locator(`[data-inbox-row="${agentRowId(agent)}"]`)).toHaveCount(0);
+
+    await page.goto("/?show=dismissed");
+    await selectRow(page, replyRowId(root.id));
+    await expect(pane.getByText("Then we widen the window.", { exact: true })).toBeVisible();
+    await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Hold the mirror for an hour.", { exact: true })).toBeVisible();
 
     // The mode the sent reply was delivered in, read back off the session's conversation, is
@@ -410,8 +421,7 @@ test("a reply the session takes as its own turn says so and links the live view"
     delivery: "btw",
     replies: ["Green."],
   });
-  // The reader's own follow-up into the same conversation, which the session takes as a turn of
-  // its live conversation; the Inbox still lists the row, because its root was never accepted.
+  // The reader's follow-up dismisses the thread. The session takes the reply as a live turn.
   const followUp = await createAgentMessage(THREAD_SESSION.session_id, {
     body: "Then hold the mirror.",
     delivery: "steer",
@@ -423,7 +433,7 @@ test("a reply the session takes as its own turn says so and links the live view"
   try {
     const page = await alice.newPage();
     await holdReadMarks(page);
-    await page.goto("/");
+    await page.goto("/?show=dismissed");
     await selectRow(page, agentRowId(root));
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();

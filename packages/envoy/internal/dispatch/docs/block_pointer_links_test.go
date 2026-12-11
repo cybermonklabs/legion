@@ -387,7 +387,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			markdown: "Per " + r1 + ".\n\n" + claimPointing("c1", r1, "It holds."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				paragraph := holderOf(t, service, checks, "Per ")
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = paragraph
+				tree.Children[1].Attrs.BlockID = pmdoc.Some(paragraph)
 				return paragraph
 			},
 			want: func(id string) []string { return []string{"mentions " + id + " CORE-1/target#r1"} },
@@ -396,7 +396,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			name:     "a claim, then a claim",
 			markdown: claimPointing("c1", r1, "It holds.") + "\n" + claimPointing("c2", r2, "So does this."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "c1"
+				tree.Children[1].Attrs.BlockID = pmdoc.Some("c1")
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r1"} },
@@ -407,8 +407,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				// The list item's id is not written in markdown, so the claim's value changes too,
 				// which the version must write.
-				tree.Children[0].Children[0].Attrs[pmdoc.BlockIDAttr] = "c1"
-				tree.Children[1].Attrs["serves"] = []any{r2}
+				tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c1")
+				tree.Children[1].Attrs.Block["serves"] = []string{r2}
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r2"} },
@@ -483,7 +483,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nOne.\n:::\n")
 			checks := writeIndexedDocument(t, database, service, "checks", claimPointing("c1", r1, "It holds."))
 			editLiveTree(t, service, checks, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree.Children[0].Attrs[pmdoc.BlockIDAttr] = test.id
+				tree.Children[0].Attrs.BlockID = pmdoc.Some(test.id)
 				return tree
 			})
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -523,7 +523,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("version 2 of checks.md = %q, which does not read back: %v", markdown, err)
 			}
-			if id := read.Children[0].Attrs[pmdoc.BlockIDAttr]; id != test.written {
+			if id, held := read.Children[0].Attrs.BlockID.Get(); !held || id != test.written {
 				t.Fatalf("version 2 of checks.md = %q, whose claim reads back with id %q, want %q", markdown, id, test.written)
 			}
 		})

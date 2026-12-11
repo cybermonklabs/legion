@@ -10,8 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // prefixCandidateLimit bounds what one ResolvePrefix read loads, and what ResolvePrefixes loads
@@ -53,16 +56,16 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // and on a candidate of any other kind; a block candidate is a block of a document
 // (blockPrefixCandidates), which no correction marks.
 type Candidate struct {
-	Kind          string            `json:"kind"`
-	ID            string            `json:"id"`
-	Ref           string            `json:"ref"`
-	IssueKey      string            `json:"issue_key,omitempty"`
-	Document      string            `json:"document,omitempty"`
-	FirstLine     string            `json:"first_line,omitempty"`
-	FirstLineTree model.DisplayTree `json:"first_line_tree,omitempty"`
-	EditedAt      *time.Time        `json:"edited_at,omitempty"`
-	DeletedAt     *time.Time        `json:"deleted_at,omitempty"`
-	DeletedBy     *model.Actor      `json:"deleted_by,omitempty"`
+	Kind          string                   `json:"kind"`
+	ID            string                   `json:"id"`
+	Ref           string                   `json:"ref"`
+	IssueKey      string                   `json:"issue_key,omitempty"`
+	Document      string                   `json:"document,omitempty"`
+	FirstLine     string                   `json:"first_line,omitempty"`
+	FirstLineTree displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
+	EditedAt      *time.Time               `json:"edited_at,omitempty"`
+	DeletedAt     *time.Time               `json:"deleted_at,omitempty"`
+	DeletedBy     *model.Actor             `json:"deleted_by,omitempty"`
 }
 
 type ErrPrefixAmbiguous struct {
@@ -122,7 +125,7 @@ type Scope struct {
 // It is its two halves composed: the read of the candidates (readPrefixCandidates) and the choice
 // among them (choosePrefixCandidate). Both callers that resolve one short id at a time read the
 // same candidates and choose by the same rule (pickPrefixCandidate): the resolver that rewrites a
-// body's short ids as it is indexed (text.Resolver.Items), for the source's writer, with the zero
+// body's short ids as it is indexed (mentions.Resolver.Items), for the source's writer, with the zero
 // Viewer and the owner the reference names, which reads the two halves itself
 // (Reader.resolveItem), and the API route that resolves one id for a person or a session through
 // this function, with the viewer it authenticated and, where its route names no owner, the whole
@@ -154,7 +157,7 @@ type Scope struct {
 // the answer to the caller who wrote it; the resolver never builds one, since it chooses among the
 // candidates by value (pickPrefixCandidate).
 //
-// prefix is an id written short as text.IsIDPrefix reads one: at least eight of the hex digits
+// prefix is an id written short as mentions.IsIDPrefix reads one: at least eight of the hex digits
 // and hyphens an id's lowercase text form is written with, compared without case, and never a
 // whole id, since an exact id needs no resolving and always wins. A value IsIDPrefix refuses is a
 // programming error at the call site - every caller reads the id out of a reference the same
@@ -170,7 +173,7 @@ type Scope struct {
 // index serves; a prefix whose hyphens are not where a uuid's are can start no id and matches
 // nothing without a query. A block's is matched among the block ids of the one document version
 // named. Either way it is one query, which fills every candidate's first line too.
-func ResolvePrefix(ctx context.Context, q Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) (Candidate, error) {
+func ResolvePrefix(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) (Candidate, error) {
 	found, err := readPrefixCandidates(ctx, q, who, kind, scope, prefix, viewer)
 	if err != nil {
 		return Candidate{}, err
@@ -178,8 +181,8 @@ func ResolvePrefix(ctx context.Context, q Queryer, who model.Actor, kind string,
 	return choosePrefixCandidate(kind, prefix, found)
 }
 
-func readPrefixCandidates(ctx context.Context, q Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
-	if !text.IsIDPrefix(prefix) {
+func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+	if !mentions.IsIDPrefix(prefix) {
 		return nil, nil
 	}
 	switch kind {
@@ -236,7 +239,7 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
 // of them. Its errors name the table it reads, which kind chooses and does not spell
 // (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -290,7 +293,7 @@ func itemPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, kind
 // the session, or the session authored one of the messages of the thread, found back down
 // in_reply_to. A human needs neither arm, and nor does an index-time resolver, which reads no
 // direct message's first line at all.
-func messagePrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -386,7 +389,7 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 // artifactPrefixCandidates is the documents and files prefix names, oldest id first. A document
 // is owned by an issue or by a project, never by a document, so a document scope names nothing.
 // A document who may not see is none of them.
-func artifactPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -436,7 +439,7 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
 // who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
 // id, whichever version names it.
-func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}

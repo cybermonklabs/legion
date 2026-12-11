@@ -19,9 +19,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The field an ask waits on a person by, and who may write it: PUT /api/v1/asks/{id}/asked-of.
@@ -241,12 +243,10 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// Nothing but a person's own hand-on writes the field: the create routes declare no
-	// `asked_of`, so they ignore one a caller sends, as every route of this build ignores a
-	// member it does not declare (decodeJSON), and an ask opens empty whatever its author sent.
-	t.Run("the create route ignores an asked_of it does not declare and an ask opens with it empty", func(t *testing.T) {
+	// Creating an ask can select its first recipient without claiming a person handed it on.
+	t.Run("a create names its recipient without hand-on attribution", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
-		issue := createInteractionIssue(t, handler, "CREATE", "An ask opens on nobody", "A spec")
+		issue := createInteractionIssue(t, handler, "CREATE", "An ask names a recipient", "A spec")
 		document := createProjectDocument(t, handler, "CREATE", "Design notes", "# Design notes\n")
 
 		for _, target := range []string{
@@ -257,11 +257,10 @@ func TestAskAskedOf(t *testing.T) {
 				"question": "Who decides?", "asked_of": "bob", "actor": sessionActor(),
 			})
 			if created.Code != http.StatusCreated {
-				t.Fatalf("create an ask on %s naming asked_of: status=%d body=%s, want 201 with the member ignored",
+				t.Fatalf("create an ask on %s naming asked_of: status=%d body=%s, want 201",
 					target, created.Code, created.Body.String())
 			}
-			// The ask the route wrote, read from its own columns rather than from the answer's
-			// text: an ask that took the member would hold it here.
+			// Read the stored recipient and verify that no hand-on attribution was invented.
 			id := decodeBody[struct {
 				ID string `json:"id"`
 			}](t, created).ID
@@ -269,8 +268,8 @@ func TestAskAskedOf(t *testing.T) {
 				t.Fatalf("create an ask on %s naming asked_of: the answer names no id: %s", target, created.Body.String())
 			}
 			askedOf, askedOfBy, askedOfAt := askedOfColumns(t, database, id)
-			if askedOf != nil || askedOfBy != nil || askedOfAt != nil {
-				t.Fatalf("the ask created on %s holds asked_of=%v asked_of_by=%v asked_of_at=%v, want all three empty",
+			if askedOf == nil || *askedOf != "bob" || askedOfBy != nil || askedOfAt != nil {
+				t.Fatalf("the ask created on %s holds asked_of=%v asked_of_by=%v asked_of_at=%v, want bob without hand-on attribution",
 					target, askedOf, askedOfBy, askedOfAt)
 			}
 		}
@@ -422,42 +421,22 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The schema half: one timestamped pair, a census that counts nobody and an `up` that writes
-	// no row, so the deploy takes the catalog write and nothing else.
-	t.Run("the migration is a timestamped pair that writes no row", func(t *testing.T) {
-		_, database := newTestHandlerWithStore(t)
+	// The schema half: one timestamped forward migration that writes no row, so the deploy takes
+	// the catalog write and nothing else.
+	t.Run("the migration is timestamped and writes no row", func(t *testing.T) {
 		const directory = "../store/migrations"
-		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.*.sql"))
+		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.up.sql"))
 		if err != nil {
 			t.Fatalf("read %s: %v", directory, err)
 		}
 		slices.Sort(found)
-		if len(found) != 2 {
-			t.Fatalf("the asks_asked_of migration is %v, want a census and an up", found)
+		if len(found) != 1 {
+			t.Fatalf("the asks_asked_of migration is %v, want one up", found)
 		}
-		censusPath, upPath := found[0], found[1]
-		if filepath.Base(censusPath) != strings.TrimSuffix(filepath.Base(upPath), ".up.sql")+".census.sql" {
-			t.Fatalf("the migration pair is %v, want <id>_asks_asked_of.census.sql beside <id>_asks_asked_of.up.sql", found)
-		}
+		upPath := found[0]
 		identifier, _, _ := strings.Cut(filepath.Base(upPath), "_")
 		if _, err := time.Parse("20060102150405", identifier); err != nil {
 			t.Fatalf("the migration's identifier is %q, want the UTC moment it was written: %v", identifier, err)
-		}
-
-		censusText, err := os.ReadFile(censusPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", censusPath, err)
-		}
-		statements := pgmigrate.Statements(string(censusText))
-		if len(statements) != 1 {
-			t.Fatalf("the census holds %d statements (%v), want one", len(statements), statements)
-		}
-		var counted int
-		if err := database.Pool.QueryRow(context.Background(), statements[0]).Scan(&counted); err != nil {
-			t.Fatalf("run the census %q: %v", statements[0], err)
-		}
-		if counted != 0 {
-			t.Fatalf("the census answers %d, want 0: this migration refuses no row", counted)
 		}
 
 		upText, err := os.ReadFile(upPath)
@@ -497,7 +476,7 @@ func TestAskAskedOf(t *testing.T) {
 		var documentService *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 			documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-			t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 			return documentService
 		})
 		issue := createInteractionIssue(t, handler, "EVENTS", "Every ask event", "The quick brown fox")

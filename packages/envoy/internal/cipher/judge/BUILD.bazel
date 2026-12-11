@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "judge",
+    srcs = [
+        "dispatch.go",
+        "judge.go",
+        "model.go",
+        "spec.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/judge",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
+    ],
+)
+
+go_test(
+    name = "judge_test",
+    srcs = [
+        "dispatch_test.go",
+        "judge_bound_test.go",
+        "judge_per_key_test.go",
+        "judge_test.go",
+        "judge_write_test.go",
+        "model_order_test.go",
+        "model_token_test.go",
+        "private_project_test.go",
+        "spec_test.go",
+        "standin_test.go",
+    ],
+    embed = [":judge"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

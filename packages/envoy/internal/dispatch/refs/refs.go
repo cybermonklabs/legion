@@ -26,17 +26,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Queryer is the query surface shared by a pool and a transaction.
-type Queryer interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
-
 // Target is one end of a reference edge: the kind and durable id `refs` stores.
 type Target struct {
 	Kind string
 	ID   string
 }
+
+// refsSources is every kind of node a refs row's from_kind names: a document, an ask, a comment
+// and a message, the four sources whose text a write indexes into refs (Replacement) and whose
+// re-index it owes (queueSettleSourceOwed). None is a standing kind, so a predicate over a
+// refs row's source binds no staleness test (VisibleEnd, NodeKinds).
+var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), string(ItemMessage))
 
 // EditedTargets is what an edit of an ask's question or a comment's body from previous to body
 // moves beside the edges it inserts or deletes, found being body's references. Every edge such a
@@ -94,22 +94,23 @@ func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found 
 // Replacement is one source's references reconciled with found, the references its text now
 // cites, as replaceRefs reconciles them. It is planned against the edges the source holds
 // (PlanReplace, PlanReplaceFrom), so the targets it moves are known before anything is written,
-// and written by Queue, which puts its statements on a write phase's batch: a writer that decides
-// everything first and writes last plans in its read phase and queues in its write phase.
+// and written by Queue or QueueWithExcerpts, which put their statements on a write phase's batch:
+// a writer that decides everything first and writes last plans in its read phase and queues in
+// its write phase.
 type Replacement struct {
 	fromKind, fromID string
 	kinds, ids       []string
 	insertedAt       *time.Time
 	changed          []Target
 	held             []Target
-	// forms says the replacement's settle deletes the source's row of the forms queue as well as
+	// forms says the replacement's settle deletes the source's rows of the forms queues as well as
 	// the whole grammar's (SettlingForms).
 	forms bool
 }
 
 // PlanReplace plans the reconciliation of fromKind/fromID's references with found against the
 // edges q holds for the source (HeldTargets).
-func PlanReplace(ctx context.Context, q Queryer, fromKind, fromID string, found []text.Ref, insertedAt *time.Time) (Replacement, error) {
+func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, found []text.Ref, insertedAt *time.Time) (Replacement, error) {
 	held, err := HeldTargets(ctx, q, fromKind, fromID)
 	if err != nil {
 		return Replacement{}, err
@@ -120,7 +121,7 @@ func PlanReplace(ctx context.Context, q Queryer, fromKind, fromID string, found 
 // HeldTargets is the targets of the edges q holds for one source, read with the predicate the
 // reconciling delete visits them by: an edge to a node kind this build does not know (nodeKinds)
 // is one that delete keeps, so it is neither held nor moved here (replaceRefs).
-func HeldTargets(ctx context.Context, q Queryer, fromKind, fromID string) ([]Target, error) {
+func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
 	held, err := scanTargets(q.Query(ctx, `
 		select to_kind, to_id from refs where from_kind = $1 and from_id = $2 and to_kind = any($3)
 	`, fromKind, fromID, nodeKinds))
@@ -168,15 +169,16 @@ func (r Replacement) Held() []Target {
 	return r.held
 }
 
-// SettlingForms is the replacement settling the source's row of the forms queue too
-// (RefsFormsOwed), in the statement that settles the whole grammar's (queueSettleSourceOwed), so
-// the settle costs the write no statement of its own. A writer asks for it only where the
+// SettlingForms is the replacement settling the source's rows of the forms queues too
+// (RefsFormsOwed, and RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a delete from it relays
+// into), in the statements that settle the whole grammar's (queueSettleSourceOwed), so the settle
+// costs the write no more than a statement after the first. A writer asks for it only where the
 // replacement is the last of the writes that index the source's whole text - the blocks it holds,
-// an ask's parts - queued after every delete that index makes, each of which owes that queue the
-// source (migrations 20261117025906-20261117025910): a comment's or a message's references after
-// its blocks, a document's after its block index, the question of an ask after its parts. A
-// write that leaves the blocks for later, or queues them after the replacement, settles them
-// there instead (ItemIndexing.SettlingForms) or leaves the source owed.
+// an ask's parts - queued after every delete that index makes, each of which owes the first queue
+// the source (migrations 20261117025906-20261117025910): a comment's or a message's references
+// after its blocks, a document's after its block index, the question of an ask after its parts. A
+// write that leaves the blocks for later, or queues them after the replacement, settles them there
+// instead (ItemIndexing.SettlingForms) or leaves the source owed.
 func (r Replacement) SettlingForms() Replacement {
 	r.forms = true
 	return r
@@ -184,8 +186,70 @@ func (r Replacement) SettlingForms() Replacement {
 
 // Queue queues the replacement's writes on a write phase's batch: the delete of the edges found no
 // longer names, the insert of the new ones, and the settlement of what the source owes the
-// re-index queues (queueSettleSourceOwed). A surviving edge keeps its created_at and source_seq.
+// re-index queues (queueSettleSourceOwed). New mention rows start owed (excerpt_version null).
+// A surviving edge keeps every column, including its created_at and source_seq.
 func (r Replacement) Queue(b *store.WriteBatch) {
+	r.queue(b, 0, nil, nil)
+}
+
+// QueueWithExcerpts queues Queue's replacement with new artifact mentions holding version's
+// computed cut: the block and text excerpts holds for the target, or SQL NULL for both where
+// the map holds none, stamped version in either case. A non-nil empty map is known absence.
+// A nil map or a non-artifact source uses Queue's owed insertion instead. Conflict survivors
+// keep every column. QueueRecordExcerpts must still follow in the same batch to record owed or
+// changed survivors, advance the document's freshness and settle its eligible excerpt debt,
+// even when it updates no mention row.
+//
+// Like QueueRecordExcerpts, this reads no latest version: its caller must write the document's
+// latest version, and no other recorder of this build may write the document before the caller
+// commits. The caller holds the document owner's lock, or creates a document no other transaction
+// sees until commit. Version writes number under that lock; block-index and forms passes check
+// again under it that their listed version is latest. A reconciliation of the previous build
+// needs no lock against this write (RecordExcerpts).
+func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
+	if excerpts == nil || r.fromKind != "artifact" || len(r.kinds) == 0 {
+		r.Queue(b)
+		return
+	}
+	// Both nullable columns bind as []*string pointing into one backing array of strings: a nil
+	// pointer is SQL NULL, an absent cut, and a pointer to "" a present empty one, as
+	// ExcerptColumns followed by the recorder's left join tells them apart. The store counts
+	// []*string toward a write phase's size and a connection's argument release
+	// (store.knownArgumentBytes), so a large document's excerpts are held to both bounds.
+	n := len(r.kinds)
+	values := make([]string, 2*n)
+	columns := make([]*string, 2*n)
+	blockIDs, texts := columns[:n], columns[n:]
+	for index := range r.kinds {
+		if excerpt, found := excerpts[Target{Kind: r.kinds[index], ID: r.ids[index]}]; found {
+			values[index] = excerpt.BlockID
+			values[n+index] = excerpt.Text
+			blockIDs[index] = &values[index]
+			texts[index] = &values[n+index]
+		}
+	}
+	r.queue(b, version, blockIDs, texts)
+}
+
+// Both insertion statements use only the replacement's found targets and leave conflict
+// survivors untouched. Omitting kind and source_seq keeps their defaults.
+const insertReferencesStatement = `
+	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+	from unnest($3::text[], $4::text[]) as target(kind, id)
+	on conflict (from_kind, from_id, to_kind, to_id) do nothing
+`
+
+const insertReferencesWithExcerptsStatement = `
+	insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
+	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()), $6, target.block_id, target.text
+	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)
+	on conflict (from_kind, from_id, to_kind, to_id) do nothing
+`
+
+// queue shares the replacement's delete and queue settlement. Non-nil blockIDs and texts hold
+// the ready insertion's nullable columns; nil columns select the generic owed insertion.
+func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*string) {
 	b.Queue("clear references", `
 		delete from refs
 		where from_kind = $1 and from_id = $2 and to_kind = any($5)
@@ -195,12 +259,12 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 		  )
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
 	if len(r.kinds) > 0 {
-		b.Queue("write reference", `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-			select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-			from unnest($3::text[], $4::text[]) as target(kind, id)
-			on conflict (from_kind, from_id, to_kind, to_id) do nothing
-		`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		if blockIDs == nil {
+			b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		} else {
+			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
+				r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, version, blockIDs, texts)
+		}
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
@@ -208,19 +272,28 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 // queueSettleSourceOwed queues the delete of the row one source owes the whole grammar's
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
 // with the whole grammar, and, with forms, of the row it owes the forms queue (RefsFormsOwed) too,
-// in the same statement: a write passes forms only once it has indexed the source's whole text,
-// its blocks too, after every delete that index made, which is the statement order of its write
-// phase. It runs in the write's own transaction, which holds that source's owner: every write of
-// the text was committed before this transaction read it, so whatever enqueued_at a row holds,
-// the text this write indexed is the text the row is owed for. It is the queues' four source
-// kinds that are settled this way - artifact, ask, comment and message, which are the from_kind
-// of every refs row too, so one statement serves them all. The fifth kind of the whole grammar's
-// queue, `scope`, names a document whose sources are owed a re-index, not a source whose refs
-// this writes, and only the scope drain settles it. A from_id that is no uuid (a test's synthetic
-// source) owes nothing, since the queues key their id as one, and queues nothing.
+// in the same statement, and of the rows it owes the queues a delete from that one relays into
+// (RefsStoreFormsOwed and RefsDecisionsFormsOwed, with RefsDecisionsFormsSeedOwed, the bootstrap
+// half of the second) in a statement after that one: a write passes forms only once it has indexed
+// the source's whole text, its blocks too, after every delete that index made, which is the
+// statement order of its write phase. The delete from RefsFormsOwed relays each row it removes
+// into RefsStoreFormsOwed and RefsDecisionsFormsOwed (migrations 20261206140100 and
+// 20261126040100), whoever sends it, at the end of its statement, so the rows it relays are
+// cleared by a statement that comes after it (settleRelayedFormsStatement), never by one beside it
+// in a common table expression, which would run before the relay and leave the row for good. It
+// runs in the write's own transaction, which holds that source's owner: every write of the text
+// was committed before this transaction read it, so whatever enqueued_at a row holds, the text
+// this write indexed is the text the row is owed for. It is the queues' four source kinds that are
+// settled this way - artifact, ask, comment and message, which are the from_kind of every refs row
+// too, so one statement serves them all. The fifth kind of the whole grammar's queue, `scope`,
+// names a document whose sources are owed a re-index, not a source whose refs this writes, and
+// only the scope drain settles it. A from_id that is no uuid (a test's synthetic source) owes
+// nothing, since the queues key their id as one, and queues nothing.
 //
 // A build older than a queue's table settles nothing of it, so a text it indexes stays owed in
-// that table until a build that reads its grammar indexes it (RefsFormsOwed).
+// that table until a build that reads its grammar indexes it (RefsFormsOwed); a build that settles
+// RefsFormsOwed and knows nothing of RefsStoreFormsOwed or RefsDecisionsFormsOwed leaves what the
+// relay wrote there owed, which is what those queues are for.
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
 	id, ok := canonicalUUID(fromID)
 	if !ok {
@@ -233,6 +306,12 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 			delete from refs_forms_owed where kind = $1 and id = $2::uuid`
 	}
 	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
+	// kept for one release: decisions-ref-repair
+	// kept for one release: store-forms-ref-repair
+	if forms {
+		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
+			settleRelayedFormsStatement, fromKind, id)
+	}
 }
 
 func scanTargets(rows pgx.Rows, err error) ([]Target, error) {
@@ -387,7 +466,7 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // targets do not allow, a block no document holds, or a block outside the issues and documents
 // the attribute may point into (pmdoc.CheckBlockPointers). A browser's edit is never refused, so
 // a pointer it leaves at a block no document holds stays unresolved.
-func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.ReferenceChanges, error) {
+func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
 	// counted is a target to name and the target it is resolved by: a block is resolved through
 	// its document, the ref_key before the first '#', and any other target as itself.
 	type counted struct{ target, lookup Target }
@@ -560,7 +639,7 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 // resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
 // row the reading transaction has queued and not written yet (Pending), which a new issue's
 // spec writing its own key bare names.
-func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
+func resolveIssueTargets(ctx context.Context, q store.Queryer, keys []string) (map[string]struct{}, error) {
 	found := map[string]struct{}{}
 	if len(keys) == 0 {
 		return found, nil
@@ -595,7 +674,7 @@ func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[str
 // that insert writes (Pending), as the stored ones are: settlement opens the ask of every new
 // question block of an edit in one transaction, so a `#id` naming another new block of that
 // same edit is stored as the edge of an ask no read of the table answers for.
-func resolveAskTargets(ctx context.Context, q Queryer, ids []string) (map[string]resolvedTarget, error) {
+func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[string]resolvedTarget, error) {
 	found := map[string]resolvedTarget{}
 	addressable := uuidsOf(ids)
 	if len(addressable) == 0 {
@@ -661,7 +740,7 @@ func uuidsOf(ids []string) []uuid.UUID {
 // agent's). Keyed by ref_key. A document whose artifacts row the reading transaction has queued
 // and not written yet is resolved from what that insert writes (Pending), which names no issue:
 // a new issue's spec citing its own address names a row this transaction has only queued.
-func resolveArtifactTargets(ctx context.Context, q Queryer, refKeys []string) (map[string]resolvedTarget, error) {
+func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []string) (map[string]resolvedTarget, error) {
 	found := map[string]resolvedTarget{}
 	if len(refKeys) == 0 {
 		return found, nil
@@ -710,7 +789,7 @@ func resolveArtifactTargets(ctx context.Context, q Queryer, refKeys []string) (m
 // message. It reads the items table by its primary key in one statement. An id that is no uuid
 // (uuidsOf), names no row, or names a row no issue owns - a comment of a project document, a
 // direct message - answers nothing.
-func resolveItemIssues(ctx context.Context, q Queryer, kind ItemKind, ids []string) (map[string]resolvedTarget, error) {
+func resolveItemIssues(ctx context.Context, q store.Queryer, kind ItemKind, ids []string) (map[string]resolvedTarget, error) {
 	found := map[string]resolvedTarget{}
 	addressable := uuidsOf(ids)
 	if len(addressable) == 0 {
@@ -776,7 +855,7 @@ func mergePending[Key comparable, Target any](
 // nobody but its author. origins are the server's origins the caller reads with, whose dashboard
 // URLs each source's excerpt is cut around as references, as the graph read cuts them
 // (Query.Origins).
-func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
+func ReferencedBy(ctx context.Context, q store.Queryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
 	edges, err := resolveEdges(ctx, q, who, Query{
 		Origins: origins, Direction: "in", Kind: "artifact", ID: refKey, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})
@@ -825,7 +904,7 @@ func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey string
 // block nor the document it carries (VisibleKind, VisibleEnd). The document is read by its uuid
 // through artifacts' primary key, since the store keys it by ref_key and the registry's own
 // rewrite compares the uuid as text, which no index serves.
-func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
+func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
 	rows, err := q.Query(ctx, `
 		select e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
@@ -839,7 +918,7 @@ func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string
 		  and e.to_kind not in `+itemBlockKinds+`
 		  and (e.to_kind <> 'block' or d.node_id is not null)
 		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd("e.to_kind", "e.to_id", true, "$3")+`
+		  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
 		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
 		order by e.to_kind, e.to_id, v.number
 	`, artifactID, nodeKinds, VisibilityArg(who))

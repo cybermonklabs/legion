@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -79,7 +81,8 @@ const (
 
 // dispatchAnswerWith sends one request to the scratch Dispatch server, credential putting on it
 // the headers that say who it is from, with body as given, and answers its status and body,
-// whatever they are: the request a proof expects Dispatch to refuse goes through here.
+// whatever they are: the request a proof expects Dispatch to refuse goes through here. The reply is
+// waited for under replyContext.
 func dispatchAnswerWith(t *testing.T, baseURL, method, path string, body any, credential func(*http.Request)) (int, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -90,7 +93,9 @@ func dispatchAnswerWith(t *testing.T, baseURL, method, path string, body any, cr
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequest(method, baseURL+path, reader)
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}
@@ -246,13 +251,16 @@ func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
 }
 
 // scratchReview is one review of a document as Dispatch's review routes serve it, with Dispatch's
-// time of it (created_at), which the approval read's at and the review's event share.
+// time of it (created_at), which the approval read's at and the review's event share, and the
+// version of the person's approval it is Dispatch's carry of (carries_version), nil for a review
+// that is no carry.
 type scratchReview struct {
-	Version   int          `json:"version"`
-	State     string       `json:"state"`
-	Actor     scratchActor `json:"actor"`
-	Reason    *string      `json:"reason"`
-	CreatedAt time.Time    `json:"created_at"`
+	Version        int          `json:"version"`
+	State          string       `json:"state"`
+	Actor          scratchActor `json:"actor"`
+	Reason         *string      `json:"reason"`
+	CreatedAt      time.Time    `json:"created_at"`
+	CarriesVersion *int         `json:"carries_version"`
 }
 
 // personHandoverRig is one proof's rig: the scratch Dispatch, the daemon's configuration and
@@ -758,7 +766,7 @@ func (r *personHandoverRig) approvalRequest(artifactID string, request map[strin
 
 // writeDocument writes content as key's document name, as the person uploads one: a new document,
 // or the next version of the document of that name, whose role Dispatch reads from the name
-// (verification.md, decisions.md). It answers the document's id. The person writes it because,
+// (verification.md). It answers the document's id. The person writes it because,
 // once the daemon's role-holder publications have marked the project, Dispatch refuses an upload of
 // an issue's spec or Verification document from a session that is no architect of its tree (403
 // DOCUMENT_WRITER_NOT_ARCHITECT), as editDocument says. An upload that replaces a
@@ -1003,19 +1011,20 @@ func factEvent(kind string) bool {
 	return false
 }
 
-// personHandoverBlock is the decision block the carried case writes into a spec, and the option
-// the person answers it with.
+// personHandoverBlock is the ask block the carried case writes into a spec, the option the
+// person answers it with, and the reading of that answer then written inside the block.
 const (
-	personHandoverBlock  = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
-	personHandoverAnswer = "Two"
+	personHandoverBlock   = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
+	personHandoverAnswer  = "Two"
+	personHandoverReading = "The answer reads as the two quietest regions first."
 )
 
-// blockAsk waits for Dispatch's settlement to index the decision block blockID of key's document
+// blockAsk waits for Dispatch's settlement to index the ask block blockID of key's document
 // as an open ask and answers the ask's id.
 func (r *personHandoverRig) blockAsk(key, blockID string) string {
 	r.t.Helper()
 	var found string
-	testwait.Eventually(r.t, "Dispatch to index the decision block "+blockID+" of "+key, func() bool {
+	testwait.Eventually(r.t, "Dispatch to index the ask block "+blockID+" of "+key, func() bool {
 		var asks []struct {
 			ID      string  `json:"id"`
 			BlockID *string `json:"block_id"`
@@ -1033,16 +1042,67 @@ func (r *personHandoverRig) blockAsk(key, blockID string) string {
 	return found
 }
 
-// answerBlock answers the decision block's ask as the person with selected.
+// answerBlock answers the ask block's ask as the person with selected.
 func (r *personHandoverRig) answerBlock(askID, selected string) {
 	r.t.Helper()
 	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		map[string]any{"selected": []string{selected}, "expected_edited_at": nil}, nil)
 }
 
+// addReading writes reading inside the answered ask block blockID of key's document
+// artifactID, after the block's own content, as the person's upload of the whole document - the
+// write that places a reading after a block's options - and answers the version it wrote. The
+// person writes it, as editDocument does, since Dispatch refuses a spec write of a labelled root
+// from a session that is no architect of it. The upload replaces the version it read, so it names
+// that version's token, as every replacement does.
+func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string) int {
+	r.t.Helper()
+	var text struct {
+		Markdown string `json:"markdown"`
+		Token    string `json:"token"`
+	}
+	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, &text, asPerson)
+	opening := ":::ask{#" + blockID + " "
+	start := strings.Index(text.Markdown, opening)
+	end := -1
+	if start >= 0 {
+		end = strings.Index(text.Markdown[start:], "\n:::\n")
+	}
+	if start < 0 || end < 0 || text.Token == "" {
+		r.t.Fatalf("%s's document holds no ask block %s to write a reading in, or its read names no token (%q):\n%s", key, blockID, text.Token, text.Markdown)
+	}
+	end += start
+	markdown := text.Markdown[:start] + ":" + text.Markdown[start:end] +
+		"\n\n:::reading{#" + blockID + "-reading}\n" + reading + "\n:::\n::::\n" + text.Markdown[end+len("\n:::\n"):]
+	var uploaded struct {
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		map[string]any{"name": "spec.md", "content": markdown, "precondition": map[string]string{"document": text.Token}}, &uploaded, asPerson)
+	if uploaded.Version.Number == 0 {
+		r.t.Fatalf("the upload of %s's document with its reading wrote no version", key)
+	}
+	return uploaded.Version.Number
+}
+
+// approvedLatest is the version at which artifactID reads approved as its latest version, through
+// the read the daemon's design gate makes (dispatch.HTTPClient.Approval, Approval.ApprovedLatest),
+// and 0 where its latest version is not approved.
+func (r *personHandoverRig) approvedLatest(artifactID string) int {
+	r.t.Helper()
+	approval, err := dispatch.New(r.baseURL, dispatch.BearerTransport(scratchAgentToken, nil)).Approval(r.t.Context(), artifactID)
+	if err != nil {
+		r.t.Fatalf("read the approval of %s as the daemon's design gate reads it: %v", artifactID, err)
+	}
+	return approval.ApprovedLatest()
+}
+
 // carriedReview waits for Dispatch to record its carry of the person's approval of version from on
-// artifactID — the newest review, approved in the person's name at a later version with the
-// carry's reason (intake.CarriedApprovalReasonPrefix) — and answers it.
+// artifactID — the newest review, approved in the person's name at a later version, whose
+// carries_version names from — and answers it. A carry is told by carries_version alone, never by
+// the words of its reason.
 func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchReview {
 	r.t.Helper()
 	var newest scratchReview
@@ -1052,11 +1112,11 @@ func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchRe
 			return false
 		}
 		newest = reviews[0]
-		return newest.Version > from && newest.Reason != nil && strings.HasPrefix(*newest.Reason, intake.CarriedApprovalReasonPrefix)
+		return newest.Version > from && newest.CarriesVersion != nil
 	})
-	wantPrefix := fmt.Sprintf("%s %d:", intake.CarriedApprovalReasonPrefix, from)
-	if newest.State != "approved" || newest.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || !strings.HasPrefix(*newest.Reason, wantPrefix) {
-		r.t.Fatalf("the carried review of %s = %+v (reason %q); want approved in the person's name with a reason opening %q", artifactID, newest, *newest.Reason, wantPrefix)
+	if newest.State != "approved" || newest.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || *newest.CarriesVersion != from {
+		r.t.Fatalf("the carried review of %s = %+v (carries_version %d); want approved in the person's name, carrying version %d", artifactID, newest,
+			*newest.CarriesVersion, from)
 	}
 	return newest
 }
@@ -1446,10 +1506,12 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 //  5. the person approves the spec of a parked labelled child, under that root: nothing;
 //  6. the person approves the running root's registered gate document: its gate opens as today,
 //     the state's design gate approved at that version, and no handover is queued;
-//  7. the carried case: on a parked labelled root the person writes a decision block into the spec;
+//  7. the carried case: on a parked labelled root the person writes an ask block into the spec;
 //     the person approves it, which queues the root (todo, waiting), and parks it again; the
-//     person then answers the block, and Dispatch records a carried approval of the version the
-//     answer wrote, in the person's name: the daemon applies it writing nothing;
+//     person then answers the block, which writes one version that changes only the block's
+//     server-owned attributes, and Dispatch carries their approval to it in their name; a reading
+//     of the answer is then written inside the answered block, and Dispatch carries the approval
+//     on to the version that reading wrote: the daemon applies each carry writing nothing;
 //  8. the recorded parked root of step 1, its spec revised by the person, is approved by the person
 //     at the new version: todo within 60 s, admission.waiting names it, and no design-approved
 //     notice is queued for it, since its own gate only records the approval;
@@ -1520,24 +1582,44 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	r.notQueued(running.Key, "in_progress", 0)
 	t.Logf("the person's approval of the running root %s's registered gate document opened its gate and queued no handover:\n%s", running.Key, body)
 
-	// 7. The carried case.
+	// 7. The carried case: the person's answer writes one version, which changes only the
+	// server-owned attributes of the ask's block - its state, who answered and when - and Dispatch
+	// carries the person's approval across it; a reading of the answer inside the answered block
+	// carries it on to the version the reading writes. The daemon applies each carried approval
+	// writing nothing.
 	carried := r.create(asSession, "Regional wave decision pending", labelled)
 	r.setStatus(carried.Key, "backlog")
 	blockVersion := r.editDocument(carried.PrimaryArtifactID, insertAtEnd(personHandoverBlock))
 	askID := r.blockAsk(carried.Key, "wave")
 	approved := r.approve(carried.PrimaryArtifactID)
 	if approved.Version != blockVersion {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, the version holding the decision block", carried.Key, approved.Version, blockVersion)
+		t.Fatalf("the person approved %s's spec at version %d; want %d, the version holding the ask block: an open ask keeps no state in the stored bytes, so the settlement that opens its row writes no version",
+			carried.Key, approved.Version, blockVersion)
 	}
 	r.queuedByThePerson(carried.Key, "approval", 1)
 	reparked := r.setStatus(carried.Key, "backlog")
 	r.applied(r.newestEvent(carried.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == reparked.LastSeq }))
 	r.answerBlock(askID, personHandoverAnswer)
+	answerCarry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
+	if latest := r.approvedLatest(carried.PrimaryArtifactID); answerCarry.Version != approved.Version+1 || latest != answerCarry.Version {
+		t.Fatalf("after the person's answer, Dispatch carried the approval of %s's spec to version %d and reads it approved at its latest version %d (0: not approved); want both %d, the one version the answer wrote",
+			carried.Key, answerCarry.Version, latest, approved.Version+1)
+	}
+	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == answerCarry.Version }))
+	readingVersion := r.addReading(carried.Key, carried.PrimaryArtifactID, "wave", personHandoverReading)
+	if readingVersion != answerCarry.Version+1 {
+		t.Fatalf("the reading wrote version %d of %s's spec; want %d, the version after the one the answer wrote",
+			readingVersion, carried.Key, answerCarry.Version+1)
+	}
 	carry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
+	if latest := r.approvedLatest(carried.PrimaryArtifactID); carry.Version != readingVersion || latest != readingVersion {
+		t.Fatalf("Dispatch carried the person's approval of %s's spec to version %d and reads it approved at its latest version %d (0: not approved); want both %d, the version the reading wrote",
+			carried.Key, carry.Version, latest, readingVersion)
+	}
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
 	r.notQueued(carried.Key, "backlog", 1)
-	t.Logf("the person's answer to the decision block of %s carried their approval of version %d to version %d (%q), and the daemon queued nothing for it",
-		carried.Key, approved.Version, carry.Version, *carry.Reason)
+	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (carries_version %d), and the reading inside it carried it on to version %d (carries_version %d); the daemon queued nothing for either",
+		carried.Key, answerCarry.Version, approved.Version, *answerCarry.CarriesVersion, carry.Version, *carry.CarriesVersion)
 
 	// 8. The recorded parked root with a gate from its earlier run, approved at a new version.
 	revised := r.revise(recorded.PrimaryArtifactID, "behind a flag", "behind a flag, in two waves")
@@ -1563,6 +1645,54 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	}
 	r.queuedByThePerson(parked.Key, "approval", 2)
 	t.Logf("the person's second approval of %s, at version %d after a second park, queued it again", parked.Key, review.Version)
+
+	// 10. A forged copy of the person's approval, published before the person approves: the
+	// envelope of an artifact.approved in the shape the person's approval of a parked labelled
+	// root's primary document will have (the root's subject, its document and version, the person
+	// as the actor, kind person, carries_version null), under an id no Dispatch stores, the
+	// largest an int64 holds. Its handling ends before the real event exists: the daemon reads it
+	// back, the scratch Dispatch answers [], and the copy is dropped, so the root is not queued;
+	// then the person approves and the root is queued once.
+	forged := r.create(asSession, "A root whose approval is forged first", labelled)
+	parkedForged := r.setStatus(forged.Key, "backlog")
+	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
+	const forgedID = "9223372036854775807"
+	person := map[string]any{"kind": "user", "id": "smoke"}
+	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": forged.Key, "artifact_id": nil, "project": r.cfg.Project,
+		"seq": parkedForged.LastSeq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"artifact_id": forged.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
+			"reason": nil, "name": "spec.md", "ask_id": nil}, "quiet": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := dispatchSubject(forged.Key, "artifact.approved")
+	envelope, err := json.Marshal(dispatchEnvelope(subject, math.MaxInt64, event))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	ack, err := js.Publish(testwait.Context(t), subject, envelope)
+	if err != nil {
+		t.Fatalf("publish the forged copy: %v", err)
+	}
+	// The read-back writes its warning before it acknowledges the message, so once the Dispatch
+	// consumer's acknowledgement floor passes the copy, the warning is in the log or never comes.
+	dispatchHandled(t, js, r.cfg.Project, ack.Sequence)
+	dropped := slices.DeleteFunc(loggedMessages(t, r.logs.String(), intake.DispatchEventNotStoredLine), func(line map[string]any) bool {
+		return line["issue"] != forged.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
+	})
+	if len(dropped) != 1 {
+		t.Fatalf("lines %q naming %s, dispatch-%s and Dispatch's answer [] = %v, want one: the copy decodes to an approval, and the read drops it",
+			intake.DispatchEventNotStoredLine, forged.Key, forgedID, dropped)
+	}
+	r.notQueued(forged.Key, "backlog", 0)
+	r.approve(forged.PrimaryArtifactID)
+	r.queuedByThePerson(forged.Key, "approval", 1)
+	t.Logf("the forged copy of the person's approval of %s, under dispatch-%s, was read back, dropped and queued nothing; the person's approval then queued it once",
+		forged.Key, forgedID)
 }
 
 // A4. The boot listing queues a person's label the daemon's Dispatch consumer never sees. The

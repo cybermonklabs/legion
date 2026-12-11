@@ -14,6 +14,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { control } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
 import {
   backToList,
@@ -318,7 +319,8 @@ test("on a phone an opened item's card body starts within 56 px of the top, unde
     await expect(view.getByRole("checkbox", { name: /^Select / })).toHaveCount(0);
     await assertPageFits(page);
 
-    // An urgent question's body starts as high, and its urgency appears in the strip.
+    // An urgent question's body starts as high. Its urgency is its card's coloured edge and the
+    // card's name, and no word in the strip.
     await selectRow(page, seed.longId);
     const longCard = view.getByTestId(`ask-${seed.longId}`);
     const longWords = longCard.getByText(seed.longFirstLine);
@@ -330,7 +332,9 @@ test("on a phone an opened item's card body starts within 56 px of the top, unde
     numbers.urgentQuestionBodyTop = await bodyTop(longCard);
     expect.soft(numbers.urgentQuestionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
     const strip = view.locator("[data-inbox-reading-bar]");
-    await expect(strip).toContainText("HIGH");
+    await expect(strip).toBeVisible();
+    await expect(strip).not.toContainText("HIGH");
+    await expect(view.getByTestId(`ask-${seed.longId}`)).toHaveAccessibleName("Urgency: High");
     const stripEdges = await edges(strip);
     numbers.stripHeight = stripEdges.bottom - stripEdges.top;
     expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
@@ -762,6 +766,85 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     await expect(previous).toBeEnabled();
     await previous.click();
     await expect(view).toHaveAttribute("data-inbox-reading-row", order[order.length - 2] ?? "");
+  } finally {
+    await alice.close();
+  }
+});
+
+// While a row is marked, the selection bar stands in the opened item's strip's place and holds the
+// item's controls. Another session withdraws the marked question through the server's API, with
+// no press or key of the reader's live: the selection empties, and the bar goes with the item's
+// More that held the focus, as the strip comes back with its own. That going is no act of the
+// reader's, so the focus stays on the page's body and nothing scrolls, as
+// `components/focus-place.ts` answers every such loss. The question marked is not the one opened,
+// whose going would close the view.
+// SLOW(>=2s): two questions and a thread seeded, one marked and another opened, then a withdrawal.
+test("on a phone a marked question another session withdraws takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
+    await inboxRow(page, seed.shortId).getByRole("checkbox").check();
+    await expect(bar).toContainText("1 selected");
+    await selectRow(page, seed.longId);
+    await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const more = bar.getByRole("button", { exact: true, name: "More" });
+    await more.focus();
+    await expect(more).toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await resolveAsk(
+      seed.shortId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
+    await expect(bar).toHaveCount(0);
+    await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", seed.longId);
+    await expect(moreControl(page), "the bar's going drew no strip with its More").toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the selection bar went with the withdrawn row");
+  } finally {
+    await alice.close();
+  }
+});
+
+// The page's own call puts the focus on the open question's More, and another session withdraws
+// that question: the list comes back saying the item left, with the focus on the body and the list
+// and the window where they stood before the question was opened (`components/focus-place.ts`'s
+// doc has the rule).
+// SLOW(>=2s): two questions and a thread seeded, one opened, then its withdrawal.
+test("on a phone an open question another session withdraws brings the list back with the focus on the body and nothing scrolled @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedPhoneInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice);
+    // Read with the list drawn, so the boxes held are the list's and the window, which the view's
+    // going brings back.
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    await selectRow(page, seed.shortId);
+    // Focused by the page's own call, not by a press: no press of the reader's is armed.
+    const more = moreControl(page);
+    await more.focus();
+    await expect(more).toBeFocused();
+
+    await resolveAsk(
+      seed.shortId,
+      { kind: "retracted", reason: "Answered on another issue." },
+      session
+    );
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(page.getByText("This item left your Inbox.")).toBeVisible();
+    await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    await expectStillOnBody(page, offsets, before, "the open question's view went with it");
   } finally {
     await alice.close();
   }

@@ -15,6 +15,8 @@
 # names, and recorded with asciinema. Everything the run starts is its own and goes on any exit:
 # its scratch directory, its tmux servers and both containers. The daemon, listener and model logs
 # go to an evidence directory outside it, a fresh /tmp directory the run keeps and names on exit.
+# The NATS container publishes its port on a loopback address of this run's own, which
+# packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 set -euo pipefail
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE NATS_DAEMON_NKEY_SEED NATS_DAEMON_NKEY_SEED_FILE
 
@@ -82,6 +84,8 @@ model_port=
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 
 # Unconditional: every run removes what it made, whatever it ended on, and keeps its evidence.
 cleanup() {
@@ -94,6 +98,7 @@ cleanup() {
   stop_pid "$daemon_keeper_pid"
   stop_marked_processes "$work"
   docker rm -f "$pg_container" "$nats_container" >/dev/null 2>&1
+  release_nats_host
   rm -rf "$work"
   echo "evidence: $evidence (logs/daemon.log, logs/listener.log, logs/model.log)"
   return 0
@@ -103,7 +108,6 @@ trap 'echo "FAIL $check: line $LINENO exited $?: $BASH_COMMAND" >&2' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# ---- the rig ---------------------------------------------------------------------------------------
 check=build
 omp_home=$work/home
 make_omp_home "$omp_home"
@@ -131,9 +135,10 @@ pg_port=$(docker port "$pg_container" 5432/tcp | head -1 | sed 's/.*://')
 until_true 60 "Postgres" docker exec "$pg_container" pg_isready -h 127.0.0.1 -U legion -d legion
 # shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
-docker run -d --name "$nats_container" --cpus 0.5 --memory 512m -p 127.0.0.1::4222 "$nats_image" -js >/dev/null
+claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
+docker run -d --name "$nats_container" --cpus 0.5 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
 until_true 90 "NATS" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
-nats_url="nats://127.0.0.1:$(docker port "$nats_container" 4222/tcp | head -1 | sed 's/.*://')"
+nats_url="nats://$nats_host:$(docker port "$nats_container" 4222/tcp | head -1 | sed 's/.*://')"
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/envoy-token")
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/operator-token")
 ENVOY_API_TOKEN="$(cat "$operator/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=example-host-legion NATS_URLS=$nats_url \
@@ -144,7 +149,6 @@ envoy_up() {
     curl -fsS -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 until_true 60 "the Envoy listener" envoy_up
-# The agents' model: accepts every request and never answers.
 start_process model bun -e \
   "const s = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, fetch: () => new Promise(() => {}) }); console.log('model listening port=' + s.port)"
 await_start model "$model_pid" 30 "the example model listener to report its port" report_port "$evidence/logs/model.log" 'model listening port='
@@ -208,9 +212,6 @@ nats_urls: [$nats_url]
 state_dir: ./controller-state
 EOF
 
-# The operator's shell: this checkout's `legion` first on PATH, the run's HOME and profile, the real
-# gh `legion controller start` runs (real_gh), and none of the running session's own Oh My Pi or
-# Envoy variables.
 shell_env=(env -i "PATH=$work/bin:$PATH" "HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
   "LANG=C.UTF-8" "XDG_STATE_HOME=$work/xdg" "TMUX_TMPDIR=$work/tmux" "XDG_CONFIG_HOME=$XDG_CONFIG_HOME"
   "MISE_DATA_DIR=$MISE_DATA_DIR" "JJ_CONFIG=$JJ_CONFIG" "LEGION_OMP_PATH=$work/bin/omp"
@@ -238,9 +239,7 @@ legion claims spawn --config legion.yaml --operator-token-file operator-token \
 until_true 240 "the SHOP-2 architect to be ready" sh -c \
   "cd '$operator' && '$work/bin/legion' claims list --json --config legion.yaml --operator-token-file operator-token | jq -e '.claims[] | select(.issue == \"SHOP-2\" and .state == \"ready\")'"
 
-# ---- recording -------------------------------------------------------------------------------------
 cast_tmux() { tmux -L cast -f /dev/null "$@"; }
-# type_keys PANE TEXT types TEXT into PANE a key at a time, at a steady typing pace, then Enter.
 type_keys() {
   local pane=$1 text=$2 i
   for ((i = 0; i < ${#text}; i++)); do
@@ -250,7 +249,6 @@ type_keys() {
   sleep 0.3
   cast_tmux send-keys -t "$pane" Enter
 }
-# settle PANE waits, bounded, until PANE shows its prompt again with nothing new for half a second.
 settle() {
   local pane=$1 before after
   for _ in $(seq 1 120); do

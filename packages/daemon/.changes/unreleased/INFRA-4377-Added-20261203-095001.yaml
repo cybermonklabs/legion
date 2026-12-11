@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Each start that waits for its issue's pod is served in `GET /legion/v1/state` and
+  `GET /legion/v1/issues/{key}/record` by the role of its step and the token of the claim it acts on,
+  `{role, token}`, one for each role and claim, at the daemon API contract entry 20261203092931
+  (start-wait-token), where the list held the role of each start, each role once. The claim a start
+  acts on is the one its row names, else the role's own (the claim the outbox starts). A caller below
+  the entry is served the role of each start, each role once, as before.
+  `legion state`'s pause line and an issue's `why` at `claim_stopped` name a claim as its token does:
+  by its role where the token's agent is the role, and by its role with its token beside it for any
+  other claim of the role.
+time: 2026-12-03T09:50:01Z
+custom:
+    Issue: INFRA-4377

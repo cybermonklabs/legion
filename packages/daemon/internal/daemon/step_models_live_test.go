@@ -25,11 +25,6 @@ package daemon
 // What the chain reads outside its own package, which no import of this file carries. Each is a
 // program it spawns or a file that program reads. The packs of the two Oh My Pi plugins are
 // declared in live_agent_proof_test.go, whose installProofPlugins this test runs.
-//ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
-//ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
-//ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues
-//ci:reads scripts/e2e/lib/step-models-check.ts scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, is its wrapper
-//ci:reads scripts/e2e/lib/dispatch-read.sh scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, sources it to run the real dispatch CLI
 
 import (
 	"bufio"
@@ -214,7 +209,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, su
 // The names each harness offers its three tools under: a shell command, a subagent and the `legion`
 // tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
 // may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+// spelling of its own (late_completion_live_test.go, legionAt).
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
@@ -999,7 +994,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.home = filepath.Join(r.work, "omp-home")
 	r.profile = "legion-step-models-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, r.work, r.home, r.profile, omp)
-	r.pluginDir = r.buildClaudeEnvoy()
+	r.pluginDir = buildClaudeEnvoy(t, r.root, r.work, r.bun)
+	r.note("built the claude-envoy plugin this checkout ships into %s", r.pluginDir)
 
 	r.setUpDispatch()
 	r.mintReader()
@@ -1020,20 +1016,18 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	return r
 }
 
-// buildClaudeEnvoy builds the claude-envoy plugin this run's Claude panes load, from this
+// buildClaudeEnvoy builds the claude-envoy plugin the live proofs' Claude panes load, from this
 // checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
 // resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
 // overrides.environ carries.
-func (r *stepModelsLive) buildClaudeEnvoy() string {
-	t := r.t
+func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
-	out := filepath.Join(r.work, "claude-envoy")
-	build := exec.Command(r.bun, filepath.Join(r.root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
-	build.Dir = r.root
+	out := filepath.Join(work, "claude-envoy")
+	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
+	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the claude-envoy plugin into %s: %v\n%s", out, err, output)
 	}
-	r.note("built the claude-envoy plugin this checkout ships into %s", out)
 	return out
 }
 

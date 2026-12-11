@@ -48,11 +48,7 @@ import { titleReading } from "./statement-rules";
  * A text whose read sent the server's reading of it (`tree`) is drawn from that reading, with
  * the renderer every other surface draws a stored text with (`MarkdownBody`): a heading, bold
  * words, a list and a code span are drawn as what they are, never as the `#`, `**`, `-` and
- * backticks the author typed, and the browser parses nothing to draw them. A text whose read
- * sent none - a server of the build before, during a rolling deploy - is parsed on the page by
- * the shared engine and drawn the same way from that parse (`ParsedText`), as the renderer's
- * other callers draw a text a Dispatch from before trees sent bare, so a row reads the same
- * whether or not its read sent a reading.
+ * backticks the author typed, and the browser parses nothing to draw them.
  *
  * Either way a reference in the words - a `dispatch://` reference, a dashboard address, the key
  * of an issue that exists - is a link to its target, and a person words with no link (R5), named
@@ -119,64 +115,25 @@ export function RowText({
   /** Whether the controls inside the text keep their place in the tab order: false in the
    *  outline, whose keys reach them, and true for a view that no tree's keys reach. */
   tabStops?: boolean;
-  /** The server's reading of `markdown`, where its read sent one. */
+  /** The authoritative whole-row reading, where available; for block callers this can hold more
+   *  text, markup, and links than the `markdown` fallback. */
   tree?: DisplayTree;
 }): ReactNode {
-  return tree === undefined ? (
-    <ParsedText
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-    />
-  ) : (
-    <DrawnText
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-      tree={tree}
-    />
-  );
-}
-
-/** A text whose read sent no reading of it, parsed on the page by the shared engine
- *  (`MarkdownEngine.parse`) into the document the server's reading of it would be, and drawn
- *  from that parse as a text with a reading is (`DrawnText`). It is parsed in the render that
- *  draws it, however long it is, so it is drawn in the commit that mounts it, as a reading is.
- *  Nothing is drawn while the engine loads, so no mark the author typed shows raw meanwhile
- *  (`useLoadedEngine`). A text the parser refuses is drawn as one run of its characters
- *  (`titleReading`), and so is every text once the engine's load has failed, which the renderer
- *  then draws as it draws any reading with no engine: as the text's own characters
- *  (`MarkdownBody`). So no row's words are lost from the page. */
-function ParsedText({
-  focused,
-  markdown,
-  onRedrawn,
-  source,
-  tabStops,
-}: {
-  focused: boolean;
-  markdown: string;
-  onRedrawn: (() => void) | undefined;
-  source: TextSource | undefined;
-  tabStops: boolean;
-}): ReactNode {
   const { engine, failed } = useLoadedEngine();
-  const tree = useMemo(() => {
+  const parsed = useMemo(() => {
+    if (tree !== undefined) return undefined;
     if (engine === undefined) return failed ? titleReading(markdown) : undefined;
     return (engine.parse(markdown)?.toJSON() as DisplayTree | undefined) ?? titleReading(markdown);
-  }, [engine, failed, markdown]);
-  return tree === undefined ? null : (
+  }, [engine, failed, markdown, tree]);
+  const reading = tree ?? parsed;
+  return reading === undefined ? null : (
     <DrawnText
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
-      tree={tree}
+      tree={reading}
     />
   );
 }
@@ -307,8 +264,8 @@ const POST_DELETED = "data-post-deleted";
 
 /** A typed block's source line in a node's words: its opening `:::requirement{#r1}`, or its
  *  closing `:::`. It is markup and no word of the node (part G's R4, the tester's F20): a
- *  decision's text holds the lines of a block its section quotes, and both its stored text and
- *  its reading carry them as they stand. */
+ *  decision's text holds the lines of a typed block inside its own `decision` block, and both
+ *  its stored text and its reading carry them as they stand. */
 const DIRECTIVE_LINE = /^[ \t]*:{3,}(?:[a-z_][^\n]*)?[ \t]*$\n?/gmu;
 
 /** `text` without a typed block's source lines, and with no blank line left where one stood:
@@ -618,6 +575,7 @@ function DrawnText({
             A link whose words its author wrote keeps those words alone, with no status mark. */}
         <WordedLinksMarked.Provider value={false}>
           <MarkdownBody
+            elementTiming="issue-page-row"
             markdown={markdown}
             onRendered={link}
             referenceText=""

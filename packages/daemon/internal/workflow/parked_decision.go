@@ -451,7 +451,11 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 // hand-over to a session the owner-step did not reach queues one owner-step with the whole task,
 // and none while an owner-step of the run is queued.
 func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []string, now time.Time) error {
-	launches, err := e.store.ArchitectLaunches(ctx, tx, trees)
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	launches, err := e.store.ArchitectLaunches(ctx, tx, project, trees)
 	if err != nil {
 		return err
 	}
@@ -511,16 +515,13 @@ func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
 
 // stepRef is the Dispatch reference of the document a design-gate step reviews on issue key: the
 // issue's spec for the spec step, which is the reference every design decision carried before a
-// deployment could gate more than one step, and the slug Dispatch files the document under for
-// the other two. A person's decision is kept and relayed under it (record.ParkedDecision.Ref,
-// the outbox's parkDecision), and the newest decision per reference is the one kept, so two
-// steps of one root must answer to two references or each person's decision would replace the
-// other's.
+// deployment could gate more than one step, and the slug Dispatch files the Verification document
+// under for the criteria step. A person's decision is kept and relayed under it
+// (record.ParkedDecision.Ref, the outbox's parkDecision), and the newest decision per reference is
+// the one kept, so two steps of one root must answer to two references or each person's decision
+// would replace the other's.
 func stepRef(key string, step record.DesignStep) string {
-	switch step {
-	case record.DesignStepDecisions:
-		return dispatch.DocumentRef(key, false, dispatch.DecisionsSlug)
-	case record.DesignStepCriteria:
+	if step == record.DesignStepCriteria {
 		return dispatch.DocumentRef(key, false, dispatch.VerificationSlug)
 	}
 	return dispatch.DocumentRef(key, true, "")

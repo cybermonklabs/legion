@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    The separate-pod scorer's goes-on check does not count a task path in a shell grep pattern as work on that file, in a bash command or in text written to a running service's stdin, where it can place the pattern for certain.
+    Wherever it cannot place the pattern for certain, it keeps the grep call's whole credit, so a task path in that pattern still counts.
+    A file that the grep reads still counts, and so does a file that a command substitution in the pattern reads.
+    The scorer reads grep's options as GNU grep's help lists them and as GNU grep parses them, including an abbreviated long option such as `--reg`.
+    It excludes no pattern from a grep call with an option that the help does not list or that GNU grep rejects.
+    It also excludes no pattern from a grep call whose words the shell can split or turn into options, so that the pattern may be a file that grep reads: an unquoted expansion, glob or brace, a quoted array list such as `"${A[@]}"`, a quoted indirect expansion such as `"${!x}"`, whose variable can name an array, or a word that starts with an expansion, such as `"$MORE"`, where an option can stand.
+    The same holds for a grep call after a word that the shell can split before grep, such as `$T` in `timeout $T grep` or `A=$B` in `env A=$B grep`, which can hold another command and its options.
+    The scorer keeps the whole credit in five more forms too: a runner's own options before grep, such as `sudo -u root grep`, `nice -n 5 grep`, `timeout -s KILL 5 grep` or `time -p grep`; a prefix assignment whose value holds an expansion, such as `LC_ALL=$L grep`; a count of a list in the pattern, such as `${#A[@]}`; a process substitution as an operand, such as `<(cat README.md)`; and a grep in a here-string's command substitution, such as `cat <<< "$(grep …)"`.
+    separate-pod's control patch is made again against main, after main changed `architect-common.md`, so the control's label tree applies again.
+time: 2026-12-07T23:47:49Z
+custom:
+    Issue: pr7835

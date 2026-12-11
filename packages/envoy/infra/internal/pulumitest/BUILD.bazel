@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pulumitest",
+    srcs = [
+        "heldport.go",
+        "mocks.go",
+        "pulumitest.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/internal/pulumitest",
+    visibility = ["//packages/envoy/infra:__subpackages__"],
+    deps = [
+        "//packages/envoy/infra/provider",
+        "//packages/envoy/testcheckout",
+        "@com_github_blang_semver//:semver",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_go_provider//integration",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_pulumi_pulumi_sdk_v3//proto/go",
+    ],
+)
+
+go_test(
+    name = "pulumitest_test",
+    srcs = [
+        "mocks_test.go",
+        "pulumitest_test.go",
+    ],
+    embed = [":pulumitest"],
+    deps = [
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_stretchr_testify//require",
+    ],
+)

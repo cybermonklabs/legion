@@ -1,0 +1,100 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "asks": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "changed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "changed_version": {
+      "type": "integer"
+    },
+    "heading": {
+      "type": "string"
+    },
+    "kept": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DecisionKeep"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "links": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "ref": {
+      "type": "string"
+    },
+    "replaced": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    },
+    "text_sha256": {
+      "type": "string"
+    },
+    "text_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "unsure": {
+      "type": "boolean"
+    },
+    "waiting_review": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "block_id",
+    "heading",
+    "ref",
+    "text",
+    "text_sha256",
+    "kind",
+    "unsure",
+    "replaced",
+    "asks",
+    "links",
+    "changed_version",
+    "changed_at",
+    "kept",
+    "waiting_review"
+  ],
+  "type": "object"
+}

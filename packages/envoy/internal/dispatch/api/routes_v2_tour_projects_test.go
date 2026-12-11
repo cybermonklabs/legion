@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -175,6 +176,25 @@ func projectsTourSteps() []tourStep {
 		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Name: "every source", Status: http.StatusOK,
 			Setup:   onSource(func(string) any { return map[string]any{} }),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				returned := seedLegionIssue(t, tour.database, project, 1, "Returned issue holding a slot", "b", nil, "")
+				starting := seedLegionIssue(t, tour.database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
+				return tourRequest{
+					Path: map[string]string{"key": project},
+					Body: deliveryRankRequest{
+						Returned: []string{returned},
+						Starting: []string{starting},
+						Holding:  []string{returned},
+						Waiting:  []string{starting},
+					},
+					As: alice,
+				}
+			},
 			Missing: projectMissing,
 		},
 		{
@@ -536,7 +556,7 @@ func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 		{"a page of one", url.Values{"limit": {"1"}}, "", "1", []string{"by_project", "count"}, []string{"by_priority", "count"}},
 	} {
 		answer := read(want.query)
-		var items []model.PriorityRow
+		var items []displaymodel.PriorityRow
 		if err := json.Unmarshal(answer["items"], &items); err != nil {
 			t.Fatalf("%s: read the items %s: %v", want.name, answer["items"], err)
 		}

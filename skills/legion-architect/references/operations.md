@@ -18,7 +18,7 @@ Name the agent by its issue and role, the action in plain words, and why, with w
 ```bash
 dispatch comment --issue '<KEY>' --mention 'role:legion-<project>-controller' --body-file - <<'EOF'
 Action on an agent
-<KEY> <role>: <the action: stop, retry, suspend, resume the agent, compact, or start it in a fresh session>, because <what you observed, with the numbers and when>
+The <role> for the issue that <what it delivers> (dispatch://<KEY>) needs this action: <stop, retry, suspend, resume the agent, compact, or start it in a fresh session>. <What you observed, with the numbers and when.>
 EOF
 ```
 
@@ -42,7 +42,7 @@ EOF
 
 ## A clear defect another role writes to you
 
-A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as the controller's reply under one, `Not filed: dispatch://<KEY>; role:<token> is mentioned here` (`skill://legion-architect/SKILL.md`, "Escalation judgment").
+A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as a reply of the controller under a clear defect, which starts `Not filed: Legion already works on` and names your role (the older form: `Not filed: dispatch://<KEY>; role:<token> is mentioned here`) (`skill://legion-architect/SKILL.md`, "Escalation judgment").
 Carry it in this tree: in its own pull request from the default branch, or in a child.
 Reply under its evidence comment with the issue that carries it.
 It changes the root spec only where it changes the Summary, a requirement, a check or the scope (`skill://legion-architect/references/design-gate.md`, "After approval").
@@ -52,6 +52,12 @@ It changes the root spec only where it changes the Summary, a requirement, a che
 Your own `gh` makes three GitHub writes of your tree's work:
 a re-run of your tree's CI run, the enqueue, arming, dequeue or disarming of a pull request no merger merges, and a comment on a pull request.
 Any other write your `gh` cannot make is a finding (`skill://legion-worker/references/findings.md`).
+
+Pass `-f owner=<owner>` to `gh api graphql`, including a mutation whose only input otherwise is a node ID.
+An opaque node ID or an owner written only inside the query text does not select the credential's owner.
+Legion's `gh` resolves the owner from command arguments or the working repository before its `GH_CONFIG_DIR` fallback.
+Thus the working repository can override `GH_CONFIG_DIR` alone.
+The extra `owner` field is accepted even when the GraphQL document does not declare an `$owner` variable.
 
 - Where your `gh` refuses one of the three for a permission, the refusal is a missing grant of the auth shim, which gives your `gh` its credential: report it as a finding with the call and GitHub's answer, and make the write no other way.
 
@@ -77,14 +83,14 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 3. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`).
    On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
 
-4. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql`.
-   On any other base, post `enablePullRequestAutoMerge` at that head with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`.
+4. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql -f owner=<owner>`.
+   On any other base, post `enablePullRequestAutoMerge` with `gh api graphql -f owner=<owner>` at that head, with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`.
    An `errors` array in the answer is GitHub's refusal.
    A refusal for a repository setting is a `dispatch ask` on your root; one for a permission is a missing grant of the auth shim, as above.
 
 5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
 
-6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
+6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` with `gh api graphql -f owner=<owner>` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 

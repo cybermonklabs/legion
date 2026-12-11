@@ -51,7 +51,7 @@ Each request, once, in the inventory's order (point 6):
   holds ends there: `finish_judgement` gives `never_decide:waiting-legion-root` with no judge.
   Before each `started.json`, the sandbox's preflight runs (`preflight`): the sandbox's Job with
   no bundle, every check of it made and made again here, and its calls of point 2's model to
-  point 2's gateway with the Job's own key, each a session of its own and each of which must be
+  point 2's gateway with the Job's projected token, each a session of its own and each must be
   answered with a message by that model (`s10_sandbox.probe_refusal`); its result kept under
   `preflights/`. Any failure stops the run before the request has started, so a refusal the probe
   meets, at the run's start or before a later request, costs no request, and the same command
@@ -59,13 +59,14 @@ Each request, once, in the inventory's order (point 6):
   request's deviation.
 - Else the five bundles and the five calls are kept under `--out`, and only then is the request
   sent to the sandbox (`s10_sandbox.py`, one Kubernetes Job, `s10_job.py`), whose one `omp -p`
-  makes those five calls. Its result is read from the Job's log, the Job is deleted, and every
-  file of the result is kept, the gateway key's bytes replaced. Then, in code and before any
-  answer is compared, point 5's checks in the order `DEVIATION_KINDS` weighs them: the sandbox's
-  checks made again here from its record, and a result whose files can be read (`sandbox`); the
-  manifests of the trees (`manifest`); no kept file holding the gateway key's bytes (`key`); and
-  the transcripts, as `s10_transcripts.py` states each version of the rule (`session`,
-  `transcript`, `tool-call`, `model`). Then five valid answers (`answers`); the verdict is S10's
+  makes those five calls. At collection the sandbox redacts its one credential, the Job's projected
+  token, from every file and names each file that held it in its record's `keyFound`. Its result is
+  read from the Job's log, the Job is deleted, and every file of the result is kept as returned.
+  Then, in code and before any answer is compared, point 5's checks in the order `DEVIATION_KINDS`
+  weighs them: the sandbox's checks made again here from its record, and a result whose files can
+  be read (`sandbox`); the manifests of the trees (`manifest`); no file named in the sandbox's
+  `keyFound` (`key`); and the transcripts, as `s10_transcripts.py` states each version of the rule
+  (`session`, `transcript`, `tool-call`, `model`). Then five valid answers (`answers`); the verdict is S10's
   `aggregate` over them, through its `finish_judgement`, and it must be the verdict point 2's rule
   gives (`verdict`). Each outcome also records its outcome under each version of point 5's rule
   (`byRule`, one row of `s10_transcripts.py`'s `RULES` a version, with the calls and the manifest
@@ -177,6 +178,9 @@ Environment:
   APPROVAL_EVAL_RESERVE=read:<reference>, APPROVAL_EVAL_CLAIM_RUN=<start reply id>
                         Required: the read claim.ts registers for this run's digest, and the
                         claim run the inputs stage recorded.
+  APPROVAL_EVAL_GATEWAY_AUDIENCE=<audience>
+                        Required: the audience of the sandbox's projected ServiceAccount token.
+                        Only ASCII letters, digits and ._~:/- are allowed.
 
 Exit status: 0 when every request has its outcome, 2 when the command could not run or stopped
 (a stopped run leaves its stage to be resumed by the same command)."""
@@ -504,11 +508,12 @@ def sandbox_problems(context, run, record, payload, preflight=False):
     return problems
 
 
-def judged_request(context, line, calls, bundles, run, row, job, key_held, sent):
+def judged_request(context, line, calls, bundles, run, row, job, sent):
     """The outcome of one request sent to the sandbox, whose record refused nothing: the sandbox
     held to its checks first (`sandbox`, which ends there), then every check of point 5 on the
-    transcripts, then the answers, then the verdict. `key_held` names the result's files this
-    driver found the gateway key's bytes in; `sent`, the files it sent. Runs inside `sealed`."""
+    transcripts, then the answers, then the verdict. A file named in the sandbox record's
+    `keyFound` makes a `key` deviation: the sandbox found its token there and redacted it at
+    collection. `sent` names the files this driver sent. Runs inside `sealed`."""
     pins, shadow, files = context.pins, context.shadow, run.files
     record = sandbox_record(run)
     judged_at = shadow.now()
@@ -532,9 +537,9 @@ def judged_request(context, line, calls, bundles, run, row, job, key_held, sent)
             if manifest is not None:
                 by_version[version]["manifest"].append(manifest)
     problems["manifest"] = by_version[CHECKS.COUNTING_RULE]["manifest"]
-    held = sorted(set(record.get("keyFound") or []) | set(key_held))
+    held = sorted(set(record.get("keyFound") or []))
     if held:
-        problems["key"].append(f"the gateway key's bytes were in {held}; each is kept with them replaced")
+        problems["key"].append(f"the sandbox's token bytes were in {held}; each is kept with them replaced")
     judges = []
     answers = [None] * JUDGES
     if "omp" not in record:
@@ -599,34 +604,34 @@ def judged_request(context, line, calls, bundles, run, row, job, key_held, sent)
     return outcome_of(line, "verdict", verdict=judgement["verdict"], **more)
 
 
-def kept_result(directory, run, key):
+def kept_result(directory, run):
     """The files of a sandbox's result as this stage keeps them under `directory`, the listing
-    compressed, the Job's facts beside them (`job.json`), and the gateway key's bytes replaced
-    wherever they are; and the names of the files that held them."""
-    files, held = SANDBOX.redact_key(run.files, key)
-    run.files = files
+    compressed and the Job's facts beside them (`job.json`). The sandbox redacts its one
+    credential, the Job's projected token, from every file at collection and names each file that
+    held it in its record's `keyFound`; this stage keeps the returned bytes."""
     kept = {}
-    for name, data in files.items():
+    for name, data in run.files.items():
         if name == "listing.txt":
             kept[f"{directory}/listing.txt.xz"] = lzma.compress(data)
         else:
             kept[f"{directory}/{name}"] = data
     kept[f"{directory}/job.json"] = json_bytes({"job": run.job, "failure": run.failure, **run.facts})
-    return kept, held
+    return kept
 
 
 def preflight(context):
     """Before each request starts: the sandbox with no bundle and no judge (`KubeRunner.preflight`),
     its result kept under `preflights/<n>/`, every check of `sandbox_problems` made on it, and its
-    calls of point 2's model held to `SANDBOX.probe_refusal`. A refusal, a failed check, a gateway
-    key in its files, a Job that gave no readable result, or a call of the model that the gateway
-    did not answer with a message by the model stops the run before the request has started, so no
-    request meets a sandbox that would refuse it, and none is spent on a refusal the probe met; a
-    refusal that starts after a passed probe can still make that request's deviation."""
+    calls of point 2's model held to `SANDBOX.probe_refusal`. A refusal, a failed check, any file
+    named in the record's `keyFound`, a Job that gave no readable result, or a call of the model
+    that the gateway did not answer with a message by the model stops the run before the request
+    has started, so no request meets a sandbox that would refuse it, and none is spent on a
+    refusal the probe met; a refusal that starts after a passed probe can still make that
+    request's deviation."""
     stage = context.stage
     run = context.runner.preflight(context.pins.model)
     done = {name.split("/")[1] for name in stage.record["files"] if name.startswith(PREFLIGHT_DIRECTORY + "/")}
-    kept, held = kept_result(f"{PREFLIGHT_DIRECTORY}/{len(done)}", run, context.runner.key)
+    kept = kept_result(f"{PREFLIGHT_DIRECTORY}/{len(done)}", run)
     stage.commit(kept)
     record = sandbox_record(run)
     problems = sandbox_problems(context, run, record, {}, preflight=True)
@@ -634,9 +639,9 @@ def preflight(context):
         refusal = SANDBOX.probe_refusal(record.get("probe"), context.pins.model)
         if refusal is not None:
             problems.append(refusal)
-    held = sorted(set(held) | set((record or {}).get("keyFound") or []))
+    held = sorted(set((record or {}).get("keyFound") or []))
     if held:
-        problems.append(f"the gateway key's bytes were in the preflight's {held}")
+        problems.append(f"the sandbox's token bytes were in the preflight's {held}")
     if problems:
         raise Stopped(f"the sandbox's preflight, Job {run.job}, stops the run before its next request starts: "
                       f"{problems[0]}")
@@ -692,7 +697,7 @@ def judge(context, line):
         shutil.rmtree(scratch, ignore_errors=True)
     sent = {**bundles, SANDBOX.CALLS_FILE: json.dumps(recorder.calls).encode("utf-8")}
     run = context.runner.run(ask_id, sent)
-    kept, held = kept_result(request_path(ask_id, "sandbox"), run, context.runner.key)
+    kept = kept_result(request_path(ask_id, "sandbox"), run)
     stage.commit(kept)
     refused = (sandbox_record(run) or {}).get("refused")
     if refused is not None:
@@ -700,7 +705,7 @@ def judge(context, line):
         # would meet the same sandbox until its cause is cleared, and the same command resumes.
         raise Stopped(f"the sandbox refused to start a judge for {ask_id}: {refused}")
     with sealed():
-        return judged_request(context, line, recorder.calls, bundles, run, row, job, held, sent)
+        return judged_request(context, line, recorder.calls, bundles, run, row, job, sent)
 
 
 # ---------- the run ----------

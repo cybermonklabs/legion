@@ -1,10 +1,12 @@
 package pmdoc
 
 // testdata/engine-answers.json holds the browser editor's answer to each question these tests ask:
-// markdown readings, decodes, one edit and the entity names, each beside its input. gen.ts writes
-// the fixture, and `bun run check` (envoy-go-build's "Check pmdoc fixtures are up to date" step)
-// fails when an answer is stale. No Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS
-// to record the questions for regeneration.
+// markdown readings, decodes, one edit, the entity names, the markdown the live Proof editor
+// writes for a document's JSON (serialize) and the markdown its headless engine writes for one
+// (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
+// (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
+// Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for
+// regeneration.
 
 import (
 	"encoding/base64"
@@ -106,6 +108,35 @@ func engineReadings(t *testing.T, markdowns []string) []*Node {
 		readings[i] = diffTree(&reading)
 	}
 	return readings
+}
+
+// engineWritings returns the engine's answer of kind for each document's JSON, which is the
+// markdown a writer writes for it.
+func engineWritings(t *testing.T, kind string, docs []string) []string {
+	t.Helper()
+	answers := answerEngineQuestions(t, kind, docs...)
+	written := make([]string, len(docs))
+	for index, answer := range answers {
+		if err := json.Unmarshal(answer, &written[index]); err != nil {
+			t.Fatalf("engine %s answer for %.80q is no markdown: %s", kind, docs[index], answer)
+		}
+	}
+	return written
+}
+
+// liveProofWritings returns the markdown the live Proof editor writes for each document's JSON:
+// the engine's `serialize` answer.
+func liveProofWritings(t *testing.T, docs []string) []string {
+	t.Helper()
+	return engineWritings(t, "serialize", docs)
+}
+
+// headlessProofWritings returns the markdown the Proof editor's headless engine
+// (`createHeadlessProof`, the writer of the fixtures' rendered_by_milkdown) writes for each
+// document's JSON: the engine's `serialize-headless` answer.
+func headlessProofWritings(t *testing.T, docs []string) []string {
+	t.Helper()
+	return engineWritings(t, "serialize-headless", docs)
 }
 
 // decodeWithYProsemirror returns the editor's reading of a Yjs update.

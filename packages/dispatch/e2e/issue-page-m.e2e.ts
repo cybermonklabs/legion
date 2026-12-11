@@ -11,6 +11,7 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -75,10 +76,17 @@ import {
   withOpenedAsk,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
+import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { nextFrames } from "./frames";
-import { handTo } from "./hand-on";
+import { tabWalk } from "./focus";
+import {
+  expectStillOnBody,
+  expectViewStillOnBody,
+  nextFrames,
+  scrollOffsets,
+  viewPlaces,
+} from "./frames";
+import { handTo as handCardTo } from "./hand-on";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -120,6 +128,7 @@ import {
 import {
   detailsRow,
   filesList,
+  liveUpdateTakesTheParentLink,
   marginSection,
   marginSectionDisclosure,
   pinsList,
@@ -178,7 +187,6 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
-import { tabWalk } from "./issue-page-v";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -186,6 +194,8 @@ import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { expectIssueReference } from "./reference-surfaces";
+import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import {
@@ -284,6 +294,7 @@ async function readHistoryDown(
     const drawn = await historyEntries(page).count();
     const answered = state === "reads" ? olderPageAnswered(page, key) : undefined;
     await press(historyShowMore(page));
+    await page.mouse.move(0, 0);
     await answered;
     await expect
       .poll(() => historyEntries(page).count(), {
@@ -1478,6 +1489,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     const drawn = await historyEntries(page).count();
     const answered = olderPageAnswered(page, issue.key);
     await showMore.click();
+    await page.mouse.move(0, 0);
 
     // The older page was the log's last: once it has landed and the press has drawn the next
     // entries, the count says no "+".
@@ -2391,6 +2403,308 @@ test("the first new history entry keeps focus when its focused reference turns o
   }
 });
 
+// Show more keeps the focus while the log's next page it reads is out, and hands it to the first
+// entry it draws once that page lands, where the focus is still on it or where the press took it
+// to the page's body (`IssueHistory.tsx`). A focus on the body as the page lands says only that a
+// control went, not who took it. Here the reader moves to the issue's parent's link in Details
+// while the page is read, and the parent is then cleared in Dispatch: the page reads the issue
+// again through its live feed, the link goes, and the focus falls to the body, where the page
+// landing leaves it, moving nothing the reader sees. A history that took any focus on the body as
+// the page landed for the press's own would move it to the first entry the press drew. Every read
+// of the next page is held: the live update's read of the log waits for the press's, so its newer
+// entry is drawn once the page has landed. The reader's move scrolls nothing, as a move to a
+// control in view does, so Details' box stands where the press left it. That newer entry is drawn
+// above Details' view, and the box keeps the reader's view still by moving its own offset by the
+// entry's height (the page's anchor in WebKit, the browser's scroll anchoring in Chromium), so the
+// row reads what the reader sees there - each entry in Details' view at the same line of it - and
+// that the window and every other box do not scroll (`viewPlaces`). The body is read again two
+// frames later, so a late move fails the row too. `@webkit` for Safari's press, which the `webkit`
+// project lists, as the row below: the history takes the focus that press walks to, its own box,
+// for the press's own, and this row shows, in WebKit too, that it takes none a live update left on
+// the body.
+// SLOW(>=2s): 205 status moves written, one load of the history read down to its last page, and
+// that page held open across a write made in Dispatch, which the page reads through its live feed.
+test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const parent = await createIssue({ project: "CORE", title: "The parent the reader moves to" });
+  const issue = await createIssue({
+    parent: parent.key,
+    project: "CORE",
+    title: "Show more under a live update",
+  });
+  // Five more than the log's 200-event page (`IssueHistory.tsx`), so Show more reads a second one.
+  await writeStatusMoves(issue.key, 205);
+  const events = await allEvents(issue.key);
+
+  const context = await reader(browser, "alice");
+  const pageGoes = Promise.withResolvers<void>();
+  try {
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${issue.key}/activity`);
+    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    await newestHistoryEntry(page);
+    await readHistoryDown(
+      page,
+      issue.key,
+      events.length,
+      (control) => control.dispatchEvent("click"),
+      "reads"
+    );
+    // Every read of the log's next page is held until the row lets them go.
+    let pageReads = 0;
+    await page.route(
+      (url) => isOlderPageRead(url, issue.key),
+      async (route) => {
+        pageReads += 1;
+        await pageGoes.promise;
+        // A read the page ended meanwhile has nothing left to answer.
+        await route.fallback().catch(() => undefined);
+      }
+    );
+    const showMore = historyNextPage(page);
+    await showMore.focus();
+    // Show more's name changes once its press is out, so the control is held by its element.
+    const pressed = await showMore.elementHandle();
+    if (pressed === null) throw new Error("the history draws no Show more that reads a page");
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => pageReads, { message: "Show more read no next page" })
+      .toBeGreaterThan(0);
+    expect(
+      await pressed.evaluate((control) => control === document.activeElement),
+      "Show more lost the focus while its page was read"
+    ).toBe(true);
+
+    // While the page is read the reader moves to the parent's link, and the parent is cleared.
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    await detailsStandStill(page, "the live update");
+    const places = await viewPlaces(page, "[data-history-entry]", "data-history-entry");
+    const before = await places();
+
+    // Show more's page draws entries older than any drawn before it, and the live update draws
+    // only a newer one, so an entry older than the oldest drawn now says the page has landed.
+    const drawnSeqs = () =>
+      historyEntries(page).evaluateAll((items) =>
+        items.map((item) => Number(item.getAttribute("data-event-seq"))).filter((seq) => seq > 0)
+      );
+    const oldestDrawn = Math.min(...(await drawnSeqs()));
+    pageGoes.resolve();
+    await expect
+      .poll(async () => Math.min(...(await drawnSeqs())), {
+        message: `${CONTROL_LABELS.show_more} drew no older entry once its page landed`,
+      })
+      .toBeLessThan(oldestDrawn);
+    await expectViewStillOnBody(page, places, before, "Show more's page landed");
+  } finally {
+    pageGoes.resolve();
+    await context.close();
+  }
+});
+
+// Safari focuses no button a pointer press lands on: its press walks up from the button to the
+// first element above it that takes a mouse focus, here the history's own box (`<section
+// tabIndex={-1}>`, `historyBox` in `IssueHistory.tsx`), and focuses that. A press of Show more
+// while the page an earlier press of it reads is out joins that read and keeps the earlier
+// press's hold, and the walk's focus on the box is the press's own, on an element that holds the
+// control pressed (`watchFocusLeaving`): the hold stays live, and once the page lands the history
+// hands the focus to the first control of the first entry it drew, as it does after the keyboard
+// press alone. A hold that took the walk's focus for a move of the reader's would end there, and
+// the page would land with no hand-on, the focus left on the box. Here the reader presses Show
+// more by keyboard, every read of the next page is held, and the reader then presses Show more
+// with the pointer, as Safari makes that press (`safariPress`), since Playwright's WebKit on Linux
+// focuses a pressed button. `@webkit` for Safari's press, which the `webkit` project lists: the
+// press is the row's own, so the row fails in every engine where the walk's focus on the box ends
+// the press's hold.
+// SLOW(>=2s): 205 status moves written, one load of the history read down to its last page, and
+// that page held open across a second press of Show more.
+test("a pointer press of Show more, as Safari makes it, while its page is read keeps the hand-on to the first entry the page draws @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(240_000);
+  // Five more than the log's 200-event page (`IssueHistory.tsx`), so Show more reads a second one.
+  const issue = await seedStatusMoves("Show more pressed twice", 205);
+  const events = await allEvents(issue.key);
+
+  const context = await reader(browser, "alice");
+  const pageGoes = Promise.withResolvers<void>();
+  try {
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${issue.key}/activity`);
+    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    await newestHistoryEntry(page);
+    await readHistoryDown(
+      page,
+      issue.key,
+      events.length,
+      (control) => control.dispatchEvent("click"),
+      "reads"
+    );
+    // Every read of the log's next page is held until the row lets them go.
+    let pageReads = 0;
+    await page.route(
+      (url) => isOlderPageRead(url, issue.key),
+      async (route) => {
+        pageReads += 1;
+        await pageGoes.promise;
+        // A read the page ended meanwhile has nothing left to answer.
+        await route.fallback().catch(() => undefined);
+      }
+    );
+    // The entries drawn as the press is made: the page the press reads draws the next under them.
+    const drawn = await historyEntries(page).count();
+    await historyNextPage(page).focus();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => pageReads, { message: "Show more read no next page" })
+      .toBeGreaterThan(0);
+    // Show more reads busy while its page is read, which changes its name, so it is found by that.
+    const reading = historyPanel(page).locator('button[aria-busy="true"]');
+    await expect(reading, "Show more lost the focus while its page was read").toBeFocused();
+
+    await safariPress(reading);
+    await expect(
+      historyPanel(page),
+      "Safari's press of Show more left the focus off the history's box"
+    ).toBeFocused();
+
+    pageGoes.resolve();
+    await expect
+      .poll(() => historyEntries(page).count(), {
+        message: `${CONTROL_LABELS.show_more} drew no entry once its page landed`,
+      })
+      .toBeGreaterThan(drawn);
+    await expect
+      .poll(
+        () =>
+          historyEntries(page)
+            .nth(drawn)
+            .evaluate(
+              (entry, controls) =>
+                (entry.querySelector(controls) ?? entry) === document.activeElement,
+              ENTRY_CONTROLS
+            ),
+        {
+          message:
+            "a pointer press of Show more, as Safari makes it, while its page was read left the focus off the first control of the first entry the page drew",
+        }
+      )
+      .toBe(true);
+  } finally {
+    pageGoes.resolve();
+    await context.close();
+  }
+});
+
+/** The key of the first issue of the project `LATE`, which the row below files only once the
+ *  question that names it is drawn. */
+const FILED_LATER = "LATE-1";
+
+/** The title of the issue the approval request of the row below cites by its address. */
+const CITED_BY_REQUEST = "Cited by the approval request";
+
+// A keyboard press of Show more hands the focus to the first control of the first entry it drew,
+// here a reference link in the question an approval request's line quotes, and keeps it there
+// while the reader does nothing (`IssueHistory.tsx`'s `keepFocusedInView`): where the link stops
+// being a link in its entry, as one whose target is missing does, the focus goes on to the
+// entry's first control left (the row above). A link that leaves the page went with a change the
+// reader did not make. The question also names LATE-1, a bare key no issue holds yet, which its
+// words draw as no link. Another session then files LATE-1: the page hears it through its live
+// feed, reads the key's issue again, and draws the question's words again with LATE-1 a link
+// (`useTextReferences`), new elements in place of the old ones (`useRenderedMarkdown`). The
+// focused link leaves the page with its entry standing, and the focus falls to the body, where it
+// stays, scrolling nothing. A history that found the entry again by its id would give the focus
+// to its first control, the new link in the old one's place; that link stands in Details' view,
+// so that move would scroll nothing either, and the body is what fails there. The body is read
+// again two frames later, so a late move fails the row too.
+// SLOW(>=2s): three issues, an approval request and 20 notes written, a sign-in, one load of the
+// history, and an issue filed in Dispatch, which the page hears through its live feed.
+test("a link Show more focused that leaves the page as a live update draws its words again leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "LATE", name: "Late" });
+  const cited = await createIssue({ project: "CORE", title: CITED_BY_REQUEST });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The plan.",
+    title: "A question drawn again under Show more",
+  });
+  // A person's request, so the person's name is no control and the link is the line's first.
+  const requested = withOpenedAsk(
+    await requestApproval(
+      issue.primary_artifact_id,
+      { summary: `Follows dispatch://${cited.key} closely, and ${FILED_LATER} once it is filed.` },
+      { login: "bob" }
+    )
+  );
+  const opened = (await getIssueEvents(issue.key, { limit: 100 })).find(
+    (event) => event.type === "ask.opened" && event.payload.id === requested.ask.id
+  );
+  if (opened === undefined) throw new Error(`the seed recorded no ask.opened for ${issue.key}`);
+  for (let index = 0; index < PAGE_SIZE; index += 1) {
+    await createMessage(issue.key, { body: `The daemon's note ${index}.` }, asDaemon);
+  }
+
+  const context = await reader(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(DESKTOP);
+    const unfiledRead = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `/api/v1/issues/${FILED_LATER}/summary`
+    );
+    await gotoIssue(page, `/issues/${issue.key}/activity`);
+    await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    await newestHistoryEntry(page);
+    await historyShowMore(page).press("Enter");
+
+    const first = historyEntries(page).nth(PAGE_SIZE);
+    await expect(first, "the request is not the first new entry").toHaveAttribute(
+      "data-event-seq",
+      String(opened.seq)
+    );
+    const link = first.locator(`.dispatch-markdown a[href="/issues/${cited.key}"]`);
+    await expect(link, "Show more did not focus the reference to the cited issue").toBeFocused();
+    const filedLink = first.locator(`a[href="/issues/${FILED_LATER}"]`);
+    expect(
+      (await unfiledRead).status(),
+      `${FILED_LATER} was filed before the row filed it, so the row proves nothing`
+    ).toBe(404);
+    await expect(filedLink, `${FILED_LATER} is a link before it is filed`).toHaveCount(0);
+    // The cited issue's status and title land in the focused link itself, as its status mark
+    // and its accessible name (`expectIssueReference`), which puts no link anew.
+    await expectIssueReference(link, cited);
+    await detailsStandStill(page, `the press of ${CONTROL_LABELS.show_more}`);
+    await expect(link, "the focus left the link before the live update").toBeFocused();
+    // The focused link is held by its element, so the row can show that the words drawn again
+    // put a new link in its place.
+    const focused = await link.elementHandle();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const filed = await createIssue({ project: "LATE", title: "Filed later" });
+    expect(filed.key, "the issue filed took a key the question does not name").toBe(FILED_LATER);
+    await expect(
+      filedLink,
+      `the question's words were not drawn again with ${FILED_LATER} as a link`
+    ).toHaveCount(1);
+    expect(
+      await focused?.evaluate((element) => element.isConnected),
+      "the focused link stayed in the page as the words were drawn again, so the row proves nothing"
+    ).toBe(false);
+    await expect(first, "the request's entry left the history").toHaveAttribute(
+      "data-event-seq",
+      String(opened.seq)
+    );
+    await expectStillOnBody(page, offsets, before, "the words were drawn again");
+  } finally {
+    await context.close();
+  }
+});
+
 /** The words of a long agents' turn: `parts` paragraphs, each `TURN_PARAGRAPH`. */
 function longTurnBody(parts: number): string {
   return Array.from({ length: parts }, (_, part) => `Part ${part}: ${TURN_PARAGRAPH}`).join("\n\n");
@@ -2644,6 +2958,7 @@ test("the history draws 20 entries at a time and its control says how many are l
     );
 
     await more.click();
+    await page.mouse.move(0, 0);
     await expect(entries, "a press of Show more did not draw the next 20").toHaveCount(40);
     await expect(
       entries.first(),
@@ -2824,6 +3139,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
       page.getByRole("heading", { level: 1 }).locator(`[data-agent-name="${oldReviewer}"]`)
     ).toBeVisible();
     await page.goBack();
+    await page.mouse.move(0, 0);
     await agentRowName(oldImplementer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
     await expect(
@@ -2884,13 +3200,39 @@ const asker = {
   as: "agent" as const,
 };
 
-/** The ask card's hand-on control, wherever that card is drawn: the trigger of the list of
- *  people, inside the badge the card marks with its ask's id. Every query for it is scoped to
- *  the card's own ask rather than to a bare role, since a page can draw many cards. */
+/** The hand-on control of the focused ask's facts in the new page's Details
+ *  (`ask-body/AskHandOn.tsx`, which only the facts and an Inbox row whose hand-on is out or
+ *  refused draw now): the trigger of the list of people, inside the badge marked with its ask's
+ *  id. Every query for it is scoped to the ask rather than to a bare role, since a page can draw
+ *  many asks. */
 function handOnControl(scope: Locator | Page, askId: string): Locator {
   return scope
     .locator(`[data-ask-hand-on="${askId}"]`)
     .getByRole("button", { name: "Hand this question to" });
+}
+
+/** An ask card's split button, whose menu holds Hand this question to…: the
+ *  card draws it wherever it draws an open ask - the Inbox, a margin, a decision block. */
+function cardHandOn(card: Locator): Locator {
+  return card.locator("[data-ask-menu-button]");
+}
+
+/** Hands the ask the facts' control belongs to over to `login`, as a reader does: opens the list
+ *  and presses that person, whose option the list holds once the people are read - they are read
+ *  only once the reader reaches for the control. Naming the assignee of the ask's own issue is
+ *  how a reader hands it back, and that option carries their role after the login. A pick of the
+ *  person the ask already waits on writes nothing, so the option is pressed only once the list no
+ *  longer marks that person as picked: a control still to read the last hand-on is waited for
+ *  rather than pressed. A card hands its ask on from its menu instead (`handCardTo`). */
+async function handTo(control: Locator, login: string): Promise<void> {
+  await control.click();
+  const person = control
+    .page()
+    .getByRole("listbox", { name: "Hand this question to options" })
+    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  await expect(person).toHaveCount(1);
+  await expect(person).toHaveAttribute("aria-selected", "false");
+  await person.click();
 }
 
 /** Every band heading the Inbox list is drawing, with its count. */
@@ -3001,14 +3343,14 @@ test("a person hands an ask to another person and it moves between the two Inbox
     ).toBeVisible();
 
     // 2. Alice hands it to bob with the control on the question's card, in the view her row
-    // opens. The hand-on is her own write, so the view then reads her next question, as the
-    // column does, and she goes back to the list from there.
+    // opens, which names nobody's turn while it waits on her. The hand-on is
+    // her own write, so the view then reads her next question, as the column does, and she goes
+    // back to the list from there.
     await selectRow(alicePage, moved.id);
-    const rowControl = handOnControl(inboxPane(alicePage), moved.id);
-    await expect(rowControl).toHaveCount(1);
-    await expect(rowControl).toHaveAccessibleName("Hand this question to Asked of alice");
-    await expect(inboxPane(alicePage)).toContainText("Asked of alice");
-    await handTo(rowControl, "bob");
+    const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(rowCard)).toHaveCount(1);
+    await expect(rowCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
+    await handCardTo(rowCard, "bob");
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
@@ -3065,21 +3407,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // below the column's width (pressed above), on the reading column's card, in the facts of the
     // focused ask, on a document's margin and in a document's ask block.
     await selectRow(bobPage, moved.id);
-    const paneControl = handOnControl(inboxPane(bobPage), moved.id);
-    await expect(paneControl).toHaveCount(1);
-    await expect(paneControl).toHaveAccessibleName("Hand this question to Asked of bob");
+    const paneCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(paneCard)).toHaveCount(1);
+    await expect(paneCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
 
     const docPage = await alice.newPage();
     await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
     const marginCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
     await expect(marginCard).toBeVisible();
-    await expect(handOnControl(marginCard, docAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(marginCard)).toHaveCount(1);
     await docPage.goto(`/issues/${blocked.key}`);
     const block = documentEditor(docPage).locator('[data-dispatch-ask-block="rollout-decision"]');
     const blockCard = block.locator(`article[data-testid="ask-${blockAsk.id}"]`);
     await expect(blockCard).toBeVisible();
-    await expect(handOnControl(blockCard, blockAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(blockCard)).toHaveCount(1);
     await docPage.close();
 
     // 6. Each person's Replies list follows the same expression.
@@ -3101,7 +3443,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     // 7. The same control on the reading column hands it back to the issue's assignee, and the
     // row returns to her list, each Replies list following with no reload.
-    await handTo(paneControl, "alice");
+    await handCardTo(paneCard, "alice");
     await handsOff(bobPage);
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
@@ -3354,6 +3696,106 @@ test("the People section counts the subscribed agents and unsubscribes one after
           (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER)
         )
         .toBe(true);
+    }
+  );
+});
+
+/** The two sessions the row below lists under Subscribers: the one the reader unsubscribes, and
+ *  the one whose Unsubscribe is drawn next to it. */
+const UNSUBSCRIBED = { session_id: "e2e-details-unsubscribed", title: "Leaving (e2e)" };
+const STAYING = { session_id: "e2e-details-staying", title: "Staying (e2e)" };
+
+// An Unsubscribe the reader pressed and confirmed goes with its agent's row once its write lands
+// and the agents are read again, and the Subscribers row hands the focus it held on to the
+// Unsubscribe drawn next to it; the Confirm dialog gives the focus back to that Unsubscribe
+// first. A focus on the page's body as the Unsubscribe goes says only that a control went, not
+// which. Here the reader moves to the issue's parent's link in Details while the write is out, and
+// the parent is then cleared in Dispatch: the page reads the issue again through its live feed,
+// the link goes, and the focus falls to the body, where the write landing leaves it, scrolling
+// nothing. A row that kept naming the Unsubscribe as the control the focus was last on in it,
+// never forgetting it as the focus left the row, would move the focus to the staying agent's
+// Unsubscribe once the agents were read again. The body is read again two frames later, so a
+// late move fails the row too.
+// SLOW(>=2s): two issues and two subscribed sessions written, one load of the issue, and an
+// Unsubscribe's write held open across a write made in Dispatch, which the page reads through its
+// live feed.
+test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "CORE", name: "Core" });
+      const parent = await createIssue({
+        project: "CORE",
+        title: "The parent the reader moves to",
+      });
+      const issue = await createIssue({
+        parent: parent.key,
+        project: "CORE",
+        title: "Subscribers under a live update",
+      });
+      await setLiveSessions([UNSUBSCRIBED, STAYING]);
+      await setInterests(
+        [UNSUBSCRIBED, STAYING].map(({ session_id }) => ({
+          session_id,
+          topics: [
+            `notifications.dispatch.issue.${issue.key}`,
+            `notifications.dispatch.issue.${issue.key}.>`,
+          ],
+        }))
+      );
+      return { key: issue.key, parent: parent.key };
+    },
+    async (page, { key, parent }) => {
+      await gotoIssue(page, `/issues/${key}`);
+      await openDetails(page);
+      const details = marginShell(page);
+      const subscribers = details.getByRole("button", {
+        exact: true,
+        name: `${PROPERTY_LABELS.subscribers}: 2`,
+      });
+      await expect(subscribers, "Details does not count the two subscribed agents").toBeVisible();
+      await subscribers.click();
+      const listed = details.getByRole("region", { name: "Subscribed agents" });
+      const unsubscribeOf = (title: string) =>
+        listed
+          .getByRole("listitem")
+          .filter({ hasText: title })
+          .getByRole("button", { name: "Unsubscribe" });
+      const leaving = unsubscribeOf(UNSUBSCRIBED.title);
+      const staying = unsubscribeOf(STAYING.title);
+      await expect(leaving).toBeVisible();
+      await expect(staying).toBeVisible();
+
+      // The Unsubscribe's write is held, as a slow server would hold it.
+      const write = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/issues/${key}/subscribers/${UNSUBSCRIBED.session_id}(\\?|$)`),
+        { method: "DELETE" }
+      );
+      await leaving.focus();
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
+      await dialog.getByRole("button", { name: "Confirm" }).click();
+      const held = await write.held;
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        leaving,
+        "the Confirm dialog did not give the focus back to the Unsubscribe it opened from"
+      ).toBeFocused();
+
+      // While the write is out the reader moves to the parent's link, and the parent is cleared.
+      await liveUpdateTakesTheParentLink(page, key, parent);
+      await nextFrames(page);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      await held.continue();
+      await expect(leaving, "the unsubscribed agent's Unsubscribe stayed").toHaveCount(0);
+      await expect(staying).toBeVisible();
+      await expectStillOnBody(page, offsets, before, "the Unsubscribe went");
     }
   );
 });
@@ -5052,6 +5494,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
         }).observe(aside, { attributeFilter: ["hidden", "class"], attributeOldValue: true });
       });
       await historyItem(page, seeded.message).locator("[data-history-time]").click();
+      await page.mouse.move(0, 0);
       await expect(page).toHaveURL(new RegExp(`/messages/${seeded.message}$`));
       await expect(marginShell(page), "a turn's time closed Details").toBeVisible();
       await nextFrames(page);
@@ -5073,6 +5516,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
       // A file's link closes it.
       const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
       await file.click();
+      await page.mouse.move(0, 0);
       await expect(marginShell(page), "the history's link left Details over the page").toBeHidden();
 
       // Reply closes it too.
@@ -5254,6 +5698,7 @@ test("what references the focused row opens from its facts, and each row leads t
       await expect(control).toHaveAttribute("aria-expanded", "false");
       expect(references, "the references were read before the reader asked").toEqual([]);
       await control.click();
+      await page.mouse.move(0, 0);
       await expect(control).toHaveAttribute("aria-expanded", "true");
       const rows = facts.locator("[data-node-references] li");
       await expect(rows).toHaveCount(2);
@@ -5300,6 +5745,7 @@ test("what references the focused row opens from its facts, and each row leads t
       // The row's link focuses the citing comment's row.
       await control.click();
       await short.getByRole("link").click();
+      await page.mouse.move(0, 0);
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.comment);
 
       // A read that fails says so, with Retry, after at most three requests.
@@ -5879,11 +6325,13 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect(facts.getByText("Which store holds the drafts?", { exact: true })).toBeVisible();
       await expect(facts.getByText(/^Reworded by /)).toBeVisible();
 
+      // The list stands open in the facts under its `Reaches N` heading (`AskRecipients`, which
+      // the card's asker popover draws too).
       const recipients = facts.getByRole("region", { name: "Recipients" });
-      await expect(recipients, "the question's recipients are not in its facts").toContainText(
-        "Reaches 2"
-      );
-      await recipients.getByRole("button", { name: /^Reaches/ }).click();
+      await expect(
+        recipients.getByRole("heading", { name: "Reaches 2" }),
+        "the question's recipients are not in its facts"
+      ).toBeVisible();
       const followers = recipients.getByRole("list", { name: "Followers" });
       await expect(followers).toContainText(factsAsker.actor.origin.session_title);
       await expect(followers).toContainText("Facts follower (e2e)");
@@ -6047,6 +6495,7 @@ async function showEveryEntry(
       showMoreName(total - drawn)
     );
     await more.click();
+    await more.page().mouse.move(0, 0);
     await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(
       Math.min(drawn + PAGE_SIZE, total)
     );
@@ -7589,6 +8038,7 @@ test("the history is the one timeline: each run holds the handoff it reported @p
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(unreportedFields.first()).toBeVisible();
     await fold.click();
+    await page.mouse.move(0, 0);
     await expect(fold).toHaveAttribute("aria-expanded", "false");
 
     // A run written while the history is open, which it follows live, and which reports the
@@ -8945,4 +9395,183 @@ test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting 
   } finally {
     await alice.close();
   }
+});
+
+for (const address of ["collaborators", "activity"] as const) {
+  // WebKit: a late margin disclosure must not run the phone modal's focus and scroll frames.
+  // SLOW(>=2s): sign in at phone width and hold the issue read across a real reader key act.
+  test(`a phone /${address} address answered after the reader acts keeps Details inactive and preserves the shell focus @webkit`, async ({
+    browser,
+  }) => {
+    await phase(
+      browser,
+      async () => {
+        await createProject({ key: "PHAD", name: "Phone address focus" });
+        return createIssue({
+          project: "PHAD",
+          title: `A late phone ${address} address cannot own the focus`,
+        });
+      },
+      async (page, issue) => {
+        await page.setViewportSize(PHONE);
+        const readPath = `/api/v1/issues/${issue.key}`;
+        const first = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
+          method: "GET",
+        });
+        await page.goto(`/issues/${issue.key}/${address}`);
+        await expect(issuePage(page)).toHaveCount(1);
+        const held = await first.held;
+        expect(new URL(held.request().url()).pathname, "the held read names another issue").toBe(
+          readPath
+        );
+        expect(held.request().method()).toBe("GET");
+        await expect(
+          page.getByTestId("issue-column"),
+          "the held issue read already drew its pane"
+        ).toHaveCount(0);
+        const details = marginShell(page);
+        await expect(details).toHaveCount(1);
+        await expect(details, "the row is not driving the phone dialog host").toHaveAttribute(
+          "role",
+          "dialog"
+        );
+        await expect(details).toBeHidden();
+        const reader = page
+          .getByTestId("app-shell")
+          .getByRole("link", { exact: true, name: "Skip to content" });
+        await expect(reader).toHaveCount(1);
+        await expect(reader).toHaveAttribute("href", "#main-content");
+        await reader.focus();
+        await expect(reader).toBeFocused();
+        await expect(reader).toBeVisible();
+        // This shell link persists while the issue's loading line is replaced by its pane.
+        await page.keyboard.press("ArrowRight");
+        await expect(reader, "the reader's key left their persistent shell control").toBeFocused();
+        await nextFrames(page);
+
+        const activation = await details.evaluateHandle((drawer) => {
+          const state = { activated: false };
+          const observer = new MutationObserver((changes) => {
+            if (
+              drawer.getAttribute("aria-modal") === "true" ||
+              changes.some(
+                (change) => change.attributeName === "aria-modal" && change.oldValue === "true"
+              )
+            ) {
+              state.activated = true;
+            }
+          });
+          observer.observe(drawer, {
+            attributeFilter: ["aria-modal"],
+            attributeOldValue: true,
+            attributes: true,
+          });
+          return { disconnect: () => observer.disconnect(), state };
+        });
+        try {
+          const offsets = await scrollOffsets(page);
+          const before = await offsets();
+          const answered = page.waitForResponse(
+            (response) =>
+              new URL(response.url()).pathname === readPath && response.request().method() === "GET"
+          );
+          await held.continue();
+          const response = await answered;
+          expect(response.ok(), `the held issue read answered ${response.status()}`).toBe(true);
+          await issueRead(page);
+          await nextFrames(page);
+          expect(
+            await activation.evaluate((watch) => watch.state.activated),
+            "the expired address activated the phone Details modal"
+          ).toBe(false);
+          await expect(details, "the expired address opened the phone drawer").toBeHidden();
+          await expect(details).not.toHaveAttribute("aria-modal", "true");
+          await expect(reader, "the late address took the reader's shell focus").toBeFocused();
+          await nextFrames(page);
+          await expect(details, "the late address opened its modal a frame later").toBeHidden();
+          await expect(reader, "the late address took focus a frame later").toBeFocused();
+          expect(await offsets(), "the late phone address scrolled the page").toEqual(before);
+          expect(
+            await activation.evaluate((watch) => watch.state.activated),
+            "the late address briefly activated its modal"
+          ).toBe(false);
+        } finally {
+          await activation.evaluate((watch) => watch.disconnect());
+          await activation.dispose();
+        }
+      }
+    );
+  });
+}
+
+// WebKit: the followed link can leave without focusout; see components/focus-place.ts's module doc.
+// SLOW(>=2s): cache an issue, then follow real in-app links away and back to its collaborators.
+test("a cached Collaborators address followed back through real in-app links keeps its own focus and position @webkit", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "CBC", name: "Cached collaborators" });
+      const other = await createIssue({ project: "CBC", title: "The other issue" });
+      const target = await createIssue({
+        parent: other.key,
+        project: "CBC",
+        title: "The cached collaborators issue",
+      });
+      const back = await createComment(other.key, {
+        body: `[Return to cached collaborators](/issues/${target.key}/collaborators)`,
+      });
+      return { back: back.id, key: target.key, other: other.key };
+    },
+    async (page, seeded) => {
+      await page.setViewportSize(DESKTOP);
+      await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
+      const collaborators = marginShell(page).getByRole("button", {
+        exact: true,
+        name: PROPERTY_LABELS.collaborators,
+      });
+      await expect(collaborators, "the first visit did not reach Collaborators").toBeFocused();
+      await nextFrames(page);
+      await page.evaluate(() => {
+        window.__stayed = true;
+      });
+      const parent = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+        exact: true,
+        name: seeded.other,
+      });
+      await expect(parent).toHaveCount(1);
+      await parent.click();
+      await expect(page).toHaveURL(`/issues/${seeded.other}`);
+      await expect(page.locator("[data-dashboard]")).toBeVisible();
+      await presetToggle(page, "conversation").click();
+      await expect(page).toHaveURL(`/issues/${seeded.other}/conversation`);
+      await expectIssuePageDrawn(page);
+      const back = nodeRow(page, seeded.back).locator(
+        `a[href$="/issues/${seeded.key}/collaborators"]`
+      );
+      await expect(back, "the API-seeded return link was not drawn").toHaveCount(1);
+      await expect(back).toBeVisible();
+      expect(
+        await page.evaluate(() => window.__stayed === true),
+        "leaving B reloaded the page"
+      ).toBe(true);
+      await back.click();
+      await expect(page).toHaveURL(`/issues/${seeded.key}/collaborators`);
+      expect(
+        await page.evaluate(() => window.__stayed === true),
+        "returning to B lost its cache"
+      ).toBe(true);
+      await nextFrames(page);
+      await expect(
+        collaborators,
+        "the cached in-app collaborators address lost its own focus"
+      ).toBeFocused();
+      await expect
+        .poll(() => whollyInHistoryView(collaborators), {
+          message: "the cached collaborators control was not wholly in Details' view",
+        })
+        .toBe(true);
+    }
+  );
 });

@@ -215,14 +215,17 @@ func (c *Client) onReconnect(nc *nats.Conn) {
 // the connection is closed rather than hand deliveries to a process that is exiting. A reconnect
 // that came before Drain stopped the client is the drain's: nats.go can run its callback only once
 // the drain is under way, and by then the drain itself is draining what nats.go re-sent, so closing
-// there would cut off the deliveries still in their handlers.
+// there would cut off the deliveries still in their handlers. nats.go's Stats waits for its
+// connection lock, which nats.go holds through a reconnect's dial and handshake, so it is read with
+// c.mu let go: the current connection and the count Drain took under c.mu are read in one hold of
+// it, and a held handshake then keeps no caller of c.mu waiting behind this callback.
 func (c *Client) closeStopped(nc *nats.Conn) {
 	c.mu.Lock()
+	current, drained := nc == c.Conn, c.drainedReconnects
+	c.mu.Unlock()
 	// A callback reports at least one reconnect, and a client stopped by Close alone leaves the
 	// count at 0, so only a reconnect Drain counted at its stop matches.
-	reconnectedBeforeTheDrain := nc == c.Conn && nc.Stats().Reconnects == c.drainedReconnects
-	c.mu.Unlock()
-	if !reconnectedBeforeTheDrain {
+	if !current || nc.Stats().Reconnects != drained {
 		nc.Close()
 	}
 }
@@ -314,7 +317,10 @@ var ErrConnectionLost = errors.New("bus: the connection was lost during the drai
 
 // runDrainHooks runs the drain hooks one after another on conn, each bounded by deadline, a moment
 // on the client's clock (WithClock) whose deadline a call into nats.go still reads
-// (clock.WithShownDeadline), and by conn staying connected.
+// (clock.WithShownDeadline), and by conn staying connected. A connection already lost ends the
+// base context before the deadline contexts are built from it, so every hook finds it ended on
+// every clock: on a fake or held clock, the shown deadline's context learns of a later end of its
+// parent only on a goroutine.
 func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.drainHooks)
@@ -324,15 +330,15 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	ctx, cancelDeadline := c.ownClock().WithDeadline(ctx, deadline)
-	defer cancelDeadline()
-	ctx, cancelShown := clock.WithShownDeadline(ctx)
-	defer cancelShown()
 	lost := conn.StatusChanged(nats.DISCONNECTED, nats.RECONNECTING, nats.CLOSED)
 	defer conn.RemoveStatusListener(lost)
 	if !conn.IsConnected() {
 		cancel(ErrConnectionLost)
 	}
+	ctx, cancelDeadline := c.ownClock().WithDeadline(ctx, deadline)
+	defer cancelDeadline()
+	ctx, cancelShown := clock.WithShownDeadline(ctx)
+	defer cancelShown()
 	go func() {
 		select {
 		case _, ok := <-lost:
