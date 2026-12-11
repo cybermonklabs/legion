@@ -518,7 +518,7 @@ func declaredRespelledDocument(t *testing.T, database *store.Store, service *Ser
 	if err != nil {
 		t.Fatalf("read document %s: %v", slug, err)
 	}
-	if stored := respellLatestVersion(t, database, document, respelledLooseList); stored != 1 {
+	if stored := respellLatestVersion(t, database, document, respelledLooseList, pmdoc.RendererVersion-1); stored != 1 {
 		t.Fatalf("respelled version %d of %s, want version 1", stored, slug)
 	}
 	if declared := declareVersion(t, database, document, 1, v); declared == live {
