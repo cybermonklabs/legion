@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -27,6 +28,36 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 		if err != nil || n < 50000 {
 			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
 		}
+	}
+	if os.Getenv("LEGION_OUTBOX_REQUIRE_PRODUCTION") == "1" {
+		var evidence struct {
+			Query       string `json:"query"`
+			CountSource string `json:"count_source"`
+			Infra       struct {
+				At     string `json:"at"`
+				Outbox int    `json:"outbox"`
+			} `json:"infra"`
+			Linux struct {
+				At     string `json:"at"`
+				Outbox int    `json:"outbox"`
+			} `json:"linux"`
+		}
+		raw := os.Getenv("LEGION_OUTBOX_PRODUCTION_PROFILE")
+		if err := json.Unmarshal([]byte(raw), &evidence); err != nil {
+			t.Fatalf("decode production count evidence: %v", err)
+		}
+		if evidence.Query != "SELECT * FROM public.legion_read_counts() ORDER BY relation_name;" || evidence.CountSource == "" {
+			t.Fatal("production evidence needs the exact count query and its source")
+		}
+		for _, at := range []string{evidence.Infra.At, evidence.Linux.At} {
+			if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+				t.Fatalf("production count transaction time %q: %v", at, err)
+			}
+		}
+		if evidence.Infra.Outbox <= 0 || evidence.Linux.Outbox <= 0 || n+1 < max(evidence.Infra.Outbox, evidence.Linux.Outbox) {
+			t.Fatalf("store fixture outbox %d does not cover the exact production counts", n+1)
+		}
+		t.Logf("production profile: %s", raw)
 	}
 	template := migratedStoreTemplate.Clone(t, "outbox_pause_measure")
 	seed, err := pgxpool.New(ctx, template)
@@ -137,6 +168,9 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 					}})
 					var scoped bool
 					for _, node := range pgplan.Nodes(t, measured.Plan) {
+						if node.Relation != "" && node.Relation != "outbox" && os.Getenv("LEGION_OUTBOX_REQUIRE_PRODUCTION") == "1" {
+							t.Errorf("store plan relation %s has no production-sized fixture", node.Relation)
+						}
 						if node.Relation != "outbox" {
 							continue
 						}
