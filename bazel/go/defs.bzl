@@ -29,9 +29,10 @@ either reaches every Go test.
 go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs:
 the target holds each tool's data and env. Each macro lists the labels it added to a target's data
 for its tools, those the caller's data did not already hold, in the filegroup `<name>_tool_data`,
-on which no target depends. A go_test_part with no tools leaves out those labels of `of`, and keeps
-every label of the caller's data, a tool's label too. A part naming tools keeps the base data.
-Tool activation is never inherited.
+on which no target depends. When data is omitted, a go_test_part with no tools leaves out those
+labels of `of` and keeps every caller-owned data label; a part naming tools keeps the base data.
+An explicit data list replaces the inherited data, with all_files, bazel_pins and the part's own
+tool data added. Tool activation is never inherited.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -143,11 +144,11 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
-    all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own. Tool activation is per target. A part
-    with no tools drops the data the base macro added for its tools, while retaining all labels
-    in the base caller's data. A part naming tools keeps the base data and adds its own tools."""
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags unless it
+    gives its own. When data is omitted, a part with no tools drops data the base macro added for
+    its tools while keeping caller-owned data; a part naming tools keeps the base data.
+    Explicit data replaces inherited data, with all_files, //:bazel_pins and the part's own tool
+    data added. Tool activation is per target."""
     base = native.existing_rule(of)
     if not base:
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))

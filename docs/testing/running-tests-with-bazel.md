@@ -29,8 +29,9 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
 The wrapper is not a global setting.
 The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
-A part that names no `tools` inherits neither its base target's tool activation nor the data the macro added for those tools; it keeps every label its base target's own `data` lists.
-A part that names its own `tools` keeps its base target's data and activates only the tools it names.
+When `data` is omitted, a part with no `tools` drops the data added for its base target's tools, and a part naming tools keeps the base data.
+Explicit `data` replaces inherited data, with the package's `all_files`, `//:bazel_pins` and the part's own tool data added.
+Tool activation is never inherited; each part activates only the tools it names.
 A browser or shell suite can use the same interface without changing the Go macros.
 The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
 
