@@ -237,7 +237,6 @@ go_test(
         anchored(GROUPS[0]),
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
-        "//:.dispatch/architecture/dispatch-store.md",  # keep
         # version_text_inventory_test.go reads the module's non-test Go source and module path.
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
