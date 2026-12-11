@@ -575,7 +575,6 @@ GROUPS = [
         "TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce",
         "TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes",
         "TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves",
-        "TestTheIdleRigRoleProcessRegistersThroughABusyListener",
         "TestTheImageProbesRefusalsNameThePluginRootAPodLoads",
         "TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst",
         "TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt",
