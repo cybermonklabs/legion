@@ -115,6 +115,7 @@ go_test(
         "kube_test.go",
         "placement_test.go",
         "placement_update_test.go",
+        "planted_skip_test.go",
         "postcheck_census_test.go",
         "postcheck_replaced_test.go",
         "postcheck_restored_test.go",
