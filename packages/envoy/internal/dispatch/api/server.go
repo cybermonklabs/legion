@@ -1321,23 +1321,26 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // the handler, which holds pooled connections of its own while it admits the socket, so it marks a
 // context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
-// Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. A refusal that
-// is only the credential's own life ending (identity.ErrCredentialExpired: an IAP assertion,
-// which lives about ten minutes, as Google gives one at most that and the skew
-// (oidc.IAPClockSkew), while IAP signs a fresh one for every request it passes, that IAP's key
-// set still verifies and whose person is still admitted) cancels the context with
-// errCredentialExpired instead, which each socket closes with a code on which its client opens it
-// again at once: the live socket with contracts.LiveSocketMaxAgeClose (4001, reason "credential
-// expired", liveSocket.write), on which the page reopens it at once and shows nothing, and the
-// document socket with the close frame ygo sends for that cause,
-// contracts.DocumentAdmissionRevokedCloseCode (4412, DOC_ADMISSION_REVOKED), on which the
-// provider reconnects. The reopened socket's upgrade carries a fresh assertion, judged again as
-// any upgrade is, so no socket is served past its assertion and none is cut as if its person had
-// gone, and an IAP user's sockets each reopen about every ten minutes. An expired assertion that
-// is wrong in any other way (a key IAP withdrew, a person no longer admitted) is a refusal like
-// any other: it closes the live socket with 1008 and the document socket with no close frame,
-// which its peer reads as 1006.
+// Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
+// fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
+// The verifier also allows oidc.IAPClockSkew past its expiry. A heartbeat returns
+// identity.ErrCredentialExpired only for an expired assertion whose other checks still pass:
+// IAP's key set verifies it and its person is still admitted. The first heartbeat check that
+// observes this error cancels the context with errCredentialExpired to rotate the socket.
+//
+// The live socket closes with contracts.LiveSocketMaxAgeClose (4001, reason "credential expired",
+// liveSocket.write), on which the page reopens it at once and shows nothing. The document socket
+// closes with the frame ygo sends for that cause: contracts.DocumentAdmissionRevokedCloseCode
+// (4412, DOC_ADMISSION_REVOKED), on which the provider reconnects. The reopened socket's upgrade
+// carries a fresh assertion, judged again as any upgrade is. An expired assertion cannot admit
+// the reopened socket, and the rotation does not treat its person as no longer admitted.
+// An IAP user's sockets each reopen about every ten minutes.
+//
+// Any other refusal at a heartbeat closes the live socket with 1008 and the document socket with
+// no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
+// no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
@@ -1394,9 +1397,8 @@ func (credentialExpired) CloseCode() (int, string) {
 }
 
 // signInStillResolves answers whether the browser credential a document socket was admitted with
-// still resolves - the sign-in cookie, or under IAP identity (DISPATCH_IDENTITY=iap) the
-// upgrade's IAP assertion - which
-// is what whileCallerResolves asks on that socket's every heartbeat. The document service admits a
+// still resolves: the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion.
+// whileCallerResolves asks this on that socket's every heartbeat. The document service admits a
 // socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
 // asks the API's Identity the same question; cmd/dispatch hands the API and the document service
 // one Identity, so the two read one credential the same way. It reads no Authorization header. A
