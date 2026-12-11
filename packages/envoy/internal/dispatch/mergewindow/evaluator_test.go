@@ -81,9 +81,9 @@ func (w *writes) require(t *testing.T, step string, want ...write) []mergewindow
 	return got
 }
 
-// pair is the harness with pull request #1 (P, issue ACME-1 at P2) and #2 (Q, issue ACME-2 at
-// P1), whose changes conflict in s.txt, each opened on main with its checks settled clean; P is
-// approved at its head and Q is not.
+// pair is the harness with pull request #1 (P, issue ACME-1 at board rank 0035) and #2 (Q, issue
+// ACME-2 at board rank 0020, above P's), whose changes conflict in s.txt, each opened on main with
+// its checks settled clean; P is approved at its head and Q is not.
 type pair struct {
 	h          *mergewindowtest.Harness
 	base, p, q string
@@ -103,8 +103,8 @@ func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 	x := &pair{h: h, base: base, w: &writes{h: h}}
 	x.p = h.Commit(base, "p edits "+pFile, map[string]string{pFile: "p\n"})
 	x.q = h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
-	h.Issue("ACME-1", "ACME", 2, "M")
-	h.Issue("ACME-2", "ACME", 1, "A")
+	h.Issue("ACME-1", "ACME", 2, "0035")
+	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Open(1, "ACME-1", x.p, "b1", "main")
 	h.Approve(1, x.p)
 	h.Settle(1, x.p)
@@ -152,14 +152,14 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Approve(2, q2)
 	h.Pass()
 	w.require(t, "6. Q approved again", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
-	h.Issue("ACME-2", "ACME", 3, "A")
+	h.Issue("ACME-2", "ACME", 1, "0040")
 	h.Pass()
 	// Q, now ranked below P, is held by P in its turn.
-	w.require(t, "6. Q's issue moves to P3", create(x.p, "success", freeTitle(1)), create(q2, "failure", "Held by #1"))
+	w.require(t, "6. Q's issue moves below P's on the board", create(x.p, "success", freeTitle(1)), create(q2, "failure", "Held by #1"))
 
-	h.Issue("ACME-2", "ACME", 1, "A")
+	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Pass()
-	w.require(t, "7. Q's issue back at P1", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
+	w.require(t, "7. Q's issue back above P's", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
 	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
@@ -167,7 +167,7 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)))
 
 	r := h.Commit(x.base, "r adds a file", map[string]string{"r.txt": "r\n"})
-	h.Issue("ACME-3", "ACME", 2, "Z")
+	h.Issue("ACME-3", "ACME", 2, "0039")
 	h.Open(3, "ACME-3", r, "b3", "main")
 	h.Settle(3, r)
 	h.Approve(3, r)
@@ -189,8 +189,8 @@ func TestReconcileFindsALostEvent(t *testing.T) {
 	w.require(t, "after the reconcile", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 }
 
-// P names a priority in its title, its branch and its label, and its issue is P3: it is held by
-// Q, a P1, as any P3 would be.
+// P names a priority in its title, its branch and its label, and its issue is below Q's on the
+// board: it is held by Q, as any issue below Q's would be.
 func TestNoSignalPasses(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -199,8 +199,8 @@ func TestNoSignalPasses(t *testing.T) {
 	base := h.Origin.SHA("main")
 	p := h.Commit(base, "p edits s", map[string]string{"s.txt": "p\n"})
 	q := h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
-	h.Issue("ACME-1", "ACME", 3, "M")
-	h.Issue("ACME-2", "ACME", 1, "A")
+	h.Issue("ACME-1", "ACME", 3, "0045")
+	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Open(1, "ACME-1", p, "priority/hotfix", "main")
 	h.Retitle(1, "[P0] priority hotfix", "priority")
 	h.Approve(1, p)
@@ -277,13 +277,12 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 }
 
 // Past the hourly cap, a pass posts every failure first and then the successes by delivery rank,
-// never more than the hour leaves. #5 and #6 have no
-// Dispatch issue and change s.txt, as #1 does, so #1 holds both; #1 to #4 change files of their
-// own and are P0 to P3, ranked in the reverse of their heads' order, which is the order Evaluate
-// answers and the order a pass without ranks posts in. With four posts left in the hour, the pass
-// posts the two holds and then the P0 and the P1, and the pass an hour later the P2 and then the
-// P3. Negative control: posting the successes in that arrival order posts the P3 and the P2 first,
-// and the test fails.
+// never more than the hour leaves. #5 and #6 have no Dispatch issue and change s.txt, as #1 does,
+// so #1 holds both; #1 to #4 change files of their own and are at places 10 to 40 on the board,
+// ranked in the reverse of their heads' order, which is the order Evaluate answers and the order a
+// pass without ranks posts in. With four posts left in the hour, the pass posts the two holds and
+// then places 10 and 20, and the pass an hour later place 30 and then place 40. Negative control:
+// posting the successes in that arrival order posts places 40 and 30 first, and the test fails.
 // Its rows leave one or two posts in the hour for two merge groups, the front one at queue
 // position 1 and the back one at 2, beside an ordinary success and a failure where a row has them:
 // one post goes to the front group before the back group and before the ordinary success, and to
@@ -302,18 +301,18 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 		}
 		heads[n] = h.Commit(base, fmt.Sprintf("#%d edits %s", n, file), map[string]string{file: fmt.Sprintf("%d\n", n)})
 	}
-	// ranked is #1 to #4 from P0 to P3: the reverse of their heads' order.
+	// ranked is #1 to #4 from place 10 to place 40 on the board: the reverse of their heads' order.
 	ranked := []int{1, 2, 3, 4}
 	slices.SortFunc(ranked, func(a, b int) int { return strings.Compare(heads[b], heads[a]) })
-	priority := map[int]int{}
-	for p, n := range ranked {
-		priority[n] = p
+	place := map[int]int{}
+	for k, n := range ranked {
+		place[n] = 10 * (k + 1)
 	}
 	for n := 1; n <= 6; n++ {
 		issue := ""
 		if n <= 4 {
 			issue = fmt.Sprintf("ACME-%d", n)
-			h.Issue(issue, "ACME", priority[n], "M")
+			h.Issue(issue, "ACME", 2, fmt.Sprintf("%04d", place[n]))
 		}
 		h.Open(n, issue, heads[n], fmt.Sprintf("b%d", n), "main")
 		h.Approve(n, heads[n])
@@ -344,7 +343,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	}
 	for k, n := range ranked[:2] {
 		if p := first[2+k]; p.Head != heads[n] || p.Conclusion != "success" {
-			t.Fatalf("post %d of the pass is %s %s, want #%d (P%d)'s success:\n%s", 3+k, p.Conclusion, p.Head, n, priority[n], strings.Join(render(first), "\n"))
+			t.Fatalf("post %d of the pass is %s %s, want #%d (place %d)'s success:\n%s", 3+k, p.Conclusion, p.Head, n, place[n], strings.Join(render(first), "\n"))
 		}
 	}
 	h.Clock.Advance(time.Hour)
@@ -355,7 +354,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	h.Pass()
 	rest := w.since()
 	if len(rest) != 2 || rest[0].Head != heads[ranked[2]] || rest[1].Head != heads[ranked[3]] {
-		t.Fatalf("the pass an hour later posted\n%s\nwant #%d (P2) and then #%d (P3)", strings.Join(render(rest), "\n"), ranked[2], ranked[3])
+		t.Fatalf("the pass an hour later posted\n%s\nwant #%d (place 30) and then #%d (place 40)", strings.Join(render(rest), "\n"), ranked[2], ranked[3])
 	}
 
 	for _, row := range []struct {
@@ -384,7 +383,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 				Queue:          []mergewindow.QueueEntry{{Group: back, Position: 2}, {Group: front, Position: 1}},
 			}
 			if row.ordinary {
-				s.PullRequests = append(s.PullRequests, pull(1, issueRank(0, "ACME", "A"), atHead(ordinary), failedChecks))
+				s.PullRequests = append(s.PullRequests, pull(1, issueAt("ACME", 10), atHead(ordinary), failedChecks))
 			}
 			if row.failure {
 				s.PullRequests = append(s.PullRequests, pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2"}, atHead(failure), failedChecks))
@@ -446,14 +445,15 @@ func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 
 // Two repositories of one installation share its hourly cap, so a pass posts every failure of both
 // before a success of either, and then their successes in one delivery-rank order. The pass's
-// first repository, o/r, has only successes, at P1 and P2; its second, o/q, has two failures, pull
-// requests whose Dispatch issue was not read, and successes at P0 and P3. No pull request is ready
-// (ci-ok failed at each head), so none holds another and the conflict worker is asked nothing. The
-// heads run against the ranks and o/q's name sorts before o/r's, so neither the heads' order, the
-// repositories' order in the pass nor their names' order is the delivery order. With four posts
-// left in the hour, the pass posts o/q's two failures, its P0 and o/r's P1, and the pass an hour
-// later o/r's P2 and then o/q's P3. Negative control: posting each repository's own plan in turn
-// posts o/r's P1 and P2 before o/q's failures, and the test fails.
+// first repository, o/r, has only successes, at places 20 and 30 on the board; its second, o/q,
+// has two failures, pull requests whose Dispatch issue was not read, and successes at places 10
+// and 40. No pull request is ready (ci-ok failed at each head), so none holds another and the
+// conflict worker is asked nothing. The heads run against the ranks and o/q's name sorts before
+// o/r's, so neither the heads' order, the repositories' order in the pass nor their names' order
+// is the delivery order. With four posts left in the hour, the pass posts o/q's two failures, its
+// place 10 and o/r's place 20, and the pass an hour later o/r's place 30 and then o/q's place 40.
+// Negative control: posting each repository's own plan in turn posts o/r's places 20 and 30
+// before o/q's failures, and the test fails.
 func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -461,11 +461,8 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
 	head := func(digit string) string { return strings.Repeat(digit, 40) }
-	holdA, holdB, p3, p2, p1, p0 := head("a"), head("b"), head("c"), head("d"), head("e"), head("f")
-	label := map[string]string{holdA: "o/q #1", holdB: "o/q #2", p0: "o/q #3 (P0)", p1: "o/r #1 (P1)", p2: "o/r #2 (P2)", p3: "o/q #4 (P3)"}
-	issue := func(p int) mergewindow.DeliveryRank {
-		return mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", p), Project: "ACME", Priority: &p, BoardRank: "M"}
-	}
+	holdA, holdB, at40, at30, at20, at10 := head("a"), head("b"), head("c"), head("d"), head("e"), head("f")
+	label := map[string]string{holdA: "o/q #1", holdB: "o/q #2", at10: "o/q #3 (place 10)", at20: "o/r #1 (place 20)", at30: "o/r #2 (place 30)", at40: "o/q #4 (place 40)"}
 	unread := func(n int) mergewindow.DeliveryRank {
 		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
 	}
@@ -474,8 +471,8 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 		return pull(n, rank, atHead(at), failed)
 	}
 	prs := map[string][]mergewindow.PullRequest{
-		"o/r": {open(1, issue(1), p1), open(2, issue(2), p2)},
-		"o/q": {open(1, unread(1), holdA), open(2, unread(2), holdB), open(3, issue(0), p0), open(4, issue(3), p3)},
+		"o/r": {open(1, issueAt("ACME", 20), at20), open(2, issueAt("ACME", 30), at30)},
+		"o/q": {open(1, unread(1), holdA), open(2, unread(2), holdB), open(3, issueAt("ACME", 10), at10), open(4, issueAt("ACME", 40), at40)},
 	}
 	h.Evaluator.Repos = []string{"o/r", "o/q"}
 	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
@@ -494,12 +491,12 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 		return lines
 	}
 	h.Pass()
-	if got, want := posts(), []string{"POST failure o/q #1", "POST failure o/q #2", "POST success o/q #3 (P0)", "POST success o/r #1 (P1)"}; !slices.Equal(got, want) {
+	if got, want := posts(), []string{"POST failure o/q #1", "POST failure o/q #2", "POST success o/q #3 (place 10)", "POST success o/r #1 (place 20)"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass with four posts left in the hour posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 	h.Clock.Advance(time.Hour)
 	h.Pass()
-	if got, want := posts(), []string{"POST success o/r #2 (P2)", "POST success o/q #4 (P3)"}; !slices.Equal(got, want) {
+	if got, want := posts(), []string{"POST success o/r #2 (place 30)", "POST success o/q #4 (place 40)"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass an hour later posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
@@ -519,7 +516,7 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	w := &writes{h: h}
 	head := func(n int) string { return fmt.Sprintf("%040x", n) }
 	first, lower, higher := head(1), head(2), head(3)
-	label := map[string]string{first: "o/r #1", lower: "x/r #1 (P2)", higher: "x/r #2 (P1)"}
+	label := map[string]string{first: "o/r #1", lower: "x/r #1 (place 20)", higher: "x/r #2 (place 10)"}
 	var mu sync.Mutex
 	asked := 0
 	worker := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -545,8 +542,8 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	h.Evaluator.Worker = conflicts.NewClient(worker.URL, worker.Client())
 	h.Evaluator.Repos = []string{"o/r", "x/r"}
 	windows := map[string]mergewindow.Snapshot{
-		"o/r": window(pull(1, issueRank(1, "ACME", "A"), atHead(first))),
-		"x/r": window(pull(1, issueRank(2, "ACME", "A"), atHead(lower)), pull(2, issueRank(1, "ACME", "A"), atHead(higher))),
+		"o/r": window(pull(1, issueAt("ACME", 10), atHead(first))),
+		"x/r": window(pull(1, issueAt("ACME", 20), atHead(lower)), pull(2, issueAt("ACME", 10), atHead(higher))),
 	}
 	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
 		s := windows[repo]
@@ -564,7 +561,7 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	for _, p := range w.since() {
 		got = append(got, p.Method+" "+p.Conclusion+" "+label[p.Head])
 	}
-	if want := []string{"POST success o/r #1", "POST success x/r #2 (P1)", "POST success x/r #1 (P2)"}; !slices.Equal(got, want) {
+	if want := []string{"POST success o/r #1", "POST success x/r #2 (place 10)", "POST success x/r #1 (place 20)"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 	rows, err := h.Store.Pool.Query(t.Context(), `select repo || ' ' || installation from merge_window_post_attempts order by id`)
@@ -700,7 +697,7 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 				}
 			case row.mintRefused:
 				if row.siblingFirst {
-					prs["o/q"] = []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "A"), atHead(free), failed)}
+					prs["o/q"] = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), failed)}
 				}
 				h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
 				h.Pass()
@@ -709,7 +706,7 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 				h.Pass()
 				requirePosts("the first pass", first)
 			}
-			prs["o/q"] = []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "A"), atHead(free), failed)}
+			prs["o/q"] = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), failed)}
 			h.Clock.Advance(time.Second)
 			release := func() {}
 			switch row.fault {
@@ -924,14 +921,14 @@ func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
 			second := replica(h.Evaluator)
 			recorder := &requestRecorder{}
 			second.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-			prs["o/q"] = []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "A"), atHead(free), failed)}
+			prs["o/q"] = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), failed)}
 			if row.changedInput {
 				prs["o/r"] = append(prs["o/r"], pull(2, unreadRank, atHead(changed), failed))
 			}
 			h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 100)
 			for pass := range 2 {
 				if pass > 0 {
-					prs["o/q"][0].Rank = issueRank(2, "ACME", "A")
+					prs["o/q"][0].Rank = issueAt("ACME", 20)
 				}
 				h.Clock.Advance(time.Second)
 				if next := second.Pass(t.Context()); !next.Equal(retryAt) {
@@ -1005,13 +1002,15 @@ func TestEvaluatorGroupAcknowledgementsIgnoreUnavailableSiblings(t *testing.T) {
 						BaseSHA:        h.Origin.SHA("main"),
 						RequiredChecks: []string{"ci-ok"},
 					}
-					addHeads := func(priority int) {
+					// place moves the ordinary pull request's issue on the board, which changes the
+					// repository's input, so the next pass judges it again.
+					addHeads := func(place int) {
 						s.MergeGroups = []string{group}
 						s.Queue = []mergewindow.QueueEntry{{Group: group, Position: 1}}
-						s.PullRequests = []mergewindow.PullRequest{pull(1, issueRank(priority, "ACME", "A"), atHead(ordinary), failedChecks)}
+						s.PullRequests = []mergewindow.PullRequest{pull(1, issueAt("ACME", place), atHead(ordinary), failedChecks)}
 					}
 					if operation == "patch" {
-						addHeads(1)
+						addHeads(10)
 					}
 					unavailable := false
 					h.Evaluator.Repos = []string{"o/q"}
@@ -1047,7 +1046,7 @@ func TestEvaluatorGroupAcknowledgementsIgnoreUnavailableSiblings(t *testing.T) {
 					second := replica(h.Evaluator)
 					second.GitHub = h.GitHubClient()
 					h.Clock.Advance(time.Second)
-					addHeads(2)
+					addHeads(20)
 					if operation == "patch" {
 						h.Exec(`update merge_window_verdicts set summary_sha256 = '' where repo = 'o/q'`)
 					}
@@ -1184,7 +1183,7 @@ func TestEvaluatorPostOrderRefreshesExpiredMintFailureInstallation(t *testing.T)
 	}
 	readable = false
 	free := strings.Repeat("b", 40)
-	sibling = []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "A"), atHead(free), func(p *mergewindow.PullRequest) {
+	sibling = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), func(p *mergewindow.PullRequest) {
 		p.FailedChecks = []string{"ci-ok"}
 	})}
 	h.GitHub.SetInstallation("o", 2)
@@ -1192,7 +1191,7 @@ func TestEvaluatorPostOrderRefreshesExpiredMintFailureInstallation(t *testing.T)
 	h.Pass()
 	w.require(t, "the unexpired failure still holds its original installation's success")
 	requireLookups(1)
-	sibling[0].Rank = issueRank(2, "ACME", "A")
+	sibling[0].Rank = issueAt("ACME", 20)
 	h.Clock.Set(retryAt)
 	h.Pass()
 	requireLookups(2)
@@ -1200,7 +1199,7 @@ func TestEvaluatorPostOrderRefreshesExpiredMintFailureInstallation(t *testing.T)
 	if id, err := h.Evaluator.GitHub.RepositoryInstallation(t.Context(), "o", "r"); err != nil || id != 2 {
 		t.Fatalf("the refreshed installation = %d, %v; want 2, nil", id, err)
 	}
-	sibling[0].Rank = issueRank(3, "ACME", "A")
+	sibling[0].Rank = issueAt("ACME", 30)
 	h.Clock.Advance(time.Second)
 	h.Pass()
 	requireLookups(2)
@@ -1598,7 +1597,7 @@ func TestSummaryPatchRetriesWithoutNewRun(t *testing.T) {
 			h, w := x.h, x.w
 			h.Pass()
 			first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
-			h.Issue("ACME-1", "ACME", 3, "M")
+			h.Issue("ACME-1", "ACME", 2, "0045")
 			h.GitHub.RefuseWrites(http.MethodPatch, status, 1)
 			h.Pass()
 			w.require(t, "refused patch")
@@ -1685,7 +1684,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueRank(2, "ACME", "A"), atHead(fmt.Sprintf("%040x", 1)), approvedEarlier), pull(2, issueRank(1, "ACME", "A"), atHead(fmt.Sprintf("%040x", 2))))
+		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), approvedEarlier), pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
 		if changed {
 			s.MergeGroups = []string{fmt.Sprintf("%040x", 99)}
 		}
@@ -1740,7 +1739,7 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		return window(pull(1, issueRank(2, "ACME", "A"), atHead(fmt.Sprintf("%040x", 1))), pull(2, issueRank(1, "ACME", "A"), atHead(fmt.Sprintf("%040x", 2)))), nil
+		return window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1))), pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2)))), nil
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); h.Pass() }()
@@ -1766,7 +1765,7 @@ func TestAKnownBaseConflictNeedsNoApprovalProof(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
-		p := pull(1, issueRank(2, "ACME", "A"), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+		p := pull(1, issueAt("ACME", 30), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
 		p.Conflicting = true
 		return window(p), nil
 	}

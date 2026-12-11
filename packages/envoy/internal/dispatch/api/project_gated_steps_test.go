@@ -347,7 +347,11 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 	}
 }
 
-func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
+// No project read or project event carries a rank_order, whatever the project's row of
+// project_rank_orders holds: not the create's answer in v1 or v2, not GET /api/v1/projects or GET
+// /api/v2/projects, and not the project.updated a gated-steps PUT appends, which ignores the
+// rank_order its body names and still publishes the steps.
+func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	for _, row := range []struct{ path, key string }{
@@ -359,42 +363,50 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s at %s: status=%d body=%s", row.key, row.path, response.Code, response.Body.String())
 		}
-		if got := string(decodeBody[map[string]json.RawMessage](t, response)["rank_order"]); got != `"priority_first"` {
-			t.Errorf("create %s at %s answered rank_order %s, want priority_first", row.key, row.path, got)
+		if got, carried := decodeBody[map[string]json.RawMessage](t, response)["rank_order"]; carried {
+			t.Errorf("create %s at %s answered rank_order %s, want no such member", row.key, row.path, got)
 		}
 	}
 	seedExec(t, database, "RANK's default repository", `update projects set default_repo = 'acme/widgets' where key = 'RANK'`)
 	storeRankOrder(t, database, "RANK", "board_rank_alone")
+	storeRankOrder(t, database, "BARE", "one_board_order")
 
-	// The PUT ignores rank_order and still appends an event for the gate change.
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/RANK/gated-steps",
 		map[string]any{"steps": []string{"spec"}, "rank_order": "priority_first", "actor": sessionActor()}, "agent-token")
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
 	}
 	event := lastProjectUpdate(t, database, "RANK")
-	wantKeys := []string{"created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions", "rank_order"}
+	wantKeys := []string{"created_at", "default_repo", "gated_steps", "key", "name", "open_asks", "proven_sessions"}
 	if got := slices.Sorted(maps.Keys(event)); !slices.Equal(got, wantKeys) {
 		t.Errorf("project.updated keys = %v, want %v", got, wantKeys)
 	}
-	if got := string(event["rank_order"]); got != `"board_rank_alone"` {
-		t.Errorf("project.updated rank_order = %s, want board_rank_alone", got)
+	if got := string(event["gated_steps"]); got != `["spec"]` {
+		t.Errorf("project.updated gated_steps = %s, want the published [\"spec\"]", got)
 	}
 
 	response = dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list v1 projects: status=%d body=%s", response.Code, response.Body.String())
 	}
-	v1Orders := map[string]string{}
-	for _, project := range decodeBody[[]model.Project](t, response) {
-		v1Orders[project.Key] = project.RankOrder
-	}
-	for key, want := range map[string]string{"RANK": "board_rank_alone", "BARE": "priority_first"} {
-		if got := v1Orders[key]; got != want {
-			t.Errorf("GET /api/v1/projects lists %s with rank_order %q, want %q", key, got, want)
+	listed := map[string]map[string]json.RawMessage{}
+	for _, project := range decodeBody[[]map[string]json.RawMessage](t, response) {
+		var key string
+		if err := json.Unmarshal(project["key"], &key); err != nil {
+			t.Fatalf("decode a listed project's key: %v", err)
 		}
-		if got := string(v2ProjectMembers(t, handler, key)["rank_order"]); got != `"`+want+`"` {
-			t.Errorf("GET /api/v2/projects lists %s with rank_order %s, want %q", key, got, want)
+		listed[key] = project
+	}
+	for _, key := range []string{"RANK", "BARE"} {
+		project, ok := listed[key]
+		if !ok {
+			t.Fatalf("GET /api/v1/projects does not list %s: %s", key, response.Body.String())
+		}
+		if got, carried := project["rank_order"]; carried {
+			t.Errorf("GET /api/v1/projects lists %s with rank_order %s, want no such member", key, got)
+		}
+		if got, carried := v2ProjectMembers(t, handler, key)["rank_order"]; carried {
+			t.Errorf("GET /api/v2/projects lists %s with rank_order %s, want no such member", key, got)
 		}
 	}
 }

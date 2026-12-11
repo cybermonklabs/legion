@@ -85,6 +85,8 @@ const (
 	// ask access.CredentialCovers once they have read that project. Each answers a private project
 	// that the credential does not name, and a project that does not exist, with one answer at that
 	// one step: createIssueFrom 404 NOT_FOUND, and createGoingRequestFrom 404 PROJECT_NOT_FOUND.
+	// The delivery rank of issues of any projects (POST /api/v1/delivery-rank) is a read whose
+	// body names those issues, so there is no path object to resolve.
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
 	scopeProjectInBody writeScope = "project-in-body"
 	// scopeNoWrite is a row that writes nothing and reads no row: its answer is computed from

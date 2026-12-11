@@ -125,7 +125,8 @@ An answered root remains in the admission line until the same pass resumes it.
 Nothing is sent to you about that wait: your
 record's `waitingLine` gives the live place in the line and the line's length, and the daemon
 starts you again by itself on that pass. Beside the place, `waitingLine` gives the line's own
-fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of `partLength`
+fields: `priority` for a priority band, which only a Dispatch release before the one board order
+across projects decides, `part` and `kind`, `partPlace` of `partLength`
 within its band and part, `holdsSlot`, `since` for returned work or `ownRank` and `rootKey` for
 a new start, and `reason`. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this

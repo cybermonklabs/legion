@@ -168,6 +168,7 @@ const validCalls = {
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_next_issue: { project: "CORE" },
   dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
@@ -309,6 +310,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_next_issue",
       "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
@@ -361,6 +363,16 @@ describe("dispatchToolSpecs", () => {
     ]);
   });
 
+  test("dispatch_next_issue takes a project key and an optional JSON flag", () => {
+    const schema = schemaFor("dispatch_next_issue");
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(true);
+    expect(schema.safeParse({ project: "CORE", json: true }).success).toBe(true);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", json: "true" }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", priority: 0 }).success).toBe(false);
+    expectNotAProjectKey(schema, [{ project: "" }, { project: "core" }]);
+  });
+
   test("dispatch_delivery_rank checks the route's JSON body shape without checking rank semantics", () => {
     const schema = schemaFor("dispatch_delivery_rank");
     const body = { returned: [], starting: [] };
@@ -378,6 +390,10 @@ describe("dispatchToolSpecs", () => {
         body: { returned: ["not a key", "not a key"], starting: [], waiting: ["elsewhere"] },
       }).success
     ).toBe(true);
+    expect(schema.safeParse({ body: { issues: ["CORE-1", "OPS-2"] } }).success).toBe(true);
+    expect(schema.safeParse({ body: { issues: [] } }).success).toBe(true);
+    // The across-projects route also checks key spelling, duplicates and bounds itself.
+    expect(schema.safeParse({ body: { issues: ["not a key", "not a key"] } }).success).toBe(true);
     for (const badBody of [
       null,
       [],
@@ -389,6 +405,7 @@ describe("dispatchToolSpecs", () => {
       { returned: [1], starting: [] },
       { ...body, holding: null },
       { ...body, waiting: [false] },
+      { ...body, issues: ["CORE-1"] },
       { ...body, misspelled: [] },
     ]) {
       expect(schema.safeParse({ project: "CORE", body: badBody }).success).toBe(false);
@@ -396,6 +413,21 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
     expect(schema.safeParse({ body }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", body, issue: "CORE-1" }).success).toBe(false);
+    for (const badBody of [
+      {},
+      { returned: [], starting: [] },
+      { issues: ["CORE-1"], returned: [] },
+      { issues: ["CORE-1"], starting: [] },
+      { issues: ["CORE-1"], holding: [] },
+      { issues: ["CORE-1"], waiting: [] },
+      { issues: "CORE-1" },
+      { issues: [1] },
+      { issues: ["CORE-1", false] },
+      { issues: ["CORE-1"], misspelled: [] },
+    ]) {
+      expect(schema.safeParse({ body: badBody }).success, JSON.stringify(badBody)).toBe(false);
+    }
+    expect(schema.safeParse({}).success).toBe(false);
     expectNotAProjectKey(schema, [
       { project: "", body },
       { project: "core", body },
@@ -1434,60 +1466,6 @@ describe("dispatchToolSpecs", () => {
     const description = json.properties.priority?.description;
     expect(typeof description).toBe("string");
     expect(namesMissing(description ?? "", ["P0", "P3", "null"])).toEqual([]);
-  });
-
-  // A priority of 0 needs the p0 scope, which only a person at a browser, a token its maker gave
-  // it to and a Dispatch sign-in its person ticked it for hold, so the description a host shows
-  // beside each issue tool's priority, and the command prints on its --priority row, names the
-  // scope before Dispatch refuses the write.
-  test("dispatch_issue and dispatch_issue_update say a priority of 0 needs p0", () => {
-    for (const name of ["dispatch_issue", "dispatch_issue_update"] as const) {
-      const json = z.toJSONSchema(schemaFor(name), { io: "input" }) as {
-        properties: Record<string, { description?: string }>;
-      };
-
-      expect(json.properties.priority?.description, name).toMatch(/\bp0\b/);
-    }
-  });
-
-  // A move under another parent, a clear of an issue's own priority and a new child with no
-  // priority each make work P0 where the issue they reach then takes P0 from an issue above, and
-  // Dispatch refuses them without p0 (J2 of dispatch://INFRA-5793). So the description of each
-  // argument that makes such a write, which a host shows and `dispatch <command> --help` prints,
-  // holds a sentence that names the write and says it needs p0. A sentence is the text cut at each
-  // full stop, and its words are the ones the route index test reads in the routes' own text
-  // (`TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0`), so each row reads the words and
-  // not a copy of one sentence.
-  const moves = /\bmov(?:e|es|ing)\b/i;
-  const clears = /\bclear(?:s|ing|ed)?\b/i;
-  const namesParent = /\bparent\b/i;
-  const readsP0 = /\bP0\b|\b[Pp]riority (?:of )?0\b/;
-  const needsP0 = /\bneeds? (?:the )?p0\b/i;
-  const namesArchitect = /\barchitect\b/i;
-  const newChild = [namesParent, readsP0, needsP0, namesArchitect] as const;
-  test.each([
-    ["dispatch_issue_update", "parent", "a move under it needs p0", [moves, needsP0]],
-    ["dispatch_issue_update", "priority", "a clear needs p0", [clears, needsP0]],
-    [
-      "dispatch_issue",
-      "parent",
-      "a new child of a P0 issue needs p0, but from its architect",
-      newChild,
-    ],
-    [
-      "dispatch_issue",
-      "priority",
-      "a new child of a P0 issue needs p0, but from its architect",
-      newChild,
-    ],
-  ] as const)("%s's %s says that %s", (name, field, _says, words) => {
-    const sentences = argumentDescription(name, field).split(/[.!?](?:\s+|$)/);
-
-    expect(
-      sentences.filter((sentence) => words.every((word) => word.test(sentence))),
-      `${name} --${field}: a sentence matching each of ${words.map(String).join(", ")}, among ` +
-        JSON.stringify(sentences)
-    ).not.toEqual([]);
   });
 
   test("every nullable field describes last, the one order the OMP facade keeps", () => {

@@ -38,6 +38,9 @@ import type {
   CreateVersionInput,
   CredentialPendingResponse,
   DeliveryRankDecision,
+  DeliveryRankOrder,
+  DeliveryRankOrderRequest,
+  DeliveryRankOrderUnread,
   DeliveryRankRequest,
   DeliveryRankUnread,
   DeployInput,
@@ -1668,16 +1671,17 @@ const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispa
 
 /**
  * What asking again can do once a gateway answered a request with `status`, `writes` saying
- * whether the request is a write. A GET, `#json`'s read-only POST and a keyed POST whose route
- * stores nothing (`rowStores` of its `WriteCall.row`) are reads. A status that cannot clear
- * answers the same request the same way. One that can (`gatewayClears`) may clear for a read,
- * and for a 2xx, which reaches here only for a read, a PUT or a DELETE, none of which writes
- * twice: a keyed write's 2xx is the write table's, and `#route` gives every 2xx's body that is
- * not Dispatch's JSON back as it came, or refuses one that holds a credential it presented
- * (`DispatchCredentialEchoError`), so the 2xx of `sendRoute`'s write never reaches here. A write
- * answered so may already have taken effect only when the request may have reached Dispatch
- * (`mayHaveReachedServer`: after a gateway's 5xx or 408, not its 429), where a blind retry could
- * apply it twice; otherwise it did not, and a retry may succeed as for a read.
+ * whether the request is a write. A GET, the read-only POSTs of `UNKEYED_REQUESTS` (`deliveryRank`
+ * and `deliveryRankAcross`) and a keyed POST whose route stores nothing (`rowStores` of its
+ * `WriteCall.row`) are reads. A status that cannot clear answers the same request the same way.
+ * One that can (`gatewayClears`) may clear for a read, and for a 2xx, which reaches here only for
+ * a read, a PUT or a DELETE, none of which writes twice: a keyed write's 2xx is the write table's,
+ * and `#route` gives every 2xx's body that is not Dispatch's JSON back as it came, or refuses one
+ * that holds a credential it presented (`DispatchCredentialEchoError`), so the 2xx of
+ * `sendRoute`'s write never reaches here. A write answered so may already have taken effect only
+ * when the request may have reached Dispatch (`mayHaveReachedServer`: after a gateway's 5xx or
+ * 408, not its 429), where a blind retry could apply it twice; otherwise it did not, and a retry
+ * may succeed as for a read.
  */
 function gatewayAdvice(writes: boolean, status: number): string {
   if (!gatewayClears(status)) {
@@ -1697,9 +1701,27 @@ function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
 }
 
-/** Methods sent with no key: a GET, a read-only POST declared `NoRequestKey`, or a PUT/DELETE
- *  write. Other POSTs and PATCHes use `WriteMethod`. */
-type ReadMethod = "GET" | "POST" | "PUT" | "DELETE";
+/** An unkeyed request's HTTP method and whether its failure needs write-outcome handling. */
+interface UnkeyedRequest {
+  readonly method: "GET" | DispatchApiMethod;
+  readonly writes: boolean;
+}
+
+/** Classify unkeyed requests at entry. Both named rank POSTs are reads; a caller-written
+ *  POST or PATCH (`sendRoute`) is a write regardless of its path. */
+const UNKEYED_REQUESTS = {
+  GET: { method: "GET", writes: false },
+  POST: { method: "POST", writes: true },
+  PUT: { method: "PUT", writes: true },
+  PATCH: { method: "PATCH", writes: true },
+  DELETE: { method: "DELETE", writes: true },
+  deliveryRankAcross: { method: "POST", writes: false },
+  deliveryRank: { method: "POST", writes: false },
+} as const satisfies Readonly<Record<string, UnkeyedRequest>>;
+
+/** The entries `#json` sends: a GET, the read-only POSTs, or a PUT/DELETE write. Other POSTs
+ *  and PATCHes use `WriteMethod`. */
+type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, WriteMethod>;
 
 /** The methods of a write under a key (`WriteCall`), whose 2xx is read into its row. */
 type WriteMethod = "POST" | "PATCH";
@@ -2302,13 +2324,20 @@ export class DispatchClient {
     );
   }
 
+  /** `POST /api/v1/delivery-rank` reads the order across projects without a request key. */
+  async deliveryRankAcross(
+    input: DeliveryRankOrderRequest
+  ): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
+    return this.#json("deliveryRankAcross", ["api", "v1", "delivery-rank"], input);
+  }
+
   /** `POST /api/v1/projects/{key}/delivery-rank`: a read-only computation declared `NoRequestKey`.
    *  Unlike the related-item POST, it sends no key and requires no key echo. */
   async deliveryRank(
     project: string,
     input: DeliveryRankRequest
   ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
-    return this.#json("POST", ["api", "v1", "projects", project, "delivery-rank"], input);
+    return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
   }
 
   /** `GET /api/v1/issues/{key}` with `referenced_by_count=none`: no caller of this client shows
@@ -3343,15 +3372,16 @@ export class DispatchClient {
     version: number,
     read: AsOfRead = {}
   ): Promise<ArtifactFileVersion> {
+    const { method, writes } = UNKEYED_REQUESTS.GET;
     const url = this.#url(
       ["api", "v1", "artifacts", id, "versions", String(version)],
       undefined,
       read.asOf
     );
     return this.#noRoute(async () => {
-      const { answer: response } = await this.#send("GET", url, undefined, "*/*");
+      const { answer: response } = await this.#send(method, url, writes, undefined, "*/*");
       return this.#answerAtCut(url, response, read, async () => {
-        if (!response.ok) return this.#response<never>("GET", url, response);
+        if (!response.ok) return this.#response<never>(method, url, response, writes);
         return {
           mime: response.headers.get("Content-Type") ?? "application/octet-stream",
           bytes: new Uint8Array(await response.arrayBuffer()),
@@ -3740,7 +3770,7 @@ export class DispatchClient {
    * A write's answer, read whole (`writeAnswer`), read by one rule before any caller can use it.
    * Dispatch's keyed layer names the call's key back on every answer it gives a keyed write
    * (`keyedWrites`, packages/envoy/internal/dispatch/api/request_keys.go, held by
-   * `TestEveryKeyedAnswerNamesItsKey`), on every `POST` and `PATCH` route of its table, and
+   * `TestEveryKeyedAnswerNamesItsKey`), on every keyed `POST` and `PATCH` route of its table, and
    * Dispatch answers a write's 2xx only after the write committed. So:
    * - a 2xx the table settles on (`applied`: it names this call's key back, and its body, read
    *   whole, is JSON or a status that carries none) is Dispatch's own: its row
@@ -3945,16 +3975,17 @@ export class DispatchClient {
       throw error;
     }
   }
-  /** An unkeyed request: a GET, a read-only POST, or a PUT/DELETE write. GET and POST failures
-   *  are read failures, without changing the HTTP method or its retry rules. It takes no row or
-   *  key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the client's own
-   *  signal (`#send`). `read` is a read's cut, which a read of a route that answers `as_of` sends
-   *  (`#read`): `as_of` goes where it names a cut, and the answer is read as the answer at that
-   *  cut (`#answerAtCut`), and a read of one document is told whether it is retired
+  /** An unkeyed request, named by its `UNKEYED_REQUESTS` entry: a GET, one of the read-only POSTs
+   *  (`deliveryRank`, `deliveryRankAcross`), or a PUT/DELETE write. A GET's and a read-only
+   *  POST's failures are read failures, without changing the HTTP method or its retry rules. It
+   *  takes no row or key: a keyed write goes through `#writeAnswer`. `signal` aborts it beside the
+   *  client's own signal (`#send`). `read` is a read's cut, which a read of a route that answers
+   *  `as_of` sends (`#read`): `as_of` goes where it names a cut, and the answer is read as the
+   *  answer at that cut (`#answerAtCut`), and a read of one document is told whether it is retired
    *  (`DocumentRead`). `headers` are a read's own request headers, which it sends beside the
    *  credential's (`#liveText`'s `Dispatch-Asks`). */
   async #json<T>(
-    method: ReadMethod,
+    request: JsonRequest,
     path: readonly string[],
     body?: unknown,
     query?: object,
@@ -3962,19 +3993,19 @@ export class DispatchClient {
     read: DocumentRead = {},
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
+    const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
-    const writes = method === "PUT" || method === "DELETE";
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     return this.#noRoute(async () => {
       const { answer: response } = await this.#send(
         method,
         url,
+        writes,
         encoded,
         undefined,
         signal,
-        headers,
-        writes
+        headers
       );
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
@@ -4191,15 +4222,23 @@ export class DispatchClient {
     body?: string,
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
+    const { writes } = UNKEYED_REQUESTS[method];
     const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
     const {
       answer: response,
       presented,
       earlierPresentations,
-    } = await this.#send(method, url, encoded);
-    if (!response.ok) return { payload: await this.#response(method, url, response) };
-    const answer = await this.#routeAnswer(method, url, response, presented, earlierPresentations);
+    } = await this.#send(method, url, writes, encoded);
+    if (!response.ok) return { payload: await this.#response(method, url, response, writes) };
+    const answer = await this.#routeAnswer(
+      method,
+      url,
+      response,
+      presented,
+      earlierPresentations,
+      writes
+    );
     // A 2xx at a cut names it (`Dispatch-As-Of`) and the fields it left out, which the caller is
     // told once the answer passed every check above.
     this.#answeredAtCut(url, response, read);
@@ -4214,7 +4253,8 @@ export class DispatchClient {
     url: string,
     response: Response,
     presented: Readonly<Record<string, string>>,
-    earlierPresentations: readonly Readonly<Record<string, string>>[]
+    earlierPresentations: readonly Readonly<Record<string, string>>[],
+    writes: boolean
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
@@ -4239,7 +4279,7 @@ export class DispatchClient {
         if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
           throw new DispatchCredentialEchoError(response.status);
         }
-        return { payload: this.#payloadOf(method, url, { response, text, json }) };
+        return { payload: this.#payloadOf(method, url, { response, text, json }, writes) };
       }
     }
     return { body: bytes, type: response.headers.get("Content-Type") ?? undefined };
@@ -4283,8 +4323,8 @@ export class DispatchClient {
    * presentation before that one (`SentRequest.earlierPresentations`): the dead token's, where it
    * told the credential, and each waited-out send's, so `#route` checks a 2xx against each.
    * Keyed POST/PATCH calls go through `#sendWrite` instead. `headers` go out on each presentation
-   * beside the credential's own. `writes` defaults to any method but GET. `#json` overrides it
-   * for a read-only POST, without changing the method sent or the waits `waitsOut` permits.
+   * beside the credential's own. `writes` is the classification the request entry decided
+   * (`UNKEYED_REQUESTS`), without changing the method sent or the waits `waitsOut` permits.
    *
    * A PUT, a DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
    * a write all the same, with no key to ask again under, so the following endings, after which
@@ -4305,11 +4345,11 @@ export class DispatchClient {
   async #send(
     method: string,
     url: string,
+    writes: boolean,
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>,
-    writes = method !== "GET"
+    headers?: Readonly<Record<string, string>>
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
     let toldStale = false;
@@ -4388,7 +4428,7 @@ export class DispatchClient {
 
   /** One request of `#send`'s (a read, a PUT, a DELETE or `sendRoute`'s write), presenting the
    *  credential for it, and the headers it presented; `signal` aborts it beside the client's own
-   *  signal, and `headers` are the request's own. `writes` has the same default as `#send`.
+   *  signal, and `headers` are the request's own. `writes` is the classification `#send` received.
    *  A write's answer comes back with its body read whole under that same signal. A read's comes
    *  back unread, for its caller to read. A write that got no definitive answer is thrown as
    *  `#send` says: a `DispatchWriteUnsettledError` of one attempt, naming the request and how it
@@ -4400,7 +4440,7 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     headers: Readonly<Record<string, string>> | undefined,
-    writes = method !== "GET"
+    writes: boolean
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
     // The call's own deadline and the client's, which the credential is given too, less the
     // request's reserve (`#credentialSignal`): a broker credential waiting on a pod's missing
@@ -5123,12 +5163,7 @@ export class DispatchClient {
    * them. It is no gateway's page, so nothing asks it again; `fileVersion` reads such bytes, and
    * `#routeAnswer` gives them back as they came.
    */
-  async #response<T>(
-    method: string,
-    url: string,
-    response: Response,
-    writes = method !== "GET"
-  ): Promise<T> {
+  async #response<T>(method: string, url: string, response: Response, writes: boolean): Promise<T> {
     if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
@@ -5147,13 +5182,13 @@ export class DispatchClient {
   }
 
   /** `#response`'s reading of an answer whose body was read already: `text`, and `json` its parse
-   *  where it is typed JSON and parses. `writes` says whether the request is a write, for a
-   *  gateway's advice (`gatewayAdvice`): any method but `GET` unless the call says otherwise. */
+   *  where it is typed JSON and parses. `writes` is the caller's classification, for a
+   *  gateway's advice (`gatewayAdvice`). */
   #payloadOf<T>(
     method: string,
     url: string,
     answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
-    writes = method !== "GET"
+    writes: boolean
   ): T {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;

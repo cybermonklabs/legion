@@ -704,9 +704,9 @@ export async function runDispatchCli(
   // The session this call acts as is the session a broker trade writes under, and the command
   // takes the token files (hostedDispatch).
   const resolved = await hostedDispatch(file, env, { cwd: io.cwd, session: sessionId });
-  // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
-  // standard error, so its standard output is the object alone. `dispatch api`'s are held until
-  // its answer is known (`held`).
+  // A call whose whole output is one JSON object (`printsJson`, or `dispatch delivery-rank`, which
+  // always prints its answer as JSON) prints the CLI's own lines on standard error, so its
+  // standard output is the object alone. `dispatch api`'s are held until its answer is known (`held`).
   const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);

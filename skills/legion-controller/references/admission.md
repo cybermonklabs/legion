@@ -14,7 +14,7 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   When the wait ends, the same run takes its row back in that pass, even above `admission.cap`.
   The ceiling and admission signals stop only new runs, never a continuation.
   No priority level bypasses them.
-  Dispatch orders new work under the project's delivery-rank setting.
+  Dispatch orders new work by one shared delivery rank across projects.
   A post-review `blocked_by` link in accepting, retro or merging is not a wait and releases no row.
 
 - `admission.trees`: the roots of live trees.
@@ -22,12 +22,14 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   A root waiting on a person or design approval remains here without reserving a slot.
 
 - `admission.waiting`: the line, in order.
-  Dispatch decides the order of the line.
+  Dispatch decides the order of the line: one board order across projects, where an issue ranks by its board place, creation time and key, at least as high as each unfinished issue it blocks, and no priority and no project orders it.
   In each band, returned work stands first, oldest first, then new starts in Dispatch's order.
-  Under board rank alone there is one band.
-  An unread Dispatch decision stops new runs, not permitted continuations. Read `admission.rank.unread` for the reason.
-  `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves.
-  `waitingLine.priority` gives the decision's band under priority first.
+  Dispatch decides one band; only a Dispatch release before the one board order decides priority bands.
+  An unread Dispatch decision stops new runs, not permitted continuations.
+  Read `admission.rank.unread` for the reason.
+  This includes a Dispatch release with no delivery-rank route; a local display order admits nothing.
+  `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves; under the one board order neither places an issue in the line.
+  `waitingLine.priority` gives the decision's band only in a decision of such an earlier Dispatch release.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
 
 - `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.

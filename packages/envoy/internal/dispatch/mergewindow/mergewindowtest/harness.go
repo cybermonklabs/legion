@@ -577,8 +577,9 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 }
 
-// Issue writes issue key of project at priority (none for a negative one) and board rank, as a
-// new issue or over the one there. A new issue is created now, as Dispatch creates one.
+// Issue writes issue key of project, open, at priority (none for a negative priority) and board
+// rank rank, as a new issue or over the one there. A new issue is created now, as Dispatch creates
+// one. The window ranks it by board rank, then creation time, then key; its priority orders nothing.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
 	h.writeIssue(key, project, priority, rank, nil)
@@ -609,6 +610,34 @@ func (h *Harness) writeIssue(key, project string, priority int, rank string, cre
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank, created_at)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5, coalesce($6::timestamptz, now()))
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, p, rank, created)
+}
+
+// BlockedBy records issue as blocked by each of targets: each target is a start prerequisite of
+// issue, and inherits its rank while both are unfinished.
+func (h *Harness) BlockedBy(issue string, targets ...string) {
+	h.t.Helper()
+	h.Exec(`insert into issue_links (issue_key, kind, target_key) select $1, 'blocked_by', unnest($2::text[])`, issue, targets)
+}
+
+// Done closes issue key: a link to or from it lends no rank any more.
+func (h *Harness) Done(key string) {
+	h.t.Helper()
+	h.Exec(`update issues set status = 'done', closed_at = now() where key = $1`, key)
+}
+
+// Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
+// blocked by issue: issue's unfinished dependency closure holds them all, so with n past
+// deliveryrank.MaxClosure the window reads no rank of issue.
+func (h *Harness) Dependents(issue, project string, n int) {
+	h.t.Helper()
+	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
+	h.Exec(`
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
+		from generate_series(1, $2::int) n`, project, n)
+	h.Exec(`
+		insert into issue_links (issue_key, kind, target_key)
+		select $1::text || '-' || n, 'blocked_by', $3::text from generate_series(1, $2::int) n`, project, n, issue)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the

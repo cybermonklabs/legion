@@ -2,20 +2,27 @@ package delivery
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// windowIssuesQuery reads each issue of $1 as the window ranks it: its project, its own board
-// rank, and the priority it resolves to (refs.IssuePriorityTerms).
-var windowIssuesQuery = `
+// everyProject is the visibility rule of the window's rank read: Dispatch's own process judges
+// the window and reads the issues of every project.
+func everyProject(string, bool) bool { return true }
+
+// windowPrioritiesQuery reads the priority each issue of $1 resolves to (refs.IssuePriorityTerms),
+// which the snapshot carries for its readers and no rule of the window reads.
+var windowPrioritiesQuery = `
 	with recursive subjects as (select unnest($1::text[]) as key), ` + refs.IssuePriorityTerms + `
-	select i.key, i.project_key, i.rank, ` + refs.IssuePriorityResolved + `
+	select i.key, ` + refs.IssuePriorityResolved + `
 	from issues i
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
@@ -44,15 +51,21 @@ type windowStore interface {
 var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
 
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
-// (WindowSnapshotInput), with the rank of each issue the pull requests name, read with a's rename
-// pairs, so that the read also gives each pull request's linking issue (windowLinkedFrom), in the
-// one statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
-// repository in check mode it holds each pull request with that mode's approval evidence and that
-// evidence (windowCheckEvidence, windowPullRequest). It reads in one read-only REPEATABLE READ
-// transaction, so the facts and the queue record it reads are one snapshot of the database: a
-// queue read writes both in one transaction, and one that commits between two of its statements
-// changes neither, rather than leaving facts older than the record, which BuildSnapshot would take
-// for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's snapshots
+// (WindowSnapshotInput), with the delivery rank of each issue the window ranks a pull request by
+// (windowIssueKey), read by deliveryrank's loader (deliveryrank.LoadEach) over every project: each
+// issue's own board place and the effective rank it inherits through every unfinished blocked_by
+// link that waits on it. It reads with a's rename pairs, so that the read also gives each pull
+// request's linking issue (windowLinkedFrom), in the one statement of the head rows, and with a's
+// approval check (WithApprovalCheck), so that in a repository in check mode it holds each pull
+// request with that mode's approval evidence and that evidence (windowCheckEvidence,
+// windowPullRequest). Each issue whose rank it reads carries the priority it resolves to
+// (windowPrioritiesQuery), which ranks nothing. An issue whose rank the loader cannot read (its
+// closure bound, a cycle) carries why; an issue Dispatch does not hold is left out, and
+// BuildSnapshot names it. It reads in one read-only REPEATABLE READ transaction, so the facts, the
+// queue record, the ranks and the priorities it reads are one snapshot of the database: a queue
+// read writes both in one transaction, and one that commits between two of its statements changes
+// neither, rather than leaving facts older than the record, which BuildSnapshot would take for a
+// record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's snapshots
 // through the process's own Attributor.
 func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	tx, err := db.BeginTx(ctx, windowSnapshotTx)
@@ -76,17 +89,33 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	rows, err := tx.Query(ctx, windowIssuesQuery, keys)
+	if len(keys) > deliveryrank.MaxCandidates {
+		bound := fmt.Sprintf("the pull requests name more than %d issues", deliveryrank.MaxCandidates)
+		for _, key := range keys {
+			in.Issues[key] = mergewindow.IssueFacts{Unread: bound}
+		}
+		return mergewindow.BuildSnapshot(in, now), nil
+	}
+	ranks, err := deliveryrank.LoadEach(ctx, tx, keys, everyProject)
+	if err != nil {
+		return mergewindow.Snapshot{}, err
+	}
+	rows, err := tx.Query(ctx, windowPrioritiesQuery, slices.Collect(maps.Keys(ranks.Ranked)))
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	var key string
-	var issue mergewindow.IssueFacts
-	if _, err := pgx.ForEachRow(rows, []any{&key, &issue.Project, &issue.Rank, &issue.Priority}, func() error {
-		in.Issues[key] = issue
+	var priority *int
+	if _, err := pgx.ForEachRow(rows, []any{&key, &priority}, func() error {
+		in.Issues[key] = mergewindow.IssueFacts{Ranked: ranks.Ranked[key], Priority: priority}
 		return nil
 	}); err != nil {
 		return mergewindow.Snapshot{}, err
+	}
+	for key, unread := range ranks.Unread {
+		if unread.Code != deliveryrank.RankInputMissing {
+			in.Issues[key] = mergewindow.IssueFacts{Unread: unread.Reason}
+		}
 	}
 	return mergewindow.BuildSnapshot(in, now), nil
 }

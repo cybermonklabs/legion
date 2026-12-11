@@ -341,7 +341,7 @@ const SUMMARY_LEGEND =
   "admission cap; slots: the daemon's slots line, what each slot in use is spent on (working, " +
   "stopped, person, issue, idle, each with its oldest time), the started work that waits without " +
   "a slot, and how many holders rank below the first issue that waits for one in the line's own " +
-  "order (Dispatch's delivery rank); " +
+  "order, Dispatch's delivery rank: one board order across projects; " +
   "active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
@@ -1283,8 +1283,9 @@ export function createLegionTool(deps: {
         "resume brings back a role the pause stopped. stop and suspend still run while the project is paused. An agent a " +
         "suspension holds when the project is resumed stays suspended until a resume_agent that may lift that " +
         "suspension, or the operator's legion claims resume, lifts it. " +
-        "The admission ceiling and signals stop only new runs, in Dispatch's delivery order. " +
+        "The admission ceiling and signals stop only new runs, in Dispatch's shared delivery order across projects. " +
         "A started run keeps its permission through waits and takes its slot back as soon as it is runnable, even above the ceiling. " +
+        "It needs neither free capacity nor a current rank decision; new runs need both. " +
         "No priority level bypasses admission. " +
         "replay_give_up applies again give-ups, the messages the daemon's intake gave up on because their handling kept " +
         "failing or they did not decode, which the daemon keeps whole. The daemon runs each one through the handling a " +

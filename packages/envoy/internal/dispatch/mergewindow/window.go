@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -86,10 +87,10 @@ const (
 	WaitsForLayer
 )
 
-// Holder is a ready pull request of higher rank on the default branch, or a merge-queue entry
-// confirmed at its head on the default branch, that a pull request's merge would add a conflict
-// to: Number is the holder, Layer the layer of the landing run whose change conflicts (the pull
-// request itself outside a stack), and Files the files git names.
+// Holder is a ready pull request of higher effective rank on the default branch, or a merge-queue
+// entry confirmed at its head on the default branch, that a pull request's merge would add a
+// conflict to: Number is the holder, Layer the layer of the landing run whose change conflicts
+// (the pull request itself outside a stack), and Files the files git names.
 type Holder struct {
 	Number, Layer int
 	Files         []string
@@ -159,9 +160,10 @@ type Evaluation struct {
 // it in its stack, NotJudged where the cap could not judge it or its head's check is Not judged,
 // and Held where its head's check is held by another pull request at it; a pull request at a head
 // kept as published (HeadVerdict.Kept) has none. Reason says why, in the words of its line. Rank
-// is its effective rank, each rank it counts at with its board rank; Readiness is its readiness
-// as its line says it; Since is when it became ready (zero where no time is recorded). The pass's
-// log carries all of it (admissionLog).
+// is its effective rank, each rank it counts at with its board rank, naming an issue of a private
+// project too, so only operators read it (admissionRank); Readiness is its readiness as its line
+// says it; Since is when it became ready (zero where no time is recorded). The pass's log carries
+// all of it (admissionLog).
 type Admission struct {
 	Number          int
 	Head            string
@@ -190,7 +192,9 @@ type window struct {
 	// reach is every layer each pull request's chain walked onto, a broken chain's included.
 	reach []map[int]bool
 	// sources is each pull request's effective rank: the places whose ranks it counts at,
-	// itself first, then each ready upper layer that lends it its rank (lend), in number order.
+	// itself first, then each ready upper layer that lends it its rank (lend), in number order. It
+	// counts at the highest of them: a hold compares their effective ranks alone
+	// (compareEffective), and the cap's order compares them by the total order (CompareRank).
 	sources [][]int
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
@@ -254,11 +258,13 @@ func layersByHeadRef(prs []PullRequest) map[string]int {
 }
 
 // lend adds to each pull request the ranks it inherits. A ready upper layer that lands on the
-// default branch lends its own rank to each layer below it in its validated stack run
-// (stackRun): GitHub reads a lower layer's one check for a request of that layer alone and for
-// the whole stack, so the lower layer counts at that rank for both. A layer above the lender lends
-// to the same layers, so a rank passes through every layer between. Every snapshot lends anew, so
-// a layer that is no longer ready, or no longer lands the lower layer, lends nothing more.
+// default branch lends its rank to each layer below it in its validated stack run (stackRun):
+// GitHub reads a lower layer's one check for a request of that layer alone and for the whole
+// stack, so the lower layer counts at the higher of its own rank and that one for both. A layer
+// above the lender lends to the same layers, so a rank passes through every layer between. Every
+// snapshot lends anew, so a layer that is no longer ready, or no longer lands the lower layer,
+// lends nothing more. The rank lent is the upper layer's issue's whole rank, its inheritance from
+// each unfinished issue that waits on it included.
 func (w *window) lend() {
 	for u := range w.prs {
 		if !w.holder(u) {
@@ -269,6 +275,36 @@ func (w *window) lend() {
 			w.sources[layer] = append(w.sources[layer], u)
 		}
 	}
+}
+
+// stackLending records every eligible ready upper layer that lends to each open lower pull
+// request. Both ranks must be known and name different issues, and the lender's GitHub stack
+// must have been read now. The answer selects among these facts using the caller's readable
+// rank inputs, never the window's own effective ranks. Completion supplies the stored pass time.
+func (w *window) stackLending() []deliveryrank.StackLending {
+	var lending []deliveryrank.StackLending
+	for lower := range w.prs {
+		low := &w.prs[lower]
+		if !low.Rank.Known || !low.Rank.HasIssue {
+			continue
+		}
+		for _, u := range w.sources[lower][1:] {
+			up := &w.prs[u]
+			if u == lower || !up.Rank.Known || !up.Rank.HasIssue || up.Rank.IssueKey == low.Rank.IssueKey {
+				continue
+			}
+			stack, ok := w.nativeStack(u)
+			if !ok || stack.Number <= 0 || stack.Trunk == "" {
+				continue
+			}
+			lending = append(lending, deliveryrank.StackLending{
+				Issue: low.Rank.IssueKey, PullRequest: deliveryrank.PullRequestRef{Repository: w.s.Repo, Number: low.Number},
+				Lender: up.Rank.IssueKey, LenderPullRequest: deliveryrank.PullRequestRef{Repository: w.s.Repo, Number: up.Number},
+				Stack: deliveryrank.StackRef{Repository: w.s.Repo, Number: stack.Number, Trunk: stack.Trunk},
+			})
+		}
+	}
+	return lending
 }
 
 // stackRun is u's landing run where u's stack shows it now, else nil: u's intact chain of
@@ -466,8 +502,10 @@ func (w *window) stackMates(i, j int) bool {
 	return slices.Contains(w.stackRun(i), j) || slices.Contains(w.stackRun(j), i)
 }
 
+// counts is whether rank q counts against rank x in a hold: either is not read, or q's effective
+// rank is above x's (compareEffective). A q that shares x's effective rank does not count.
 func counts(q, x DeliveryRank) bool {
-	return !q.Known || !x.Known || CompareRank(q, x) == Above
+	return !q.Known || !x.Known || compareEffective(q, x) == Above
 }
 
 // question names a layer x of a subject's landing run and a possible holder q. byRank is
@@ -482,8 +520,11 @@ type question struct {
 	noHead    bool
 }
 
-// canHold is whether a conflict answer to q confirms a holder of i: a confirmed queue entry
-// at any rank, or a ready holder above every rank of the run, never an older QueueHead.
+// canHold is whether a conflict answer to q confirms a holder of i: a confirmed merge-queue
+// holder at any rank, or a ready holder whose effective rank is strictly above every effective
+// rank the run is judged at (outranks), by its head commit, never an older QueueHead whose queue
+// place was not read. A ready holder at the run's effective rank, another issue's that shares it,
+// holds nothing.
 func (w *window) canHold(i int, q question) bool {
 	return !q.queueHead && (w.queueHolder(q.q) || w.holder(q.q) && w.outranks(q.q, w.runRanks(i, q.x)))
 }
@@ -575,8 +616,11 @@ func (w *window) runRanks(i, x int) []int {
 }
 
 // countsAgainstRun is whether q counts against layer x of i's run: one rank q counts at counts
-// against every rank the run is judged at. Comparing a holder with every rank, never one chosen,
-// keeps each layer's own rank and gives two projects at one priority no order.
+// against every rank the run is judged at (counts). A hold compares effective ranks alone, and two
+// different issues can share one, as an unfinished start prerequisite shares the rank of each
+// issue it blocks. So that is whether the highest effective rank q counts at is strictly above
+// the highest the run is judged at, where a rank not read on either side may be above any: a q at
+// the run's highest effective rank counts against nothing of it.
 func (w *window) countsAgainstRun(q, i, x int) bool {
 	ranks := w.runRanks(i, x)
 	return slices.ContainsFunc(w.sources[q], func(s int) bool {
@@ -584,18 +628,20 @@ func (w *window) countsAgainstRun(q, i, x int) bool {
 	})
 }
 
-// outranks is whether q's effective rank is above every rank of places, each read: one rank q
-// counts at, read, is above each of them. A rank not read is above none and below none.
+// outranks is whether q's effective rank is above every rank of places, each read, as a hold
+// compares them (compareEffective): one rank q counts at, read, is above each of them. A rank not
+// read is above none and below none, and an effective rank another issue shares is not above it.
 func (w *window) outranks(q int, places []int) bool {
-	return w.ranksAbove(w.sources[q], places)
+	return w.ranksAbove(w.sources[q], places, compareEffective)
 }
 
-// ranksAbove is outranks of the ranks of sources: one of them, read, is above every rank of
-// places, each read.
-func (w *window) ranksAbove(sources, places []int) bool {
+// ranksAbove is whether one of the ranks of sources, read, is above every rank of places, each
+// read, by compare: compareEffective for a hold (outranks), and CompareRank, the total order, for
+// the order in which the queue cap gives places (capOrder).
+func (w *window) ranksAbove(sources, places []int, compare func(a, b DeliveryRank) Order) bool {
 	return slices.ContainsFunc(sources, func(s int) bool {
 		return w.prs[s].Rank.Known && !slices.ContainsFunc(places, func(r int) bool {
-			return !w.prs[r].Rank.Known || CompareRank(w.prs[s].Rank, w.prs[r].Rank) != Above
+			return !w.prs[r].Rank.Known || compare(w.prs[s].Rank, w.prs[r].Rank) != Above
 		})
 	})
 }
@@ -767,10 +813,10 @@ func score(k VerdictKind) int {
 // Evaluate is the window's verdict of each head of s: one for each head a subject is at, and one
 // for each merge group, with a in place of the conflict worker. Each pull request counts at its
 // effective rank: its own, and that of each ready upper layer of its stack that lands it. A
-// head several subjects share is judged once, at the effective rank of its highest-ranked ready
-// subject: every subject at it but a queued one shows the verdict of that top subject, and
-// with tied tops the head is held only when every top is. With no ready subject at it, each keeps
-// its own verdict, and the head fails when one is Held or Not judged.
+// head several subjects share is judged once, at the highest effective rank of its ready
+// subjects: every subject at it but a queued one shows the verdict of its top subjects, those of
+// that rank, and where several share it the head is held only when every top is. With no ready
+// subject at it, each keeps its own verdict, and the head fails when one is Held or Not judged.
 // If a subject is already queued, the shared check stays successful for that stay.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
@@ -908,8 +954,10 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	return verdict
 }
 
-// tops is the places in members of the ready subjects no ready subject at the head outranks: the
-// effective rank the head is judged at. A rank not read is above none and below none.
+// tops is the places in members of the ready subjects whose effective rank no other ready subject
+// at the head is above (outranks): the subjects of the highest effective rank, at which the head
+// is judged, every one of them where several issues share it. A rank not read is above none and
+// below none.
 func (w *window) tops(members []int) []int {
 	var tops []int
 	for k, i := range members {

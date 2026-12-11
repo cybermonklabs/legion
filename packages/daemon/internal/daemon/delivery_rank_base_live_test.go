@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -93,10 +95,34 @@ func (p *deliveryRankProof) buildBase(needDaemon, needDispatch bool) {
 	p.baseDispatch = filepath.Join(work, "dispatch")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
-	p.baseStandin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	p.baseStandin, p.seedRepo, p.seedSHA = rankStandinAndSeed(t, p.root, work)
 	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
+}
+
+// rankStandinAndSeed builds the repository's OMP stand-in from root, which an archived daemon's
+// panes run in place of a model, and the fixture seed each such daemon's repository fetches, a
+// commit made in work without relying on objects in the proof checkout.
+func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
+	t.Helper()
+	standin = filepath.Join(work, "omp-standin")
+	rankRun(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	seedRepo = filepath.Join(work, "seed")
+	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
+	git.Run(work, fixturegit.InitWorkTree(seedRepo, "main")...)
+	if err := os.WriteFile(filepath.Join(seedRepo, "README"), []byte("Delivery rank fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(seedRepo, "git", "add", "README")
+	tree := git.Run(seedRepo, "git", "write-tree")
+	seedSHA = git.Run(seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
+	git.Run(seedRepo, "git", "update-ref", "refs/heads/main", seedSHA)
+	return standin, seedRepo, seedSHA
+}
+
+// rankDaemonBuild is an archived legion, its plugin contract, OMP stand-in and fixture seed.
+type rankDaemonBuild struct {
+	legion, contract, standin, seedRepo, seedSHA string
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {
@@ -108,6 +134,8 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
+// startBase runs the archived pre-reader executable with the same daemon database the new build
+// can open after it stops, through the shared released-daemon launcher.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	if p.baseLegion == "" || p.baseStandin == "" {
 		p.t.Fatalf("this step requires DELIVERY_RANK_BASE_LEGION and %s, both prebuilt", admissionStandinEnv)
@@ -119,8 +147,16 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	return launcher.startBase(r.personHandoverRig)
 }
 
+// startLegion runs build unmodified over r's database through the shared released-daemon launcher.
+func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) func() {
+	launcher := releasedDaemon{t: p.t, baseLegion: build.legion, baseStandin: build.standin,
+		baseContract: build.contract, seedRepo: build.seedRepo, seedSHA: build.seedSHA,
+		broker: p.broker, daemonLog: p.daemonLog}
+	return launcher.startBase(r.personHandoverRig)
+}
+
 func (p *deliveryRankProof) upgrade() {
-	a := p.board().project("A", rankPriority, 1)
+	a := p.board().project("A", 1)
 	stop := p.startBase(a)
 	pulse := a.file("Cursor advance", 2, nil)
 	a.patch(pulse.Key, asPerson, map[string]any{"title": "Cursor advances again"})

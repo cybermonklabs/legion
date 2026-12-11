@@ -97,6 +97,13 @@ const WRITE_REFUSAL_RETRY =
   "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
   "before sending the call again.";
 
+const PRIORITY_SCHEDULING =
+  "Numeric levels do not order delivery rank. " +
+  "The admission line, the merge window and the next issue follow board rank. " +
+  "The following P0 effects remain until a later change retires them: " +
+  "starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+  "and a holder's resolved level determines which cap counts it. ";
+
 const ASK_QUESTION_CONTRACT =
   "The question names the concrete case first: which machines, files, sessions or people, and the " +
   "numbers. It asks the choice in those terms, saying what happens to whom under each option " +
@@ -1177,6 +1184,10 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
+const DELIVERY_RANK_INPUT_RULE =
+  "With project (a valid project key), body requires returned and starting and forbids issues; " +
+  "without project, body requires issues and forbids returned, starting, holding and waiting.";
+
 /** A GitHub repository as `owner/name`, as the three source commands send it in a request path:
  *  `dispatch architecture-sync --repo` in
  *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
@@ -1447,7 +1458,9 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). " +
+            PRIORITY_SCHEDULING +
+            "To set 0, use a credential with the p0 scope " +
             "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
             "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
             "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
@@ -1600,7 +1613,9 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. " +
+            PRIORITY_SCHEDULING +
+            "A write that changes the issue's " +
             "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
             "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
             "its project's registered controller uses its own broker credential. The controller's credential must prove " +
@@ -3307,34 +3322,64 @@ export const dispatchToolSpecs = [
     validation: projectKeyValidation,
   },
   {
-    name: "dispatch_delivery_rank",
-    example: {
-      project: "CORE",
-      body: { returned: ["CORE-1"], starting: ["CORE-2"], holding: [], waiting: ["CORE-2"] },
-    },
+    name: "dispatch_next_issue",
+    example: { project: "CORE" },
     description:
-      "Read a project's delivery rank from one snapshot and print the complete answer as JSON. " +
-      "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
+      "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. " +
+      "Exclude issues with open asks or unfinished blocked_by links. " +
+      "This read needs no AskGate review or marker. " +
+      "json prints the complete rank answer. " +
+      "With no candidate, print a notice and exit 0. " +
+      "Dispatch refuses more than 2,000 candidates.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key whose next issue to read, such as CORE."),
+      json: z.boolean().describe("Print the complete rank answer as JSON.").optional(),
+    }),
+    validation: projectKeyValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_delivery_rank",
+    example: { body: { issues: ["CORE-1", "OPS-2"] } },
+    description:
+      "Read delivery rank from one snapshot and print the complete answer as JSON. " +
+      'With project, send body {"returned":["CORE-1"],"starting":["CORE-2"]}; ' +
+      "holding and waiting are optional arrays, and issues is forbidden. " +
+      'Without project, send body {"issues":["CORE-1","OPS-2"]} to rank keys of any projects; ' +
+      "returned, starting, holding and waiting are forbidden. " +
       "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
       "It answers a decision or unread with a reason, never a partial decision. " +
-      "This POST writes no row and appends no event. It needs no AskGate review or marker.",
+      "Both POSTs write no row and append no event. They need no AskGate review or marker.",
     arguments: (z) => ({
-      project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
+      project: z
+        .string()
+        .describe("Project key whose delivery rank to read; omit to rank keys of any projects.")
+        .optional(),
       body: z
         .object(
           {
             returned: z
               .array(z.string())
-              .describe("Issue keys of work that returned, in line order."),
-            starting: z.array(z.string()).describe("Issue keys of new starts."),
+              .optional()
+              .describe("Issue keys of work that returned, in line order; required with project."),
+            starting: z
+              .array(z.string())
+              .optional()
+              .describe("Issue keys of new starts; required with project."),
             holding: z
               .array(z.string())
               .optional()
-              .describe("Issue keys that already hold a slot."),
+              .describe("Issue keys that already hold a slot; only with project."),
             waiting: z
               .array(z.string())
               .optional()
-              .describe("Keys in returned or starting that wait for a slot."),
+              .describe("Keys in returned or starting that wait for a slot; only with project."),
+            issues: z
+              .array(z.string())
+              .optional()
+              .describe(
+                "Issue keys of any projects; required without project and forbidden with it."
+              ),
           },
           { strict: true }
         )
@@ -3342,7 +3387,33 @@ export const dispatchToolSpecs = [
           "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin)."
         ),
     }),
-    validation: projectKeyValidation,
+    validation: {
+      check: (value) => {
+        const { project, body } = value as {
+          readonly project?: string;
+          readonly body: {
+            readonly issues?: unknown;
+            readonly returned?: unknown;
+            readonly starting?: unknown;
+            readonly holding?: unknown;
+            readonly waiting?: unknown;
+          };
+        };
+        return project === undefined
+          ? body.issues !== undefined &&
+              body.returned === undefined &&
+              body.starting === undefined &&
+              body.holding === undefined &&
+              body.waiting === undefined
+          : projectKeyValidation.check(value) &&
+              body.returned !== undefined &&
+              body.starting !== undefined &&
+              body.issues === undefined;
+      },
+      message: DELIVERY_RANK_INPUT_RULE,
+      refusal: (value) =>
+        projectKeyValidation.check(value) ? DELIVERY_RANK_INPUT_RULE : projectKeyValidation.message,
+    },
     strict: true,
   },
   {

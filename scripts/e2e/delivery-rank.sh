@@ -16,7 +16,12 @@ if [ "$#" -ne 0 ]; then
 fi
 export GOMAXPROCS=2
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=1"
+# The driver's 45m deadline includes the selected release builds and reconcile waits.
+# A cold Go cache adds compilation work.
+# The earlier Dispatch also builds its web app and command.
+# Stack-lending steps wait for the next five-minute reconcile period.
+# CI keeps a separate 60-minute job bound. See the README's delivery-rank.sh section.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'delivery rank' delivery-rank TestDeliveryRankLive "${DELIVERY_RANK_EVIDENCE_DIR:-}" \
-  "${DELIVERY_RANK_TIMEOUT:-20m}" "${DELIVERY_RANK_DRIVER:-}"
+  "${DELIVERY_RANK_TIMEOUT:-45m}" "${DELIVERY_RANK_DRIVER:-}"
