@@ -99,6 +99,9 @@ type stack struct {
 	host          writerhold.Host
 	servers       []natsServerInfo
 	extraServer   *holdnative.Process
+	peerPorts     []int
+	peerRoutePass string
+	peerRoutes    []string
 	callout       calloutKeys
 	issuer        *holdnative.Process
 	issuerURL     string
@@ -169,6 +172,11 @@ func startStack(ctx context.Context, cfg driverConfig, opts stackOptions) (_ *st
 	}
 	if err := s.seedStreams(ctx); err != nil {
 		return nil, err
+	}
+	if s.opts.topologyKind == "undeclared-route" {
+		if err := s.startUndeclaredPeer(ctx, s.peerPorts, s.peerRoutePass, s.peerRoutes); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -584,9 +592,7 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 	}
 
 	if s.opts.topologyKind == "undeclared-route" {
-		if err := s.startUndeclaredPeer(ctx, ports[count*4:], routePass, routeURLs); err != nil {
-			return err
-		}
+		s.peerPorts, s.peerRoutePass, s.peerRoutes = ports[count*4:], routePass, routeURLs
 	}
 	return nil
 }
