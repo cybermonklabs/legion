@@ -166,7 +166,7 @@ func (p *checkProcess) wsURL(path string) string {
 // openLive opens GET /ws/live on the process with credential and reads it.
 func (p *checkProcess) openLive(t *testing.T, credential http.Header) *socketClient {
 	t.Helper()
-	return openLiveSocketAt(t, gws.DefaultDialer, p.wsURL("/ws/live"), credential).read()
+	return openLiveSocketAt(t, gws.DefaultDialer, p.wsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), credential).read()
 }
 
 // openDocument opens the document socket of artifactID on the process with credential, as the
@@ -861,7 +861,7 @@ func TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck(t *testing.T
 	checks, pings := clocktest.New(start), clocktest.New(start)
 	rig := newLiveSocketRig(t, testServerOptions{clock: checks, liveSocketClock: clocktest.Held(), liveSocketPingClock: pings}, nil)
 	check := rig.served.deps.CredentialCheck
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	firstPing := start.Add(defaultStreamHeartbeat)
 	pings.AwaitArmedAt(t, "the socket's first ping", firstPing)
 	checksWhileOpen(t, checks, nil, start.Add(check), 15, check, client.open, "the socket")
@@ -971,7 +971,7 @@ func (rig *refusedSocketRig) openHeld(t *testing.T) (*socketClient, *liveSocket,
 	t.Helper()
 	rig.person.ended.Store(false)
 	rig.writer.holdNext()
-	client := rig.open(t, gws.DefaultDialer, nil)
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", nil)
 	pinged := &atomic.Int32{}
 	client.conn.SetPingHandler(func(string) error {
 		pinged.Add(1)

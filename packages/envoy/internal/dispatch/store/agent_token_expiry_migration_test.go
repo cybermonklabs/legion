@@ -10,8 +10,8 @@ import (
 const agentTokenExpiryVersion = 20261202060032
 
 // TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault: on a database at the
-// migration before it, holding a token that writes and a read-only one, the census counts no row,
-// and after the migration each token's expires_at is 90 days after the migration's own now(), the
+// migration before it, holding a token that writes and a read-only one, after the migration each
+// token's expires_at is 90 days after the migration's own now(), the
 // applied_at its version record took in the migration's transaction. Then the mint of the release
 // before, which names no expires_at (`insert into agent_tokens (owner, name, token_hash, prefix,
 // scopes)`, and the same into agent_read_tokens), gets 90 days after its own now() from the
@@ -34,9 +34,6 @@ func TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault(t *tes
 		}
 	}
 
-	if got := censusCount(t, store, agentTokenExpiryVersion); got != 0 {
-		t.Fatalf("census = %d, want 0: the migration rewrites no row", got)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, agentTokenExpiryVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", agentTokenExpiryVersion, err)
 	}

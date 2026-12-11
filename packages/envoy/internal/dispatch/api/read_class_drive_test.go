@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -585,7 +586,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
 	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}, entries: clocktest.New(time.Now())}
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source, identityCache: identity.NewCache(world.entries)})
-	world.rig.served.readWorkers = &backgroundWork{}
+	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	viewer := personalSend("a person-scoped token", personalTokenHolding(t, world.raw, model.ScopePerson))
 	world.tracer.settle(t, "before requesting history")

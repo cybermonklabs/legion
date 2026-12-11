@@ -1,8 +1,9 @@
 import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { CellSelection } from "@milkdown/kit/prose/tables";
+import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as proseView from "@milkdown/kit/prose/view";
+import * as Y from "yjs";
 
 /** prosemirror-view's own clipboard parser. It is marked `@internal`, so the type re-export
  *  `@milkdown/kit/prose/view` builds omits it, while the runtime export is there: prosemirror-view
@@ -117,6 +118,11 @@ export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
   }
 }
 
+/** The names a copy and a paste of a table reach (`withDomGlobals`): `HTMLElement` for the DOM
+ *  round trip of a table or a heading, and `CSSStyleRule` for prosemirror-view's walk of
+ *  `document.styleSheets` as it reads clipboard HTML, a spreadsheet's included. */
+export const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
+
 export function withHTMLElementGlobal<T>(run: () => T): T {
   return withDomGlobals(["HTMLElement"], run);
 }
@@ -159,4 +165,187 @@ export function tableRows(doc: ProseMirrorNode): string[][] {
     return false;
   });
   return rows;
+}
+
+/** Each table of `doc`, as the alignment each cell of each of its rows holds. */
+export function cellAlignments(doc: ProseMirrorNode): unknown[][][] {
+  const tables: unknown[][][] = [];
+  doc.forEach((block) => {
+    if (block.type.spec.tableRole !== "table") return;
+    tables.push(
+      block.children.map((tableRow) => tableRow.children.map((cell) => cell.attrs.alignment))
+    );
+  });
+  return tables;
+}
+
+/** What `storedAlignments` reads for a cell whose element stores no `alignment`. */
+export const NOT_STORED = "not stored";
+
+/** The elements among `parent`'s children: a table's rows, or a row's cells. */
+function elementsOf(parent: Y.XmlElement): Y.XmlElement[] {
+  return parent.toArray().filter((child): child is Y.XmlElement => child instanceof Y.XmlElement);
+}
+
+/** Each table of the shared document, as the element of each cell of each of its rows. */
+export function storedCells(ydoc: Y.Doc): Y.XmlElement[][][] {
+  return ydoc
+    .getXmlFragment("prosemirror")
+    .toArray()
+    .filter(
+      (block): block is Y.XmlElement => block instanceof Y.XmlElement && block.nodeName === "table"
+    )
+    .map((table) => elementsOf(table).map(elementsOf));
+}
+
+/** Each table of the shared document, as the `alignment` each cell of each of its rows stores. */
+export function storedAlignments(ydoc: Y.Doc): unknown[][][] {
+  return storedCells(ydoc).map((rows) =>
+    rows.map((cells) =>
+      cells.map((cell) =>
+        cell.hasAttribute("alignment") ? cell.getAttribute("alignment") : NOT_STORED
+      )
+    )
+  );
+}
+
+/** A table row's cells, split on the `|`s that end a cell: one after an odd run of backslashes is
+ *  the cell's own text (GFM), which is a case of tests/paste-matrix.test.ts in its own right. */
+export function rowCells(row: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let backslashes = 0;
+  for (const character of row) {
+    if (character === "|" && backslashes % 2 === 0) {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += character;
+    }
+    backslashes = character === "\\" ? backslashes + 1 : 0;
+  }
+  cells.push(cell);
+  return cells;
+}
+
+/** A line of a Markdown table: its indent, and its cells from the first `|` on. */
+export const TABLE_ROW = /^(\s*)\|(.*\|)\s*$/;
+
+const DELIMITER_CELL = /^\s*:?-+:?\s*$/;
+
+/** Whether the row the `index`th line holds is a table's delimiter row: the row under the
+ *  table's first row, every cell of it a delimiter. */
+export function isDelimiterRow(
+  lines: readonly string[],
+  index: number,
+  cells: readonly string[]
+): boolean {
+  return (
+    index > 0 &&
+    TABLE_ROW.test(lines[index - 1] ?? "") &&
+    !TABLE_ROW.test(lines[index - 2] ?? "") &&
+    cells.every((cell) => DELIMITER_CELL.test(cell))
+  );
+}
+
+/** A delimiter cell without the padding its writer gave it: `:----------` and `:---` are the
+ *  same column, aligned left. The colons stay, because they are the column's alignment. */
+export function withoutDelimiterPadding(cell: string): string {
+  const written = cell.trim();
+  return `${written.startsWith(":") ? ":" : ""}---${written.endsWith(":") ? ":" : ""}`;
+}
+
+/** A column's alignment, as read off a delimiter row. `null` is a column aligned nowhere, which a
+ *  writer spells `---` and a cell of the live editor holds as `"none"`. */
+export type ColumnAlignment = "center" | "left" | "right" | null;
+
+/** The column alignment a header cell's `alignment` gives: `null` for the live editor's `"none"`,
+ *  which a writer spells `---`, and for no alignment at all; any other value as it is. */
+export function columnAlignmentOf(alignment: unknown): ColumnAlignment {
+  return alignment === "none" ? null : ((alignment as ColumnAlignment) ?? null);
+}
+
+/** The alignment a delimiter cell names: `---` none, `:---` left, `---:` right and `:---:`
+ *  centre. The document service reads the same four, and a column goldmark reports as
+ *  `AlignNone` has no alignment at all (`parseTableRow`,
+ *  packages/envoy/internal/dispatch/pmdoc/parse.go), which its writer writes back as `---`
+ *  (`tableAlignment`, render_table.go). */
+function alignmentOf(cell: string): ColumnAlignment {
+  const written = cell.trim();
+  const left = written.startsWith(":");
+  const right = written.endsWith(":");
+  if (left && right) return "center";
+  if (left) return "left";
+  if (right) return "right";
+  return null;
+}
+
+/** Each table of `markdown`, as the alignment its delimiter row gives each column. */
+export function delimiterAlignments(markdown: string): ColumnAlignment[][] {
+  const lines = markdown.split("\n");
+  const tables: ColumnAlignment[][] = [];
+  for (const [index, line] of lines.entries()) {
+    const row = TABLE_ROW.exec(line);
+    if (row === null) continue;
+    const cells = rowCells(row[2] ?? "").slice(0, -1);
+    if (isDelimiterRow(lines, index, cells)) tables.push(cells.map(alignmentOf));
+  }
+  return tables;
+}
+
+/** The position at the end of the one text node of `doc` that reads `text` whole. */
+export function endOfText(doc: ProseMirrorNode, text: string): number {
+  const ends: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isText && node.text === text) ends.push(pos + text.length);
+    return true;
+  });
+  if (ends.length !== 1) {
+    throw new Error(`the document holds ${ends.length} text nodes reading ${JSON.stringify(text)}`);
+  }
+  return ends[0];
+}
+
+/** The position of the cell that holds the text `text`. */
+export function cellHolding(doc: ProseMirrorNode, text: string): number {
+  const $cell = cellAround(doc.resolve(endOfText(doc, text)));
+  if ($cell === null) throw new Error(`"${text}" stands in no cell`);
+  return $cell.pos;
+}
+
+/** The clipboard a reader's copy of the editor's selection writes: a real `copy` event on the
+ *  editor's own DOM, which prosemirror-view's copy handler answers by writing its clipboard
+ *  serialization - for selected cells, the table HTML carrying `data-pm-slice` - into the event's
+ *  `DataTransfer`. */
+export function copySelection(view: EditorView): Required<Clipboard> {
+  const clipboardData = new window.DataTransfer();
+  withDomGlobals(DOM_GLOBALS, () =>
+    view.dom.dispatchEvent(
+      new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
+    )
+  );
+  return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };
+}
+
+/** Dispatches a drag event of `type` carrying `dataTransfer` to `view`'s own handlers, with the
+ *  pointer `clientY` pixels down. happy-dom lays nothing out, so the view's `posAtCoords`, which
+ *  the handlers and the editor's own drop guards read the pointer's position with, answers `at`
+ *  from now on; and happy-dom's `DragEvent` carries neither a drag's payload nor its coordinates,
+ *  which are set on the event. */
+export function drag(
+  view: EditorView,
+  type: "dragstart" | "drop",
+  dataTransfer: DataTransfer,
+  at: { inside: number; pos: number },
+  clientY = 0
+): DragEvent {
+  view.posAtCoords = () => ({ ...at });
+  const event = new window.DragEvent(type, { cancelable: true });
+  Object.defineProperties(event, {
+    clientX: { value: 0 },
+    clientY: { value: clientY },
+    dataTransfer: { value: dataTransfer },
+  });
+  view.dispatchEvent(event);
+  return event;
 }
