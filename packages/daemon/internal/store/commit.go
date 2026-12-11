@@ -212,7 +212,8 @@ type commitHooksKey struct{}
 // transaction, its pool and its options, whether its body still runs, and the error of each joined
 // write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
 // transaction from committing. A TransactWith called on a context whose scope's body still runs
-// joins that transaction (join).
+// joins that transaction (join). It also holds the moment its first OnCommitAt hook ran (ranAt),
+// zero until one has, and the values its body keeps for the rest of the transaction (Keep).
 type commitScope struct {
 	hooks             []func()
 	tx                pgx.Tx
@@ -220,6 +221,8 @@ type commitScope struct {
 	options           pgx.TxOptions
 	writing           atomic.Bool
 	savepointNotEnded error
+	ranAt             time.Time
+	kept              map[any]any
 }
 
 // scopeOf is ctx's commit scope, or nil for a context no TransactWith scopes or one an outcome
@@ -264,6 +267,24 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
+// OnCommitAt is OnCommit for a hook that writes a line which must carry the same moment as the
+// other lines of its commit: fn is handed the moment the first such hook of the transaction ran,
+// so every hook registered with OnCommitAt on one transaction reads one time, a joined write's
+// among them, and a reader joins the lines of one commit by it. The moment is taken when that
+// first hook runs, after the commit, and never at registration, so it is no earlier than what it
+// stamps. A scope's hooks run on one goroutine, one after the other, on the commit's path and on
+// the watcher's late one alike (runHooks, runWatchedHooks), so the moment needs no lock. It panics
+// where OnCommit panics.
+func OnCommitAt(ctx context.Context, fn func(at time.Time)) {
+	scope := scopeOf(ctx)
+	OnCommit(ctx, func() {
+		if scope.ranAt.IsZero() {
+			scope.ranAt = time.Now()
+		}
+		fn(scope.ranAt)
+	})
+}
+
 // CommitScoped reports whether ctx is within a transaction's commit scope (TransactWith) whose
 // write still runs: a caller that wants a hook to run once the write it just made has committed
 // can tell a transaction that will commit from a write made outside any scope, or after the
@@ -271,6 +292,33 @@ func OnCommit(ctx context.Context, fn func()) {
 func CommitScoped(ctx context.Context) bool {
 	scope := scopeOf(ctx)
 	return scope != nil && scope.writing.Load()
+}
+
+// Keep keeps value under key for the rest of ctx's transaction, where a later step of the same
+// body reads it (Kept): a fact one write of the transaction learns and a later write of it fills
+// in, which no store row holds. A joined write shares its scope's keep, and what it keeps stays
+// whether or not the join commits its rows. Outside a transaction's commit scope it keeps nothing.
+// Like the hook list, the keep is not goroutine-safe: only the goroutine that runs the
+// transaction's write calls it.
+func Keep(ctx context.Context, key, value any) {
+	scope := scopeOf(ctx)
+	if scope == nil {
+		return
+	}
+	if scope.kept == nil {
+		scope.kept = map[any]any{}
+	}
+	scope.kept[key] = value
+}
+
+// Kept is the value ctx's transaction keeps under key (Keep), nil for none and outside a
+// transaction's commit scope.
+func Kept(ctx context.Context, key any) any {
+	scope := scopeOf(ctx)
+	if scope == nil {
+		return nil
+	}
+	return scope.kept[key]
 }
 
 // Transact is TransactWith with pgx's default options: a read-write transaction that reads its id

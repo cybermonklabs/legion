@@ -141,7 +141,8 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // reviewing withdraw an earlier implementer ask before it can hold the new round. Other phases
 // keep an ask their role still owes. Without an owed ask, a move into merging (record.StandsIn)
 // asks the merger about a recorded conflict. An outstanding ask carried to another phase is
-// reconsidered with no fresh rules.
+// reconsidered with no fresh rules. Each reconsideration is logged with every input it read and
+// its answer (ConflictRuleLine).
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	issue, w := s.issue, s.walk
 	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask())
@@ -175,7 +176,11 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 	if classify.ConflictRound(*pr) && (open || record.StandsIn(issue, phase.Merging)) {
 		// With no rules the decision never answers required-check-not-green, so the ask names no
 		// check.
-		if why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil); why != "" {
+		why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil)
+		if err := e.logConflictRule(ctx, tx, conflictRuleInputs{site: conflictSitePhaseEntry, issue: issue, walk: w, pr: pr, why: why}); err != nil {
+			return err
+		}
+		if why != "" {
 			if err := e.mergeForward(ctx, tx, issue, w, pr, why, nil); err != nil {
 				return err
 			}

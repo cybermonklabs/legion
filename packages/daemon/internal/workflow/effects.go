@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -409,6 +410,25 @@ func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue stri
 // fact rolled back writes nothing and one retried after a failed commit writes it once.
 func (e *Engine) logOnCommit(ctx context.Context, msg string, args ...any) {
 	store.OnCommit(ctx, func() { e.log.Info(msg, args...) })
+}
+
+// logOnCommitAt is logOnCommit for a line that carries the moment of its commit
+// (store.OnCommitAt): every line of one commit written this way is stamped with one time, so a
+// reader joins a move's line and the phase-entry line of the same commit (PhaseEntryConflictLine)
+// by it.
+func (e *Engine) logOnCommitAt(ctx context.Context, msg string, args ...any) {
+	store.OnCommitAt(ctx, func(at time.Time) { e.infoAt(at, msg, args) })
+}
+
+// infoAt writes one Info record of msg with args stamped at, through the engine's handler, as
+// slog.Logger.Info writes one stamped with the time of its call.
+func (e *Engine) infoAt(at time.Time, msg string, args []any) {
+	if !e.log.Enabled(context.Background(), slog.LevelInfo) {
+		return
+	}
+	r := slog.NewRecord(at, slog.LevelInfo, msg, 0)
+	r.Add(args...)
+	_ = e.log.Handler().Handle(context.Background(), r)
 }
 
 // warnOnCommit is logOnCommit at Warn, for a committed fact that stalls a round and tells nobody
@@ -1657,6 +1677,10 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // architect's entry is no step of the issue's task. s is the scope of the step's task as the
 // caller read it, after any move of its task (moveTask), which only a phase worker's raise reads;
 // EnterArchitect gives the root's no-plan scope, whose walk its raise does not read.
+//
+// A phase worker's raise also fills the entry the issue's last write that changed its phase in
+// this transaction keeps for its line (enteredEntry, PhaseEntryConflictLine): the first raise of
+// the role that works the phase entered alone. It decides nothing.
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
 	movedBack bool, awaiting *record.Awaiting,
 ) (int64, string, error) {
@@ -1719,6 +1743,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	if !worker {
 		return row.Entry, row.EntryTask, nil
+	}
+	// The first entry of the entered phase's role raised after a write that changed the issue's
+	// phase is the one that write's line names (logPhaseEntry); a later start leaves it.
+	if kept, ok := store.Kept(ctx, enteredKey{issue: issue.Key}).(*enteredEntry); ok && kept.role == role && kept.entry == 0 {
+		kept.entry, kept.raisedAt = row.Entry, row.EntryRaisedAt
 	}
 	// A phase worker's entry that moves the step's worker to a different claim republishes the
 	// issue's role holders, so Dispatch's fold, which picks the holder by works_step, reaches the
