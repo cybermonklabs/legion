@@ -19,6 +19,10 @@
 -- table holds one row per release in flight and is empty between releases, so the marks are
 -- cleared rather than guessed at: each of their rows then finishes without acting, and the next
 -- idle tick decides the pod again.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 delete from issue_releases;
 alter table issue_releases
   add column first_row bigint not null check (first_row > 0),

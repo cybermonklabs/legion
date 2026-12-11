@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -66,14 +67,23 @@ func (r checkResult) String() string {
 	return fmt.Sprintf("%v exits %d, stdout %q, stderr %q", r.args, r.status, r.stdout, r.stderr)
 }
 
-// checkBoth runs check and check --exact in the fixture.
+// checkBoth runs check and check --exact in the fixture, each in a goroutine of its own, and gives
+// their results in that order. The two only read the tree: run takes the directory as an argument,
+// runCheck writes no file and starts no process, and what they share is read-only but for stdTops'
+// sync.OnceValues and the sync.Maps of scalar and globRegexp. runCommandOutput calls t.Helper alone,
+// which any goroutine may call, and no t.Fatal, which only the test's goroutine may call (Go
+// 1.27.3's testing (*common).FailNow).
 func checkBoth(t *testing.T, root string) (checkResult, checkResult) {
 	t.Helper()
 	var results [2]checkResult
+	var wg sync.WaitGroup
 	for i, args := range [][]string{{"check"}, {"check", "--exact"}} {
-		status, stdout, stderr := runCommandOutput(t, root, args...)
-		results[i] = checkResult{args, status, stdout, stderr}
+		wg.Go(func() {
+			status, stdout, stderr := runCommandOutput(t, root, args...)
+			results[i] = checkResult{args, status, stdout, stderr}
+		})
 	}
+	wg.Wait()
 	return results[0], results[1]
 }
 

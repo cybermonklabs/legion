@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -481,15 +483,19 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
 // that caller's credential may do: a frame carries no credential, so the credential the caller
 // proved here is what each of its views is answered against (liveSocket.credential). The upgrade
-// keeps gorilla's same-origin check, so another site's page cannot open the socket with a
-// person's cookie.
+// keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
+// cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
+	actor, signedIn, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
+	if signedIn && build == "" {
+		writeError(w, r, apicode.WebBuildRequired, "a signed-in page must name its build in web_build")
+		return
+	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
@@ -656,16 +662,15 @@ func (s *server) shutAllLiveSockets(code int, reason string) {
 // (server.waitBackground) waits for every socket's handler to return before the database pool
 // closes. A handler waits for its events subscriptions and, until the exit deadline, its agent
 // subscriptions. http.Server.Shutdown counts no hijacked connection, so an upgrade still in flight
-// at the signal can reach add after that wait has begun. The set takes no
-// socket from then on: its count is a sync.WaitGroup, whose count may not rise from zero beside its
-// Wait, and a socket taken after the wait returned would serve on while the pool closes.
+// at the signal can reach add after that wait has begun. The set takes no socket from then on: a
+// socket taken after the wait returned would serve on while the pool closes.
 type liveSocketSet struct {
-	mu      sync.Mutex
-	open    map[*liveSocket]struct{}
-	serving sync.WaitGroup
-	// closed is set as wait begins. It is read and set under mu, the lock add counts a socket
-	// under, so every Add either comes before the Wait or does not happen.
-	closed bool
+	mu   sync.Mutex
+	open map[*liveSocket]struct{}
+	// serving counts every open socket's handler, and refuses once wait has stopped it. wait
+	// stops it under mu, the lock add counts a socket and puts it in open under, so a socket is
+	// either counted and in open, where shutAllLiveSockets finds it, or refused.
+	serving duty.Work
 }
 
 // add counts socket among the open sockets, and answers false, counting nothing, once wait has
@@ -673,14 +678,13 @@ type liveSocketSet struct {
 func (set *liveSocketSet) add(socket *liveSocket) bool {
 	set.mu.Lock()
 	defer set.mu.Unlock()
-	if set.closed {
+	if !set.serving.Begin(1) {
 		return false
 	}
 	if set.open == nil {
 		set.open = map[*liveSocket]struct{}{}
 	}
 	set.open[socket] = struct{}{}
-	set.serving.Add(1)
 	return true
 }
 
@@ -702,10 +706,12 @@ func (set *liveSocketSet) all() []*liveSocket {
 	return sockets
 }
 
-// wait closes the set to new sockets and returns once every socket's handler has returned.
+// wait closes the set to new sockets and returns once every socket's handler has returned. It
+// stops the count under mu and waits after releasing it: a handler's remove takes mu on its way
+// out.
 func (set *liveSocketSet) wait() {
 	set.mu.Lock()
-	set.closed = true
+	set.serving.Stop()
 	set.mu.Unlock()
 	set.serving.Wait()
 }
