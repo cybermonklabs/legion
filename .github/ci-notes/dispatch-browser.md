@@ -302,7 +302,7 @@ No contracts build before the build step, where every job that runs Playwright c
 Vite resolves each `@legion/contracts` and `@legion/proof-editor` import through that package's
 own `exports` to its `src/` (contracts by `packages/contracts/package.json#browser`), so this
 build reads no built dist/ at all. .github/workflows/docs-site.yaml builds this same SPA without
-one, and so does `packages/envoy/docker/Dockerfile#RUN bun run build:web`.
+one, and so does `packages/envoy/docker/Dockerfile#bun run build:web`.
 
 The dashboard build writes `dist/THIRD_PARTY_NOTICES.txt` and fails when it cannot determine a bundled package's license.
 The build step lists that file to show it shipped with the bundle.
