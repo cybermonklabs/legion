@@ -1,17 +1,28 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -65,4 +76,112 @@ func TestDaemonSamplesPendingIntake(t *testing.T) {
 		_ = response.Body.Close()
 		return err == nil && strings.Contains(string(body), "\n"+want+"\n")
 	})
+}
+
+var errOldestRefused = errors.New("planted STREAM.MSG.GET refusal")
+var errInfoRefused = errors.New("planted CONSUMER.INFO refusal")
+
+type samplerNATS struct {
+	jetstream.JetStream
+	failInfo   atomic.Bool
+	failOldest atomic.Bool
+}
+
+func (n *samplerNATS) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := n.JetStream.Stream(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return samplerStream{Stream: stream, server: n}, nil
+}
+
+type samplerStream struct {
+	jetstream.Stream
+	server *samplerNATS
+}
+
+func (s samplerStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
+	if s.server.failInfo.Load() {
+		return nil, errInfoRefused
+	}
+	return s.Stream.Consumer(ctx, name)
+}
+
+func (s samplerStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	if s.server.failOldest.Load() {
+		return nil, errOldestRefused
+	}
+	return s.Stream.GetMsg(ctx, seq, opts...)
+}
+
+func TestSamplerWarnsWhenOnlyOldestReadFails(t *testing.T) {
+	_, address := testnats.StartInProcess(t)
+	js := workflowJetStream(t, address)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	ctx := context.Background()
+	st, err := store.Open(ctx, testdb.Database(t, "intake_sampler_warning"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read := func(context.Context, string, int64) (json.RawMessage, bool, error) { return nil, false, nil }
+	spec := intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")},
+		AckWait: 10 * time.Second, Logger: quietLogger(), ReadDispatchEvent: read, ReadDispatchProjectEvent: read}
+	server := &samplerNATS{JetStream: js}
+	consumers, err := intake.OpenConsumers(ctx, server, st.Pool(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	ctx = metrics.With(ctx, reg)
+	var logs bytes.Buffer
+	sampler := &seriesSampler{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	sampler.add("intake", 0, consumers.SampleLag)
+	publish := func(suffix string, count uint64) {
+		t.Helper()
+		if _, err := js.Publish(ctx, "notifications.github.sjawhar.legion.pr."+suffix, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the real durable's pending count", func() bool {
+			consumer, err := stream.Consumer(ctx, "legion-go-LEGION-github")
+			return err == nil && consumer.CachedInfo().NumPending == count
+		})
+	}
+	scrape := func() string {
+		response := httptest.NewRecorder()
+		reg.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+		return response.Body.String()
+	}
+	publish("1", 1)
+	sampler.tick(ctx, time.Now())
+	before := scrape()
+	var oldest string
+	for _, line := range strings.Split(before, "\n") {
+		if strings.HasPrefix(line, `legion_intake_oldest_pending_seconds{consumer="github",project="TEST"} `) {
+			oldest = line
+		}
+	}
+	if oldest == "" || strings.HasSuffix(oldest, " 0") {
+		t.Fatalf("initial oldest age was not positive: %q", oldest)
+	}
+	publish("2", 2)
+	server.failOldest.Store(true)
+	sampler.tick(ctx, time.Now())
+	after := scrape()
+	if !strings.Contains(after, "\n"+`legion_intake_pending{consumer="github",project="TEST"} 2`+"\n") || !strings.Contains(after, "\n"+oldest+"\n") {
+		t.Fatal("oldest failure did not retain age and advance pending")
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), errOldestRefused.Error()) {
+		t.Fatalf("oldest failure did not produce a sampler warning: %s", logs.String())
+	}
+	server.failOldest.Store(false)
+	server.failInfo.Store(true)
+	sampler.tick(ctx, time.Now())
+	afterInfo := scrape()
+	if !strings.Contains(afterInfo, "\n"+`legion_intake_pending{consumer="github",project="TEST"} 2`+"\n") || !strings.Contains(afterInfo, "\n"+oldest+"\n") {
+		t.Fatal("info failure changed the last sampled values")
+	}
 }

@@ -91,7 +91,8 @@ func TestGaugeRecordersReplaceTheirValues(t *testing.T) {
 	r.StreamConnections("shim", 10)
 	r.StreamQueue(11)
 	r.SessionConnections("agent", 12)
-	r.SetIntakeLag("dispatch", 13, 14*time.Second)
+	r.SetIntakePending("dispatch", 13)
+	r.SetIntakeOldest("dispatch", 14*time.Second)
 	requireSamples(t, r,
 		`legion_admission_cap{project="TEST"} 3`,
 		`legion_admission_slots{holder="working",project="TEST"} 2`,

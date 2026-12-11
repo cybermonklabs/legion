@@ -635,6 +635,9 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 		wakeOnGiveUps(ctx, spec, given)
 		store.OnCommit(ctx, func() {
 			for _, failure := range given {
+				if consumer := metricConsumer(failure.Consumer, spec.Project); consumer != "" {
+					metrics.From(ctx).IntakeMessage(consumer, metrics.IntakeGaveUp, metricScopeOfFailure(failure, spec.Project))
+				}
 				logGiveUp(spec.Logger, failure, uint64(failure.Deliveries), failure.LastError, "ack_floor", floor)
 			}
 		})

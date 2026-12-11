@@ -2,12 +2,15 @@ package intake
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/metrics"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type deliveredKey struct{}
@@ -16,11 +19,9 @@ func withDelivered(ctx context.Context, at time.Time) context.Context {
 	return context.WithValue(ctx, deliveredKey{}, at)
 }
 
-func deliveredAt(ctx context.Context) time.Time {
-	if at, ok := ctx.Value(deliveredKey{}).(time.Time); ok && !at.IsZero() {
-		return at
-	}
-	return time.Now()
+func deliveredAt(ctx context.Context) (time.Time, bool) {
+	at, ok := ctx.Value(deliveredKey{}).(time.Time)
+	return at, ok && !at.IsZero()
 }
 
 func metricConsumer(name, project string) metrics.Consumer {
@@ -52,13 +53,36 @@ func metricScope(subject, project string, fact Fact) metrics.IntakeScope {
 	return metrics.ScopeOther
 }
 
-// SampleLag retains a consumer's last values when its current read is unavailable.
-func (c *Consumers) SampleLag(ctx context.Context) {
-	reg := metrics.From(ctx)
-	for _, lag := range c.Lag(ctx) {
-		consumer := metricConsumer(lag.Name, c.spec.Project)
-		if consumer != "" && lag.Unavailable == "" {
-			reg.SetIntakeLag(consumer, int(lag.Waiting), lag.OldestAge)
+func metricScopeOfFailure(failure record.IntakeFailure, project string) metrics.IntakeScope {
+	scope := metricScope(failure.Subject, project, nil)
+	if scope == metrics.ScopeOther && strings.HasPrefix(failure.EventID, "rank:"+project+":") {
+		if key, _, ok := subjectforms.IssueEventKey(failure.Subject); ok && !projectIssueKey(key, project) {
+			return metrics.ScopeWatched
 		}
 	}
+	return scope
+}
+
+// SampleLag keeps each reading that NATS answered and reports failed reads.
+func (c *Consumers) SampleLag(ctx context.Context) error {
+	reg := metrics.From(ctx)
+	var failures []error
+	for _, lag := range c.Lag(ctx) {
+		consumer := metricConsumer(lag.Name, c.spec.Project)
+		if lag.readErr != nil {
+			read := "consumer info"
+			if lag.failedRead == lagOldestFailed {
+				read = "oldest waiting message"
+			}
+			failures = append(failures, fmt.Errorf("%s: %s: %w", lag.Name, read, lag.readErr))
+		}
+		if consumer == "" || lag.failedRead == lagInfoFailed {
+			continue
+		}
+		reg.SetIntakePending(consumer, int(lag.Waiting))
+		if lag.failedRead != lagOldestFailed {
+			reg.SetIntakeOldest(consumer, max(lag.OldestAge, 0))
+		}
+	}
+	return errors.Join(failures...)
 }

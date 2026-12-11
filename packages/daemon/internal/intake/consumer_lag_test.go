@@ -222,6 +222,12 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		{Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
 		{Name: wakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 	}
+	for i := range lags {
+		if lags[i].failedRead != lagOldestFailed || !errors.Is(lags[i].readErr, context.DeadlineExceeded) {
+			t.Errorf("%s: failed read = %v, error = %v; want the oldest read's deadline", lags[i].Name, lags[i].failedRead, lags[i].readErr)
+		}
+		lags[i].failedRead, lags[i].readErr = lagReadOK, nil
+	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)
 	}

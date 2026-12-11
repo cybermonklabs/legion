@@ -959,8 +959,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		if err == nil {
 			sampler.add("intake", 0, func(ctx context.Context) error {
-				workflow.consumers.SampleLag(ctx)
-				return nil
+				return workflow.consumers.SampleLag(ctx)
 			})
 		}
 		if err == nil {

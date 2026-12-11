@@ -54,8 +54,10 @@ func (r *Registry) IntakeWait(consumer Consumer, d time.Duration) {
 func (r *Registry) IntakeMessage(consumer Consumer, outcome IntakeOutcome, scope IntakeScope) {
 	r.add("intake_messages_total", 1, string(consumer), string(outcome), string(scope))
 }
-func (r *Registry) SetIntakeLag(consumer Consumer, pending int, oldest time.Duration) {
+func (r *Registry) SetIntakePending(consumer Consumer, pending int) {
 	r.set("intake_pending", float64(pending), string(consumer))
+}
+func (r *Registry) SetIntakeOldest(consumer Consumer, oldest time.Duration) {
 	r.set("intake_oldest_pending_seconds", oldest.Seconds(), string(consumer))
 }
 func (r *Registry) StreamBytes(class FrameClass, direction StreamDirection, n int) {

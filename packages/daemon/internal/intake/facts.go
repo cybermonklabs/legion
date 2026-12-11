@@ -3630,7 +3630,7 @@ func LookIDLine(id string) string {
 // no connection and no fact lock. The context they answer carries what they read into the turn
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
-	delivered := deliveredAt(ctx)
+	delivered, isDelivery := deliveredAt(ctx)
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	joins := store.CommitScoped(ctx)
 	timing := applyTiming(ctx, joins)
@@ -3680,7 +3680,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			result = Result{Duplicate: true}
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}
-		store.OnCommit(ctx, func() { metrics.From(ctx).FactApplied(time.Since(delivered)) })
+		if isDelivery {
+			store.OnCommit(ctx, func() { metrics.From(ctx).FactApplied(time.Since(delivered)) })
+		}
 
 		fact, apply, err := settleObserved(ctx, tx, fact)
 		if err != nil {

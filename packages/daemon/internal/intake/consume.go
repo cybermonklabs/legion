@@ -746,7 +746,18 @@ type ConsumerLag struct {
 	LastHandledAt time.Time
 	Stalled       bool
 	Unavailable   string
+	// The metrics sampler distinguishes the two reads without parsing Unavailable.
+	failedRead lagReadFailure
+	readErr    error
 }
+
+type lagReadFailure uint8
+
+const (
+	lagReadOK lagReadFailure = iota
+	lagInfoFailed
+	lagOldestFailed
+)
 
 // consumerProgress is what Lag needs of one durable consumer that JetStream does not keep: when
 // this daemon opened it (OpenConsumers) and when it last handled a message of it (Run). Run's
@@ -803,6 +814,7 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	consumer, err := c.stream.Consumer(ctx, progress.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
+		lag.failedRead, lag.readErr = lagInfoFailed, err
 		return lag
 	}
 	info := consumer.CachedInfo()
@@ -821,6 +833,7 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	oldest, err := c.oldestWaiting(read, info)
 	if err != nil {
 		lag.Unavailable = "read the oldest waiting message: " + err.Error()
+		lag.failedRead, lag.readErr = lagOldestFailed, err
 		return lag
 	}
 	if !oldest.IsZero() {
@@ -909,6 +922,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, timing *consumerSample, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
+	consumerMetric := metricConsumer(progress.name, c.spec.Project)
 	dropped := newDroppedSettlements()
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
@@ -917,7 +931,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		}
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade,
-			dropped: dropped, timing: timing, metricConsumer: metricConsumer(progress.name, c.spec.Project)}
+			dropped: dropped, timing: timing, metricConsumer: consumerMetric}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1160,12 +1174,9 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
 	delivered := time.Now()
-	if run.metricConsumer == "" && metadata != nil {
-		run.metricConsumer = metricConsumer(metadata.Consumer, spec.Project)
-	}
 	reg := metrics.From(ctx)
 	if run.metricConsumer != "" && metadata != nil {
-		reg.IntakeWait(run.metricConsumer, delivered.Sub(metadata.Timestamp))
+		reg.IntakeWait(run.metricConsumer, max(delivered.Sub(metadata.Timestamp), 0))
 	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	run.metricScope = decoded.Scope
@@ -1282,8 +1293,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 				"consumer", consumerOf(metadata), "event_id", decoded.EventID, "fact", fmt.Sprintf("%T", decoded.Fact), "limit", spec.HandlerLimit)
 		}
 	}
-	if run.metricConsumer != "" && (outcome.kind == outcomeApplied || outcome.kind == outcomeDuplicate) {
-		reg.IntakeMessage(run.metricConsumer, metrics.IntakeApplied, run.metricScope)
+	if run.metricConsumer != "" {
+		switch outcome.kind {
+		case outcomeApplied, outcomeDuplicate:
+			reg.IntakeMessage(run.metricConsumer, metrics.IntakeApplied, run.metricScope)
+		case outcomeAcked, outcomeNotStored:
+			reg.IntakeMessage(run.metricConsumer, metrics.IntakeFiltered, run.metricScope)
+		}
 	}
 
 	switch outcome.kind {

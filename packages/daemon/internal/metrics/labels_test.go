@@ -17,7 +17,8 @@ func exerciseInvalidRecorders(r *Registry, bad string) {
 		r.IntakeMessage(Consumer(a[0]), IntakeOutcome(a[1]), IntakeScope(a[2]))
 	}
 	r.IntakeWait(Consumer(bad), time.Second)
-	r.SetIntakeLag(Consumer(bad), 1, time.Second)
+	r.SetIntakePending(Consumer(bad), 1)
+	r.SetIntakeOldest(Consumer(bad), time.Second)
 	for i := range 2 {
 		a := []string{"hello", "in"}
 		a[i] = bad

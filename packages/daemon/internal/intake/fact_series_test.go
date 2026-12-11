@@ -21,9 +21,16 @@ import (
 func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	js, stream := metricJetStream(t)
 	pool := store.NewPool(migratedPool(t))
-	r := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
-	ctx = metrics.With(ctx, r)
+	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	ctx = metrics.With(ctx, reg)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.AckWait = 10 * time.Second
+	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	holder, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -32,11 +39,18 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))"); err != nil {
 		t.Fatal(err)
 	}
+	running, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() {
-		_, err := ApplyFact(withDelivered(ctx, time.Now()), pool, "dispatch", "metrics-fact", DispatchIssue{Key: "LEGION-208"})
-		done <- err
+	go func() { done <- consumers.Run(running) }()
+	defer func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Errorf("consumers: %v", err)
+		}
 	}()
+	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	payload := capturedIssueUpdatedEnvelope(t)
+	event := publish(t, js, subject, payload)
 	for {
 		var waiting bool
 		if err := pool.QueryRow(ctx, `select exists(select 1 from pg_locks where locktype='advisory' and not granted and database=(select oid from pg_database where datname=current_database()) and objid=(hashtext('legion.apply_fact')::bigint & 4294967295)::oid)`).Scan(&waiting); err != nil {
@@ -46,8 +60,6 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 			break
 		}
 		select {
-		case err := <-done:
-			t.Fatalf("apply ended before lock wait: %v", err)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		case <-time.After(10 * time.Millisecond):
@@ -57,22 +69,18 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-	case err := <-done:
-		t.Fatalf("apply ended during the held interval: %v", err)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ApplyFact(ctx, pool, "dispatch", "metrics-fact", DispatchIssue{Key: "LEGION-208"}); err != nil {
-		t.Fatal(err)
-	}
+	consumer := dispatchConsumerName(spec.Project)
+	waitAckFloor(t, stream, consumer, event.Sequence)
+	duplicate := publish(t, js, subject, payload)
+	waitAckFloor(t, stream, consumer, duplicate.Sequence)
 	w := httptest.NewRecorder()
-	r.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	reg.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	body := w.Body.String()
 	for _, expected := range []string{`legion_facts_applied_total{project="TEST"} 1`, `legion_fact_apply_seconds_count{project="TEST"} 1`} {
 		if !strings.Contains(body, "\n"+expected+"\n") {
@@ -89,6 +97,27 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 		}
 	}
 	t.Fatal("missing apply duration")
+}
+
+func TestApplyFactWithoutDeliveryDoesNotRecord(t *testing.T) {
+	pool := store.NewPool(migratedPool(t))
+	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	ctx := metrics.With(context.Background(), reg)
+	for _, source := range []string{"daemon", "outbox", "supervision", "api", "boot", "periodic"} {
+		if _, err := ApplyFact(ctx, pool, source, "direct-no-delivery", DispatchIssue{Key: "LEGION-208"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+	for _, sample := range []string{
+		`legion_facts_applied_total{project="TEST"} 0`,
+		`legion_fact_apply_seconds_count{project="TEST"} 0`,
+	} {
+		if !strings.Contains(response.Body.String(), "\n"+sample+"\n") {
+			t.Errorf("direct fact unexpectedly counted: missing %q", sample)
+		}
+	}
 }
 
 type blockingFactReader struct {
@@ -159,7 +188,7 @@ func TestApplyFactReaderLeavesPoolIdle(t *testing.T) {
 func TestALostCommitReplyRecordsOneApply(t *testing.T) {
 	rig := newFactFaultRig(t)
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
-	ctx := metrics.With(context.Background(), reg)
+	ctx := withDelivered(metrics.With(context.Background(), reg), time.Now())
 	var ran atomic.Int32
 	fired := rig.fault.Cut(factCommitMatch, testdb.CutAfterCommitRefusing)
 	done := rig.apply(ctx, "metric-unknown-commit", &ran)
@@ -194,7 +223,7 @@ func TestFactMetricDoesNotWaitForLaterCommitHooks(t *testing.T) {
 	defer cancel()
 	pool := store.NewPool(migratedPool(t))
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
-	ctx = metrics.With(ctx, reg)
+	ctx = withDelivered(metrics.With(ctx, reg), time.Now())
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
 	defer release()
