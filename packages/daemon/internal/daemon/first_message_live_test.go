@@ -53,6 +53,13 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
 	assertFirstMessageClaimVisible(t, r, implementer)
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: tester, Project: r.project, Tree: issue, Issue: issue, Role: claim.RoleTester,
+		Generation: 1, State: supervise.StateLaunching,
+		BootTokenHash: supervise.HashBootToken("planted-" + randomSuffix(t)), ServingGeneration: 1,
+	}); err != nil {
+		t.Fatalf("plant the tester claim: %v", err)
+	}
 	assertNoFirstMessageClaim(t, r, tester)
 	assertNoFirstMessageClaim(t, r, reviewer)
 	r.boot()
