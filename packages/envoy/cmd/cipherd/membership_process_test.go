@@ -176,7 +176,7 @@ var membershipWriterRows = []string{
 }
 
 func membershipRows() []string {
-	rows := []string{"throughput/tenfold-projection", "deployment/actual-merged-contract", "runner/size-one-owned-connection", "checkpoint/seed", "checkpoint/backfill", "reconciliation/restarts-from-beginning", "reconciliation/refuses-corruption", "reconciliation/refuses-multiplicity", "cancellation/no-false-ready", "compatibility/insert-history", "compatibility/no-trigger-between-files-and-phase", "anchor_rights_exact", "rights/compatibility-anchor-update-control", "serving/boot-no-backfill", "serving/unready-legacy-complete", "serving/unready-observability", "serving/no-unready-anchor-read", "serving/same-process-activation", "writers/old-during-backfill", "writers/head-during-backfill", "source_write_latency_and_lock_waits_during_backfill"}
+	rows := []string{"throughput/tenfold-projection", "deployment/actual-merged-contract", "runner/size-one-owned-connection", "checkpoint/seed", "checkpoint/backfill", "reconciliation/restarts-from-beginning", "reconciliation/refuses-corruption", "reconciliation/refuses-multiplicity", "cancellation/no-false-ready", "compatibility/insert-history", "compatibility/no-trigger-between-files-and-phase", "anchor_rights_exact", "rights/compatibility-anchor-update-control", "serving/boot-no-backfill", "serving/unready-refused", "serving/unready-observability", "serving/no-unready-anchor-read", "serving/same-process-activation", "writers/old-during-backfill", "writers/head-during-backfill", "source_write_latency_and_lock_waits_during_backfill"}
 	for _, scale := range []string{"one_times", "tenfold"} {
 		rows = append(rows, "scale/"+scale+"/complete", "initialization_duration_and_derived_bytes_per_scale/"+scale)
 	}

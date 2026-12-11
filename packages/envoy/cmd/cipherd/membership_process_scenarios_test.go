@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 func (s *membershipSuite) run(t *testing.T) {
@@ -348,12 +350,25 @@ func (s *membershipSuite) activation(t *testing.T) {
 	pageProxy := membershipDatabaseProxy(t, dsn)
 	p := membershipStartBroker(t, f, filepath.Join(s.inputs, "bin/broker"), pageProxy.url(t, dsn), public.URL)
 	public.route(t, p)
-	status, body := membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?approver="+ada+"&limit=100", nil)
-	_, cursor := body["next_after"]
-	var rows []json.RawMessage
-	_ = json.Unmarshal(body["pending"], &rows)
-	s.e.judge(t, "serving/unready-legacy-complete", status == 200 && !cursor && len(rows) > 100, map[string]any{"status": status, "next_after_present": cursor, "rows": len(rows)})
-	warnings := recordsWith(p.Log(), "broker: pending membership generation is not ready; returning the legacy complete list", map[string]any{"generation": float64(before.Generation)})
+	broker := &liveBroker{base: public.URL}
+	status, header, raw := broker.sendWithHeader(t, brokerHTTP, brokerCall{
+		method: http.MethodGet,
+		path:   "/v1/pending?approver=" + ada + "&limit=100",
+		bearer: f.dispatchToken(t),
+	})
+	var body map[string]json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &body) != nil {
+		t.Fatal("UNKNOWN: broker returned an undecodable answer")
+	}
+	var code string
+	codeErr := json.Unmarshal(body["code"], &code)
+	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
+	_, hasPending := body["pending"]
+	_, hasCursor := body["next_after"]
+	s.e.judge(t, "serving/unready-refused",
+		status == http.StatusServiceUnavailable && codeErr == nil && code == "PENDING_GENERATION_NOT_READY" && retryAfter != "" && !hasPending && !hasCursor,
+		map[string]any{"status": status, "code": code, "retry_after": retryAfter, "pending_present": hasPending, "next_after_present": hasCursor})
+	warnings := recordsWith(p.Log(), requests.PendingGenerationUnreadyMessage, map[string]any{"generation": float64(before.Generation)})
 	response, err := brokerHTTP.Get("http://" + p.MetricsAddr(t) + "/metrics")
 	metric := ""
 	if err == nil {
@@ -361,7 +376,8 @@ func (s *membershipSuite) activation(t *testing.T) {
 		_ = response.Body.Close()
 		metric = string(raw)
 	}
-	s.e.judge(t, "serving/unready-observability", len(warnings) == 1 && strings.Contains(metric, `broker_pending_generation_unready_total{generation="1"} 1`), map[string]any{"warn_count": len(warnings), "generation": before.Generation, "metric_present": strings.Contains(metric, "broker_pending_generation_unready_total")})
+	wantMetric := fmt.Sprintf(`broker_pending_generation_unready_total{generation="%d"} 1`, before.Generation)
+	s.e.judge(t, "serving/unready-observability", before.Generation == store.PendingMembershipGeneration && len(warnings) == 1 && strings.Contains(metric, wantMetric), map[string]any{"warn_count": len(warnings), "generation": before.Generation, "metric_present": strings.Contains(metric, "broker_pending_generation_unready_total")})
 	observed := pageProxy.snapshot()
 	selection, empty, candidates, loads, legacy := 0, 0, 0, 0, 0
 	for _, stmt := range observed {
@@ -382,10 +398,11 @@ func (s *membershipSuite) activation(t *testing.T) {
 	selector, args := pageProxy.selector, pageProxy.selectorArgs
 	pageProxy.mu.Unlock()
 	noScans, plan := membershipUnreadyPlan(t, db, selector, args)
-	s.e.judge(t, "serving/no-unready-anchor-read", selection == 1 && empty == 1 && candidates == 0 && loads == 0 && legacy == 1 && noScans,
+	s.e.judge(t, "serving/no-unready-anchor-read", selection == 1 && empty == 1 && candidates == 0 && loads == 0 && legacy == 0 && noScans,
 		map[string]any{"guarded_selectors": selection, "empty_candidate_rows": empty, "candidate_ids": candidates, "loading_statements": loads, "legacy_statements": legacy, "selector_sha256": membershipTextDigest(selector), "explain": plan})
 	complete := membershipStartMigrate(t, s.inputs, dsn, "membership-activation", nil).finish(t, db)
-	equal := membershipComparePages(t, s.e, db, func(q url.Values) (int, map[string]json.RawMessage) {
+	oracle := membershipOracleMachine(t, f, dsn, public.URL)
+	equal := membershipComparePages(t, s.e, db, oracle.PendingForApprover, func(q url.Values) (int, map[string]json.RawMessage) {
 		return membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?"+q.Encode(), nil)
 	})
 	s.e.judge(t, "serving/same-process-activation", complete.Exit == 0 && complete.Progress.complete() && equal && membershipIndexValidity(t, db), map[string]any{"same_pid": p.Cmd.Process.Pid, "attempt": complete, "list_equality": equal})
@@ -399,7 +416,7 @@ type membershipPlanNode struct {
 
 func membershipUnreadyPlan(t *testing.T, db *pgx.Conn, sql string, args []any) (bool, json.RawMessage) {
 	t.Helper()
-	if sql == "" || len(args) != 2 {
+	if sql == "" || len(args) != 3 {
 		return false, nil
 	}
 	var raw json.RawMessage

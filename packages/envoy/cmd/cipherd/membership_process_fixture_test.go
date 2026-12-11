@@ -4,11 +4,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -21,9 +23,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proxy"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -197,13 +207,15 @@ func membershipAwaitGate(t *testing.T, g *membershipGate, r *membershipRunning) 
 	}
 	return membershipStatement{}
 }
-func membershipStartBroker(t *testing.T, f approvalFixture, binary, dsn, public string, extra ...string) *brokerProcess {
-	t.Helper()
+func membershipBrokerEnv(f approvalFixture, dsn, public string, extra ...string) []string {
 	env := append(f.baseEnv(dsn, public), f.signInEnv()...)
 	env = append(env, metricsListenEnv, drainEnv, "BROKER_SECRETS_PREFIX="+testSecretsPrefix, "BROKER_MACHINE_LOGIN_URL="+public+"/approve")
-	env = append(env, extra...)
+	return append(env, extra...)
+}
+func membershipStartBroker(t *testing.T, f approvalFixture, binary, dsn, public string, extra ...string) *brokerProcess {
+	t.Helper()
 	cmd := exec.Command(binary)
-	cmd.Env = append(pendingEnv(t), env...)
+	cmd.Env = append(pendingEnv(t), membershipBrokerEnv(f, dsn, public, extra...)...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "membership serving broker", cmd)}
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
@@ -222,6 +234,64 @@ func membershipStopBroker(t *testing.T, p *brokerProcess) {
 	if p.Cmd.ProcessState.ExitCode() != 0 {
 		t.Fatal("UNKNOWN: serving process did not stop cleanly")
 	}
+}
+func membershipOracleMachine(t *testing.T, f approvalFixture, dsn, public string) *requests.Machine {
+	t.Helper()
+	values := map[string]string{}
+	for _, entry := range membershipBrokerEnv(f, dsn, public) {
+		name, value, _ := strings.Cut(entry, "=")
+		values[name] = value
+	}
+	cfg, err := config.Load(func(name string) string { return values[name] })
+	if err != nil {
+		t.Fatalf("load membership oracle config: %v", err)
+	}
+	storeBackend, err := backends.Lookup(cfg.Secrets.Store())
+	if err != nil {
+		t.Fatalf("lookup membership oracle secret store: %v", err)
+	}
+	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
+	if err != nil {
+		t.Fatalf("read membership oracle profiles: %v", err)
+	}
+	st, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatalf("open membership oracle store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	opened, err := storeBackend.OpenStore(t.Context(), cfg.Secrets)
+	if err != nil {
+		t.Fatalf("open membership oracle secret store: %v", err)
+	}
+	if opened.Close != nil {
+		t.Cleanup(func() { _ = opened.Close() })
+	}
+	registry := metrics.New()
+	projectClient, _ := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
+	var projectAccess projectaccess.Access
+	if projectClient != nil {
+		projectClient.Keep(st, slog.Default(), registry)
+		projectAccess = projectClient
+	}
+	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
+	loader := policyLoader(cfg, opened.Store, profiles, registry, groupReader)
+	loader.ProjectChecks = projectAccess != nil
+	serving, stopServing := context.WithCancel(t.Context())
+	t.Cleanup(stopServing)
+	identities, err := identityboot.Open(serving, cfg.Identity, issuerKeys)
+	if err != nil {
+		t.Fatalf("open membership oracle identities: %v", err)
+	}
+	current, err := loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
+	if err != nil {
+		t.Fatalf("load membership oracle policy: %v", err)
+	}
+	// Pass a non-nil empty authority matching a broker with no airlock (ReleaseRoots == "").
+	ca := proxy.NewPoolAuthority(proxy.AuthorityOptions{})
+	m := newRequestMachine(cfg, st, current, opened.Store, nil, ca, secrets.NewRetry(registry), judgeDispatch(cfg), groupReader)
+	m.Projects, m.Exchange, m.Subjects = projectAccess, identities.Registry.Policy(), identities.Registry
+	m.Issuers = identities.Issuers
+	return m
 }
 
 // The one-times SQL is the hotReadFixtureOn population: a million grants and
@@ -414,12 +484,13 @@ func membershipExpectedPages(t *testing.T, db *pgx.Conn, states []string) []memb
 	return keys
 }
 
+type membershipCompleteOracle func(context.Context, string, requests.PendingStates) ([]requests.PendingSummary, error)
 type membershipPageFetch func(url.Values) (int, map[string]json.RawMessage)
 
 // Compare each page in its SQL order and decode every boundary, including
 // timestamp ties and the pending/expired transition. Sorting the joined result
 // would conceal both a reversed page and an incorrectly placed cursor.
-func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, fetch membershipPageFetch) bool {
+func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, oracle membershipCompleteOracle, fetch membershipPageFetch) bool {
 	t.Helper()
 	ok := true
 	for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
@@ -428,22 +499,21 @@ func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, f
 		for i, key := range keys {
 			want[i] = key.ID
 		}
-		q := url.Values{"approver": {ada}, "state": states}
-		status, legacy := fetch(q)
-		var complete []struct {
-			ID string `json:"record_id"`
+		pendingStates := requests.PendingStates{
+			Pending: slices.Contains(states, "pending"),
+			Expired: slices.Contains(states, "expired"),
 		}
-		legacyErr := json.Unmarshal(legacy["pending"], &complete)
-		legacyIDs := make([]string, len(complete))
+		complete, completeErr := oracle(t.Context(), ada, pendingStates)
+		completeIDs := make([]string, len(complete))
 		for i, row := range complete {
-			legacyIDs[i] = row.ID
+			completeIDs[i] = row.RecordID
 		}
-		a, b := slices.Clone(want), slices.Clone(legacyIDs)
+		a, b := slices.Clone(want), slices.Clone(completeIDs)
 		slices.Sort(a)
 		slices.Sort(b)
-		equal := len(want) > 0 && status == 200 && legacyErr == nil && slices.Equal(a, b)
+		equal := len(want) > 0 && completeErr == nil && slices.Equal(a, b)
 		var got, cursors []string
-		q.Set("limit", "100")
+		q := url.Values{"approver": {ada}, "state": states, "limit": {"100"}}
 		terminal := false
 		for offset := 0; equal && offset <= len(want); offset += 100 {
 			status, answer := fetch(q)
@@ -482,7 +552,7 @@ func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, f
 		}
 		equal = equal && terminal && slices.Equal(got, want)
 		ok = ok && equal
-		e.write(t, map[string]any{"kind": "lists", "states": states, "authoritative_ids": want, "legacy_ids": legacyIDs, "page_ids": got, "cursors": cursors, "equal": equal})
+		e.write(t, map[string]any{"kind": "lists", "states": states, "authoritative_ids": want, "complete_ids": completeIDs, "page_ids": got, "cursors": cursors, "equal": equal})
 	}
 	return ok
 }
@@ -584,7 +654,28 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 			}
 			defer file.Close()
 			e := &membershipEvidence{file: file}
+			oracle := func(_ context.Context, approver string, states requests.PendingStates) ([]requests.PendingSummary, error) {
+				if approver != ada {
+					t.Fatalf("oracle approver=%q, want %q", approver, ada)
+				}
+				var names []string
+				if states.Pending {
+					names = append(names, "pending")
+				}
+				if states.Expired {
+					names = append(names, "expired")
+				}
+				keys := membershipExpectedPages(t, db, names)
+				rows := make([]requests.PendingSummary, len(keys))
+				for i, key := range keys {
+					rows[i] = requests.PendingSummary{RecordID: key.ID}
+				}
+				return rows, nil
+			}
 			fetch := func(q url.Values) (int, map[string]json.RawMessage) {
+				if q.Get("limit") == "" {
+					t.Fatal("membershipComparePages must not issue an unmarked HTTP oracle request")
+				}
 				keys := membershipExpectedPages(t, db, q["state"])
 				offset := 0
 				if after := q.Get("after"); after != "" {
@@ -597,21 +688,17 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 					}
 					offset = slices.IndexFunc(keys, func(key membershipListKey) bool { return key.ID == cursor.Key.ID }) + 1
 				}
-				end := len(keys)
-				explicit := q.Get("limit") != ""
-				if explicit {
-					end = min(offset+100, len(keys))
-				}
+				end := min(offset+100, len(keys))
 				page := make([]map[string]string, 0, end-offset)
 				for _, key := range keys[offset:end] {
 					page = append(page, map[string]string{"record_id": key.ID})
 				}
 				next := ""
-				if explicit && end < len(keys) {
+				if end < len(keys) {
 					raw, _ := json.Marshal(map[string]any{"v": 1, "approver": ada, "pending": slices.Contains(q["state"], "pending"), "expired": slices.Contains(q["state"], "expired"), "key": keys[end-1]})
 					next = base64.RawURLEncoding.EncodeToString(raw)
 				}
-				if explicit && offset == 0 {
+				if offset == 0 {
 					switch fault {
 					case "missing_row":
 						page = page[1:]
@@ -624,13 +711,10 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 					}
 				}
 				body, _ := json.Marshal(page)
-				answer := map[string]json.RawMessage{"pending": body}
-				if explicit {
-					answer["next_after"], _ = json.Marshal(next)
-				}
-				return 200, answer
+				nextJSON, _ := json.Marshal(next)
+				return 200, map[string]json.RawMessage{"pending": body, "next_after": nextJSON}
 			}
-			equal := membershipComparePages(t, e, db, fetch)
+			equal := membershipComparePages(t, e, db, oracle, fetch)
 			if equal != (fault == "none") {
 				t.Fatalf("membershipComparePages fault=%s equal=%t", fault, equal)
 			}

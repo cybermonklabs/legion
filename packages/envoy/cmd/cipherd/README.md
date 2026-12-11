@@ -223,12 +223,16 @@ Its nonzero native test exit is not sufficient evidence.
 Only the terminal summary's `control=CAUGHT`, with exactly the declared failed assertion
 and no missing or unrelated failure, catches it.
 
-The unready-page row observes the actual guarded selector returning no candidate
-ID, no loading query, and the legacy complete query through the wire proxy.
-It also explains that exact selector and its captured bindings on the unready
-database, requiring zero executed anchor scans.
-Activated page comparisons use authoritative SQL order, exact page contents and
-decoded cursor boundaries for all four nonempty filters.
+The unready-page rows verify that an explicit pending read before readiness is refused
+`503 PENDING_GENERATION_NOT_READY` with `Retry-After` and no `pending` or `next_after` member,
+and writes the generation-labelled warning and metric.
+Through the wire proxy, the unready-anchor row observes one guarded selector returning no candidate
+ID, no loading query and no legacy complete query.
+It also explains that exact selector with its three captured bindings, including the generation,
+on the unready database and requires zero executed anchor scans.
+Activated page comparisons check explicit `limit=100` HTTP pages against authoritative SQL order,
+the in-process `Machine.PendingForApprover` complete reader on the same scenario database,
+exact per-page contents and decoded cursor boundaries for all four nonempty filters.
 
 For the fast driver smoke only, on a disposable local PostgreSQL server:
 
