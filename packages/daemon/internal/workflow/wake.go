@@ -492,7 +492,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	switch {
 	case named.Released():
-		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)
+		return intake.Result{}, nil
 	case fact.Kind == intake.ListenerWakeRole:
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
