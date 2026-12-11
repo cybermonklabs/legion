@@ -4459,6 +4459,76 @@ test("Show more in the Dismissed view keeps the focus while the next page is rea
   }
 });
 
+test("Show more in the Dismissed view, pressed from the keyboard, keeps the focus from the press through the read it starts", async () => {
+  // The case above focuses Show more after the window has read the next page itself. Here the
+  // window draws only the first rows of the page, so nothing reads the next page until the
+  // reader's press, and that press takes Show more from idle to held under the focus.
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const restoreLayout = layDismissedRows("inbox-list", false);
+  const nextPage = Promise.withResolvers<MyRepliesResponse>();
+  const listReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
+    if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
+    if (input.cursor === "next") return nextPage.promise;
+    return Promise.resolve({ ...threadsAnswer(dismissedThreads(40)), next_cursor: "next" });
+  });
+  const reads = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    mockIssueReads(),
+    spyOn(api, "listComments").mockResolvedValue([]),
+  ];
+  const stopFixup = emulateChromiumFocusFixup();
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={["/?show=dismissed"]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <RouteProbe />
+          <main>
+            <Inbox />
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const nextReads = () =>
+    listReplies.mock.calls.filter(
+      ([input]) => input?.state === "dismissed" && input.cursor === "next"
+    ).length;
+  try {
+    await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+    await endWindowScroll();
+    const button = screen.getByRole("button", { name: `Show ${INBOX_DISMISSED_PAGE} more` });
+    act(() => button.focus({ preventScroll: true }));
+    expect(button).toHaveFocus();
+    expect(nextReads()).toBe(0);
+
+    await user.keyboard("{Enter}");
+    expect(nextReads()).toBe(1);
+    await waitFor(() => expect(button).toHaveTextContent("Loading…"));
+    expect(screen.getByRole("button", { name: "Loading…" })).toBe(button);
+    // Checked before the hold's attributes: a native `disabled` would have dropped the focus here.
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button.hasAttribute("disabled")).toBe(false);
+
+    await user.keyboard("{Enter}");
+    expect(nextReads()).toBe(1);
+    expect(button).toHaveFocus();
+  } finally {
+    await act(async () => nextPage.resolve(threadsAnswer(dismissedThreads(10, 41))));
+    view.unmount();
+    client.clear();
+    stopFixup();
+    listReplies.mockRestore();
+    for (const read of reads) read.mockRestore();
+    restoreLayout();
+    narrow();
+  }
+});
+
 test("Assign to me keeps the focus while the assignment runs", async () => {
   const user = userEvent.setup();
   const orphan = issueAsk(
