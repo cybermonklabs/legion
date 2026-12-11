@@ -376,8 +376,12 @@ interface LineRefusal {
 }
 
 /** The reader of the paragraphs of one document, whose LF view is `source`: it gives the first
- *  line of a paragraph, in document order, that Go refuses, or undefined where Go reads each of
- *  its lines as the paragraph's text. `lineReason` is the refusal of a line's text past the
+ *  line of a paragraph, in document order, that Go refuses for a reason `counts` takes, or
+ *  undefined where Go reads each of its lines as the paragraph's text or refuses it for a reason
+ *  `counts` does not take. A line's reason is that of the first of its readings that refuses it, in
+ *  Go's order; the reader goes on past a line whose reason `counts` does not take, and asks that
+ *  line none of its later readings. Left out, `counts` takes every reason, so the reader gives the
+ *  paragraph's first refused line. `lineReason` is the refusal of a line's text past the
  *  whitespace it opens with, inside a count of typed blocks, or undefined where the line is text
  *  (block-schema's `unsupportedDirectiveReason`). The block parser's reading asks it at the
  *  paragraph's count of typed blocks, and the browser's at none, since the browser's parser reads
@@ -387,7 +391,8 @@ interface LineRefusal {
  *  `source`. */
 export function paragraphLineReader(
   source: LineFeedText,
-  lineReason: (line: string, directives: number) => string | undefined
+  lineReason: (line: string, directives: number) => string | undefined,
+  counts: (reason: string) => boolean = () => true
 ): (paragraph: ParagraphLines) => LineRefusal | undefined {
   const { text } = source;
   const built = new Map<MarkdownContainer, Container | null>();
@@ -431,7 +436,7 @@ export function paragraphLineReader(
       } else if (!opensWithCheckbox) {
         reason = firstLineReason(text, offset, paragraphEnd, judges);
       }
-      if (reason !== undefined) return { offset, reason };
+      if (reason !== undefined && counts(reason)) return { offset, reason };
     }
     return undefined;
   };

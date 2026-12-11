@@ -163,13 +163,6 @@ export function treeBefore(tree: MdastNode, path: readonly number[]): MdastNode 
  *  bound. */
 const TYPED_NESTING_BOUND = unsupportedDirectiveReason(":::name{}", maxDirectiveNesting);
 
-/** `unsupportedDirectiveReason`'s refusal of `line` inside `directives` typed blocks where it is
- *  the typed nesting bound's (`TYPED_NESTING_BOUND`), and undefined for every other line. */
-function nestingBoundReason(line: string, directives: number): string | undefined {
-  const reason = unsupportedDirectiveReason(line, directives);
-  return reason === TYPED_NESTING_BOUND ? reason : undefined;
-}
-
 /** A node of the tree as the paragraph-line pass walks it. */
 interface WalkedNode {
   readonly type: string;
@@ -194,20 +187,25 @@ interface WalkedNode {
  * It walks the tree as `rejectUnsupportedDirectiveSyntax` in ./block-schema.ts walks it: the
  * nodes around each paragraph, the root among them, the container directives around it, and a
  * task item's first paragraph as the one that opens with a checkbox. It judges a paragraph with
- * the same reader (`paragraphLineReader`), whose line reason here answers the bound's refusal
- * alone. That reader asks the line reason at the paragraph's count of typed blocks, and at none
- * for the browser's reading, so a paragraph inside fewer typed blocks holds no such refusal and
- * is not read. Its reading of a typed block's opening that continues a paragraph asks no line
- * reason, and it gives a paragraph's first refused line alone, so a paragraph whose first refused
- * line has another reason holds no refusal of the bound here, as the paragraph-line pass meets
- * none in it.
+ * the same reader (`paragraphLineReader`) and the same line reason (`unsupportedDirectiveReason`),
+ * and takes the bound's refusal alone (`TYPED_NESTING_BOUND`): the reader goes on past a line Go
+ * refuses for another reason (a typed block's opening that continues the paragraph, a leaf or a
+ * malformed directive) to an opening past the bound on a later line of the same paragraph, since
+ * Go refuses that opening while it parses, before it judges any line for another reason. That
+ * reader asks the line reason at the paragraph's count of typed blocks, and at none for the
+ * browser's reading, so a paragraph inside fewer typed blocks holds no such refusal and is not
+ * read.
  */
 export function typedNestingBoundRefusal(
   tree: WalkedNode,
   file: { toString(): string }
 ): string | undefined {
   const source = lineFeedText(markdownSource(file));
-  const paragraphLineRefusal = paragraphLineReader(source, nestingBoundReason);
+  const paragraphLineRefusal = paragraphLineReader(
+    source,
+    unsupportedDirectiveReason,
+    (reason) => reason === TYPED_NESTING_BOUND
+  );
   const ancestors: WalkedNode[] = [];
   const visit = (
     node: WalkedNode,
@@ -229,7 +227,7 @@ export function typedNestingBoundRefusal(
         opensWithCheckbox,
         directives,
       });
-      if (refusal !== undefined && refusal.reason === TYPED_NESTING_BOUND) {
+      if (refusal !== undefined) {
         return `line ${lineNumber(source.text, refusal.offset)}: ${refusal.reason}`;
       }
     }
