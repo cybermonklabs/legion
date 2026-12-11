@@ -45,6 +45,12 @@ func (state *startupState) prepareServer() {
 	})
 
 	routesHandler, background := routes.New(appCtx)
+	if err := background.PrepareOpenAPI(); err != nil {
+		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+		cancel()
+		waitIntakes()
+		os.Exit(1)
+	}
 	postSystemMessage.Store(&background.PostSystemMessage)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
@@ -248,20 +254,7 @@ func (state *startupState) serve() {
 	// admission is missed: the rows those writes made pending stay so until a queue's scan claims
 	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
 	// (pglisten.Hub.Wake).
-	//
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so serve always starts it here: the
-	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
-	// place to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped (embedder, the
-	// Embedder option configureRuntime gives BuildAppContext): pacing only the queue's calls -
-	// never a live search request's own query embedding, which always goes straight through the
-	// unwrapped client - is what keeps saturating background work from taking live search down
-	// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
-	// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
-	// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
-	// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
-	// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: state.wakes.embeddings}.Paced())
+	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
@@ -286,6 +279,28 @@ func (state *startupState) serve() {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// startEmbeddingQueue logs a configured embedder's launch on the boot goroutine, so its order
+// against registration does not depend on when the queue goroutine runs.
+//
+// embedqueue.Run no-ops when its own Deps.Embedder is nil, so startEmbeddingQueue always starts
+// it: the server's embedding queue keeps coverage itself, so a later deploy that gives meaning
+// search a place to embed needs no other wiring change and no person-run step to cover existing
+// content. It gets a rate-limited wrapper around the same client api.Deps holds unwrapped
+// (embedder, the Embedder option configureRuntime gives BuildAppContext): pacing only the queue's
+// calls - never a live search request's own query embedding, which always goes straight through
+// the unwrapped client - is what keeps saturating background work from taking live search down
+// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
+// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
+// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
+// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
+// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
+func (state *startupState) startEmbeddingQueue() {
+	if state.embedder != nil {
+		slog.Info("dispatch: starting embedding queue")
+	}
+	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 
 const (

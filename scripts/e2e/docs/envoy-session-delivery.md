@@ -113,7 +113,8 @@ Then eight windows run, each with one disruption, and every event of the window 
 | h | the Claude Code session SIGKILLed and replaced by one whose id has never registered, with the window's one envelope published on that id's own agent subject, and stored, before it starts |
 
 Every server takes its port from [`lib/held-port.py`](./lib/held-port.md#libheld-portpy), never a port picked free a moment earlier.
-natsd binds the client and monitor ports the kernel chooses (`-p -1 -m -1`), and the script reads both from its log.
+natsd binds the client and monitor ports the kernel chooses (`-p -1 -m -1`) on a loopback address of its own (127.0.0.1 off Linux), and the script reads both addresses from its log;
+the proxies dial natsd there, and listen on 127.0.0.1 themselves, on their keepers' ports.
 Every other server restarts in a window, and a configuration names its port before it first starts:
 the sessions' `envoy.json` names listener `shared` and a proxy, and Dispatch's environment names listener `dispatch` and its proxy.
 So each serves on a copy of a listening socket a keeper (`held-port.py keep`, one per server) holds for the whole run:
@@ -170,7 +171,7 @@ after a Dispatch process dies holding an outbox claim, the claimed event waits o
 The run exits 0 only when every count is the expected one and the order holds.
 For each wrong count, `wrong-counts.txt` lists every transcript line that carries the marker.
 
-`--build-from <rev>` builds the listener, pi-envoy (packed by that revision's own `lib/pack-plugin.sh`), claude-envoy and the `legion` bridge from `<rev>`, extracted with `git archive <rev> | tar -x` into the run's directory, its `bun install`, pack and claude-envoy build run with the `bun` on `PATH` (`c3d09eec` and `926040d9` pin Bun 1.3.14 and both install and pack under 1.4.4).
+`--build-from <rev>` builds the listener, pi-envoy (packed by that revision's own `lib/pack-plugin.sh`), claude-envoy and the `legion` bridge from `<rev>`, extracted with `git archive <rev> | tar -x` into the run's directory, its `bun install --frozen-lockfile --ignore-scripts`, pack and claude-envoy build run with the `bun` on `PATH` (`c3d09eec` and `926040d9` pin Bun 1.3.14 and both install and pack under 1.4.4).
 claude-envoy is that tree's `scripts/build.ts --out` build when its `build.ts` takes `--out`;
 a revision whose `build.ts` does not (`c3d09eec` and `926040d9` among them) is from before pull requests stopped committing `dist/`, and its committed `dist/` and `legion/` are used.
 natsd and Dispatch stay this checkout's.

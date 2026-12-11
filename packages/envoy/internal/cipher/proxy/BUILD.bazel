@@ -92,10 +92,14 @@ go_test(
         "slack_test.go",
         "trailer_test.go",
         "upgrade_test.go",
+        "webhook_deliveries_test.go",
         "zone_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":proxy"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
