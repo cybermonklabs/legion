@@ -3241,6 +3241,95 @@ describe("an element above the alignment's size bound: the band, or the fallback
     expect(resultText(page, watch, v)).toBe(`yy${"a".repeat(999)}${"b".repeat(1_000)}`);
   });
 
+  /** Sets `checked` on the list item whose first textblock holds `blockId`. */
+  const checking =
+    (blockId: string, checked: boolean): Change =>
+    (state) =>
+      state.tr.setNodeAttribute(itemNode(state.doc, blockId).pos, "checked", checked).doc;
+
+  /** The block ids of the list item the page adds in `checkedAndAdded`, and of its paragraph. */
+  const ADDED_ITEM = "the-page-s-item";
+  const ADDED_TEXT = "the-page-s-item-text";
+
+  /**
+   * Under an item whose paragraph reads P, 999 a's and Q, and which holds a task item T, the page
+   * checks T, adds an item N after it and types v after P; Alice saw all three, drops P and Q,
+   * types `typed` at the end and Tabs the item, then unchecks her copy of T and deletes her copy
+   * of N, all in one merged frame, so no origin of her edits names the page's checked entry or N.
+   * Answers, once the page's plan, if it made one, is written: T's `checked`, each item of T's
+   * list by its block id and its text, and the paragraph's text; and the alignments it ran.
+   */
+  function checkedAndAdded(typed: string) {
+    const text = `P${"a".repeat(999)}Q`;
+    const list = seed(`- A\n- ${text}\n  - [ ] T\n`);
+    const v = textblockId(list.doc, text);
+    const t = textblockId(list.doc, "T");
+    const task = itemId(list.doc, "T");
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    const adding: Change = (state) => {
+      const { node, pos } = itemNode(state.doc, t);
+      const added = schema.nodes.list_item.create(
+        { blockId: ADDED_ITEM },
+        schema.nodes.paragraph.create({ blockId: ADDED_TEXT }, schema.text("N"))
+      );
+      return state.tr.insert(pos + node.nodeSize, added).doc;
+    };
+    page
+      .write(checking(t, true))
+      .write(adding)
+      .write(typing(v, "v", 1));
+    alice.receive(page.flush());
+    alice.write(dropsTheEnds(typed)(v)).write(tab(v));
+    alice.write(checking(t, false)).write(deleteItem(ADDED_TEXT));
+    const sizes = alignmentsOf(() => page.receiveMerged(alice.flush()));
+    expect(watch.mutated).toBe(false);
+    expect(watch.plans.length).toBeLessThanOrEqual(1);
+    const [planned] = watch.plans;
+    const result = planned === undefined ? page.doc : carried(planned);
+    const taskList = elementById(result, task).parent;
+    if (!(taskList instanceof Y.XmlElement)) throw new Error("no list holds the task item");
+    const items = taskList.toArray().map((item) => {
+      const first = item instanceof Y.XmlElement ? item.get(0) : undefined;
+      if (!(item instanceof Y.XmlElement) || !(first instanceof Y.XmlElement)) {
+        throw new Error("the task item's list holds something other than an item");
+      }
+      return [item.getAttribute("blockId"), textOf(first)];
+    });
+    const checked: unknown = elementById(result, task).getAttributes().checked;
+    return {
+      checked,
+      items,
+      paragraph: textOf(elementById(result, v)),
+      sizes,
+      task,
+      watch,
+    };
+  }
+
+  test("the page checks a task item nested in the element, adds an item after it and types v after the element's first character; the writer saw all three, deleted the element's first and last characters, Tabbed it, then unchecked its copy of the task item and deleted its copy of the added item, in one merged frame: the band matches v to its copy, which shows the writer held all three, so the uncheck and the delete stand", () => {
+    const { checked, items, paragraph, sizes, task, watch } = checkedAndAdded("");
+    expect(sizes).toEqual({ band: [[1_002, 1_000]], whole: [] });
+    expect(watch.fallbacks).toEqual([]);
+    expect(watch.plans).toEqual([]);
+    expect(checked).toBe(false);
+    expect(items).toEqual([[task, "T"]]);
+    expect(paragraph).toBe(`v${"a".repeat(999)}`);
+  });
+
+  test("the checked task item and the added item, and the writer typed 1,000 b's at the end: the element takes the fallback, nothing shows the writer held the page's checked entry, its added item or v, so the task item reads checked again, the added item comes back with its block id, and v reads twice", () => {
+    const { checked, items, paragraph, sizes, task, watch } = checkedAndAdded("b".repeat(1_000));
+    expect(sizes).toEqual({ band: [[1_002, 2_000]], whole: [] });
+    expect(watch.fallbacks).toEqual([[1_002, 2_000]]);
+    expect(checked).toBe(true);
+    expect(items).toEqual([
+      [task, "T"],
+      [ADDED_ITEM, "N"],
+    ]);
+    expect(paragraph).toBe(`vv${"a".repeat(999)}${"b".repeat(1_000)}`);
+  });
+
   /**
    * The page deletes the z of P, 500 a's, z, 499 a's and Q; Alice, who has not seen the delete,
    * types a z of her own after the 250th a, drops P and Q, types `typed` at the end and Tabs it.

@@ -134,7 +134,9 @@
         // .github/scripts/dispatch-browser-reading-rows.sh.
         "tools/leg-rows.ts",
         // __tests__/row-map.test.ts runs it as a process.
-        "tools/row-map.ts"
+        "tools/row-map.ts",
+        // README.md's carry-timing paragraph gives its command, run in a builds-linux Job.
+        "tools/carry-timing.ts"
       ],
       "playwright": {
         // packages/dispatch/package.json's e2e scripts run
@@ -221,7 +223,9 @@
     "packages/proof-editor": {
       "entry": [
         // package.json's typecheck compiles it: it has no runtime.
-        "tests/upstream-boundary.ts"
+        "tests/upstream-boundary.ts",
+        // packages/dispatch/e2e/tools/carry-timing.ts bundles it by its path for the browser.
+        "tests/carry-timing-page.ts"
       ]
     },
     "packages/envoy/internal/dispatch/pmdoc/gen": {
