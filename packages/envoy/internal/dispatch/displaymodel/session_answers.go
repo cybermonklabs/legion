@@ -41,6 +41,8 @@ type SessionAnswerWithTrees struct {
 	Href          string                    `json:"href"`
 	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
 	CommandOutcome model.SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
+	// Targeted marks a message the session's own delivery reached (model.SessionAnswer.Targeted).
+	Targeted bool `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 // SessionAnswerAskWithTree is the ask a session answer item answers, declines or replies in
@@ -65,6 +67,7 @@ func SessionAnswersWithTrees(items []model.SessionAnswer) []SessionAnswerWithTre
 			DeletedAt: item.DeletedAt, DeletedBy: item.DeletedBy, Author: item.Author, Text: item.Text,
 			DispatchWords: item.DispatchWords, Selected: item.Selected, Replaced: item.Replaced,
 			Owner: item.Owner, Ref: item.Ref, Href: item.Href, CommandOutcome: item.CommandOutcome,
+			Targeted: item.Targeted,
 		}
 		if item.Ask != nil {
 			shaped[index].Ask = &SessionAnswerAskWithTree{SessionAnswerAsk: *item.Ask}
