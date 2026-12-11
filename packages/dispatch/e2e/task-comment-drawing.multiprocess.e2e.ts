@@ -780,9 +780,10 @@ test("task drawing/picker-block against pinned main: each block row of the [[ pi
   await evidence.attach();
 });
 
-// SLOW(>=2s): the kept excerpts seeded, two callout mentions waiting on a pass of the block-index
-// reconciliation (every 30 s), and the target's Referenced by list, the picker's block rows and
-// the palette's ask hit each read on both builds.
+// SLOW(>=2s): the kept excerpts seeded, two callout mentions saved by real writes and each awaited
+// until its edge is listed, which can take a pass of the block-index reconciliation (every 30 s),
+// and the target's Referenced by list, the picker's block rows and the palette's ask hit each read
+// on both builds.
 test("task drawing/excerpt-kept against pinned main: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, draws the comment as pinned main draws it", async ({
   browser,
 }, testInfo) => {

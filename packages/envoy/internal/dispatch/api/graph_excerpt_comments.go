@@ -41,8 +41,9 @@ import (
 // A comment the cut's own reading holds as no task's empty paragraph keeps its node: what stands
 // before it, or after it on its line, in the cut stands there in the whole text too. A comment
 // taking the whole-text way with no such text at hand keeps its node, and draws as the tree of the
-// cut alone draws it: a mention's stored cut (refs.StoredExcerpts), which reconciliation can cut
-// from live text that no version holds, an ask part's and every other stored cut carry no proof
+// cut alone draws it: a mention's stored cut (refs.StoredExcerpts), which an earlier build's
+// reconciliation could cut from live text that no version held (this build cuts one only from the
+// text of the version it stamps), an ask part's and every other stored cut carry no proof
 // (graphExcerptMissNoProof), and so does a block's whose text does not have its sum or does not
 // hold the cut as its prefix; a document block of which no text is recorded at all is a gone source
 // (graphExcerptMissGone); and a whole text whose parse the element guard stopped part-way is

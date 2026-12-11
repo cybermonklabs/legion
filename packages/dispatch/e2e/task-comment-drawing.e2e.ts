@@ -954,9 +954,10 @@ test("task drawing/picker-block: the [[ picker's block rows project each documen
 });
 
 // SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
-// written and one answered, two callout mentions that wait on a pass of the block-index
-// reconciliation (every 30 s), and the target's Referenced by list, the picker's block rows and
-// the palette's ask hit each read on a page of its own.
+// written and one answered, two callout mentions saved by real writes and each awaited until its
+// edge is listed, which can take a pass of the block-index reconciliation (every 30 s), and the
+// target's Referenced by list, the picker's block rows and the palette's ask hit each read on a
+// page of its own.
 test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
   browser,
 }, testInfo) => {

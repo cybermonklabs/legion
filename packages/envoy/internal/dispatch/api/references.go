@@ -1319,7 +1319,8 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 // (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
 // not see is none. Each excerpt it replaces is cut from a text the read does not hold, so it
 // replaces the edge's source with none in the same call (refs.Edge.ReplaceExcerpt): the stored cut
-// carries no proof of the text it was cut from, which can be live text no version holds.
+// carries no proof of the text it was cut from, which an earlier build's reconciliation could cut
+// from live text no version held (this build cuts one only from the text of the version it stamps).
 func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {

@@ -16,12 +16,14 @@
  *  - an item's head, which the read cuts from the item's own text: an ask opened on the target
  *    document, listed by its question's first 240 runes (`excerptRunes`, `refs/heads.go`);
  *  - a mention's cut: a project document whose task form's heading cites the target, listed by
- *    that heading's block; and the spec of an issue whose callout's `title` cites the target, cut
- *    by the block-index reconciliation from a live text the test hook
- *    `POST /api/v1/artifacts/{id}/_test/stored-version` seeds (`storeVersion`, `seed.ts`), which
- *    differs from the stamped version it stores beyond the cut. An unindexed callout leaves the
- *    document's own mention edge listed, with the cut stored on it; an indexed one lists the
- *    callout's block, with the block's stored cut and its recorded text.
+ *    that heading's block; and the spec of an issue whose callout's `title` cites the target,
+ *    written by the issue's real create, so its live text equals the version it stores. An
+ *    unindexed callout's spec is the stamped text, whose comment is alone in its paragraph: it
+ *    leaves the document's own mention edge listed, with the cut stored on it, which stands for
+ *    a cut an earlier build stored from live text that differed only past the 480-rune cut, and
+ *    which the real save of the stamped text reproduces byte for byte. An indexed callout's spec
+ *    has words after the comment: it lists the callout's block, with the block's stored cut and
+ *    its recorded text.
  *
  *  Beside them, the excerpt-kept rows seed an answered ask, the start of whose answer an ask hit
  *  draws in the search palette (`AskHitStatus`). */
@@ -56,7 +58,7 @@ import {
   wordsAfterFixture,
 } from "./fixtures";
 import { asker, PROJECT } from "./rows";
-import { latestText, storedVersion, storeVersion, WITH_TREES } from "./seed";
+import { latestText, publishedWrite, storedVersion, WITH_TREES } from "./seed";
 import { formOf } from "./surfaces";
 import { COMMENT, type FormInput, formInputOf } from "./trees";
 
@@ -339,10 +341,10 @@ export async function seedReferencedExcerpts(): Promise<ReferencedExcerpts> {
  *  right after a comment with words after it in the block's text, a cut whose text is gone and a
  *  cut its block's text does not start with, an ask on the target whose question's head the read
  *  cuts right after a comment with words after it, a document whose task form's heading cites the
- *  target, a mention in the title of an unindexed and of an indexed callout over the form, each cut
- *  from live text with words after the comment its stamped version holds alone, an answered ask
- *  whose answer's start keeps a comment with words after it, and the issue whose Comment box hosts
- *  the picker. */
+ *  target, a mention in the title of an unindexed callout, whose stored cut stands for one an
+ *  earlier build stored from live text with words after the comment past the cut, and of an
+ *  indexed callout saved with words after the comment, an answered ask whose answer's start keeps
+ *  a comment with words after it, and the issue whose Comment box hosts the picker. */
 export interface KeptExcerpts {
   readonly target: ExcerptTarget;
   readonly citing: CitingDocument;
@@ -416,7 +418,8 @@ export async function seedKeptExcerpts(): Promise<KeptExcerpts> {
     selected: [],
     text: answerFixture.markdown,
   });
-  // The callouts' cuts wait on a pass of the block-index reconciliation, which lists both at once.
+  // Each mention waits for its edge to be listed with its cut, at most two passes of the
+  // block-index reconciliation where its write lists none in its own request.
   const [mention, ...callouts] = await Promise.all([
     seedFormMention(target),
     seedCalloutMention(target, "unindexed"),
@@ -482,28 +485,28 @@ async function seedFormMention(target: ExcerptTarget): Promise<SeededMention> {
 export interface CalloutMention extends SeededExcerpt {
   readonly indexing: CalloutIndexing;
   readonly artifactId: string;
-  /** The version the hook stored, which holds the comment alone in its task's first paragraph:
-   *  the one the block-index reconciliation stamps the cut with. */
+  /** The version the real save wrote, which the cut is stamped with and which equals the live
+   *  text: the stamped text, with the comment alone in its task's first paragraph, where the
+   *  callout is unindexed, and the text with words after the comment where it is indexed. */
   readonly version: number;
   readonly calloutId: string;
-  /** The live text's cut of the callout: its first 480 runes, which end right after the comment. */
+  /** The callout's first 480 runes, which end right after the comment: the same in both texts. */
   readonly cut: string;
 }
 
-/** Seeds a callout mention, its callout indexed or not as `indexing` says, cut through the
- *  block-index reconciliation from a live text that differs from its stamped version beyond the
- *  cut. The test hook stores the stamped text as a version of an issue created with no spec, and
- *  seeds its live tree, before that version, with the text that has words after the comment
- *  (`SeedStoredVersionForTest`: the settlement the room's append leaves owed writes no version
- *  over it). The version's insert leaves the document owed a block index, whose reconciliation
- *  indexes the live text at that version (`indexOwedDocument`): each mention's cut, the callout's
- *  first 480 runes, ends right after the comment, which is alone in its paragraph in the stamped
- *  version and has words after it in the live text.
+/** Seeds a callout mention, its callout indexed or not as `indexing` says, by the real write of an
+ *  issue whose spec is the saved text (`publishedWrite`), so the live text equals the version the
+ *  write stores. The stamped text and its twin with words after the comment share their first
+ *  480 runes, which end right after the comment, and a mention's stored cut is a block's first 480
+ *  runes (`BlockExcerptRunes`), so the cut does not depend on which of the two it was cut from.
  *
  *  An unindexed callout is no node, so no block holds the mention and the document's own mention
  *  edge is listed with the cut stored on it (`documentMentionExcerpts`), which carries no proof of
- *  its whole text: the comment keeps its node, and the miss is logged with the cause `no proven
- *  whole text`. An indexed callout's block is the edge (`heldByABlock` hides the document's), with
+ *  its whole text. Its row stands for a cut an earlier build stored from live text that differed
+ *  from the stamped version only past the cut: a real save of the stamped text stores the same cut
+ *  and stamp byte for byte, and a read cannot tell the two rows apart. The comment keeps its node,
+ *  and the miss is logged with the cause `no proven whole text`. An indexed callout is saved with
+ *  words after the comment, and its block is the edge (`heldByABlock` hides the document's), with
  *  the block's stored cut, decided on the block's latest recorded text, which its SHA-256 proves
  *  (`expectCalloutProvenance`): that text has words after the comment, so the comment keeps its
  *  node and nothing misses. */
@@ -521,40 +524,50 @@ async function seedCalloutMention(
     live.occurrences.map(({ qualifies }) => qualifies),
     `${live.name}: the comment has words after it`
   ).toEqual([false]);
-  const [callout] = live.tree.content ?? [];
-  expect(callout?.type, `${live.name} opens with a callout`).toBe("callout");
+  const cut = stamped.markdown.slice(0, BLOCK_EXCERPT_RUNES);
+  expect(cut.endsWith(COMMENT), `${stamped.name}: the cut ends right after the comment`).toBe(true);
+  expect(
+    live.markdown.slice(0, BLOCK_EXCERPT_RUNES),
+    `${live.name}: the text with words after the comment differs from the stamped text only past the cut`
+  ).toBe(cut);
+  expect(
+    live.markdown.slice(BLOCK_EXCERPT_RUNES).split("\n")[0]?.trim(),
+    `${live.name}: the words after the comment stand past the cut`
+  ).not.toBe("");
+  const saved = indexing === "unindexed" ? stamped : live;
+  const [callout] = saved.tree.content ?? [];
+  expect(callout?.type, `${saved.name} opens with a callout`).toBe("callout");
   const calloutId = callout?.attrs?.blockId;
-  if (typeof calloutId !== "string") throw new Error(`${live.name}'s callout carries no id`);
+  if (typeof calloutId !== "string") throw new Error(`${saved.name}'s callout carries no id`);
   expect(
     Buffer.byteLength(calloutId) > MAX_BLOCK_ID_BYTES,
-    `${live.name}: the callout's id is past a graph node's bound only where it is unindexed`
+    `${saved.name}: the callout's id is past a graph node's bound only where it is unindexed`
   ).toBe(indexing === "unindexed");
-  const issue = await createIssue({
-    force: true,
-    project: PROJECT,
-    title: `Mention in an ${indexing} callout`,
-  });
-  const artifactId = issue.primary_artifact_id;
-  const stored = await storeVersion(artifactId, stamped.markdown, live.yjs_update_v1_b64);
-  const version = stored.version.number;
+  const written = await publishedWrite(
+    PROJECT,
+    `Mention in an ${indexing} callout`,
+    saved.markdown
+  );
+  if (!written.accepted) {
+    throw new Error(`${saved.name}: the real save was refused: ${written.refusal}`);
+  }
+  const { artifactId, issueKey } = written;
+  // The issue's create writes its spec as the document's first version.
+  const version = 1;
   expect(
     (await storedVersion(artifactId, version)).markdown,
-    `${stamped.name}: the version holds the stamped text byte for byte`
-  ).toBe(stamped.markdown);
-  const { markdown } = await latestText(artifactId);
-  const cut = markdown.slice(0, BLOCK_EXCERPT_RUNES);
-  const endsCut = `${live.name}: the live text's cut ends right after the comment`;
-  expect(cut.endsWith(COMMENT), endsCut).toBe(true);
+    `${saved.name}: the saved version holds the text byte for byte`
+  ).toBe(saved.markdown);
   expect(
-    markdown.slice(BLOCK_EXCERPT_RUNES).split("\n")[0]?.trim(),
-    `${live.name}: the live text has words after the comment, past the cut`
-  ).not.toBe("");
+    (await latestText(artifactId)).markdown,
+    `${saved.name}: the live text equals the saved version`
+  ).toBe(saved.markdown);
   const is =
     indexing === "unindexed"
       ? (node: ReadNode): boolean => node.kind === "artifact" && node.id === artifactId
       : (node: ReadNode): boolean => node.kind === "block" && node.block_id === calloutId;
   // Where the edge never serves the cut, the failure names what it served last, and from where.
-  const what = `the block-index reconciliation lists the mention in the ${indexing} callout`;
+  const what = `the real save lists the mention in the ${indexing} callout`;
   let served: unknown = "no edge of the node";
   try {
     await awaitListed(target, what, (node, excerpt) => {
@@ -577,10 +590,10 @@ async function seedCalloutMention(
     hidden: false,
     indexing,
     is,
-    name: `a mention in an ${indexing} callout's title, cut from live text past its version`,
+    name: `a mention in an ${indexing} callout's title, cut from its saved version`,
     // The issue's spec is its own source, of one row.
     rows: (panel) => {
-      const link = panel.page().locator(`a[href^="/issues/${issue.key}/"]`);
+      const link = panel.page().locator(`a[href^="/issues/${issueKey}/"]`);
       return rowsOf(cards(panel).filter({ has: link }));
     },
     source: indexing === "unindexed" ? "document mention" : "document block",
@@ -589,7 +602,7 @@ async function seedCalloutMention(
   };
 }
 /** How long `awaitListed` waits: two passes of the block-index reconciliation, 30 s apart, and
- *  the settlement of a seeded live tree between them (`DISPATCH_TEST_SETTLE_DELAY`, 250 ms). */
+ *  the settlement of a document's live tree between them (`DISPATCH_TEST_SETTLE_DELAY`, 250 ms). */
 const LISTED_WITHIN = 75_000;
 
 /** Reads the references of `target` through the API as alice, with their trees, until one lists an
