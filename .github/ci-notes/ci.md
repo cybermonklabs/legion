@@ -1385,7 +1385,8 @@ claims this much and no more:
   rewritten as a token, and a text that is no citation is reworded so that it does not stand
   beside the path. Any other backticked text is read as prose and is not checked, so a citation
   written further from its path, as in "ci.yaml holds, among others, the `x` output", is
-  neither held nor refused. That is the stated limit of this rule, and the test shows it.
+  neither held nor refused.
+  That is the stated limit of this rule.
 
 A path word is the path of a tracked file, the end of one that holds a slash or a dot, or a
 capitalised file name such as CODEOWNERS. A backticked text with a hash in it that is no citation
@@ -1398,14 +1399,10 @@ release-push.sh is cited by its case arm, `.github/scripts/release-push.sh#relea
 holds the arm's text once, so the rename of the arm alone fails the citation, which a citation
 of its usage line would not.
 
-No file outside .github is read for its citations. The check runs in the lint job, which every
-pull request and merge group runs, since a rename can be in any file of the repository, after the
-job's setup-go and its bun install, which its scanners need, and its test,
-.github/scripts/ci-citations.test.sh, runs just before it. The TypeScript scanner's bun run
-resolves typescript from this repository, where the scanner stands: in CI from the node_modules
-that the lint job's bun install --frozen-lockfile fills from bun.lock. A local run with no
-node_modules does not fail on that: Bun installs typescript itself into its own cache, at the
-version the root package.json and bun.lock give.
+No file outside .github is read for its citations.
+The check runs in the lint job, which every pull request and merge group runs, since a rename can be in any file of the repository, after the job's setup-go and its bun install, which its scanners need.
+The TypeScript scanner's bun run resolves typescript from this repository, where the scanner stands: in CI from the node_modules that the lint job's bun install --frozen-lockfile fills from bun.lock.
+A local run with no node_modules does not fail on that: Bun installs typescript itself into its own cache, at the version the root package.json and bun.lock give.
 
 ## A lane label turns on one slow suite on a pull request
 
