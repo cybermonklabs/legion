@@ -979,7 +979,7 @@ test("writes the pane's attribution overlay and exports the chain layering it ov
     )
     expect(await readFile(overlay, "utf8")).toBe(
       unscopedTable() +
-        `\n[[--scope]]\n--when.repositories = ["${await realpath(join(workspace, ".jj", "repo"))}"]\n` +
+        `\n[[--scope]]\n--when.repositories = [${JSON.stringify(await realpath(join(workspace, ".jj", "repo")))}]\n` +
         `[--scope.templates]\ncommit_trailers = '"Omp-Session: s-1\\nDispatch: ACME-7"'\n`,
     )
   } finally {
@@ -1017,7 +1017,7 @@ test("writes the pane's role after the session line, in the unscoped table and t
     )
     expect(await readFile(overlay, "utf8")).toBe(
       unscopedTable("implementer") +
-        `\n[[--scope]]\n--when.repositories = ["${await realpath(join(workspace, ".jj", "repo"))}"]\n[--scope.templates]\n` +
+        `\n[[--scope]]\n--when.repositories = [${JSON.stringify(await realpath(join(workspace, ".jj", "repo")))}]\n[--scope.templates]\n` +
         `commit_trailers = '"Omp-Session: s-1\\nLegion-Role: implementer\\nDispatch: ACME-7"'\n`,
     )
   } finally {
