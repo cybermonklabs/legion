@@ -853,27 +853,25 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
-	const statementTimeoutMillis = "select setting::bigint from pg_settings where name = 'statement_timeout'"
+	const statementTimeoutSetting = "select current_setting('statement_timeout')"
 	for _, row := range []struct {
 		timeout time.Duration
-		// want is the statement_timeout Pin leaves, in milliseconds: the row's bound where Pin
-		// takes it, and the transaction's own 7000 where Pin refuses it.
-		want    int64
+		// want is PostgreSQL's display of the statement_timeout Pin leaves: the row's bound
+		// where Pin takes it, and the transaction's own 7s where Pin refuses it.
+		want    string
 		refused bool
 	}{
-		{timeout: 0, want: 300000},
-		{timeout: time.Millisecond, want: 1},
-		{timeout: 1500 * time.Millisecond, want: 1500},
-		{timeout: 2147483647 * time.Millisecond, want: 2147483647},
-		{timeout: 500 * time.Microsecond, want: 7000, refused: true},
-		{timeout: 10 * time.Nanosecond, want: 7000, refused: true},
-		{timeout: -time.Nanosecond, want: 7000, refused: true},
-		{timeout: 1500 * time.Microsecond, want: 7000, refused: true},
-		{timeout: 2147483648 * time.Millisecond, want: 7000, refused: true},
+		{timeout: 0, want: "5min"},
+		{timeout: time.Millisecond, want: "1ms"},
+		{timeout: 1500 * time.Millisecond, want: "1500ms"},
+		{timeout: 2147483647 * time.Millisecond, want: "2147483647ms"},
+		{timeout: 500 * time.Microsecond, want: "7s", refused: true},
+		{timeout: 10 * time.Nanosecond, want: "7s", refused: true},
+		{timeout: -time.Nanosecond, want: "7s", refused: true},
+		{timeout: 1500 * time.Microsecond, want: "7s", refused: true},
+		{timeout: 2147483648 * time.Millisecond, want: "7s", refused: true},
 	} {
 		t.Run("StatementTimeout "+row.timeout.String(), func(t *testing.T) {
-			var pinned int64
-			var pinErr error
 			tx, err := conn.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -882,11 +880,11 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 			if _, err := tx.Exec(ctx, "set local statement_timeout = '7s'"); err != nil {
 				t.Fatal(err)
 			}
-			readback := &statementPinReadback{Tx: tx, milliseconds: &pinned}
-			pinErr = Locking{StatementTimeout: row.timeout}.Pin(ctx, readback)
+			readback := &statementPinReadback{Tx: tx}
+			pinErr := Locking{StatementTimeout: row.timeout}.Pin(ctx, readback)
 			if pinErr != nil {
-				if err := tx.QueryRow(ctx, statementTimeoutMillis).Scan(&pinned); err != nil {
-					t.Fatalf("read the statement_timeout after Pin's refusal: %v", err)
+				if err := tx.QueryRow(ctx, statementTimeoutSetting).Scan(&readback.statementTimeout); err != nil {
+					t.Fatalf("read the statement_timeout after Pin returned %v: %v", pinErr, err)
 				}
 			}
 			// refusal is timeoutRefusal's own diagnostic for the StatementTimeout field, which the
@@ -895,8 +893,8 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 			if row.refused != (pinErr != nil) || (pinErr != nil && (!errors.Is(pinErr, errUnpinnableTimeout) || !strings.Contains(pinErr.Error(), refusal))) {
 				t.Errorf("Pin under a StatementTimeout of %v returned %v, want refused %v, by the refusal %q", row.timeout, pinErr, row.refused, refusal)
 			}
-			if pinned != row.want {
-				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %d ms, want %d ms", row.timeout, pinned, row.want)
+			if readback.statementTimeout != row.want {
+				t.Errorf("after Pin under a StatementTimeout of %v, statement_timeout is %q, want %q", row.timeout, readback.statementTimeout, row.want)
 			}
 		})
 	}
@@ -906,7 +904,7 @@ func TestALockingPinsItsStatementTimeoutExactlyOrRefusesIt(t *testing.T) {
 // Postgres's result before the new statement_timeout applies to another statement.
 type statementPinReadback struct {
 	pgx.Tx
-	milliseconds *int64
+	statementTimeout string
 }
 
 func (r *statementPinReadback) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -924,11 +922,8 @@ func (r *statementPinReadback) Exec(ctx context.Context, sql string, args ...any
 			dest[j] = &values[j]
 		}
 		return pgx.ForEachRow(rows, dest, func() error {
-			bound, err := time.ParseDuration(strings.ReplaceAll(values[i/2], "min", "m"))
-			if err == nil {
-				*r.milliseconds = bound.Milliseconds()
-			}
-			return err
+			r.statementTimeout = values[i/2]
+			return nil
 		})
 	}
 	return r.Tx.Exec(ctx, sql, args...)
