@@ -13,11 +13,14 @@ No row records a schema version: each is a row from before the record.
 The script read each release's own `go.mod` with `GOTOOLCHAIN=auto` from a Go 1.24 bootstrap, so each server was built with the Go its release names.
 `f19` was captured in a Kubernetes Job of its own, in a depth-1 checkout of this tree's branch with the tag `legion-envoy-v35.153.0` fetched beside it, the script at its path there, on PostgreSQL 18.6 with vector 0.8.7, on an empty database made for it, with Go 1.27.3 as the bootstrap and `GOTOOLCHAIN=auto`; a foreign server held the first port the script tried, so the script served on another port, which changes no row.
 `f20` was captured in a Kubernetes Job of its own, in a depth-1 checkout of this tree's branch with the tag `legion-envoy-v35.155.0` fetched beside it, the script at its path there, on PostgreSQL 18.6 with vector 0.8.7, on an empty database made for it, with Go 1.27.3 as the bootstrap and `GOTOOLCHAIN=auto`; a foreign server held the first port the script tried, so the script served on another port, which changes no row.
+`f21` was captured in a Kubernetes Job of its own, in a depth-1 checkout of this tree's branch with the tag `legion-envoy-v36.2.0` fetched beside it, the script at its path there, on PostgreSQL 18.6 with vector 0.8.7, on an empty database made for it, with Go 1.27.3 as the bootstrap and `GOTOOLCHAIN=auto`; a foreign server held the first port the script tried, so the script served on another port, which changes no row.
 `f18` captures the newest `legion-envoy-v*` tag in the history of `0b8d586f9ea30a216ca00f29d2a7c1418cae5e60`, the merge base of this tree and `origin/main` when it was captured.
 `f19` captures the newest `legion-envoy-v*` tag in the history of `843acbaa181a3a27152f30c7c6799c7d97766d39`, the merge base of this tree and `origin/main` when it was captured.
 `f20` captures the newest `legion-envoy-v*` tag in the history of `ecd205863fe5f5778b4f87bb82027163b295f310`, the merge base of this tree and `origin/main` when it was captured.
+`f21` captures the newest `legion-envoy-v*` tag in the history of `8d2eb38266121b187acf5710b430b5fb2e18a838`, the merge base of this tree and `origin/main` when it was captured.
 At the base of the answers for `f01` to `f18`, `bd020c22329d07371a0fb3b30e331649b6995957`, `packages/envoy/scripts/build-dispatch-build.sh --previous-release` resolved `legion-envoy-v35.148.0`, commit `65bde2ca4aa257a2bad66b01a91547825fb570e2`, when those answers were recorded, and resolves `legion-envoy-v35.149.0`, commit `8f32a8a38936b050e74f0b3f6a4d067735b7a595`, tagged after them; both write the same pair as `f18`, manifest 15 and renderer 4.
 At `f20`'s answers base, `4bbe69c2761a69b2aec34d1b392f63c0504a25d2`, `packages/envoy/scripts/build-dispatch-build.sh --previous-release` resolves `legion-envoy-v35.156.0`, commit `4bbe69c2761a69b2aec34d1b392f63c0504a25d2`, which writes the same pair as `f20`, manifest 15 and renderer 6.
+At `f21`'s answers base, `8d2eb38266121b187acf5710b430b5fb2e18a838`, `packages/envoy/scripts/build-dispatch-build.sh --previous-release` resolves `legion-envoy-v36.2.0`, commit `e9be8ea275d1d61de1133c044cb5fdb6effc3e22`, the release `f21` captures, manifest 15 and renderer 7.
 Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer) pair and the command that captured it:
 
 - `f01`: `legion-envoy-v0.41.0`, commit `4ae6136e40965319a0e1cc3a985295a8f8b04b0e`, no pmdoc (markdown stored as sent), no renderer: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f01?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v0.41.0 /scratch/out/stored-formats/f01`
@@ -60,10 +63,12 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 
 - `f20`: `legion-envoy-v35.155.0`, commit `9fba6e119a2d46d12a4e8cef7c325917df52256f`, manifest 15, renderer 6: `CAPTURE_DATABASE_URL='postgres://postgres:ci@localhost:5432/capture_1?sslmode=disable' GOTOOLCHAIN=auto bash packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v35.155.0 /work/capture-1`
 
+- `f21`: `legion-envoy-v36.2.0`, commit `e9be8ea275d1d61de1133c044cb5fdb6effc3e22`, manifest 15, renderer 7: `CAPTURE_DATABASE_URL='postgres://postgres:ci@localhost:5432/capture_1?sslmode=disable' GOTOOLCHAIN=auto bash packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v36.2.0 /work/capture-1`
+
 ## The recorded answers
 
 `<fixture>/answers.json` holds the answers of that fixture's base commit to its document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
-`f01` to `f18` use main at `bd020c22329d07371a0fb3b30e331649b6995957`; `f19` uses main at `843acbaa181a3a27152f30c7c6799c7d97766d39`; `f20` uses main at `4bbe69c2761a69b2aec34d1b392f63c0504a25d2`.
+`f01` to `f18` use main at `bd020c22329d07371a0fb3b30e331649b6995957`; `f19` uses main at `843acbaa181a3a27152f30c7c6799c7d97766d39`; `f20` uses main at `4bbe69c2761a69b2aec34d1b392f63c0504a25d2`; `f21` uses main at `8d2eb38266121b187acf5710b430b5fb2e18a838`.
 The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
 For `f01` to `f18`, the answers are recorded in `git archive bd020c22329d07371a0fb3b30e331649b6995957 packages/envoy` with only this directory and three test files of `internal/dispatch/api/` copied in (`stored_formats_test.go`, and `version_text_delta_test.go` and `version_text_routes_test.go`, whose helpers it calls), from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f(0[1-9]|1[0-8])$' ./internal/dispatch/api/ -update-stored-formats`.
 Only `f01/answers.json` to `f18/answers.json` from that run are copied back here.
@@ -71,3 +76,5 @@ For `f19`, the answers are recorded the same way in `git archive 843acbaa181a3a2
 Its `f19/answers.json` is then copied back here.
 For `f20`, the answers are recorded the same way in `git archive 4bbe69c2761a69b2aec34d1b392f63c0504a25d2 packages/envoy` with `f20/rows.jsonl` and the same three test files copied in, with `-run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f20$'`.
 Its `f20/answers.json` is then copied back here.
+For `f21`, the answers are recorded the same way in `git archive 8d2eb38266121b187acf5710b430b5fb2e18a838 packages/envoy` with every fixture's `rows.jsonl` and the same three test files copied in, with `-run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f[0-9]+$'`; that run writes `f01/answers.json` to `f20/answers.json` byte for byte as they are here.
+Its `f21/answers.json` is then copied back here.
