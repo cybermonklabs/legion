@@ -243,11 +243,11 @@ const readBackReaderCount = 3
 // writes each email link as its address (isBareEmailLink), text outside a link to the escapes,
 // whether a literal backslash right before such a reference is written `\\` (pairBackslash),
 // whether an escaped tilde is written `\~` (tildeBackslash) rather than as its reference, whether
-// a letter beside a fused delimiter run with punctuation or whitespace on its other side is a
-// character reference, the writing kept though it fuses (flankingFused), whether every letter or
-// digit beside a delimiter run a mark writes is one (flankingAll), and whether each code span's
-// fence and padding are sized to its own text (codeAlone, openInlineMark); finalResorts sets the
-// last three.
+// a character beside a fused delimiter run that does not close and open for both readers as the
+// two characters beside it stand is a character reference (flanksJoinedRun), the writing kept
+// though it fuses (flankingFused), whether every letter or digit beside a delimiter run a mark
+// writes is one (flankingAll), and whether each code span's fence and padding are sized to its own
+// text (codeAlone, openInlineMark); finalResorts sets the last three.
 type runSpelling struct {
 	escapes                               delimiterEscapes
 	angleURLs, schemeColons, wwwDots, ats bool
@@ -613,12 +613,32 @@ func writesBareEmail(nodes []*Node) bool {
 	return false
 }
 
+// spelledMarks is the marks spelling writes node's text under: its written marks (writtenMarks),
+// less an email link the spelling writes as its address, each as the writer writes it
+// (spelledMark).
 func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
 	marks := writtenMarks(node, escapePipes, wwwBare)
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}
+	for index := range marks {
+		marks[index] = spelledMark(marks[index])
+	}
 	return marks
+}
+
+// spelledMark is mark as the writer writes it: a strong or emphasis mark without the marker it
+// holds, `*` or `_`, since the writer writes each with `*` and the readers read each so. Two marks
+// that differ only in their marker are then one mark to the writer, as two adjacent texts under
+// them are one text to asWritten, so a text under the one carries on the other's run where the
+// text after it still carries it: strong `_` and emphasis `*` over `xMore`, then emphasis `_` over
+// a tab, is written `***xMore**&#9;*`, which closes the strong alone, not `***xMore****&#9;*`,
+// which closes both and opens the emphasis again in one run.
+func spelledMark(mark Mark) Mark {
+	if mark.Type == "strong" || mark.Type == "emphasis" {
+		mark.Attrs.Core = nil
+	}
+	return mark
 }
 
 // writesAddressSyntax reports whether text outside a link or code among nodes holds a URL scheme's
@@ -729,14 +749,17 @@ func letterBesideDelimiter(nodes []*Node) bool {
 }
 
 // closesOrOpensDelimiterBeside reports whether beside, the text before or after text, is under a
-// delimiter mark and under every delimiter and code mark text is: where the writer closes or opens
-// only marks text does not carry between them, one of them a delimiter run.
+// delimiter mark and under every delimiter and code mark text is, each as the writer writes it
+// (spelledMark): where the writer closes or opens only marks text does not carry between them, one
+// of them a delimiter run.
 func closesOrOpensDelimiterBeside(beside, text *Node) bool {
 	if beside.Type != "text" || !hasDelimiterMark(beside.Marks) {
 		return false
 	}
 	for _, mark := range text.Marks {
-		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") && !containsSameMark(beside.Marks, mark) {
+		mark = spelledMark(mark)
+		if (markDelimiter(mark) != 0 || mark.Type == "inlineCode") &&
+			!slices.ContainsFunc(beside.Marks, func(other Mark) bool { return sameMark(spelledMark(other), mark) }) {
 			return false
 		}
 	}
@@ -760,11 +783,17 @@ func flankingNeutral(char rune) bool {
 
 // outsideNeutral reports whether char, written as it is right outside a delimiter run, is
 // whitespace or punctuation to both readers: to goldmark (flankingNeutral) and to the browser
-// editor's engine (literalEnd, literalPunctuation). The engine classifies UTF-16 code units, so a
-// character outside the Basic Multilingual Plane is a surrogate half to it, a letter whatever the
-// character's category, where goldmark takes a symbol such as U+1F600 for punctuation.
+// editor's engine (engineNeutral).
 func outsideNeutral(char rune) bool {
-	return flankingNeutral(char) && (literalEnd(char) || literalPunctuation(char))
+	return flankingNeutral(char) && engineNeutral(char)
+}
+
+// engineNeutral reports whether char is whitespace or punctuation to the browser editor's engine
+// (literalEnd, literalPunctuation). The engine classifies UTF-16 code units, so a character
+// outside the Basic Multilingual Plane is a surrogate half to it, a letter whatever the
+// character's category, where goldmark takes a symbol such as U+1F600 for punctuation.
+func engineNeutral(char rune) bool {
+	return literalEnd(char) || literalPunctuation(char)
 }
 
 // flanksOutside reports whether char, right outside a delimiter run that opens or closes only
@@ -776,6 +805,27 @@ func outsideNeutral(char rune) bool {
 // opens or closes no run.
 func flanksOutside(flanking bool, char rune) bool {
 	return flanksAsReference(char) && (flanking || flankingNeutral(char))
+}
+
+// flanksJoinedRun reports whether char, written right beside a fused delimiter run of `*` that
+// closes the marks before it and opens those after it, is written as a reference, which both
+// readers read as punctuation; beyond is the character written on the run's other side
+// (joinedRunAfter, beforeEndingRun). By the flanking rules such a run closes and opens at once
+// only between two letters or two punctuation characters, so it turns from the one mark to the
+// other for a reader only where that reader takes char and beyond alike, both letters or neither;
+// whitespace right inside a run is written as a reference already (atMarkEdge, markEdgeSpace).
+// Where either reader does not, char is written as a reference where it may be
+// (flanksAsReference), and so is beyond on its own side, so the run stands between two characters
+// both readers take for punctuation, as the browser editor's writers write it: a strong over `Zed`
+// and U+1F600, which goldmark takes for punctuation and the engine for a letter, then an emphasis
+// over `Mid` is written `**Zed&#128512;***&#77;id*`. That holds in a spelling that flanks the run
+// (flankingFused), and in every spelling where only the engine takes the two otherwise: the
+// readers a run is read back under (readsBackUnder) classify as goldmark does, and keep a writing
+// in which the engine turns no run.
+func flanksJoinedRun(flanking bool, char, beyond rune) bool {
+	goldmarkTurns := flankingNeutral(char) == flankingNeutral(beyond)
+	engineTurns := engineNeutral(char) == engineNeutral(beyond)
+	return flanksAsReference(char) && !(goldmarkTurns && engineTurns) && (flanking || goldmarkTurns)
 }
 
 // flanksAsReference reports whether char, written right beside a delimiter run, may be written as

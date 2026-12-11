@@ -894,6 +894,11 @@ const inlineUnicodeBoundariesPath = "../../../../proof-editor/tests/fixtures/inl
 // (packages/proof-editor/tests/inline-unicode-boundaries.test.ts).
 const inlineWriterTreesPath = "../../../../proof-editor/tests/fixtures/inline-writer-trees.json"
 
+// inlineTouchingEdgesPath is the paragraphs of touching and nested marks the Proof editor's tests
+// share as the trees the editor holds, each with the reading its browser writers give back
+// (packages/proof-editor/tests/inline-unicode-boundaries.test.ts).
+const inlineTouchingEdgesPath = "../../../../proof-editor/tests/fixtures/inline-touching-edges.json"
+
 // A word under strong, emphasis or strikethrough that starts or ends with Unicode whitespace other
 // than a space - a tab (U+0009), U+00A0, U+3000 or U+FEFF - puts its delimiter run beside that
 // whitespace, where CommonMark's flanking rules open or close no run: written as it is, the run
@@ -1009,7 +1014,7 @@ func TestRenderAstralSymbolRunEdges(t *testing.T) {
 			for _, edge := range edges {
 				name := fmt.Sprintf("%s U+%X %s", mark.name, symbol, edge.name)
 				runs := []treeRun{{Text: edge.before}, {Text: edge.marked, Marks: []treeMark{mark.mark}}, {Text: edge.after}}
-				names, trees = append(names, name), append(trees, runsParagraph(t, name, runs))
+				names, trees = append(names, name), append(trees, runsParagraph(t, name, runs, ""))
 			}
 		}
 	}
@@ -1038,8 +1043,14 @@ type treeMark struct {
 	Marker string `json:"marker"`
 }
 
-// runsParagraph is a document of one paragraph whose text nodes are runs, in order.
-func runsParagraph(t *testing.T, name string, runs []treeRun) *Node {
+// paragraphBlocks is the blocks, outermost first, that a paragraph of the shared trees stands in,
+// by the block its row names: none, a bullet list's one list item (`list_item`) or a quote
+// (`blockquote`).
+var paragraphBlocks = map[string][]string{"": nil, "list_item": {"bullet_list", "list_item"}, "blockquote": {"blockquote"}}
+
+// runsParagraph is a document of one paragraph whose text nodes are runs, in order, standing in
+// the blocks block names (paragraphBlocks), as the shared trees mark such a row.
+func runsParagraph(t *testing.T, name string, runs []treeRun, block string) *Node {
 	t.Helper()
 	content := make([]*jsonNode, len(runs))
 	for index, run := range runs {
@@ -1052,7 +1063,15 @@ func runsParagraph(t *testing.T, name string, runs []treeRun) *Node {
 			content[index].Marks = append(content[index].Marks, encoded)
 		}
 	}
-	encoded, err := json.Marshal(&jsonNode{Type: "doc", Content: []*jsonNode{{Type: "paragraph", Content: content}}})
+	blocks, known := paragraphBlocks[block]
+	if !known {
+		t.Fatalf("%s: the block %q is not one a paragraph of the shared trees stands in", name, block)
+	}
+	top := &jsonNode{Type: "paragraph", Content: content}
+	for index := len(blocks) - 1; index >= 0; index-- {
+		top = &jsonNode{Type: blocks[index], Content: []*jsonNode{top}}
+	}
+	encoded, err := json.Marshal(&jsonNode{Type: "doc", Content: []*jsonNode{top}})
 	if err != nil {
 		t.Fatalf("%s: the input tree's JSON: %v", name, err)
 	}
@@ -1061,6 +1080,134 @@ func runsParagraph(t *testing.T, name string, runs []treeRun) *Node {
 		t.Fatalf("%s: the input tree: %v", name, err)
 	}
 	return doc
+}
+
+// Two strong, emphasis or strikethrough marks that touch, or one nested in the other at an edge,
+// write their delimiter runs side by side, and the readers read two runs of `*` that touch as one,
+// which must close the first mark and open the second: by the flanking rules it does both only
+// between two letters or two punctuation characters, and goldmark takes a symbol outside the Basic
+// Multilingual Plane, such as U+1F600, for punctuation where the browser editor's engine takes it
+// for a letter. Each row of the shared trees (inlineTouchingEdgesPath) is a paragraph built as the
+// tree the editor holds, standing in a bullet list's one list item or in a quote where the row says
+// so: two marks of different kinds from strong and emphasis held with `*` or `_` and
+// strikethrough, touching in either order or one nested in the other, with an edge character
+// (none, `!`, U+00A0, a tab, U+1F600 or U+3000) at a mark's edge; a mark whose only text is `*`,
+// `_`, `~`, `**`, a backslash or a backtick, touching another mark, alone between letters, or a
+// list item's only text; or strong and emphasis marks that differ only in the marker they hold,
+// one of them over a tab or a space as well as words, which the writer writes alike. Its rendering
+// must read back, with Parse and in the engine, as the tree's own reading: its text, and each
+// mark's type over its exact range (paragraphReadingOf), so a marker the tree holds may read back
+// as `*`. Go keeps a space at a mark's edge inside the mark, where Milkdown's writer moves it out,
+// so Go is held to the tree's own reading, not to the row's `reading`, which is the browser
+// writers' and holds such a space outside its mark in some rows.
+func TestRenderTouchingEdges(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(inlineTouchingEdgesPath)
+	if err != nil {
+		t.Fatalf("read the trees: %v", err)
+	}
+	var rows []struct {
+		Name  string    `json:"name"`
+		Block string    `json:"block"`
+		Runs  []treeRun `json:"runs"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("decode the trees: %v", err)
+	}
+	names := make([]string, len(rows))
+	trees := make([]*Node, len(rows))
+	for index, row := range rows {
+		names[index], trees[index] = row.Name, runsParagraph(t, row.Name, row.Runs, row.Block)
+	}
+	writings := renderings(t, names, trees)
+	readings := engineReadings(t, writings)
+	for index, row := range rows {
+		want, _ := paragraphReadingOf(trees[index], row.Block)
+		goRead, err := Parse(writings[index])
+		if err != nil {
+			t.Errorf("%s: Parse(%q): %v", row.Name, writings[index], err)
+			continue
+		}
+		goReading, goHolds := paragraphReadingOf(goRead, row.Block)
+		engineReading, engineHolds := paragraphReadingOf(readings[index], row.Block)
+		if !goHolds || !engineHolds || !goReading.equal(want) || !engineReading.equal(want) {
+			t.Errorf("%s: the rendering %q reads back otherwise than the tree %s\nGo reads %s\nthe engine reads %s",
+				row.Name, writings[index], want, goReading, engineReading)
+		}
+	}
+}
+
+// paragraphReading is a paragraph as a reader reads it, as the shared trees write a row's
+// reading: its text, a hard break as a line feed, and each mark's type over each run of
+// consecutive inline nodes that hold it, in code points, ordered by start and then by type. A
+// document that holds anything else reads as its JSON (blocks).
+type paragraphReading struct {
+	text   string
+	marks  []readingMark
+	blocks string
+}
+
+// readingMark is a mark of a paragraphReading: its type and its range [from, to).
+type readingMark struct {
+	markType string
+	from, to int
+}
+
+// paragraphReadingOf is the reading of doc's one paragraph, standing in the blocks block names
+// (paragraphBlocks), and whether doc holds just that.
+func paragraphReadingOf(doc *Node, block string) (paragraphReading, bool) {
+	path := append(slices.Clip(paragraphBlocks[block]), "paragraph")
+	node := doc
+	for _, nodeType := range path {
+		if node == nil || len(node.Children) != 1 || node.Children[0].Type != nodeType {
+			encoded, _ := doc.JSON()
+			return paragraphReading{blocks: string(encoded)}, false
+		}
+		node = node.Children[0]
+	}
+	var reading paragraphReading
+	var text strings.Builder
+	length := 0
+	for _, child := range node.Children {
+		value := child.Text
+		if child.Type == "hardbreak" {
+			value = "\n"
+		}
+		from, to := length, length+utf8.RuneCountInString(value)
+		for _, mark := range child.Marks {
+			open := slices.IndexFunc(reading.marks, func(held readingMark) bool { return held.markType == mark.Type && held.to == from })
+			if open >= 0 {
+				reading.marks[open].to = to
+			} else {
+				reading.marks = append(reading.marks, readingMark{markType: mark.Type, from: from, to: to})
+			}
+		}
+		text.WriteString(value)
+		length = to
+	}
+	reading.text = text.String()
+	slices.SortStableFunc(reading.marks, func(one, other readingMark) int {
+		if one.from != other.from {
+			return one.from - other.from
+		}
+		return strings.Compare(one.markType, other.markType)
+	})
+	return reading, true
+}
+
+func (r paragraphReading) equal(other paragraphReading) bool {
+	return r.text == other.text && slices.Equal(r.marks, other.marks) && r.blocks == other.blocks
+}
+
+func (r paragraphReading) String() string {
+	if r.blocks != "" {
+		return r.blocks
+	}
+	marks := make([]string, len(r.marks))
+	for index, mark := range r.marks {
+		marks[index] = fmt.Sprintf("%s [%d, %d)", mark.markType, mark.from, mark.to)
+	}
+	return fmt.Sprintf("%q with %s", r.text, strings.Join(marks, ", "))
 }
 
 // A run whose words start or end with Unicode whitespace has the letter outside it written as a
@@ -1162,7 +1309,7 @@ func TestRenderWritesNoReplacementReference(t *testing.T) {
 		if len(character) != 1 {
 			t.Fatalf("%s: the character %+q is not one code point", row.Name, row.Character)
 		}
-		names[index], characters[index], trees[index] = row.Name, character[0], runsParagraph(t, row.Name, row.Runs)
+		names[index], characters[index], trees[index] = row.Name, character[0], runsParagraph(t, row.Name, row.Runs, "")
 	}
 	writings := renderings(t, names, trees)
 	readings := engineReadings(t, writings)

@@ -64,7 +64,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for five, each of which the table cannot hold:
+// keeps a copy of a shape but for six, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -95,20 +95,38 @@
 //     puts under a mark from whitespace written as it is - and its seed is that
 //     tree's spelling as references: the tree comes first and the seed from it,
 //     where a corpus file's tree is the engine's parse of its markdown.
-//   - packages/proof-editor/tests/fixtures/inline-writer-trees.json keeps three
+//   - packages/proof-editor/tests/fixtures/inline-writer-trees.json keeps four
 //     sets of paragraphs, each as the tree the editor holds, run by run, with
 //     the reading both readers must give back: this package's
-//     TestRenderWritesNoReplacementReference reads `replaced`,
-//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts reads
-//     `replaced` and `touching`, and the browser rows of
-//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read all three. No
-//     parse gives such a tree, where a corpus file's tree is the engine's parse
-//     of its markdown: `replaced` holds a control character or a noncharacter
-//     inside or right beside a strong, emphasis or strikethrough run, and no
-//     Markdown spelling of such a run reads as its tree in both readers;
-//     `touching` holds marks held with `_`, which no parse gives, since a parse
-//     holds every mark with `*`; and `astral` holds paragraphs as a paste
-//     leaves them, a space under strong among them.
+//     TestRenderWritesNoReplacementReference reads `replaced`, and
+//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
+//     browser rows of packages/dispatch/e2e/inline-writer-boundaries.e2e.ts
+//     read all four. No parse gives such a tree, where a corpus file's tree is
+//     the engine's parse of its markdown: `replaced` holds a control character
+//     or a noncharacter inside or right beside a strong, emphasis or
+//     strikethrough run, and no Markdown spelling of such a run reads as its
+//     tree in both readers; `touching` holds marks held with `_`, which no
+//     parse gives, since a parse holds every mark with `*`; `astral` holds
+//     paragraphs as a paste leaves them, a space under strong among them; and
+//     `unicode` holds a strong over a tab and `Mid` with an emphasis over `Mid`
+//     alone, the tree each writer starts from, built as the editor's document
+//     because a person's edit leaves it so (a paste turns a tab into a space).
+//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 997
+//     paragraphs - touching and nested strong, emphasis and strikethrough
+//     marks, marks whose only text is a delimiter character, and marks that
+//     differ only in the marker they hold - each as the tree the editor holds,
+//     with the reading both readers must give back from the browser writers'
+//     Markdown, which this package's TestRenderTouchingEdges, the row
+//     `touching and nested marks keep their marks at any junction` of
+//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
+//     browser row of that name in
+//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read; Go's writer,
+//     which keeps a space at a mark's edge inside the mark, is held to the
+//     tree's own reading. The corpus cannot hold them: many hold marks held
+//     with `_`, which no parse gives, since a parse holds every mark with `*`,
+//     and the set's point is the tree a person's editing leaves, from which
+//     each writer starts, where a corpus file's tree is the engine's parse of
+//     its markdown.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in

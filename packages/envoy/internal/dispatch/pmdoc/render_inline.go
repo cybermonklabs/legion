@@ -156,16 +156,26 @@ func (r *renderer) misflanked(from int) bool {
 // closesAfterPunctuation reports whether the markdown written so far ends in a delimiter run with
 // whitespace or punctuation before it, or nothing: a run that closes only before one of them.
 func (r *renderer) closesAfterPunctuation() bool {
+	before, ends := r.beforeEndingRun()
+	return ends && flankingNeutral(before)
+}
+
+// beforeEndingRun is the character written right before the delimiter runs of `*` and `~` the
+// markdown written so far ends in, a space where they begin it, and whether it ends in one.
+func (r *renderer) beforeEndingRun() (before rune, ends bool) {
 	written := r.b.Bytes()
 	start := len(written)
 	for start > 0 && (written[start-1] == '*' || written[start-1] == '~') {
 		start--
 	}
 	if start == len(written) {
-		return false
+		return 0, false
 	}
-	before, _ := utf8.DecodeLastRune(written[:start])
-	return start == 0 || flankingNeutral(before)
+	if start == 0 {
+		return ' ', true
+	}
+	before, _ = utf8.DecodeLastRune(written[:start])
+	return before, true
 }
 
 // opensBeforePunctuation reports whether the text after nodes[index], written under next, opens a
@@ -203,20 +213,27 @@ func writtenWith(marks []Mark, delimiter byte) bool {
 	return true
 }
 
-// fusesBeforePunctuation reports whether the text nodes[index], written under next, ends right
-// before a fused delimiter run (fusesRuns) that the text after it, written under following, opens
-// with whitespace or punctuation after it: the next text's own first character, or the syntax of
-// another mark opened inside the run. Such a run closes and opens only after whitespace or
-// punctuation too (flankingFused).
-func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bool {
+// syntaxEdge stands for the syntax of a link, a code span or a strikethrough written right beside
+// a delimiter run of `*`: punctuation to both readers.
+const syntaxEdge = '['
+
+// joinedRunAfter reports whether the text nodes[index], written under next, ends right before a
+// fused delimiter run (fusesRuns) that closes only marks written with that run's character, and
+// the character written right after the run: the first character of the text after it, written
+// under following, or syntaxEdge where that text opens the syntax of another mark inside the run.
+// The two characters decide whether the run closes and opens for both readers (flanksJoinedRun).
+func joinedRunAfter(nodes []*Node, index int, next, following []Mark) (after rune, joined bool) {
 	if index+1 >= len(nodes) || nodes[index+1].Type != "text" {
-		return false
+		return 0, false
 	}
 	shared := sharedMarks(next, following)
 	if !fusesRuns(next, following, shared) || !writtenWith(next[shared:], markDelimiter(next[shared])) {
-		return false
+		return 0, false
 	}
-	return !writtenWith(following[shared:], markDelimiter(next[shared])) || flankingNeutral(firstRune(nodes[index+1].Text))
+	if !writtenWith(following[shared:], markDelimiter(next[shared])) {
+		return syntaxEdge, true
+	}
+	return firstRune(nodes[index+1].Text), true
 }
 
 // delimiterRunAfter reports whether the markdown written right after the text nodes[index],
@@ -507,11 +524,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					r.segments.fuse(textSegment)
 				}
 				// A delimiter run the marks just closed, with nothing opened after it, stands
-				// before this text's first character.
+				// before this text's first character; so does a fused one that opens only marks
+				// written with its character, which joins this text to the one before it.
 				closesRun := len(active) != common && len(next) == common
-				afterRun := closesRun && first.flanking ||
-					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
-				flankFirst = (afterRun || closesRun) && r.closesAfterPunctuation() && flanksOutside(afterRun, firstRune(n.Text))
+				afterRun := closesRun && first.flanking
+				flankFirst = closesRun && r.closesAfterPunctuation() && flanksOutside(afterRun, firstRune(n.Text))
+				if fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) {
+					before, _ := r.beforeEndingRun()
+					flankFirst = flanksJoinedRun(first.flankingFused, firstRune(n.Text), before)
+				}
 				for _, mark := range next[common:] {
 					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
 				}
@@ -553,9 +574,11 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			opensRun := opensBeforePunctuation(nodes, index, next, following)
 			beforeRun := spelling.flanking && opensRun ||
-				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
 			flankLast := (beforeRun || opensRun) && flanksOutside(beforeRun, lastRune(n.Text))
+			if after, joined := joinedRunAfter(nodes, index, next, following); joined {
+				flankLast = flankLast || flanksJoinedRun(spelling.flankingFused, lastRune(n.Text), after)
+			}
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone
