@@ -293,6 +293,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",

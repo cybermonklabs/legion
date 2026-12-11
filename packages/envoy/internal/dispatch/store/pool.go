@@ -235,9 +235,6 @@ type Pool struct {
 	rooms       *pgxpool.Pool
 	roomAppends *pgxpool.Pool
 	health      *pgxpool.Pool
-	// healthBeforeClose is the BeforeClose hook copied into health, owned by the retirement
-	// tracker when a failed health connection is hijacked instead of destroyed by pgxpool.
-	healthBeforeClose func(*pgx.Conn)
 	// healthRetiring is closed once the one hijacked health connection finishing cleanup outside
 	// the health pool completes BeforeClose, Close and PgConn.CleanupDone, or nil when no
 	// retirement is in flight.
@@ -278,13 +275,12 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // issue's row lock, a read of an unrelated issue waited the whole seventeen seconds the lock
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
-// the DSN another repository's URL builder writes. It is 63: 64 connections serve requests, less
-// the one healthRetirementAllowance takes inside ConnectionsPerProcess. Sixteen were too few: a
-// request takes a connection per statement one after another (an issue read once took six
-// statements, two more when the issue had documents, two more when it had open asks, and one per
-// artifact; it now takes two batches), so under ~240 agent requests a minute the API held all
-// sixteen and every other request waited seconds for one. The database bounds it from above.
-// Dispatch's database is the gcp:Dispatch
+// the DSN another repository's URL builder writes. It is 63 so that ConnectionsPerProcess holds
+// healthRetirementAllowance and stays 124. Sixteen were too few: a request takes a connection per
+// statement one after another (an issue read once took six statements, two more when the issue
+// had documents, two more when it had open asks, and one per artifact; it now takes two batches),
+// so under ~240 agent requests a minute the API held all sixteen and every other request waited
+// seconds for one. The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
 // pod opens up to ConnectionsPerProcess. During a roll, every pod that holds connections (the
@@ -512,7 +508,7 @@ func (p *Pool) runHealthProbe(ctx context.Context, health *pgxpool.Pool, probe f
 		}
 		err = probe(ctx, conn)
 		closed := conn.Conn().IsClosed()
-		p.releaseOrRetireHealthConn(conn)
+		p.releaseOrRetireHealthConn(health, conn)
 		if err == nil || attempt > 0 || !shouldRetryHealthProbe(ctx, err, closed) {
 			return err
 		}
@@ -530,13 +526,13 @@ func shouldRetryHealthProbe(ctx context.Context, err error, closed bool) bool {
 
 // releaseOrRetireHealthConn returns a healthy connection to the health pool and retires a closed,
 // busy or non-idle one. On every retirement path (both Hijack and fallback Release) it closes the
-// underlying non-TLS socket synchronously before releasing any pool permit, so no replacement dial
-// overlaps the failed client socket and TLS close_notify cannot stall the probe. When the single
-// retirement slot (healthRetirementAllowance) is free, it reserves that slot under mu before
-// Hijack frees the permit so Pool.Close always observes and joins the tracker; otherwise it falls
-// back to ordinary Release so pgxpool holds the single pool permit until destruction completes and
-// owns BeforeClose on that connection.
-func (p *Pool) releaseOrRetireHealthConn(conn *pgxpool.Conn) {
+// underlying transport socket synchronously before releasing any pool permit, so no replacement
+// dial overlaps the failed client socket and TLS close_notify cannot stall the probe. When the
+// single retirement slot (healthRetirementAllowance) is free, it reserves that slot under mu
+// before Hijack frees the permit so Pool.Close always observes and joins the retirement
+// (healthRetiring); otherwise it falls back to ordinary Release so pgxpool holds the single pool
+// permit until destruction completes and owns BeforeClose on that connection.
+func (p *Pool) releaseOrRetireHealthConn(health *pgxpool.Pool, conn *pgxpool.Conn) {
 	pgxConn := conn.Conn()
 	pgConn := pgxConn.PgConn()
 	if !pgxConn.IsClosed() && !pgConn.IsBusy() && pgConn.TxStatus() == 'I' {
@@ -558,7 +554,7 @@ func (p *Pool) releaseOrRetireHealthConn(conn *pgxpool.Conn) {
 	}
 	done := make(chan struct{})
 	p.healthRetiring = done
-	beforeClose := p.healthBeforeClose
+	beforeClose := health.Config().BeforeClose
 	p.mu.Unlock()
 
 	hijacked := conn.Hijack()
@@ -572,9 +568,7 @@ func (p *Pool) releaseOrRetireHealthConn(conn *pgxpool.Conn) {
 func (p *Pool) finishHealthRetirement(conn *pgx.Conn, beforeClose func(*pgx.Conn), done chan struct{}) {
 	defer func() {
 		p.mu.Lock()
-		if p.healthRetiring == done {
-			p.healthRetiring = nil
-		}
+		p.healthRetiring = nil
 		p.mu.Unlock()
 		close(done)
 	}()
@@ -1200,7 +1194,6 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	}
 	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, func(config *pgxpool.Config) {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
-		p.healthBeforeClose = config.BeforeClose
 	})
 }
 

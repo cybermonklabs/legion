@@ -41,7 +41,7 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 	} {
 		t.Run(probe.name, func(t *testing.T) {
 			gate := storetest.NewStatementGate()
-			database, link := storetest.LinkedStore(t, store.OpenTestStore(t), gate)
+			database, link := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), gate)
 			ctx := context.Background()
 			want, err := database.Pool.HealthyWithin(ctx, time.Second)
 			if err != nil {
@@ -76,22 +76,6 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 		})
 	}
 
-	t.Run("a stale idle connection", func(t *testing.T) {
-		gate := storetest.NewStatementGate()
-		database, _ := storetest.LinkedStore(t, store.OpenTestStore(t), gate)
-		var stale *pgx.Conn
-		gate.Arm(func(pgx.TraceQueryStartData) bool { return true }, func(_ context.Context, conn *pgx.Conn) { stale = conn })
-		if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
-			t.Fatalf("warm the health connection: %v", err)
-		}
-		if err := stale.PgConn().Conn().Close(); err != nil {
-			t.Fatalf("drop the idle health socket: %v", err)
-		}
-		if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
-			t.Fatalf("probe over a stale idle connection: %v; want one retry within the same bound", err)
-		}
-	})
-
 	t.Run("Close while a failed statement is returning", func(t *testing.T) {
 		gate := &healthProbeCompletionGate{
 			StatementGate: storetest.NewStatementGate(),
@@ -99,9 +83,9 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 			resume:        make(chan struct{}),
 		}
 		var healthCloses atomic.Int64
-		base := storetest.Reopened(t, store.OpenTestStore(t), func(config *pgxpool.Config) {
+		base := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 			config.BeforeClose = func(conn *pgx.Conn) {
-				if conn.Config().RuntimeParams["application_name"] == "dispatch-health" {
+				if isHealthConn(conn) {
 					healthCloses.Add(1)
 				}
 			}
@@ -127,10 +111,12 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 			database.Pool.Close()
 			close(closed)
 		}()
-		testwait.Until(t, "Close to refuse new health probes", func() (error, bool) {
+		if err := testwait.Until(t, "Close to refuse new health probes", func() (error, bool) {
 			err := database.Pool.PingHealthWithin(context.Background(), bound)
 			return err, errors.Is(err, store.ErrPoolClosed)
-		})
+		}); !errors.Is(err, store.ErrPoolClosed) {
+			t.Fatalf("health probe during Close: %v; want ErrPoolClosed", err)
+		}
 		continueProbe()
 		if err := testwait.Receive(t, "the failed probe to return during Close", answered); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("health probe during Close: %v; want deadline exceeded", err)

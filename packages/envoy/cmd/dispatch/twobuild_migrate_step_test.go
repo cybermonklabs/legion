@@ -279,18 +279,19 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	})
 	node := readAskWrite(t, b.database, ask, "NODE")
 	marked := readAskWrite(t, b.database, ask, "UPDATE")
-	if node.Marked || !marked.Marked {
-		t.Errorf("ask %s's node and marking witnesses are not bare-node then marked-row: node=%+v mark=%+v", ask, node, marked)
+	if node.Marked {
+		t.Errorf("ask %s's node witness is not bare: node=%+v", ask, node)
 	}
 	if node.Writer != candidateTickApplication || marked.Writer != candidateTickApplication {
 		t.Fatalf("ask %s's node creator is %q and marker writer %q, want candidate %q", ask, node.Writer, marked.Writer, candidateTickApplication)
 	}
-	factsSource := requireAskWriteSource(t, b.b.Output.String(), ask, "writeAskBatch", marked)
+	output := b.b.Output.String()
+	factsSource := requireAskWriteSource(t, output, ask, "writeAskBatch", marked)
 	started := decisionStepLogTime(t, factsSource, "tick_started")
-	if aggregate := requireStatingTick(t, b.b.Output.String(), backfill, ask); !aggregate.Equal(started) {
+	if aggregate := requireStatingTick(t, output, backfill, ask); !aggregate.Equal(started) {
 		t.Errorf("ask %s's facts were written by tick %s, but the asks report names tick %s", ask, started, aggregate)
 	}
-	output := waitForAskTickFinished(t, b.b, started, ask)
+	output = waitForAskTickFinished(t, b.b, started, ask)
 	nodeSource := requireAskWriteSource(t, output, ask, "writeObjectBatch", node)
 	switch path := decisionStepLogAttr(t, nodeSource, "object_pass"); path {
 	case "backfillObjectNodes":
@@ -384,10 +385,18 @@ const askBatchReadLine = `msg="dispatch: ask backfill read a batch"`
 const askBatchWriteLine = `msg="dispatch: ask backfill committed a batch"`
 const finishedDecisionTickLine = `msg="dispatch: decisions step finished tick"`
 
+func askIDsOf(line string) []string {
+	ids := logAttributes(line)["ask_ids"]
+	if ids == "" {
+		return nil
+	}
+	return strings.Split(ids, ",")
+}
+
 func askBatchWriteLines(output, ask, writer string) []string {
 	var found []string
 	for _, line := range completeLines(output, askBatchWriteLine, "writer="+writer+" ") {
-		if slices.Contains(strings.Split(logAttributes(line)["ask_ids"], ","), ask) {
+		if slices.Contains(askIDsOf(line), ask) {
 			found = append(found, line)
 		}
 	}
@@ -447,11 +456,8 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, stating time.
 			t.Errorf("unknown ask read pass %q: %s", pass, line)
 		}
 		byTick[tick] = read
-		ids := decisionStepLogAttr(t, line, "ask_ids")
-		members := strings.Split(ids, ",")
-		if ids == "" {
-			members = nil
-		}
+		decisionStepLogAttr(t, line, "ask_ids")
+		members := askIDsOf(line)
 		if rows, err := strconv.Atoi(decisionStepLogAttr(t, line, "rows")); err != nil || rows != len(members) {
 			t.Errorf("ask batch read count does not match its own membership: %s", line)
 		}

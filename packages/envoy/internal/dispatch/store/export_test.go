@@ -4,10 +4,11 @@ package store
 // (package store_test), which import packages that import this one - graphcensus, whose census
 // reads what a migration wrote - and so cannot be tests of this package.
 var (
-	OpenTestStore      = openTestStore
 	OpenEmptyTestStore = openEmptyTestStore
 	MigrateThrough     = migrateThrough
 )
+
+const HealthApplicationName = healthApplicationName
 
 // SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
 func SearchItemKindsForTest() []string {

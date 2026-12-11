@@ -78,9 +78,10 @@ func (l *Link) Restore() {
 func (l *Link) Hold(t testing.TB, conn *pgx.Conn) func() {
 	t.Helper()
 	raw := conn.PgConn().Conn()
+	var c *linkedConn
 	for {
-		if c, ok := raw.(*linkedConn); ok && c.link == l {
-			raw = c
+		if linked, ok := raw.(*linkedConn); ok && linked.link == l {
+			c = linked
 			break
 		}
 		wrapped, ok := raw.(interface{ NetConn() net.Conn })
@@ -93,7 +94,6 @@ func (l *Link) Hold(t testing.TB, conn *pgx.Conn) func() {
 		}
 		raw = inner
 	}
-	c := raw.(*linkedConn)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.held != nil {

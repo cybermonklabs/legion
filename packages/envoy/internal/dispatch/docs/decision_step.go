@@ -103,12 +103,12 @@ type DecisionStep struct {
 	interval time.Duration
 	// tickStarted is when the tick Run is running started, set by Run just before it calls Tick,
 	// and zero outside Run's ticks: under Boot, and on a call of Tick from anywhere else. Phase 1's
-	// line names it (backfill). Run's goroutine alone writes it, and reads it through the Tick it
-	// calls; Boot, which reads it as zero, runs before Run starts. So it needs no lock.
+	// stated-rows line, Run's finished-tick line and each ask batch read and write line carry it.
+	// Run's goroutine alone writes it, and reads it through the Tick it calls; Boot, which reads
+	// it as zero, runs before Run starts. So it needs no lock.
 	tickStarted time.Time
-	// backfillStatus records whether this tick called phase 1 and whether it returned an error.
-	// Run resets it before Tick; Tick sets it outside backfill, so an early return at that
-	// entry cannot masquerade as an empty instrumented pass.
+	// backfillStatus is the tick's phase-1 outcome: not_run, complete or failed. Run resets it
+	// before Tick, Tick sets it, and Run logs it in its finished-tick line.
 	backfillStatus string
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
 	// until the first such tick runs it, and again after any tick that finds another build live or
@@ -399,7 +399,6 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	// count reads: the next tick counts again.
 	s.recount = true
 	if work.backfill {
-		s.backfillStatus = "running"
 		if err := s.backfill(ctx); err != nil {
 			s.backfillStatus = "failed"
 			s.log().Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
@@ -672,16 +671,7 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 // a person, and the project census names the row.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
-	logger := func() *slog.Logger {
-		logger := s.log()
-		if !s.tickStarted.IsZero() {
-			logger = logger.With("tick_started", s.tickStarted)
-		}
-		return logger
-	}
-	logger().Info("dispatch: decisions step started backfill")
 	done, err := graphcensus.BackfillAsks(graphcensus.WithAskBackfillLogger(ctx, s.logger, s.tickStarted), s.database)
-	logger().Info("dispatch: decisions step finished backfill", "succeeded", err == nil, "error", err)
 	for _, kind := range done.Kinds {
 		if kind.Rows > 0 {
 			line := make([]any, 0, 10)

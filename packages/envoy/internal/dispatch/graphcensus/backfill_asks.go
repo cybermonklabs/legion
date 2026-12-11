@@ -145,15 +145,7 @@ func backfillAsks(ctx context.Context, database *store.Store) (KindBackfill, err
 	for {
 		readAt := time.Now()
 		batch, err := readAskBatch(ctx, database, askBatchRead, after, backfillBatch)
-		var ids strings.Builder
-		ids.Grow(len(batch) * (len(zeroUUID) + 1))
-		for index, row := range batch {
-			if index > 0 {
-				ids.WriteByte(',')
-			}
-			ids.WriteString(row.askID)
-		}
-		logAskBatchRead(ctx, "asks", readAt, after, ids.String(), len(batch), err)
+		logAskBatchRead(ctx, "asks", readAt, after, batch, func(row askBatchRow) string { return row.askID }, err)
 		if err != nil {
 			return done, fmt.Errorf("read the asks naming no node: %w", err)
 		}
@@ -286,11 +278,10 @@ func writeAskBatch(ctx context.Context, database *store.Store, batch []askBatchR
 	`, ids, graphstore.KindAsk); err != nil {
 		return 0, 0, 0, fmt.Errorf("name the nodes of an ask batch on their rows: %w", err)
 	}
-	xid, err := askBatchTransaction(ctx, tx)
+	pid, xid, err := askBatchTransaction(ctx, tx)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	pid := tx.Conn().PgConn().PID()
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit an ask batch: %w", err)
 	}
@@ -464,20 +455,27 @@ func askBackfillLogger(ctx context.Context) *slog.Logger {
 
 // logAskBatchRead records this read alone, including an empty or failed read, before any write.
 // IDs are bounded by backfillBatch; neither rows nor document content survive the batch.
-func logAskBatchRead(ctx context.Context, pass string, at time.Time, after, ids string, rows int, err error) {
+func logAskBatchRead[T any](ctx context.Context, pass string, at time.Time, after string, rows []T, id func(T) string, err error) {
+	var ids strings.Builder
+	ids.Grow(len(rows) * (len(zeroUUID) + 1))
+	for index, row := range rows {
+		if index > 0 {
+			ids.WriteByte(',')
+		}
+		ids.WriteString(id(row))
+	}
 	askBackfillLogger(ctx).InfoContext(ctx, "dispatch: ask backfill read a batch",
 		"pass", pass, "read_at", at, "read_done", time.Now(), "after", after,
-		"ask_ids", ids, "rows", rows, "succeeded", err == nil, "error", err)
+		"ask_ids", ids.String(), "rows", len(rows), "succeeded", err == nil, "error", err)
 }
 
 // askBatchTransaction reads the identity SQL witnesses of this transaction can also record.
 // Its writes have already assigned the transaction an ID.
-func askBatchTransaction(ctx context.Context, tx pgx.Tx) (string, error) {
-	var xid string
+func askBatchTransaction(ctx context.Context, tx pgx.Tx) (pid uint32, xid string, err error) {
 	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
-		return "", fmt.Errorf("read the ask batch's transaction identity: %w", err)
+		return 0, "", fmt.Errorf("read the ask batch's transaction identity: %w", err)
 	}
-	return xid, nil
+	return tx.Conn().PgConn().PID(), xid, nil
 }
 
 // logAskBatchWrite is called only after commit. Backend and transaction together join this

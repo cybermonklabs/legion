@@ -1397,9 +1397,9 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 // taken once the relay has frozen is held by a ping the frozen database never answers without the
 // test waiting out that second; the health pool disables acquire-time ping and waits on its own
 // probe statement over the frozen connection. The pool closes when the test ends, after the relay
-// has closed every connection through
-// it (cleanups run last registered first), so a probe still held by the frozen relay holds no
-// close; closing it again after closePool's row closed it does nothing.
+// has closed every connection through it (cleanups run last registered first), so a probe still
+// held by the frozen relay holds no close; closing it again after closePool's row closed it does
+// nothing.
 func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 	t.Helper()
 	database := storetest.Open(t)

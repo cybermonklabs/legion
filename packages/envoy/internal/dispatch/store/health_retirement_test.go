@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,17 +43,10 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		t.Cleanup(unblock1)
 		t.Cleanup(unblock2)
 
-		base := storetest.Reopened(t, store.OpenTestStore(t), func(config *pgxpool.Config) {
-			dial := config.ConnConfig.DialFunc
-			config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-				conn, err := dial(ctx, network, address)
-				if err != nil {
-					return nil, err
-				}
-				return recorder.wrap(conn), nil
-			}
+		base := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
+			wrapDial(config, recorder.wrap)
 			config.BeforeClose = func(conn *pgx.Conn) {
-				if conn.Config().RuntimeParams["application_name"] != "dispatch-health" {
+				if !isHealthConn(conn) {
 					return
 				}
 				hookMu.Lock()
@@ -200,15 +195,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	t.Run("NetConn unwrapping closes inner socket without blocking on outer Close", func(t *testing.T) {
 		gate := storetest.NewStatementGate()
 		recorder := &healthSocketRecorder{}
-		tracked := storetest.Reopened(t, store.OpenTestStore(t), func(config *pgxpool.Config) {
-			dial := config.ConnConfig.DialFunc
-			config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-				conn, err := dial(ctx, network, address)
-				if err != nil {
-					return nil, err
-				}
-				return recorder.wrap(conn), nil
-			}
+		tracked := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
+			wrapDial(config, recorder.wrap)
 		})
 		linkedBase, link := storetest.LinkedStore(t, tracked, nil)
 
@@ -223,12 +211,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		database := storetest.Reopened(t, linkedBase, func(config *pgxpool.Config) {
 			config.MinConns, config.MinIdleConns = 0, 0
 			config.ConnConfig.Tracer = gate
-			dial := config.ConnConfig.DialFunc
-			config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-				inner, err := dial(ctx, network, address)
-				if err != nil {
-					return nil, err
-				}
+			wrapDial(config, func(inner net.Conn) net.Conn {
 				var blockOuter bool
 				heldOnce.Do(func() { blockOuter = true })
 				return &tlsLikeConn{
@@ -244,8 +227,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 						outerCloseBlocked.Store(true)
 						<-releaseOuter
 					},
-				}, nil
-			}
+				}
+			})
 		})
 		ctx := context.Background()
 		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
@@ -275,10 +258,10 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 
 	t.Run("ShouldPing disabled on health pool only", func(t *testing.T) {
 		var sharedPings, healthPings atomic.Int64
-		database := storetest.Reopened(t, store.OpenTestStore(t), func(config *pgxpool.Config) {
+		database := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 			config.MinConns, config.MinIdleConns = 0, 0
 			config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
-				if params.Conn.Config().RuntimeParams["application_name"] == "dispatch-health" {
+				if isHealthConn(params.Conn) {
 					healthPings.Add(1)
 				} else {
 					sharedPings.Add(1)
@@ -311,8 +294,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		t.Run("stale idle connection retries once under same context", func(t *testing.T) {
 			counter := &storetest.StatementCounter{}
 			gate := storetest.NewStatementGate()
-			tracer := &pairTracer{a: counter, b: gate}
-			database, _ := storetest.LinkedStore(t, store.OpenTestStore(t), tracer)
+			tracer := multitracer.New(counter, gate)
+			database, _ := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), tracer)
 			var stale *pgx.Conn
 			gate.Arm(func(pgx.TraceQueryStartData) bool { return true }, func(_ context.Context, conn *pgx.Conn) {
 				stale = conn
@@ -335,8 +318,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		t.Run("deadline timeout does not retry", func(t *testing.T) {
 			counter := &storetest.StatementCounter{}
 			gate := storetest.NewStatementGate()
-			tracer := &pairTracer{a: counter, b: gate}
-			database, link := storetest.LinkedStore(t, store.OpenTestStore(t), tracer)
+			tracer := multitracer.New(counter, gate)
+			database, link := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), tracer)
 			if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
 				t.Fatalf("warm health connection: %v", err)
 			}
@@ -375,18 +358,13 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		t.Run("fatal PgError closing connection while context is live does not retry", func(t *testing.T) {
 			counter := &storetest.StatementCounter{}
 			gate := storetest.NewStatementGate()
-			tracer := &pairTracer{a: counter, b: gate}
-			database := storetest.Reopened(t, store.OpenTestStore(t), func(config *pgxpool.Config) {
+			tracer := multitracer.New(counter, gate)
+			database := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 				config.MinConns, config.MinIdleConns = 0, 0
 				config.ConnConfig.Tracer = tracer
-				dial := config.ConnConfig.DialFunc
-				config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-					conn, err := dial(ctx, network, address)
-					if err != nil {
-						return nil, err
-					}
-					return &fatalPgErrorConn{Conn: conn}, nil
-				}
+				wrapDial(config, func(conn net.Conn) net.Conn {
+					return &fatalPgErrorConn{Conn: conn}
+				})
 			})
 			ctx := context.Background()
 			if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
@@ -395,7 +373,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			var target *pgx.Conn
 			gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
 				target = conn
-				conn.PgConn().Conn().(*fatalPgErrorConn).armFatal("57P01", "terminating connection due to administrator command")
+				conn.PgConn().Conn().(*fatalPgErrorConn).armFatal(t, "57P01", "terminating connection due to administrator command")
 			})
 			before := counter.Count()
 			err := database.Pool.PingHealthWithin(ctx, time.Second)
@@ -418,9 +396,9 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		beforeCloseCounts := map[*pgx.Conn]int{}
 		var observed []*pgx.Conn
 
-		base := storetest.Reopened(t, store.OpenTestStore(t), func(config *pgxpool.Config) {
+		base := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 			config.BeforeClose = func(conn *pgx.Conn) {
-				if conn.Config().RuntimeParams["application_name"] != "dispatch-health" {
+				if !isHealthConn(conn) {
 					return
 				}
 				hookMu.Lock()
@@ -428,7 +406,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				hookMu.Unlock()
 			}
 			config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
-				if conn.Config().RuntimeParams["application_name"] == "dispatch-health" {
+				if isHealthConn(conn) {
 					hookMu.Lock()
 					observed = append(observed, conn)
 					hookMu.Unlock()
@@ -457,10 +435,12 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			database.Pool.Close()
 			close(closed)
 		}()
-		testwait.Until(t, "Pool.Close to begin refusing separate pools", func() (error, bool) {
+		if err := testwait.Until(t, "Pool.Close to begin refusing separate pools", func() (error, bool) {
 			_, err := database.Pool.Rooms()
 			return err, errors.Is(err, store.ErrPoolClosed)
-		})
+		}); !errors.Is(err, store.ErrPoolClosed) {
+			t.Fatalf("open rooms pool during Close: %v; want ErrPoolClosed", err)
+		}
 
 		// While Pool.Close waits for sharedConn, trigger a timed-out health probe that retires
 		// its connection and verify concurrent probes recover before Close finishes.
@@ -514,6 +494,21 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	})
 }
 
+func isHealthConn(conn *pgx.Conn) bool {
+	return conn.Config().RuntimeParams["application_name"] == store.HealthApplicationName
+}
+
+func wrapDial(config *pgxpool.Config, wrap func(net.Conn) net.Conn) {
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return wrap(conn), nil
+	}
+}
+
 type socketEvent struct {
 	kind string
 	id   int
@@ -524,27 +519,19 @@ type socketEvent struct {
 type healthSocketRecorder struct {
 	mu          sync.Mutex
 	nextID      int
-	openCount   int
-	maxOpen     int
 	events      []socketEvent
-	closedByID  map[int]bool
 	sessionByID map[int]bool
 }
 
 func (r *healthSocketRecorder) wrap(conn net.Conn) net.Conn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closedByID == nil {
-		r.closedByID = make(map[int]bool)
+	if r.sessionByID == nil {
 		r.sessionByID = make(map[int]bool)
 	}
 	r.nextID++
 	id := r.nextID
 	r.sessionByID[id] = true
-	r.openCount++
-	if r.openCount > r.maxOpen {
-		r.maxOpen = r.openCount
-	}
 	r.events = append(r.events, socketEvent{kind: "dial", id: id})
 	return &recordedConn{Conn: conn, recorder: r, id: id}
 }
@@ -552,40 +539,16 @@ func (r *healthSocketRecorder) wrap(conn net.Conn) net.Conn {
 func (r *healthSocketRecorder) markCancel(id int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.sessionByID[id] {
-		return
-	}
 	delete(r.sessionByID, id)
-	if !r.closedByID[id] {
-		r.openCount--
-	}
-	// Recompute maxOpen excluding cancel sockets.
-	open, maxOpen := 0, 0
-	for _, ev := range r.events {
-		if !r.sessionByID[ev.id] {
-			continue
-		}
-		if ev.kind == "dial" {
-			open++
-			if open > maxOpen {
-				maxOpen = open
-			}
-		} else if ev.kind == "close" {
-			open--
-		}
-	}
-	r.maxOpen = maxOpen
 }
 
 func (r *healthSocketRecorder) noteClose(id int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closedByID[id] {
-		return
-	}
-	r.closedByID[id] = true
-	if r.sessionByID[id] {
-		r.openCount--
+	for _, ev := range r.events {
+		if ev.kind == "close" && ev.id == id {
+			return
+		}
 	}
 	r.events = append(r.events, socketEvent{kind: "close", id: id})
 }
@@ -607,17 +570,48 @@ func (r *healthSocketRecorder) sessionDials() int { return len(r.sessionIDs()) }
 func (r *healthSocketRecorder) maxOpenSessions() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.maxOpen
+	open, maxOpen := 0, 0
+	for _, ev := range r.events {
+		if !r.sessionByID[ev.id] {
+			continue
+		}
+		switch ev.kind {
+		case "dial":
+			open++
+			if open > maxOpen {
+				maxOpen = open
+			}
+		case "close":
+			open--
+		}
+	}
+	return maxOpen
 }
 
 func (r *healthSocketRecorder) isSessionClosed(ordinal int) bool {
-	ids := r.sessionIDs()
-	if ordinal < 1 || ordinal > len(ids) {
-		return false
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.closedByID[ids[ordinal-1]]
+	if ordinal < 1 {
+		return false
+	}
+	id := 0
+	for _, ev := range r.events {
+		if !r.sessionByID[ev.id] {
+			continue
+		}
+		switch ev.kind {
+		case "dial":
+			ordinal--
+			if ordinal == 0 {
+				id = ev.id
+			}
+		case "close":
+			if ev.id == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *healthSocketRecorder) closedBeforeDialed(closedOrdinal, dialedOrdinal int) bool {
@@ -695,20 +689,6 @@ func (c *tlsLikeConn) Close() error {
 	return c.inner.Close()
 }
 
-type pairTracer struct {
-	a, b pgx.QueryTracer
-}
-
-func (p *pairTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = p.a.TraceQueryStart(ctx, conn, data)
-	return p.b.TraceQueryStart(ctx, conn, data)
-}
-
-func (p *pairTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	p.a.TraceQueryEnd(ctx, conn, data)
-	p.b.TraceQueryEnd(ctx, conn, data)
-}
-
 // fatalPgErrorConn injects a PostgreSQL v3 FATAL ErrorResponse followed by EOF on the next Read
 // once armed, so a test can deterministically observe a closed connection whose error is a PgError
 // while ctx is still live.
@@ -719,19 +699,12 @@ type fatalPgErrorConn struct {
 	reply []byte
 }
 
-func (c *fatalPgErrorConn) armFatal(code, message string) {
-	var body []byte
-	body = append(body, 'S')
-	body = append(body, "FATAL"...)
-	body = append(body, 0, 'C')
-	body = append(body, code...)
-	body = append(body, 0, 'M')
-	body = append(body, message...)
-	body = append(body, 0, 0)
-	frame := make([]byte, 5+len(body))
-	frame[0] = 'E'
-	binary.BigEndian.PutUint32(frame[1:5], uint32(4+len(body)))
-	copy(frame[5:], body)
+func (c *fatalPgErrorConn) armFatal(t testing.TB, code, message string) {
+	t.Helper()
+	frame, err := (&pgproto3.ErrorResponse{Severity: "FATAL", Code: code, Message: message}).Encode(nil)
+	if err != nil {
+		t.Fatalf("encode fatal ErrorResponse: %v", err)
+	}
 
 	c.mu.Lock()
 	c.armed = true

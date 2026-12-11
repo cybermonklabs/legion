@@ -308,21 +308,10 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 			left, err := writableRowLeft(ctx, database, kind, after)
 			return report, left, moved, err
 		}
-		var readAt time.Time
-		if kind.kind == graphstore.KindAsk {
-			readAt = time.Now()
-		}
+		readAt := time.Now()
 		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
 		if kind.kind == graphstore.KindAsk {
-			var ids strings.Builder
-			ids.Grow(len(nodes) * (len(zeroUUID) + 1))
-			for index, node := range nodes {
-				if index > 0 {
-					ids.WriteByte(',')
-				}
-				ids.WriteString(node.ID)
-			}
-			logAskBatchRead(ctx, "objects", readAt, after, ids.String(), len(nodes), err)
+			logAskBatchRead(ctx, "objects", readAt, after, nodes, func(node objectRow) string { return node.ID }, err)
 		}
 		if err != nil {
 			return report, false, moved, err
@@ -668,11 +657,10 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			for index, node := range write {
 				askIDs[index] = node.ID
 			}
-			xid, err = askBatchTransaction(ctx, tx)
+			pid, xid, err = askBatchTransaction(ctx, tx)
 			if err != nil {
 				return err
 			}
-			pid = tx.Conn().PgConn().PID()
 		}
 		return nil
 	}); err != nil {
