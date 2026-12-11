@@ -370,9 +370,9 @@ function endsInEmptyItem(block: FlowNode): boolean {
  * A list does, whatever its first line holds, since only a paragraph of the same block takes that
  * line as its own text; a table does not, since after a container its header row reads as one
  * more line of the paragraph the container ends in; a heading does where it is written on one
- * line, holding no hard break before its final run of breaks, which the heading handler drops
- * (`headingChildrenAsWritten`); and so do a quote, a code block (which remark writes fenced), a
- * rule, a footnote definition and a typed block, whatever they hold.
+ * line, holding no hard break after the `root` handler's pass takes its final run off
+ * (`headingChildrenAsWritten` in ./hard-break-before-html); and so do a quote, a code block
+ * (which remark writes fenced), a rule, a footnote definition and a typed block, whatever they hold.
  * It copies `opensAfterBlock` in the Go renderer (render_list_spacing.go) for a quote or a list
  * before `block`, with `opensAfterParagraphAlone`.
  */
@@ -394,9 +394,9 @@ function opensAfterContainer(block: FlowNode): boolean {
 /**
  * Whether `block`'s first line, written on the line right after a table's last row, would read
  * back as more of the table rather than as `block`: a paragraph's text, or the text of a heading
- * remark writes setext (a level-one or level-two heading holding a hard break before its final run
- * of breaks, which the heading handler drops, as `headingChildrenAsWritten` reads it), which both
- * readers read as a row; another table's header row, a row too; an ordered list starting past 1, which
+ * remark writes setext (a level-one or level-two heading still holding a hard break after the
+ * `root` handler's pass takes its final run off, as `headingChildrenAsWritten` reads it), which
+ * both readers read as a row; another table's header row, a row too; an ordered list starting past 1, which
  * interrupts no paragraph and which Go's reader refuses there; and a list whose first item holds
  * only an empty paragraph, which remark writes as its marker alone (a task's box left off too),
  * which interrupts no paragraph either.
@@ -431,7 +431,7 @@ function continuesTable(block: FlowNode): boolean {
  * remark writes a tight item's blocks on consecutive lines and a spread item's with one blank line
  * between them, and always one between two paragraphs (`joinDefaults` in mdast-util-to-markdown).
  * The rule changes that where the line remark writes would end the item early, read a block back
- * as part of another, or spread a tight item before a heading that its handler writes ATX.
+ * as part of another, or spread a tight item before a heading written ATX after the `root` pass.
  *
  * After the item's empty first paragraph it writes no blank line, before any block.
  * That paragraph is written as nothing, so the item's marker stands alone on its line and the
@@ -456,7 +456,8 @@ function continuesTable(block: FlowNode): boolean {
  * that cannot open on the line right after it (`opensAfterContainer`), it writes one blank line,
  * and one between two quotes.
  * The heading checks in `opensAfterContainer` and `continuesTable` read `headingChildrenAsWritten`:
- * no children where Milkdown leaves them off, and otherwise without the final run its handler drops.
+ * no children where Milkdown leaves them off, and otherwise already without the final run the
+ * `root` handler's pass takes off before any block is written.
  * On the line right after that paragraph, the block's first line would read back as a lazy line of
  * its text (`    > q\n    y` reads back as a quote holding `q y`), and a quote right after a quote
  * would read back as more of it.
@@ -511,10 +512,10 @@ function continuesTable(block: FlowNode): boolean {
  * unless it is a list it does not write there (`writesSublistOnMarkerLine` in render.go), so its
  * first item writes a bare marker only when it holds nothing else or opens with such a list.
  *
- * A paragraph followed by a heading whose final hard breaks are omitted needs no blank line in a
- * tight item: its heading handler writes ATX. The default join sees the untrimmed heading and
- * would give a setext heading a blank line, making the item read back spread. Literal line endings
- * or other breaks left in the heading still make it setext and keep that blank line.
+ * A paragraph followed by a heading with no remaining line ending needs no blank line in a tight
+ * item. The `root` handler's pass in ./hard-break-before-html takes final hard breaks off before
+ * any block is written, so the join reads the heading as its handler writes it: ATX without any
+ * other line ending, setext when a level-1 or level-2 heading still holds one.
  *
  * Between a table and a block whose first line would read back as more of the table on the line
  * right after its last row (`continuesTable`), it writes one blank line.

@@ -48,22 +48,26 @@
  * written as the empty paragraph, and the node before a final run as at the paragraph's end: a
  * trailing space or backslash escaped, inline HTML judged as the paragraph's last node.
  *
- * So is a heading's final run, of which the preset too drops only the last break: the `heading`
- * handler hands remark's default the heading without it (`headingHandler`). With a break left in
- * it, the default writes a heading of level 1 or 2 setext, its final break a backslash after the
+ * So is a heading's final run, of which the preset too drops only the last break: the `root`
+ * handler takes it off each heading of the tree before any block is written (`htmlOnBreakLines`),
+ * so every handler that writes a heading is handed it without that run: remark's default, and the
+ * escape of directive-like lines that wraps it, whose `heading` handler ./directive-like-lines.ts
+ * installs as an extension of the writer. A `heading` handler here, given as a writer option,
+ * would replace that one, since an option's handler wins over an extension's. With a run left in
+ * a heading, remark writes one of level 1 or 2 setext, its final break a backslash after the
  * heading's text, which both readers read as text of a paragraph, and one of level 3 to 6 with a
- * space at its end for the break. A heading of hard breaks alone is so written as the empty heading.
- * A heading of level 1 or 2 that holds a break before another inline node is written setext, its
- * lines as a paragraph's, so the rules above for a break before inline HTML hold in it as in a
- * paragraph. In a heading of level 3 to 6 and in a table cell, both handlers write a break before
- * inline HTML, and the HTML, as the defaults do: the rules above for inline HTML hold only on the
- * lines `htmlOnBreakLines` finds, a set the Go renderer defines the same way. Where a line ending
- * cannot stand (a table cell, an ATX heading), the default writes a space for the break, and no two
- * spaces replace it.
+ * space at its end for the break. A heading of hard breaks alone is so written as the empty
+ * heading. A heading of level 1 or 2 that holds a break before another inline node is written
+ * setext, its lines as a paragraph's, so the rules above for a break before inline HTML hold in it
+ * as in a paragraph. In a heading of level 3 to 6 and in a table cell, both handlers write a break
+ * before inline HTML, and the HTML, as the defaults do: the rules above for inline HTML hold only
+ * on the lines `htmlOnBreakLines` finds, a set the Go renderer defines the same way. Where a line
+ * ending cannot stand (a table cell, an ATX heading), the default writes a space for the break,
+ * and no two spaces replace it.
  *
  * Writer only: a parse runs no handler.
  * `./markdown-writer-options` hands both of the Proof editor's writers `hardBreakHandlers`, which
- * holds both, the `heading` handler and a `root` handler that writes as the default does.
+ * holds both and the `root` handler, which writes as the default does after its walk of the tree.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -76,7 +80,6 @@ import { applyParseRemarkPlugins } from "./remark-plugins.js";
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Phrasing = Parent["children"][number];
 type Break = Parameters<typeof defaultHandlers.break>[0];
-type Heading = Parameters<typeof defaultHandlers.heading>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
 
@@ -213,12 +216,13 @@ breakBeforeHtmlHandler.peek = (
     ? "\n"
     : defaultHandlers.break(node, parent, state, info);
 
-/** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. */
+/** An mdast node, as `htmlOnBreakLines` reads it: a heading's `depth` is its level. The walk sets
+ *  a heading's `children`, taking its final run of hard breaks off. */
 interface TreeNode {
   readonly type: string;
   readonly depth?: number;
   readonly value?: unknown;
-  readonly children?: readonly TreeNode[];
+  children?: TreeNode[];
 }
 
 /** Each html node of `root` that stands on the line a hard break node opens in a paragraph outside
@@ -227,11 +231,13 @@ interface TreeNode {
  *  remark writes for it. remark writes a heading of level 1 or 2 that holds a break setext, its
  *  lines as a paragraph's, and a heading of level 3 to 6 ATX, on one line
  *  (`formatHeadingAsSetext` in mdast-util-to-markdown), so neither such a heading nor a table cell
- *  holds any. No HTML stands after a heading's final run of breaks, which the `heading` handler
- *  leaves out, so a heading it then writes ATX holds none either. The Go renderer's
- *  `htmlOnBreakLines` (packages/envoy/internal/dispatch/pmdoc/render_html_line.go) is the same
- *  definition over Go's tree; this one reads the editor's tree, where a mark is a parent of what
- *  it holds, in one walk. */
+ *  holds any. Before it reads a heading, the walk takes the heading's final run of breaks off it,
+ *  setting its `children` to `headingChildrenAsWritten` where Milkdown gave it any, so every
+ *  handler is handed the heading as it is written. No HTML stands after that run, so a heading
+ *  remark then writes ATX holds none either. The Go renderer's `htmlOnBreakLines`
+ *  (packages/envoy/internal/dispatch/pmdoc/render_html_line.go) is the same definition over Go's
+ *  tree; this one reads the editor's tree, where a mark is a parent of what it holds, in one walk.
+ */
 function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
   const found = new Set<TreeNode>();
   let open = false;
@@ -244,6 +250,9 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
     for (const child of node.children ?? []) phrasing(child);
   };
   const flow = (node: TreeNode): void => {
+    if (node.type === "heading" && node.children !== undefined) {
+      node.children = headingChildrenAsWritten(node);
+    }
     if (node.type === "tableCell" || (node.type === "heading" && (node.depth ?? 0) >= 3)) return;
     if (node.type !== "paragraph" && node.type !== "heading") {
       for (const child of node.children ?? []) flow(child);
@@ -261,8 +270,12 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
  *  (`htmlOnBreakLines`): none where the writing starts below the tree's root. */
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
-/** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
- *  on the line a hard break opens (`breakLineHtml`). */
+/** remark-stringify `root` handler: the default, after one walk of the tree (`htmlOnBreakLines`)
+ *  that takes each heading's final run of hard breaks off it, before any block is written, and
+ *  reads which html nodes of the tree stand on the line a hard break opens (`breakLineHtml`). The
+ *  walk changes the tree it is handed, which no other reader holds: the live writer hands remark
+ *  the tree Milkdown's serializer builds from the document for that one writing, and the headless
+ *  writer a copy of such a tree (./without-empty-texts.ts). */
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
   return defaultHandlers.root(node, parent, state, info);
@@ -271,8 +284,8 @@ function rootHandler(node: Root, parent: Parent | undefined, state: State, info:
 /** Whether nothing follows the first line of the inline HTML at `index` among `parent`'s children,
  *  whose value is `value`, on that line: the value holds a line ending, which ends that line, or
  *  the HTML ends its paragraph but for a final run of hard breaks (`onlyBreaksFrom`), which writes
- *  nothing, or is the last child of its heading as the `heading` handler hands it on, without the
- *  heading's final run of breaks, or the text after it opens with a line ending.
+ *  nothing, or is the last child of its heading, whose final run of breaks the `root` handler took
+ *  off (`htmlOnBreakLines`), or the text after it opens with a line ending.
  *  Only HTML on the line a hard break opens is asked about (`breaksLineBeforeHtml`), where a
  *  heading is one of level 1 or 2, written setext, whose underline stands on the next line. The
  *  handler is handed the HTML's own phrasing parent, and the last child of an emphasis, strong,
@@ -450,7 +463,8 @@ function htmlAfterBreakHandler(
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 
 /** A heading's children as the writer writes them: none where Milkdown leaves `children` off,
- *  and otherwise every child before its final run of hard breaks. */
+ *  and otherwise every child before its final run of hard breaks, which the `root` handler takes
+ *  off each heading before any block is written (`htmlOnBreakLines`). */
 export function headingChildrenAsWritten<T extends { readonly type: string }>(heading: {
   readonly children?: T[];
 }): T[] {
@@ -460,31 +474,11 @@ export function headingChildrenAsWritten<T extends { readonly type: string }>(he
   return end === children.length ? children : children.slice(0, end);
 }
 
-/** remark-stringify `heading` handler: the default, handed the heading without its final run of
- *  hard breaks, every break after its last other inline node, which is so written as nothing. Left
- *  in, the run would make the default write a heading of level 1 or 2 setext, its breaks as
- *  backslashes after its text, and one of level 3 to 6 with a trailing space. The heading handed on
- *  holds the same nodes but the run, so the html nodes `htmlOnBreakLines` found in it are the ones
- *  the `break` and `html` handlers look up there. Milkdown's serializer leaves `children` off a
- *  heading that holds nothing. */
-function headingHandler(
-  node: Heading,
-  parent: Parent | undefined,
-  state: State,
-  info: Info
-): string {
-  const children = headingChildrenAsWritten(node);
-  const written = children === node.children ? node : { ...node, children };
-  return defaultHandlers.heading(written, parent, state, info);
-}
-
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
  *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open; the `heading` handler leaves out a heading's final run of
- *  breaks. */
+ *  on the lines hard breaks open, and takes each heading's final run of breaks off first. */
 export const hardBreakHandlers = {
   root: rootHandler,
-  heading: headingHandler,
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
 };

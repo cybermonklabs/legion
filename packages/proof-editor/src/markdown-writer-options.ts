@@ -7,6 +7,12 @@
  * handlers (Milkdown's in the live editor): their bytes must not change with the space repair.
  * The text handler uses remark's default for U+0020 spaces alone, except for delimiter marks below.
  * Sharing these options keeps the live editor and headless engine from drifting.
+ * A handler given here replaces the one a remark plugin installs for the same node type as an
+ * extension of the writer, since remark-stringify's options win over its extensions: the delete
+ * wrapper writes every delete through the handler remark-gfm installs
+ * (`gfmStrikethroughToMarkdown`'s), and no other node type here is one an extension of either
+ * writer installs a handler for, so the directive-like-line escape (./directive-like-lines.ts)
+ * keeps its `heading` and `paragraph` handlers.
  *
  * This is also the text handler a later inline-writer repair reuses; it adds no second handler.
  * A space-only mark must reach these handlers intact: the @milkdown/transformer patch keeps its

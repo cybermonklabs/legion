@@ -689,13 +689,13 @@ function headingDoc(level: number, content?: readonly DocumentJSON[]): DocumentJ
   };
 }
 
-// A heading's final run of hard breaks is written as nothing (`headingHandler` in
-// src/hard-break-before-html.ts), so the heading is written ATX at its level and reads back as a
-// heading holding its words alone. Each break is `breakNode`, whose `isInline` is false, as
-// Shift+Enter makes it. Milkdown's heading writer drops the heading's last break itself, so a run
-// of one is written so without that handler too; with a run of two or more left to it, remark
-// writes a heading of level 1 or 2 setext, a backslash after `Zed` that both readers read as a
-// paragraph's text, and one of level 3 with a trailing space.
+// A heading's final run of hard breaks is written as nothing: the root handler's pass in
+// src/hard-break-before-html.ts takes them off before any block is written, so the heading is
+// written ATX at its level and reads back as a heading holding its words alone. Each break is
+// `breakNode`, whose `isInline` is false, as Shift+Enter makes it. Milkdown's heading writer drops
+// the heading's last break itself, so a run of one needs no removal by the pass; with a run of two
+// or more left to remark, it writes a heading of level 1 or 2 setext, a backslash after `Zed` that
+// both readers read as a paragraph's text, and one of level 3 with a trailing space.
 for (const level of [1, 2, 3]) {
   for (const count of [1, 2, 3]) {
     test(`both writers write nothing for a final run of ${count} hard breaks in a heading of level ${level}`, async () => {

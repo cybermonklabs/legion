@@ -937,9 +937,9 @@ for (const [state, seed, make, written, spread] of [
     spread: { holds: (block) => block.type.name === "table", value: spread },
   });
 
-// A heading's final breaks must not make the default join spread a tight item: the heading
-// handler omits them and writes ATX, so it opens right after the paragraph. A spread item keeps
-// its blank line.
+// A heading's final breaks must not make the default join spread a tight item: the root handler's
+// pass takes them off before any block is written, so the heading is written ATX and opens right
+// after the paragraph. A spread item keeps its blank line.
 for (const level of [1, 2]) {
   for (const spread of [false, true]) {
     test(`a paragraph then a level-${level} heading ending in two breaks keeps its item ${spread ? "spread" : "tight"}`, async () => {
@@ -970,9 +970,9 @@ for (const level of [1, 2]) {
   }
 }
 
-// The join rule reads a heading as its handler writes it: an empty heading has no children in
-// Milkdown's mdast, and a final run of hard breaks is written as nothing, leaving an ATX heading.
-// Neither needs a blank line after a table or a quote in a tight item.
+// The join rule reads a heading after the root handler's pass takes its final hard breaks off:
+// an empty heading has no children in Milkdown's mdast, and a heading with no remaining line
+// ending is written ATX. Neither needs a blank line after a table or a quote in a tight item.
 for (const [container, block, writtenBlock] of [
   ["table", "  | a |\n  | :- |\n  | b |", "  | a  |\n  | :- |\n  | b  |"],
   ["quote", "  > q", "  > q"],
