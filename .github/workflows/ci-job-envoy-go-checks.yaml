@@ -30,6 +30,14 @@ name: CI job envoy-go-checks
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -162,6 +170,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-checks
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
       # infra/scripts, scripts) and the approve-check scan Bun suite.
@@ -445,6 +456,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-build
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null

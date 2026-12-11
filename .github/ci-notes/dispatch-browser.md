@@ -81,6 +81,46 @@ run's jobs through the API) and `checks: write` (the ci-ok report it ends with, 
 those two calls turn on). dispatch-browser-nightly.yaml's dispatch-browser job declares the first
 two: its call passes no `ci-ok-changes`, so the report step skips there and no check is posted.
 
+### Retry-step measurements
+
+The workflow keeps each timeout's retry arithmetic and whether it fits, is cut, or takes a capped floor on its sizing line.
+The table holds the other measured work and the source run moved from those lines.
+The job's existing ceiling leaves the retry step the rest of its time.
+“Artifact fallback” means the second dashboard download and, in the shard and alone jobs, the second binaries download too.
+
+| Job | Retried step | Other measured work | Source run |
+| --- | --- | --- | --- |
+| binaries | Go modules | 61 s | 47450933848 |
+| dashboard | setup-bun | 84 s | 47321750565 |
+| shard | Artifact fallback | 1029 s | 47450933848 |
+| shard | setup-bun | 1026 s | 47450933848 |
+| shard | Bun install | 1021 s | 47450933848 |
+| multiprocess | Go modules and artifact fallback | 327 s | 47562844991 |
+| multiprocess | setup-bun | 324 s | 47562844991 |
+| multiprocess | Bun install | 319 s | 47562844991 |
+| multiprocess | Previous build | 244 s | 47562844991 |
+| multiprocess | Chromium install | 321 s | 47562844991 |
+| embedder | setup-bun | 271 s | 46657309286 |
+| embedder | Bun install | 266 s | 46657309286 |
+| embedder | Go modules | 254 s | 46657309286 |
+| embedder | Artifact fallback | 273 s | 46657309286 |
+| embedder | Chromium install | 265 s | 46657309286 |
+| visual | Go modules | 221 s | 47450933848 |
+| visual | setup-bun | 227 s | 47450933848 |
+| visual | Bun install | 224 s | 47450933848 |
+| visual | Artifact fallback | 230 s | 47450933848 |
+| merge | setup-bun | 71 s | 46657309286 |
+| merge | Refused blob read | 98 s | 46657309286 |
+| merge | ci-ok report | 60 s | 47450933848 |
+
+The alone job's other measured work is 323 s for either artifact fallback, 320 s for setup-bun and 308 s for Bun install.
+Those figures use job 148683544736 with the browser step at run 47943619221's 176 s.
+No single run yet holds both, as [the alone budget](#alone-budget) records.
+
+The dashboard's Bun-install floor is 11 minutes, capped at the job's 6 minutes, from job 144030617702.
+The merge job's Bun-install floor is 8 minutes, capped at its 5 minutes, from job 143883041366.
+Its “Reading one, the rows” step takes a 4-minute floor from job 144718642272, with 94 s of other work.
+
 ## Bazel budgets
 
 The modelled jobs run rows as Bazel targets; ask-card retains its complete native command and setup.
@@ -118,6 +158,7 @@ The shard job's pull-request lane runs a second browser step after its own, the 
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
 Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
+The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
 The slowest measured alone leg took 3.88 minutes.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
@@ -212,11 +253,9 @@ scripts execute what this job built instead of building it
 (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
 DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 
-It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
-already decided the call. ci.yaml's two callers hold the `dispatch_browser` and
+ci.yaml's two callers hold the `dispatch_browser` and
 `dispatch_browser_pr` outputs and the merge-group attempt term, and the
-nightly calls this file unconditionally, so a condition here could only hold back a run its
-caller had asked for.
+nightly calls this file unconditionally.
 
 ## Binaries budget
 
@@ -282,12 +321,11 @@ must find the artifact this job uploaded on the attempt before.
 
 ## Dashboard
 
-Each workflow call builds the primary dashboard (`packages/dispatch/web/dist`) once and uploads
-it as `<job>-dashboard`. Its thirteen consumers in the full lane are six shard legs, four alone
+Its thirteen consumers in the full lane are six shard legs, four alone
 legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs. In the
 pull-request lane they are the six shard legs and the embedder and ask-card jobs.
 
-The dashboard job runs alongside the binaries job. The shards and alone jobs need both; the
+The shards and alone jobs need both; the
 other consumers need only the dashboard. Adding the frontend build after the Go build would
 put both on the path to every shard. A separate job leaves the Go build and the job that fills
 its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
@@ -1792,13 +1830,8 @@ multiprocess job's step that builds the same binary.
 
 ## Ask card
 
-The ask card's rows (e2e/ask-card-rewrite.e2e.ts, ask-card-define.e2e.ts, ask-card-menu.e2e.ts and ask-card-quote.e2e.ts), which a pull request must see on every push, where the shard job's lane cannot hold them: its real-stack share is full, at the 150 rows e2e/__tests__/pull-request-lane.test.ts holds it to, so they carry no `@pr` and the pull-request lane runs them here.
-On the full lane the shard job runs them with every untagged row, so this job runs on the pull-request lane alone, and no row runs twice in one run.
-Not on `references` either: that lane runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and these four are none of them.
-The router admits this native job's pull-request caller even when Bazel reaches no browser target.
 It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
-No prepared target declaration is used to select or execute ask-card.
-`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`.
 
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#dashboard-downloads)), so the job needs the dashboard job.
 
@@ -2050,7 +2083,6 @@ report, publishes four readings of it - the rows, the flake rate, the legs that 
 succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
 and not nine.
 
-When a shard or alone job was admitted, this job runs after a failure too and reads the upstream results itself.
 When both blob-producing jobs were skipped, no blob report is owed, so the merge job skips.
 That includes a pull-request call whose only test job is native ask-card.
 Standalone jobs still decide the called workflow's result directly: their failure or cancellation cannot become success because the report merge skipped.
@@ -2277,7 +2309,7 @@ other two are in reading one, where they are found: a missing blob, and a row of
 selection that no shard leg ran or that two ran.
 
 The dashboard job's result is read apart from the other five, and only `success` admits a run:
-that job carries no `if:` and every job that runs rows serves what it built, so a `skipped`
+every job that runs rows serves what it built, so a `skipped`
 there is a producer that did not run, and it leaves every one of those jobs skipped too - which
 the other five results, written for the jobs a lane's own `if:` holds back, would read as a lane
 that ran nothing. An empty result is read the same way. The lanes keep their own reading: the

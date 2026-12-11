@@ -82,6 +82,10 @@ jobs:
     # github.sha.
     env:
       JOB_TIMEOUT_MINUTES: 2 # this job's timeout-minutes, for gh-read.sh's wait
+      BAZEL_UNIT: browser-image/browser-image
+      BAZEL_TARGETS: //:browser_image //.github/ci/jobs:browser-image_steps
+      BAZEL_UNIT_2: pgvector-textsearch-image/pgvector-textsearch-image
+      BAZEL_TARGETS_2: //:pgvector_textsearch_image //.github/ci/jobs:pgvector-textsearch-image_steps
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
       publish: ${{ steps.decide.outputs.publish }}
