@@ -10,6 +10,13 @@ body: |-
     paid by a later pass. The `api: handoff completion answered` line gains `took`, from the
     request's arrival to its answer, and `started`, the next step's worker the completion queued.
     The bounded per-consumer intake stage sample (#7901) is removed.
+    Listing and recovery passes count toward the admission rest, and a failed timed apply stays in
+    that cycle across a synchronous pass. First recording beneath a live tree preserves queued-root
+    adoption even when its Dispatch ancestry is unchanged. Unlabelled todo controller notices are
+    held durably until a paying pass judges the free slot, keeping the first event's issue and
+    original 30-second due time. Before rolling back, stop the project's daemon and release its
+    held todo rows with the SQL in
+    docs/rollbacks/sections/rolling-back-the-release-that-holds-a-todo-wake-until-admission-judges-it.md.
 time: 2026-12-10T05:09:20.677035681Z
 custom:
     Issue: INFRA-8673

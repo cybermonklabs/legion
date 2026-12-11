@@ -380,9 +380,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 // replay of a key the boot's listing holds, a new labelled root, and a labelled root in triage
 // whose label a person set or a session set. Each arrives through the daemon's handler order (the
 // mirror, which writes its row, and the workflow), with a root waiting in the line, and the owed
-// pass then admits that root where a slot is free. The fact queues no controller notice but the
-// triage wake of a labelled root in triage a session labelled, which its own fact queues whatever
-// its pass.
+// pass then admits that root where a slot is free. The fact holds an unlabelled todo wake for the
+// paying pass; only the triage wake of a labelled root in triage a session labelled is publishable
+// before that pass.
 func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"
@@ -440,6 +440,10 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			var notices []effect
 			if tc.triage {
 				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TriageNotice}}}
+			}
+			if tc.fact.Status == "todo" && !tc.fact.HandedOver {
+				notices = []effect{{kind: record.OutboxKindControllerNotice, issue: tc.fact.Key, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
+				assertTodoWakeRow(t, pool, tc.fact.Key, fixedNow, record.TodoHeldAt)
 			}
 			assertControllerNotices(t, pool, notices)
 			if owed, paid := owedCounts(admission); owed != 1 || paid != 0 {
@@ -540,15 +544,15 @@ func TestAnOwingFactJudgesNoBlockAndThePayingPassWritesIt(t *testing.T) {
 
 // A pass the project's pause stops judges the admission block where it pays an owe of a fact that
 // wrote a record admission reads, and nowhere else, as that fact judged the block itself before
-// its pass was owed. A catch-up release the pause held back has every fact that runs no pass owe
-// one (catchUpPassOwed), so a fact that wrote nothing owes the pass too, and the pass that pays it
-// reads nothing of the project for the block and writes none: nothing moved the block. A link
-// that holds a waiting root back, written while the project is paused, owes the pass, and the pass
-// that pays it judges the block and writes the one the state serves: the owed pass, or the own
-// pass of a fact the pass rule lists, which wrote nothing and pays the owe as it begins, so no owed
-// pass follows to judge it. Where the project runs, the owed pass judges the block as every pass
-// that runs does. Each case ends with a later fact that wrote nothing, whose pass, owed or none,
-// judges nothing again: the block was judged once.
+// its pass was owed. A catch-up release the pause held back makes a fact whose pass the rule owes
+// owe it (oweWritten, catchUpPassOwed), so such a fact that wrote nothing owes the pass too, and
+// the pass that pays it reads nothing of the project for the block and writes none: nothing moved
+// the block. A link that holds a waiting root back, written while the project is paused, owes the
+// pass, and the pass that pays it judges the block and writes the one the state serves: the owed
+// pass, or the own pass of a fact the pass rule lists, which wrote nothing and pays the owe as it
+// begins, so no owed pass follows to judge it. Where the project runs, the owed pass judges the
+// block as every pass that runs does. Each case ends with a later fact that wrote nothing, whose
+// pass, owed or none, judges nothing again: the block was judged once.
 func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	t.Parallel()
 	const held, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
@@ -1255,11 +1259,10 @@ func TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree(t *testing.T) {
 	})
 }
 
-// An unlabelled todo issue's event owes the controller's todo wake to the next pass with the pass
-// itself: the event reads nothing of the project, and the pass that pays it queues the wake on the
-// first owing event's issue, due todoWakeDelay after that event, where the pass finds a slot free
-// after its own releases, and queues none where it finds none. Either way the pass pays the wake,
-// so a later pass that frees a slot queues no todo wake for it.
+// An unlabelled todo event durably holds its controller wake for the next pass. The event reads
+// nothing of the project. After its own releases, the paying pass makes that row due at the first
+// event's original due time where a slot is free, and consumes it otherwise. A later pass that
+// frees a slot cannot revive a consumed wake.
 func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"
@@ -1267,15 +1270,6 @@ func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.TodoNotice}}
 	}
 	slotFree := effect{kind: record.OutboxKindControllerNotice, issue: running, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}
-	due := func(t *testing.T, pool *pgxpool.Pool) time.Time {
-		t.Helper()
-		var at time.Time
-		if err := pool.QueryRow(context.Background(), "select next_at from outbox where kind = $1",
-			string(record.OutboxKindControllerNotice)).Scan(&at); err != nil {
-			t.Fatalf("read the todo notice's due time: %v", err)
-		}
-		return at
-	}
 	t.Run("the first owing event's issue, due after that event", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
@@ -1291,15 +1285,13 @@ func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 		if reads.live != 0 {
 			t.Fatalf("the two events read the project's live records %d times, want none", reads.live)
 		}
-		assertControllerNotices(t, pool, nil)
+		assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
 
 		now = fixedNow.Add(10 * time.Second)
 		settleAdmission(t, pool, admission)
 
 		assertControllerNotices(t, pool, []effect{todoNotice("LEGION-1")})
-		if got := due(t, pool); !got.Equal(fixedNow.Add(todoWakeDelay)) {
-			t.Fatalf("the todo notice is due %s, want %s: todoWakeDelay after the event that owed it", got, fixedNow.Add(todoWakeDelay))
-		}
+		assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
 	})
 	t.Run("a slot free after the paying pass's releases", func(t *testing.T) {
 		t.Parallel()
@@ -1333,122 +1325,6 @@ func TestAnUnlabelledTodoEventOwesItsWakeToTheNextPass(t *testing.T) {
 
 		assertControllerNotices(t, pool, []effect{slotFree})
 	})
-}
-
-// todoWakes plays, on one admission and with no database, the commit hooks of the facts that owe
-// the controller's todo wake and of the passes that pay it: owe is the hook of an unlabelled todo
-// event's fact (endFact's owe), begin begins a pass as Apply does under the fact lock (beginPass),
-// which hands the pass the wake it pays, and the test runs each pass's hooks itself, in the order
-// its row has them: passed at its commit, and unsettle first where the store could not say whether
-// it committed (store.OnCommitOutcomeUnknown), which hands the fact turn on before passed runs.
-type todoWakes struct {
-	a  *Admission
-	at time.Time
-}
-
-func newTodoWakes(t *testing.T) *todoWakes {
-	t.Helper()
-	r := &todoWakes{a: quiet(t, 1), at: fixedNow}
-	r.a.now = func() time.Time { return r.at }
-	return r
-}
-
-// owe is the commit hook of an unlabelled todo event of issue, which owes its pass and the wake.
-func (r *todoWakes) owe(issue string) {
-	r.a.owe(&owedTodoWake{issue: issue, due: r.at.Add(todoWakeDelay)}, false)
-}
-
-// begin begins the pass of an owed pass's fact a second after the last pass began, and answers it.
-func (r *todoWakes) begin() *passRun {
-	r.at = r.at.Add(time.Second)
-	r.a.fact = startFact(intake.OwedPass{}, r.at)
-	defer func() { r.a.fact = factRun{} }()
-	return r.a.beginPass()
-}
-
-// wakeIssue is wake's issue, "" for none.
-func wakeIssue(wake *owedTodoWake) string {
-	if wake == nil {
-		return ""
-	}
-	return wake.issue
-}
-
-// A pass whose commit's outcome the store could not say runs its hooks late, after the facts the
-// fact turn was handed on to meanwhile (endFact, store.OnCommitOutcomeUnknown). Its late hook
-// clears only the controller's todo wakes owed before that pass began: a wake an unlabelled todo
-// event owed after the pass began stays owed, and the next pass pays it, whatever order the late
-// hooks of several such passes run in. Where every hook runs in order, a pass pays the first wake
-// owed since the last pass that paid one and every wake owed before it began, and so do the pass
-// after one that rolled back, which ran no hook, and a pass that began after the later event while
-// the late hook still waited.
-func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *testing.T) {
-	t.Parallel()
-	const first, newer, newest = "LEGION-FIRST", "LEGION-NEWER", "LEGION-NEWEST"
-	for _, tc := range []struct {
-		name string
-		// play owes the row's wakes, begins passes and runs their hooks, in the row's order.
-		play func(r *todoWakes)
-		// want is the issue of the wake the next pass pays once play has run: "" for none.
-		want string
-	}{
-		{name: "the paying pass's hook runs late, after a later event owed a wake", want: newer, play: func(r *todoWakes) {
-			r.owe(first)
-			late := r.begin()
-			r.a.unsettle(late.report)
-			r.owe(newer)
-			r.a.passed(late)
-		}},
-		{name: "two passes' hooks run late, the later pass's first, after a wake owed once both began", want: newest, play: func(r *todoWakes) {
-			r.owe(first)
-			older := r.begin()
-			r.a.unsettle(older.report)
-			r.owe(newer)
-			later := r.begin()
-			r.a.unsettle(later.report)
-			r.owe(newest)
-			r.a.passed(later)
-			r.a.passed(older)
-		}},
-		{name: "the paying pass's hook runs before a later event owes a wake", want: newer, play: func(r *todoWakes) {
-			r.owe(first)
-			r.a.passed(r.begin())
-			r.owe(newer)
-		}},
-		{name: "a wake owed before the paying pass began is paid with the first", play: func(r *todoWakes) {
-			r.owe(first)
-			r.owe(newer)
-			r.a.passed(r.begin())
-		}},
-		{name: "a pass that rolled back leaves the first owed, and the pass after it pays both", play: func(r *todoWakes) {
-			r.owe(first)
-			r.begin()
-			r.owe(newer)
-			r.a.passed(r.begin())
-		}},
-		{name: "a pass that began after the later event pays both, and the late hook after it clears nothing", play: func(r *todoWakes) {
-			r.owe(first)
-			late := r.begin()
-			r.a.unsettle(late.report)
-			r.owe(newer)
-			r.a.passed(r.begin())
-			r.a.passed(late)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newTodoWakes(t)
-			tc.play(r)
-			next := r.begin()
-			if got := wakeIssue(next.todo); got != tc.want {
-				t.Fatalf("the next pass pays the todo wake of %q, want %q (\"\" for none)", got, tc.want)
-			}
-			r.a.passed(next)
-			if got := wakeIssue(r.begin().todo); got != "" {
-				t.Fatalf("the pass after the next pays the todo wake of %q, want none: the next pass paid every wake owed before it began", got)
-			}
-		})
-	}
 }
 
 // Roots that arrive within one rest are decided together by the one pass the rest owes, in the

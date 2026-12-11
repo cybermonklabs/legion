@@ -174,6 +174,8 @@ go_test(
         "stopped_before_work_test.go",
         "stopped_worker_test.go",
         "tick_slots_test.go",
+        "todo_wake_restart_test.go",
+        "todo_wake_test.go",
         "tree_lifecycle_test.go",
         "tree_quiet_test.go",
         "tree_run_reads_test.go",

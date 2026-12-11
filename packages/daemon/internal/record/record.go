@@ -5104,6 +5104,10 @@ type Store interface {
 	// lock and finds the acceptance recorded, so it writes nothing back (the outbox's
 	// overAcceptance).
 	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	// DropOutboxRow deletes row by id, kind and issue, returning whether it removed the row.
+	// It takes the row so a caller can wake its lane after deletion. The executor restrictions
+	// of DropOutboxRows apply here too.
+	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 	// DropOutboxRows deletes each outbox row of rows by id, a row a runner has leased included. Pass
 	// only rows whose executor reads its lease (OutboxLeased) before it acts, a notice or a status
 	// row: such a runner mid-attempt finishes the row with nothing done, and its finish then finds

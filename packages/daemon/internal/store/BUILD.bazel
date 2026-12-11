@@ -295,6 +295,7 @@ go_test(
         "store_test.go",
         "suspended_by_migration_test.go",
         "template_fixture_test.go",
+        "todo_wake_way_back_test.go",
         "tree_generation_test.go",
         "tree_lifecycle_migration_test.go",
         "tree_lifecycle_test.go",
@@ -352,6 +353,7 @@ exports_files(
         "owner_does_a_step_way_back_extract.txt",
         "plan_needs_way_back_extract.txt",
         "step_variant_way_back_extract.txt",
+        "todo_wake_way_back_extract.txt",
     ],
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",

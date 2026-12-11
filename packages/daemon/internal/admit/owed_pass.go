@@ -3,7 +3,6 @@ package admit
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -64,29 +63,17 @@ func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 	return a.owed, a.paid, a.lastPass
 }
 
-// owedTodoWake is the controller's todo wake an unlabelled todo event owes with its pass (applyFact):
-// the event's issue, the moment it made the wake due, todoWakeDelay after itself, and the owed
-// count its owe raised (owe): a pass that read an owed count at or above it when it began judged
-// the project after the event, so its commit pays the wake or covers it (passed). The pass that
-// pays it queues it where it finds a slot free (wakeForOwedTodo).
-type owedTodoWake struct {
-	issue string
-	due   time.Time
-	owed  uint64
-}
-
-// factRun is what Apply records of the fact it runs: its type name and when Apply began it,
-// whether it owes a pass (endFact), whether it owes it for a record admission reads it wrote
-// (record.RecordsWritten, owe), the todo wake it owes with it, and the pass it runs (beginPass),
-// nil for none. The fact's reads of the project's live records are counted in the context Apply
-// hands down (factReadsKey) rather than here, since a read outside any fact runs while a fact does.
+// factRun records the fact or listing being applied: its name and when it began, whether the
+// fact owes a pass (endFact), whether it owes it for a record admission reads it wrote
+// (record.RecordsWritten, owe), and the pass it runs (beginPass), nil for none. Its reads of the
+// project's live records are counted in the context Apply or reconcile hands down (factReadsKey)
+// rather than here, since a read outside any fact or listing runs while one does.
 type factRun struct {
 	name     string
 	owedPass bool
 	began    time.Time
 	owes     bool
 	wrote    bool
-	todo     *owedTodoWake
 	pass     *passRun
 }
 
@@ -101,13 +88,12 @@ func startFact(fact intake.Fact, now time.Time) factRun {
 // pass's line names it (endFact, logPass).
 type factReadsKey struct{}
 
-// passRun is a pass Apply runs (beginPass): its report as it stands once its transaction commits
-// (passed), the first owed todo wake standing when it began, which it pays, whether it pays the
-// owe of a fact that wrote a record admission reads (paysWrite), for which a pass the project's
-// pause stops judges the block (Apply's block rule), and what its line says of it besides.
+// passRun is a fact's or listing's pass (beginPass): its report as it stands once its transaction
+// commits (passed), whether it pays the owe of a fact that wrote a record admission reads
+// (paysWrite), for which a pass the project's pause stops judges the block (Apply's block rule),
+// and what its line says of it besides.
 type passRun struct {
 	report    PassReport
-	todo      *owedTodoWake
 	paysWrite bool
 	reads     int
 	paused    bool
@@ -129,19 +115,15 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 }
 
 // beginPass begins the pass of the fact or listing being applied, once for that operation. It pays
-// the owed count and first owed todo wake standing when it begins.
+// the owed count standing when it begins.
 func (a *Admission) beginPass() *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
-	var todo *owedTodoWake
 	a.mu.Lock()
 	seen, paysWrite := a.owed, a.owedByWrite > a.paid
-	if len(a.owedTodos) > 0 {
-		todo = a.owedTodos[0]
-	}
 	a.mu.Unlock()
-	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen}, todo: todo,
+	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
 		paysWrite: paysWrite}
 	return a.fact.pass
 }
@@ -178,22 +160,58 @@ func (a *Admission) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 	return released, err
 }
 
-// wakeForOwedTodo queues the controller's todo wake the fact's pass pays, where the pass's final
-// judgement (final, endPass) finds a slot free after the pass's own promotion and releases
-// (slotFree): on the issue of the first unlabelled todo event that owed it since the last pass that
-// paid one, due when that event made it due, under the rules of every slot wake
-// (wakeController). The pass pays the wake whether it queues it or not (passed), as the event's own
-// judgement did before its pass was owed.
-func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
-	run := a.fact.pass
-	if run == nil || run.todo == nil {
-		return nil
-	}
-	judged, err := final()
-	if err != nil || !a.slotFree(judged) {
+// holdTodoWake records the first unlabelled todo event's wake in the event's transaction, with no due
+// moment until a pass judges it (wakeForOwedTodo). A held or publishable todo already pending for
+// the project covers this event too. Facts take intake.SerializeFacts, so two events cannot both
+// find none. CreatedAt is the event's clock, not the database's insertion clock: the paying pass
+// makes the row due todoWakeDelay after this event even across a stop.
+func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
+	if err != nil || pending {
 		return err
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, run.todo.issue, run.todo.due)
+	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt)
+	if err != nil {
+		return err
+	}
+	row.CreatedAt = now
+	return a.store.Enqueue(ctx, tx, row)
+}
+
+// wakeForOwedTodo pays the held todo wake in the pass's transaction. Only a pass that actually
+// ran pays it, including a boot or recovery on a fresh Admission with no owed count. An ordinary
+// fact that runs no pass neither reads the project nor consumes the wake. The pass's final slot
+// judgement comes after its promotion and releases. A free slot and registered controller make
+// the existing row due at the first event's original due time; otherwise the pass consumes it.
+// Defensively, a publishable todo already pending also supersedes the held intent. Rollback
+// restores the held row, and no commit hook can later remove a newer event's wake.
+func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+	if a.fact.pass == nil {
+		return nil
+	}
+	held, covered, err := record.HeldTodoWake(ctx, tx, a.project)
+	if err != nil || held.ID == 0 {
+		return err
+	}
+	var session string
+	if !covered {
+		session, err = a.store.ControllerSession(ctx, tx, a.project)
+		if err != nil {
+			return err
+		}
+	}
+	if session != "" {
+		judged, err := final()
+		if err != nil {
+			return err
+		}
+		if a.slotFree(judged) {
+			// ExpediteOutbox also wakes the existing row's lane once this commits.
+			_, err = a.store.ExpediteOutbox(ctx, tx, held, held.CreatedAt.Add(todoWakeDelay))
+			return err
+		}
+	}
+	_, err = a.store.DropOutboxRow(ctx, tx, held)
 	return err
 }
 
@@ -209,8 +227,8 @@ func (a *Admission) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // rolls back.
 func (a *Admission) endFact(ctx context.Context) {
 	if a.fact.owes {
-		todo, wrote := a.fact.todo, a.fact.wrote
-		afterCommitBeforeNextFact(ctx, func() { a.owe(todo, wrote) })
+		wrote := a.fact.wrote
+		afterCommitBeforeNextFact(ctx, func() { a.owe(wrote) })
 	}
 	if run := a.fact.pass; run != nil {
 		if reads, ok := ctx.Value(factReadsKey{}).(*int); ok {
@@ -226,18 +244,12 @@ func (a *Admission) endFact(ctx context.Context) {
 }
 
 // owe records one more owed pass, as the last owe of a fact that wrote a record admission reads
-// where wrote says so (owedByWrite), and todo, where the fact owed the controller's todo wake with
-// its pass, at the end of the owed todo wakes (owedTodos), with the owed count it raised. It tells
-// the timer the owed count.
-func (a *Admission) owe(todo *owedTodoWake, wrote bool) {
+// where wrote says so (owedByWrite). It tells the timer the owed count.
+func (a *Admission) owe(wrote bool) {
 	a.mu.Lock()
 	a.owed++
 	if wrote {
 		a.owedByWrite = a.owed
-	}
-	if todo != nil {
-		todo.owed = a.owed
-		a.owedTodos = append(a.owedTodos, todo)
 	}
 	owed, timer := a.owed, a.owedTimer
 	a.mu.Unlock()
@@ -247,12 +259,8 @@ func (a *Admission) owe(todo *owedTodoWake, wrote bool) {
 }
 
 // passed records that run committed, at its end: the count it paid, which only grows, so an owe
-// whose hook ran after the pass began stays owed; every owed todo wake owed before it began as
-// paid, the first, which run paid itself (wakeForOwedTodo), and the rest, whose events run's
-// judgement came after, so a wake owed after run began stays owed for the next pass, in whatever
-// order the late hooks of passes whose commit's outcome the store could not say run, and the wakes
-// of a pass that rolled back stay too, since it calls no passed; and the last pass, which an older
-// pass's hook running late never replaces, but which replaces the bound of its own end (bounded).
+// whose hook ran after the pass began stays owed; and the last pass, which an older pass's hook
+// running late never replaces, but which replaces the bound of its own end (bounded).
 // It settles the pass unsettled where run is that pass or began after it, since then run took the
 // fact lock after that pass's transaction ended, and an older pass's hook running late settles
 // nothing. It tells the timer.
@@ -261,7 +269,6 @@ func (a *Admission) passed(run *passRun) {
 	report := run.report
 	a.mu.Lock()
 	a.paid = max(a.paid, report.Paid)
-	a.owedTodos = slices.DeleteFunc(a.owedTodos, func(wake *owedTodoWake) bool { return wake.owed <= report.Paid })
 	if !report.Began.Before(a.lastPass.Began) {
 		a.lastPass = report
 	}
