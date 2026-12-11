@@ -123,9 +123,6 @@ func TestDaemonServesWithDefaultProfilerCollision(t *testing.T) {
 	cfg.ProfilerPort = cfg.WorkerStreamPort
 	var called atomic.Bool
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.streamListen = func(network, _ string) (net.Listener, error) {
-		return net.Listen(network, "127.0.0.1:0")
-	}
 	o.profilerListen = func(network, address string) (net.Listener, error) {
 		called.Store(true)
 		return nil, errors.New("profiler listener must not be called")
