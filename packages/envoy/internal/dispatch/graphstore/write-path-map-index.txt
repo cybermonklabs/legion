@@ -1,10 +1,11 @@
 # The index of the writes of the graph store: one write to a line, with the row of
 # write-path-map.md that covers it. write-path-map.md, "The index", gives the six tab-separated
 # fields (kind, file, function, write, row, quote), the rules each field follows and the
-# twenty-three queues whose drains write graph facts. It holds every graph write outside tests
+# twenty-four queues whose drains write graph facts. It holds every graph write outside tests
 # across the repository and every statement, COPY, migration and trigger function giving those queues work at
-# 5f38fc74b966fd82f7a4f125c4661574a24e112e, but W9's, which are its writes at INFRA-6655
-# (cybermonklabs/legion#6573): a document's delete and restore, which state no node of the document.
+# 5f38fc74b966fd82f7a4f125c4661574a24e112e, except W9's writes at INFRA-6655
+# (cybermonklabs/legion#6573), a document's delete and restore, which state no node of the document,
+# and W142's result-forms relay, added by #8708 at 5e6a8d9c.
 call	api/artifacts.go	server.commitArtifactVersionEvent	graphstore.QueueCaused#1	W2	`commitArtifactVersionEvent` writes `artifact.version` and the block index's caused facts (`api/artifacts.go:1786-1807`)
 call	api/artifacts.go	server.storeArtifact	graphstore.QueueCaused#1	W1	`storeArtifact` (`api/artifacts.go:819,926-929`)
 call	api/artifacts.go	server.storeArtifact	graphstore.QueueCaused#2	W1	`storeArtifact` (`api/artifacts.go:819,926-929`)
