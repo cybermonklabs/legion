@@ -1096,6 +1096,8 @@ Only once all of that has passed does it leave the supplemental lines out.
 
 The replay sends the lines at the mix alone, in a seeded order, not in file order: `ReplayCorpus` draws a permutation of the deliveries at the mix from the run's `seed` (`rng.Perm`) and takes them in that order, from its start again once each was sent, as it does for a version 1 corpus.
 It never sends a supplemental line: the harness schedules no CI-lane phase, sends no template once a minute for the phase's 61 minutes and no phase volume, so a supplemental body changes neither the deliveries a run sends nor their order.
+After complete verification, the replay retains only the verified body buffers referenced by those deliveries.
+It neither reopens files nor copies payload bytes; staging still uses the complete verified snapshot.
 Each goes on the route `/webhook/github` for `github` and `/webhook/slack` for `slack`, with its headers, its body, the SHA-256 of that body's `files` entry, its event and its action.
 The corpus's name is `webhook-corpus-<sha256>`, where `<sha256>` is the hex SHA-256 of its `manifest.json`, and its source is `webhook-corpus`; a run's `corpus` names it by that name and that SHA-256.
 The `test_secret` signatures of the lines are never sent: the replay signs each delivery again ("Signing").
