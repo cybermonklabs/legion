@@ -211,7 +211,9 @@ test("a refused send carried from an issue to a session shows in that session's 
     expect(held.get(agentKey)?.status).toBe("refused");
     expect(live.result.current).toEqual([]);
     act(() => held.carry(agentKey, sent, { owner, replyTo: null }));
-    expect(live.result.current).toEqual([held.get(agentKey)]);
+    const carried = held.get(agentKey);
+    if (carried === undefined) throw new Error("expected the carried send to stay held");
+    expect(live.result.current).toEqual([carried]);
     expect(live.result.current).toMatchObject([
       { draft: { draft: sent.draft }, request: { owner }, status: "refused" },
     ]);

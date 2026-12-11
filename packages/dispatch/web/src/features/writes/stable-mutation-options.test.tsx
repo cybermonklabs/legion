@@ -64,7 +64,11 @@ function pressOrSuspend(
 ): ReactNode {
   log.rendered.push(`${holder}: ${version}`);
   if (version === UNCOMMITTED) throw neverLoads;
-  return <button type="button" onClick={() => mutate()}>{holder}</button>;
+  return (
+    <button type="button" onClick={() => mutate()}>
+      {holder}
+    </button>
+  );
 }
 
 /** A holder whose options go through `useStableMutationOptions`. */
