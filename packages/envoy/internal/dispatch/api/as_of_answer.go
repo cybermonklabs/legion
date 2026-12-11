@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -40,8 +39,9 @@ type pastAnswer struct {
 	route string
 	cut   asof.Cut
 	// misnamed reports an answer that names a member it may not leave out. It is misnamedAbsent,
-	// which panics in a test. TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed
-	// replaces it, so that it sees the answer the writer gives in a server.
+	// which panics only in an opted-in test binary.
+	// TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed replaces it, so that it sees the
+	// answer the writer gives in a server.
 	misnamed func(route, problem string)
 
 	// mu guards members, decided and refused, which a handler's own goroutines can reach through
@@ -115,17 +115,26 @@ func (a *pastAnswer) leave(members []string) {
 
 // misnamedAbsent reports a past-time answer that names a member asof.AbsentFields does not hold
 // for its route, that cannot be taken out of the answer, or that the handler names after the
-// answer's status was decided: a programming error. In a test it fails the test, by a panic in
-// the handler. In a server it is logged, and the writer refuses the answer (refuse, finish): it
-// sends none of the handler's body, which can hold the present value of a member that the
-// records at the cut do not give.
+// answer's status was decided: a programming error. An opted-in test binary panics in the
+// handler. A server logs it, and the writer refuses the answer (refuse, finish): it sends none
+// of the handler's body, which can hold the present value of a member that the records at the
+// cut do not give.
 func misnamedAbsent(route, problem string) {
-	if testing.Testing() {
+	if misnamedAbsentPanics {
 		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
 	}
 	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
 		"route", route, "problem", problem)
 }
+
+// misnamedAbsentPanics reports whether misnamedAbsent panics: false in servers; set by
+// PanicOnMisnamedAbsentForTest.
+var misnamedAbsentPanics bool
+
+// PanicOnMisnamedAbsentForTest makes a misnamed past-time answer panic rather than log and
+// refuse the answer. A linking test binary calls it from its TestMain, or from an external test
+// package's init where its TestMain cannot import api, before tests or server copies run.
+func PanicOnMisnamedAbsentForTest() { misnamedAbsentPanics = true }
 
 // refusedAnswerHeaders describe the answer that refuse replaces with its 500, not the 500.
 // They name the cut, omitted members, and other properties of that answer.
