@@ -941,8 +941,8 @@ fi
 # Each writer the census names, armed through the seam and then driven: the write fails at the
 # seam, and neither its tuples nor its projection row nor its event is there afterwards.
 
-# The words the injected failure is logged with (failpoint.ErrInjected), which the server's line
-# for a failed write carries.
+# The fixed words failpoint.Queue logs when the seam fires (failpoint.ErrInjected); the failed
+# write's handler line names only the fault's class (docs.LoggedFault).
 readonly injected_failure='failure injected between the store write and the projection write'
 
 # snapshot_sql: what a write that failed must leave as it found it, read in one statement: how many
@@ -986,7 +986,7 @@ inject() {
   fi
   request "$@" >/dev/null
   code="$(<"$work/status")"
-  # The server logs a failed write once it has answered it, so its line may follow the answer.
+  # The seam logs before returning its failure; allow the process's log pipe to drain.
   while [[ "$(injections)" == "$logged" ]] && ((waited < 50)); do
     sleep 0.1
     waited=$((waited + 1))

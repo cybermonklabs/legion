@@ -14,6 +14,7 @@ package failpoint
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 
@@ -114,13 +115,18 @@ func Planned(ctx context.Context, writer string) bool {
 }
 
 // Queue queues on b, between a writer's store write and its projection write, the statement a
-// write that Planned armed fails at: it changes nothing, and its result answers ErrInjected, which
+// write that Planned armed fails at: it changes no data, and its result answers ErrInjected, which
 // stops the write phase and is what it returns, so the transaction rolls back with both writes.
+// The seam logs each failure it injects with ErrInjected's fixed words, because the failed write's
+// handler line names only the fault's class (docs.LoggedFault).
 // It queues nothing for a write that is not to fail, so a deployment's write phase is the one it
 // would be without the seam.
 func Queue(b *store.WriteBatch, fails bool) {
 	if !fails {
 		return
 	}
-	b.Queue("", `select 1`).Exec(func(pgconn.CommandTag) error { return ErrInjected })
+	b.Queue("", `select 1`).Exec(func(pgconn.CommandTag) error {
+		slog.Warn(ErrInjected.Error())
+		return ErrInjected
+	})
 }

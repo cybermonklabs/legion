@@ -7555,6 +7555,7 @@ Route declarations in `internal/dispatch/api` and the generated HTTP API referen
 
 With `DISPATCH_TEST_HOOKS=1`, `PUT /api/v1/writes/_test/fail-between/{writer}` arms one failure on the process reached, between that writer's store and projection writes.
 The failed transaction rolls both back, including its event.
+The process logs each injected failure once with `failure injected between the store write and the projection write` in the line.
 The writers are `comment`, `message`, `direct-reply`, `ask-answer`, `inbox-dismiss`, `inbox-read`, `thread-read`, `agent-state`, `ask-snooze`, `user-threads` and `agent-dismissal-clear`; any other name is `400 WRITER_INPUT`.
 One call arms one failure.
 The projection census proof drives it; no deployment mounts it.
