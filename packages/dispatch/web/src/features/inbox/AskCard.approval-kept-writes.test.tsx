@@ -562,7 +562,11 @@ for (const moved of [true, false]) {
                 getAskThread={async () => thread(ask, [])}
                 initialThread={thread(ask, [])}
               />
-            ) : <div data-testid="stand-in"><button type="button">Approve</button></div>}
+            ) : (
+              <div data-testid="stand-in">
+                <button type="button">Approve</button>
+              </div>
+            )}
             {elsewhere ? <button type="button">Another question</button> : null}
           </main>
         </QueryClientProvider>
@@ -573,7 +577,9 @@ for (const moved of [true, false]) {
       const note = await screen.findByText(S3_APPROVAL);
       const originalForm = page.container.querySelector("[data-ask-answer-form]");
       act(() => screen.getByRole("main").focus());
-      const retry = within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" });
+      const retry = within(note.parentElement as HTMLElement).getByRole("button", {
+        name: "Retry",
+      });
       retry.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
       await user.click(retry);
       expect(document.activeElement).toBe(screen.getByRole("main"));
@@ -604,7 +610,9 @@ for (const moved of [true, false]) {
       const replacement = renderHook(() => useRefusalSurface("card"));
       try {
         const root = screen.getByTestId("stand-in");
-        expect(takeFormRefusalFocus(requestRefusalKey(ask.id), replacement.result.current, root)).toBe(false);
+        expect(
+          takeFormRefusalFocus(requestRefusalKey(ask.id), replacement.result.current, root)
+        ).toBe(false);
         expect(within(root).getByRole("button", { name: "Approve" })).not.toHaveFocus();
         if (moved) expect(document.activeElement).toBe(document.body);
       } finally {

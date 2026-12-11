@@ -112,6 +112,10 @@ const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
  * a block this document does not hold from one the build is still on its way to - the Inbox's
  * column, which falls back where the block it was opened at is not there
  * (`inbox/PaneDocument.tsx`) - waits for this mark before it decides.
+ *
+ * Until that first draw, the article carries `data-document-pending`, including while it is
+ * empty and the editor is still mounting. Review waits for visible pending documents above
+ * it. A hidden article, a failed load or a blocked admission holds no such wait.
  */
 export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
@@ -877,6 +881,8 @@ export function ProofDocument({
     if (parent === null) {
       return;
     }
+    const article = parent.closest("article");
+    article?.setAttribute("data-document-pending", "true");
 
     let mounted = true;
     let document: DocumentConnection | undefined;
@@ -909,6 +915,7 @@ export function ProofDocument({
         return;
       }
       failed = true;
+      article?.removeAttribute("data-document-pending");
       setConnection("failed");
       setLoadError(error instanceof Error ? error.message : String(error));
     };
@@ -932,8 +939,9 @@ export function ProofDocument({
       // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
       // torn-down document as completely drawn.
       if (tornDown !== undefined) {
-        parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+        article?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
       }
+      if (mounted) article?.setAttribute("data-document-pending", "true");
       // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
       setEditorHandle((current) => (current === tornDown ? undefined : current));
       if (handedOver) onEditorHandleRef.current?.(undefined);
@@ -1057,6 +1065,7 @@ export function ProofDocument({
           if (!mounted) {
             return;
           }
+          if (block !== undefined) article?.removeAttribute("data-document-pending");
           if (block?.kind === "newer") {
             // Nothing on this page repairs it, and a replacement would delete the content. A
             // later read can reach a build that reads it, so the admission reads the text again
@@ -1086,6 +1095,7 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          if (editor === undefined) article?.setAttribute("data-document-pending", "true");
           const connection = connect(artifact.id, {
             schemaCreatable: compiledSchemaCreatable,
             schemaVersion: compiledBlockSchema.version,
@@ -1250,6 +1260,7 @@ export function ProofDocument({
                   // `@legion/proof-editor` keeps the root hidden until a batch draws a block, so
                   // an empty document stays hidden until the host reveals it.
                   handle.reveal();
+                  article?.removeAttribute("data-document-pending");
                   setEditorHandle(handle);
                   handedOver = true;
                   onEditorHandleRef.current?.(handle);
@@ -1520,6 +1531,13 @@ export function ProofDocument({
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        data-document-pending={
+          (editorHandle === undefined &&
+            version === undefined &&
+            admission === undefined &&
+            shownLoadError === undefined) ||
+          undefined
+        }
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}

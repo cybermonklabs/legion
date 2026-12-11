@@ -30,12 +30,10 @@ import type { SlotProps } from "../slot-props";
 import { firstUsableControlIn, usableControl } from "../usable-control";
 import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
 
-/** Where the focus goes when no nearer fallback holds it: the first control the lost one's own
- *  row or group still offers, else the first of the sidebar's own. A write that closes the issue
- *  disables the controls it refuses - the assignee, the repository, the due date - and a
- *  keyboard reader who ran it would otherwise be left on the page's body, from which the next
- *  Tab starts again at the top of the page (root R22; the header's keeper keeps its own focus
- *  the same way, `IssueHeader.tsx`). */
+/** Where the focus goes when the reader's own press takes away its control: the first control
+ *  the lost one's row or group still offers, else the first of the sidebar's own. The keeper
+ *  checks the shared press permission before asking this fallback, so a live update or a late
+ *  read leaves the focus on the body and scrolls nothing. */
 const nearestControlInTheSidebar: FocusFallback = ({ lost, place, root }) =>
   firstUsableControlIn((place ?? lost).closest("[data-sidebar-row], [data-sidebar-group]")) ??
   firstUsableControlIn(root);

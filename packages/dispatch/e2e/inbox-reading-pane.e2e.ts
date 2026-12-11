@@ -26,11 +26,11 @@ import {
   headControls,
   inboxList,
   inboxPane,
+  inboxRow,
   openPageControl,
   openPageLink,
   paneApprovalCard,
   paneCardOf,
-  inboxRow,
   readingView,
   selectedRow,
   selectRow,
@@ -1029,7 +1029,9 @@ async function newVersion(artifactId: string, find: string, replacement: string)
 async function seedPairedRequest(changed: "spec" | "verification"): Promise<PairedRequest> {
   await createProject({ key: PAIR_PROJECT, name: "Paired approval" });
   const issue = await createIssue({
-    project: PAIR_PROJECT, spec: PAIR_SPEC, title: "Two documents under one request",
+    project: PAIR_PROJECT,
+    spec: PAIR_SPEC,
+    title: "Two documents under one request",
   });
   const spec = issue.primary_artifact_id;
   const verification = (
@@ -1047,11 +1049,13 @@ async function seedPairedRequest(changed: "spec" | "verification"): Promise<Pair
     await newVersion(spec, "The spec text.", "The spec text, changed.");
   }
   const moved = changed === "spec" ? spec : verification;
-  await expect.poll(async () =>
-    (await getAsk(opened.ask.id, { login: "alice" })).ask.approval?.documents?.map(
-      (document) => `${document.artifact_id === moved ? "moved" : "kept"} v${document.version}`
+  await expect
+    .poll(async () =>
+      (await getAsk(opened.ask.id, { login: "alice" })).ask.approval?.documents?.map(
+        (document) => `${document.artifact_id === moved ? "moved" : "kept"} v${document.version}`
+      )
     )
-  ).toEqual(changed === "spec" ? ["moved v2", "kept v1"] : ["kept v1", "moved v2"]);
+    .toEqual(changed === "spec" ? ["moved v2", "kept v1"] : ["kept v1", "moved v2"]);
   return { askId: opened.ask.id, spec, verification };
 }
 
@@ -1126,7 +1130,6 @@ test("an option key's pick whose decision block draws after a live update took a
     await alice.close();
   }
 });
-
 
 /** Reads drawn text, excluding text hidden whole. Only the strip may ellipsize a label. */
 function readDrawnText(

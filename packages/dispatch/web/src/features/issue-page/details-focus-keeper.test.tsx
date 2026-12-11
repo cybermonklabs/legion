@@ -5,24 +5,34 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { ARM_ON_PRESS } from "../../components/focus-place";
+import { SidebarRow } from "../issue/IssueSidebar";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
+import { MarginProvider } from "../margin/margin-context";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { Row } from "./details-leaves";
+import { emptyDetailsReads } from "./details-reads-fixture";
 import {
   DETAILS_ATTRIBUTE,
   type MarginFill,
+  MarginSlotProvider,
   useFillMarginSlot,
   useMarginDrawer,
 } from "./margin-slot";
 import { CONTROL_LABELS } from "./page-words";
+import { FollowingReaderActsProvider } from "./reader-acts";
+import { SidebarSlot } from "./slots/sidebar";
 
 /** Where the focus is when no element holds it. */
 const PAGE = "the page";
@@ -648,7 +658,137 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
   }
 });
 
-test.each(["property", "card", "pin"] as const)(
+/** Controlled property values in the real slot's host. The slot installs its production keeper
+ *  and fallback list; the values use the same press capture as the sidebar's groups. */
+function SidebarRetries({ handle }: { handle: Handle<boolean> }): ReactNode {
+  const [changed, setChanged] = useState(false);
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  handle.set = setChanged;
+  return (
+    <>
+      <aside ref={setBox}>
+        <div {...ARM_ON_PRESS}>
+          <SidebarRow label="A">
+            {changed ? null : (
+              <button data-top={100} onClick={() => setChanged(true)} type="button">
+                Retry
+              </button>
+            )}
+            <button data-top={124} type="button">
+              Nearest fallback
+            </button>
+          </SidebarRow>
+          <SidebarRow label="B">
+            {changed ? (
+              <button data-top={160} type="button">
+                Retry
+              </button>
+            ) : null}
+          </SidebarRow>
+        </div>
+      </aside>
+      <SidebarSlot
+        issue={issue}
+        place={{ box, report: null }}
+        route={{ key: issue.key, kind: "issue" }}
+      />
+    </>
+  );
+}
+
+async function drawSidebarRetries() {
+  await warmMarkdownRenderer();
+  const reads = emptyDetailsReads();
+  const client = detailsDrawerClient();
+  const handle: Handle<boolean> = { set: () => undefined };
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${issue.key}`]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <MarginSlotProvider>
+              <FollowingReaderActsProvider>
+                <SidebarRetries handle={handle} />
+              </FollowingReaderActsProvider>
+            </MarginSlotProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await settled();
+  return {
+    change: () => act(() => handle.set(true)),
+    unmount: () => {
+      view.unmount();
+      client.clear();
+      reads.restore();
+      disarm();
+    },
+  };
+}
+
+test("the real sidebar leaves body focus and scroll unchanged when one property's Retry is replaced by another property's Retry without a reader press", async () => {
+  const restore = chromiumLayout();
+  const page = await drawSidebarRetries();
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    const lost = screen.getByRole("button", { name: "Retry" });
+    expect(lost.closest("[data-sidebar-row]")).toHaveAttribute("data-sidebar-row", "A");
+    act(() => lost.focus());
+    expect(lost).toHaveFocus();
+    scrolls.length = 0;
+    page.change();
+    await afterFrameAndTasks();
+    expect(lost.isConnected).toBe(false);
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    const replacement = screen.getByRole("button", { name: "Retry" });
+    expect(replacement.closest("[data-sidebar-row]")).toHaveAttribute("data-sidebar-row", "B");
+    expect(focusName()).toBe(PAGE);
+    expect(scrolls).toEqual([]);
+  } finally {
+    page.unmount();
+    stopScrolls();
+    restore();
+  }
+});
+
+test.each(["reader click", "reader Enter", "keymap click"] as const)(
+  "the real sidebar hands a Retry removed by its %s to the nearest fallback, not another property's new Retry",
+  async (cause) => {
+    const restore = chromiumLayout();
+    const page = await drawSidebarRetries();
+    const scrolls: WatchedScroll[] = [];
+    const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+    try {
+      const lost = screen.getByRole("button", { name: "Retry" });
+      act(() => lost.focus());
+      expect(lost).toHaveFocus();
+      scrolls.length = 0;
+      const user = userEvent.setup();
+      if (cause === "reader click") await user.click(lost);
+      else if (cause === "reader Enter") await user.keyboard("{Enter}");
+      else act(() => lost.click());
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Nearest fallback" })).toHaveFocus()
+      );
+      await afterFrameAndTasks();
+      expect(lost.isConnected).toBe(false);
+      expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+      const replacement = screen.getByRole("button", { name: "Retry" });
+      expect(replacement.closest("[data-sidebar-row]")).toHaveAttribute("data-sidebar-row", "B");
+      expect(screen.getByRole("button", { name: "Nearest fallback" })).toHaveFocus();
+      expect(scrolls).toEqual([]);
+    } finally {
+      page.unmount();
+      stopScrolls();
+      restore();
+    }
+  }
+);
+
+test.each(["card", "pin"] as const)(
   "a Retry removed from one Details %s gives no focus to another item's newly drawn Retry",
   async (kind) => {
     const restore = chromiumLayout();
@@ -662,13 +802,6 @@ test.each(["property", "card", "pin"] as const)(
               Retry
             </button>
           ) : null;
-        if (kind === "property") {
-          return (
-            <Row key={id} label={id}>
-              {retry}
-            </Row>
-          );
-        }
         if (kind === "card") {
           return (
             <article data-margin-item={id} key={id}>

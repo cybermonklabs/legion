@@ -88,8 +88,8 @@ export function AskThreadDisclosure({
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  // With replies the thread holds the box in the slot the order gives it and its controls under
-  // the whole of it; with none both stand here, where the thread would.
+  // With replies the thread places the box and its controls together in the chosen order;
+  // with none both stand here, where the thread would.
   const boxAlone = (
     <>
       {answerBox}

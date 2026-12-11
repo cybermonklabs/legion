@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { causedByReader } from "../../components/focus-place";
 import { focusOnDocument } from "../shell/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -336,13 +337,13 @@ function watchLayer(
 }
 
 /**
- * Keeps a reader's place in a region when a change takes away the control that holds the focus
- * (decision 216). It remembers which element inside `root` holds the focus. When that element is
- * removed, disabled, hidden or made inert while it holds the focus, the browser drops the focus to
- * the page's body; the keeper then asks `fallbacks` in order and focuses the first answer that
- * can hold the focus, so a keyboard reader goes on from where they were rather than from the top
- * of the page. A fallback reads the loss: the lost element, where it stood and what the same
- * change added, so it can find the control drawn in the lost one's place.
+ * Keeps a reader's place in a region when their own press takes away the control holding the
+ * focus. It remembers which element inside `root` holds the focus. When that element is removed,
+ * disabled, hidden or made inert, the browser drops the focus to the page's body. Only a loss
+ * still owned by the reader's press (`causedByReader`) asks `fallbacks` for the next control.
+ * A live update, a late read or an answered press moves no focus and scrolls nothing.
+ * A fallback reads the lost element, where it stood and what the same change added, so it can
+ * find the control drawn in the lost one's place.
  *
  * The keeper waits one task before it moves the focus, and moves it only if the focus is still on
  * the body or on the lost element then: a site that hands the focus on itself, even from a passive
@@ -547,6 +548,10 @@ export function useFocusKeeper(
       const change = heard;
       heard = [];
       if (!isLost(lost)) return;
+      if (!causedByReader(lost)) {
+        forget();
+        return;
+      }
       const loss: FocusLoss = {
         added: addedBy(change),
         lost,

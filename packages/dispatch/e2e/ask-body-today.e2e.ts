@@ -42,8 +42,8 @@ import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor } from "./editor";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
-import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { nextFrames } from "./frames";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
   inboxPane,
@@ -336,8 +336,11 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   const line = body.locator("[data-ask-byline]").first();
   const named = line.locator("[data-ask-asker-name]");
   for (const part of [words, asker, time, line, named]) await expect(part).toBeVisible();
-  const { first, parts: boxes, words: wordsBox } =
-    await readFirstLine(words, [line, asker, time, named]);
+  const {
+    first,
+    parts: boxes,
+    words: wordsBox,
+  } = await readFirstLine(words, [line, asker, time, named]);
   const [lineBox, authorBox, timeBox, namedBox] = boxes;
   for (const box of boxes) {
     expect(
@@ -661,7 +664,9 @@ test("the first line stands above the question on every surface @phone", async (
         // The session's name and its "(for carol)" attribution are separate in live controls.
         // Measure only the marked name; the provenance still names the person it acted for.
         const asker = askerBesideTheTime(body);
-        await expect(body.locator("[data-ask-byline] [data-ask-asker-name]")).toContainText("(for carol)");
+        await expect(body.locator("[data-ask-byline] [data-ask-asker-name]")).toContainText(
+          "(for carol)"
+        );
         await expectRow(body, shown.question, asker);
       } else {
         await expectRow(body, shown.question, shown.asker);

@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useContext, useId, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useContext, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
@@ -376,9 +376,9 @@ export function AskReplyComposer({
   uploadOwner,
 }: {
   ask: Ask;
-  /** Where the send stands when the thread places it: the element under the whole thread, so
-   *  that the box keeps its place next to the newest reply in either order (`AskThread`,
-   *  c-fixes row 12). Without one it stands under the box, in the form, as it always did. */
+  /** Where the thread puts the send, directly under its box. In Newest first the box and this
+   *  line precede the replies; in Oldest first they follow them. Without a target the send
+   *  stays inside the form, under the box. */
   sendInto?: HTMLElement | null;
   /** This card's own Quote reply intake, including a quote that opens its collapsed box. */
   quoteKey?: MutationKey;
@@ -525,8 +525,7 @@ export function AskReplyComposer({
     });
   };
 
-  // The send, which stands under the box or, where the thread places it, under the whole thread:
-  // it names the form it sends, so a press reaches this form from either place.
+  // The send names its form, so a native submit reaches it from the thread's controls line too.
   const send = (reasonId: string | undefined, refusedPress: () => void) => (
     <div className="contents" {...(inInbox ? ARM_ON_PRESS : undefined)}>
       {/* Where the thread stands the send (`sendInto`), it keeps the right end of the box's one
@@ -622,14 +621,12 @@ export interface AskThreadProps {
   ask: Ask;
   /** The shared ask-thread query AskCard owns; this component never requests thread data itself. */
   thread: AskThreadQuery;
-  /** The box an open question is answered in, which the card hands the thread so that it stands
-   *  next to the newest reply with nothing between them: over the replies in Newest first, under
-   *  them in Oldest first, where a settled ask's own reply composer stands
-   *  (dispatch://INFRA-6758, c-fixes row 12). A host that hands none draws the box itself. */
+  /** The box an open question is answered in. The card hands it to the thread to place with its
+   *  controls before the replies in Newest first, after them in Oldest first, where a settled
+   *  ask's own reply composer stands. A host that hands none draws the box itself. */
   answerBox?: ReactNode;
   /** The controls that send what the box holds (Answer, Ask back and Decline, or an approval's
-   *  own two), which stand under the whole thread, so nothing of the card's stands between the
-   *  box and the newest reply in either order (c-fixes row 12). */
+   *  own two). They stay directly under the box and move with it when the order changes. */
   answerControls?: ReactNode;
   /** What a settled ask's reply reaches, which stands at the left of the reply box's own line,
    *  with the send at its right (`AskRecipients`, CR-8): the card hands it, and a thread that
@@ -758,10 +755,8 @@ export function AskThread({
     />
   );
   const unsentReply = useUnsentReply(ask);
-  // The foot under the whole thread, which holds what sends the box: the card's own controls
-  // where it hands them, else the reply composer's send, which this thread stands there through
-  // `sendInto` (c-fixes row 12). The box keeps the slot the order gives the newest message, so
-  // nothing stands between the two in either order.
+  // The controls line stays under the box: the card's controls where it hands them, otherwise
+  // the reply composer's send, drawn into this line through `sendInto`.
   const [sendFoot, setSendFoot] = useState<HTMLDivElement | null>(null);
   const ownComposer = answerBox === undefined && showComposer && takesReply(ask);
   // Whether the discussion is on screen, which the jump the host pins at the foot goes by
@@ -778,17 +773,12 @@ export function AskThread({
     watching.observe(element);
     return () => watching.disconnect();
   }, []);
-  // The box in the slot the order gives the newest message: the card's answer box where the
-  // card hands one (an open question), else the thread's own reply box, which a settled ask
-  // takes. A reply the reader had not sent when the ask opened again stands read-only beside
-  // it, on the far side of the box from the replies, so the box keeps its place next to the
-  // newest one (`useUnsentReply`; c-fixes row 12).
+  // The box in the slot nearest the newest message: the card's answer box for an open question,
+  // otherwise the thread's reply box for a settled ask. Its controls follow it in the same
+  // group. An unsent reply stays on the group's far side from the replies (`useUnsentReply`).
   const unsent = unsentReply === "" ? null : <UnsentReply text={unsentReply} />;
-  // The thread's own reply box, one mount: under a settled ask (`takesReply`). An open ask
-  // draws none - its host's own box answers it, and an approval request's note stood beside a
-  // second empty box here (step 9's review, fix 6). Where the host hands an answer box, this
-  // one stands beside it, next to the newest reply, and sends under itself; alone, it sends in
-  // the foot under the whole thread (`sendInto`).
+  // One reply composer under a settled ask. An open ask uses its host's answer box instead.
+  // With no host answer box, the send joins the thread's controls line through `sendInto`.
   const replyBox = !showComposer ? null : takesReply(ask) ? (
     <AskReplyComposer
       ask={ask}
@@ -800,8 +790,7 @@ export function AskThread({
   // Where that box stands, a draft is a reply the reader is still writing rather than one no
   // form will send, so no unsent note stands beside it (`useUnsentReply`).
   const unsentBeside = replyBox === null ? unsent : null;
-  // The box the host hands keeps the slot next to the newest reply (c-fixes row 12); where the
-  // thread draws a reply box beside it, that one stands on the far side of it.
+  // The host's answer box stays nearest the replies within the writing fields.
   const composer =
     answerBox === undefined ? (
       (replyBox ?? unsentBeside)
@@ -835,7 +824,11 @@ export function AskThread({
   // `answerControls`): at its two ends they stood up to 2,100 px apart.
   const answerFoot =
     answerControls === undefined && !ownComposer ? null : ownComposer ? (
-      <div className={`@container/ask-foot ${pinsWhole ? "" : "mt-3"}`}>
+      <div
+        className={`@container/ask-foot ${pinsWhole ? "" : "mt-3"}`}
+        data-ask-composer-foot=""
+        data-quote-skip=""
+      >
         <div
           className="flex flex-wrap items-center gap-2 @min-[80rem]/ask-foot:justify-end"
           ref={setSendFoot}
@@ -844,10 +837,23 @@ export function AskThread({
         </div>
       </div>
     ) : (
-      <div className={pinsWhole ? "space-y-3" : "mt-3 space-y-3"} ref={setSendFoot}>
+      <div
+        className={pinsWhole ? "space-y-3" : "mt-3 space-y-3"}
+        data-ask-composer-foot=""
+        data-quote-skip=""
+        ref={setSendFoot}
+      >
         {answerControls}
       </div>
     );
+  // Keep one composer subtree when the order swaps the thread's ends. Oldest first retains
+  // its controls after the section; Newest first puts them in the same slot as the box.
+  const composerGroup = (
+    <Fragment key="composer">
+      {composer}
+      {composerFirst ? answerFoot : null}
+    </Fragment>
+  );
   // The bar's rule and ground run the whole width of the card, past the padding the card gives
   // its body, while the bar's own box stays inside that padding: a box that reached past it
   // drew its content past its own box, which Part 5, 21.2 refuses and the card's audit reads
@@ -896,12 +902,11 @@ export function AskThread({
           thread and an agent message thread in the Inbox draw this same one (the design's Part
           2, 10.3 row 2). */}
       <ThreadHead count={replies.length} onOrderChange={onOrderChange} order={order} />
-      {/* Three slots, so a change of order moves the ends and leaves the replies where they
-          are: the box the reader writes in sits next to the newest message, the fold over the
-          earlier replies furthest from it. */}
-      {pinsWhole ? null : composerFirst ? composer : fold}
+      {/* The composer group sits nearest the newest reply; the fold over earlier replies
+          sits furthest from it. The thread and its unfolded state stay mounted. */}
+      {pinsWhole ? null : composerFirst ? composerGroup : fold}
       {replyList}
-      {pinsWhole ? null : composerFirst ? fold : composer}
+      {pinsWhole ? null : composerFirst ? fold : composerGroup}
     </section>
   );
   if (pinsWhole) {
@@ -920,7 +925,7 @@ export function AskThread({
   return (
     <>
       {threadSection}
-      {answerFoot}
+      {composerFirst ? null : answerFoot}
       {pinned && !threadOnScreen
         ? pinnedBlock(
             <button

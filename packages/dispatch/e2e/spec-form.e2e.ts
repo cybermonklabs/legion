@@ -23,11 +23,11 @@ import {
 } from "./api";
 import { itemOf, waitingOf } from "./dashboard-support";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
-import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
-import { inboxPane, inboxRow, paneApprovalCard } from "./inbox-pane";
 import { holdFirstRequest } from "./editor";
 import { describeFocus } from "./focus";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
+import { inboxPane, inboxRow, paneApprovalCard } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { gotoIssue, issuePage, issueRead, openDetails } from "./issue-page";
 import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";

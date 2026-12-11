@@ -959,6 +959,126 @@ test.each(["the Dashboard chunk", "the Markdown engine", "a Markdown paint"] as 
   }
 );
 
+/** Places the document on either side of the real sidebar in DOM order. CSS can draw the
+ *  sidebar after the document in either order, so readiness must not depend on that order. */
+async function placePendingDocument(
+  body: HTMLElement,
+  order: "before" | "after"
+): Promise<HTMLElement> {
+  const review = await screen.findByTestId("issue-review");
+  const sidebar = review.closest("[data-issue-sidebar]");
+  if (sidebar === null) throw new Error("Review is drawn outside the issue's sidebar");
+  if (order === "before") document.body.prepend(body);
+  else document.body.append(body);
+  expect(
+    (body.compareDocumentPosition(sidebar) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    `the document is not ${order} the sidebar in DOM order`
+  ).toBe(order === "before");
+  return review;
+}
+
+test.each([
+  ["drawn", "before"],
+  ["drawn", "after"],
+  ["failed", "before"],
+  ["failed", "after"],
+  ["hidden", "before"],
+  ["hidden", "after"],
+] as const)(
+  "after the body, Review waits for every visible editor until the last is %s with the document %s the sidebar in DOM order",
+  async (ending, order) => {
+    const widen = narrowWindow();
+    const body = document.createElement("section");
+    // Both articles are still empty: the editor has not constructed its first block or taken
+    // its minimum height. A zero-height article must not be mistaken for a hidden editor.
+    const editors = [document.createElement("article"), document.createElement("article")] as const;
+    for (const editor of editors) editor.setAttribute("data-document-pending", "true");
+    body.append(...editors);
+    document.body.append(body);
+    try {
+      await onFakeClock(async () => {
+        const view = header(details);
+        try {
+          await act(settle);
+          const review = await placePendingDocument(body, order);
+          await tick(600, 50);
+          expect(review.querySelector("[data-approval-loading]")).not.toBeNull();
+          expect(within(review).queryByText("Not requested")).toBeNull();
+          const [first, last] = editors;
+          await act(async () => {
+            first.textContent = "The live document";
+            first.removeAttribute("data-document-pending");
+            first.setAttribute("data-document-drawn", "true");
+          });
+          await tick(250, 50);
+          expect(review.querySelector("[data-approval-loading]")).not.toBeNull();
+          expect(within(review).queryByText("Not requested")).toBeNull();
+          await act(async () => {
+            if (ending === "hidden") {
+              last.hidden = true;
+            } else {
+              last.removeAttribute("data-document-pending");
+              if (ending === "drawn") {
+                last.textContent = "The historical document";
+                last.setAttribute("data-document-drawn", "true");
+              } else {
+                last.textContent = "This version could not be rendered.";
+                last.setAttribute("role", "alert");
+              }
+            }
+          });
+          await tick(250, 50);
+          expect(review.querySelector("[data-approval-loading]")).toBeNull();
+          expect(within(review).getByText("Not requested")).toBeTruthy();
+        } finally {
+          view.unmount();
+        }
+      });
+    } finally {
+      body.remove();
+      widen();
+    }
+  }
+);
+
+test.each([
+  ["hidden", "before"],
+  ["hidden", "after"],
+  ["display", "before"],
+  ["display", "after"],
+  ["visibility", "before"],
+  ["visibility", "after"],
+] as const)(
+  "after the body, Review ignores a pending editor under an ancestor hidden by %s with the document %s the sidebar in DOM order",
+  async (hiding, order) => {
+    const widen = narrowWindow();
+    const body = document.createElement("section");
+    const editor = body.appendChild(document.createElement("article"));
+    editor.setAttribute("data-document-pending", "true");
+    if (hiding === "hidden") body.hidden = true;
+    else if (hiding === "display") body.style.display = "none";
+    else body.style.visibility = "hidden";
+    document.body.append(body);
+    try {
+      await onFakeClock(async () => {
+        const view = header(details);
+        try {
+          await act(settle);
+          const review = await placePendingDocument(body, order);
+          await tick(600, 50);
+          expect(review.querySelector("[data-approval-loading]")).toBeNull();
+          expect(within(review).getByText("Not requested")).toBeTruthy();
+        } finally {
+          view.unmount();
+        }
+      });
+    } finally {
+      body.remove();
+      widen();
+    }
+  }
+);
+
 // At 760 px and below the pull request stands under the title and nowhere else (the design's
 // 11.1, "Order"). The header mounted a second copy in the state line, hidden by its class, which
 // read the pull request's state and checks a second time; and on an issue with no pull request

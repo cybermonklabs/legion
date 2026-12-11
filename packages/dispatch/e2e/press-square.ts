@@ -23,7 +23,9 @@ export async function expectPressSquare(locator: Locator): Promise<void> {
   await locator.evaluate((element) => {
     element.scrollIntoView({ block: "center", inline: "nearest" });
   });
-  const result = await settledValue(`${locator}'s press square`, () => readSquare(locator), [0]);
+  const result = await settledValue(`${locator}'s press square`, () => readSquare(locator), {
+    intervals: [0],
+  });
   expect(result.squareWidth).toBeGreaterThanOrEqual(43.5);
   expect(result.squareHeight).toBeGreaterThanOrEqual(43.5);
   expect(result.boxHeight).toBeGreaterThanOrEqual(result.ownBox ? 43.5 : 35.5);

@@ -1,15 +1,21 @@
-import { expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
+import { ARM_ON_PRESS, holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { type FocusFallback, hearPresses, useFocusKeeper } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+
+afterEach(disarm);
 
 /** What has become of the region's Save control: drawn, disabled, removed, or drawn anew under
  *  another key, which React draws as a new element in the old one's place. */
@@ -38,7 +44,7 @@ function Region({
     ({ root }) => root.querySelector<HTMLElement>("[data-fallback='second']"),
   ]);
   return (
-    <div ref={region}>
+    <div ref={region} {...ARM_ON_PRESS}>
       {save === "removed" ? null : (
         <button
           disabled={save === "disabled"}
@@ -66,14 +72,144 @@ function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
+/** Holds the write a control's real click starts until the case answers it or takes the region
+ *  away. The capture handler on the region owns the press; this only holds that same press. */
+function holdReaderWrite(control: HTMLElement): () => void {
+  let answered: (() => void) | undefined;
+  const begin = () => {
+    answered?.();
+    answered = holdHandOff();
+  };
+  control.addEventListener("click", begin);
+  return () => {
+    control.removeEventListener("click", begin);
+    answered?.();
+  };
+}
+
+test.each(["disabled", "removed", "replaced"] as const)(
+  "an unsolicited %s control leaves the focus on the body and scrolls nothing",
+  async (save) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = render(<Region />);
+    const scrolls: WatchedScroll[] = [];
+    const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+    try {
+      act(() => button("Save").focus());
+      scrolls.length = 0;
+      view.rerender(<Region save={save} />);
+      await afterFrameAndTasks();
+      expect(document.body).toHaveFocus();
+      expect(scrolls).toEqual([]);
+    } finally {
+      view.unmount();
+      stopScrolls();
+      stopFixup();
+    }
+  }
+);
+
+test("an answered press gives no permission to a later removal", async () => {
+  const view = render(<Region />);
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
+    await afterFrameAndTasks();
+    expect(button("Save")).toHaveFocus();
+    scrolls.length = 0;
+    view.rerender(<Region save="removed" />);
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+    expect(scrolls).toEqual([]);
+  } finally {
+    view.unmount();
+    stopScrolls();
+  }
+});
+
+test("a reader's held write still hands its late removal to the first fallback", async () => {
+  const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
+  try {
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(button("Save")).toHaveFocus();
+    view.rerender(<Region save="removed" />);
+    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+  } finally {
+    view.unmount();
+    answered();
+  }
+});
+
+test("a hold from an answered write does not keep a later press alive", async () => {
+  const view = render(<Region />);
+  let answered: (() => void) | undefined;
+  try {
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
+    const earlier = pressOfWrite();
+    expect(earlier).not.toBeNull();
+    await afterFrameAndTasks();
+    act(() => button("Save").click());
+    answered = holdHandOff(earlier);
+    await afterFrameAndTasks();
+    expect(button("Save")).toHaveFocus();
+    view.rerender(<Region save="removed" />);
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+  } finally {
+    view.unmount();
+    answered?.();
+  }
+});
+
+test.each(["cancelled touch", "right", "middle", "unfinished touch"] as const)(
+  "a %s press without activation gives no handoff to an unsolicited removal",
+  async (press) => {
+    const view = render(<Region />);
+    try {
+      const save = button("Save");
+      act(() => save.focus());
+      const pointer = press.includes("touch")
+        ? { button: 0, pointerType: "touch" }
+        : { button: press === "right" ? 2 : 1, pointerType: "mouse" };
+      fireEvent.pointerDown(save, pointer);
+      if (press === "cancelled touch") fireEvent.pointerCancel(save, pointer);
+      else fireEvent.pointerUp(save, pointer);
+      expect(save).toHaveFocus();
+      view.rerender(<Region save="removed" />);
+      await afterFrameAndTasks();
+      expect(document.body).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("a focused control that turns disabled hands the focus to the first fallback", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
-    act(() => button("Save").focus());
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
   } finally {
+    answered();
     view.unmount();
     stopFixup();
   }
@@ -81,20 +217,29 @@ test("a focused control that turns disabled hands the focus to the first fallbac
 
 test("a focused control that is removed hands the focus to the first fallback", async () => {
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
-    act(() => button("Save").focus());
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
     view.rerender(<Region save="removed" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
   } finally {
     view.unmount();
+    answered();
   }
 });
 
 test("a focused control drawn anew hands the focus to the replacement a fallback finds", async () => {
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
     const before = button("Save");
-    act(() => before.focus());
+    act(() => {
+      before.focus();
+      before.click();
+    });
     view.rerender(<Region save="replaced" />);
     // Only the fallback that reads the change's added elements finds the new Save: without them,
     // the focus would land on the first fallback button.
@@ -102,17 +247,23 @@ test("a focused control drawn anew hands the focus to the replacement a fallback
     expect(button("Save")).not.toBe(before);
   } finally {
     view.unmount();
+    answered();
   }
 });
 
 test("a fallback that cannot hold the focus is passed over for the next one", async () => {
   const view = render(<Region firstFallbackDisabled />);
+  const answered = holdReaderWrite(button("Save"));
   try {
-    act(() => button("Save").focus());
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
     view.rerender(<Region firstFallbackDisabled save="removed" />);
     await waitFor(() => expect(button("Second fallback")).toHaveFocus());
   } finally {
     view.unmount();
+    answered();
   }
 });
 
@@ -173,6 +324,7 @@ test("a press on the focused control is no move of the reader's when its write d
   const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
     act(() => button("Save").focus());
     // The press focuses nothing anew, as the control already holds the focus.
@@ -181,6 +333,7 @@ test("a press on the focused control is no move of the reader's when its write d
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
   } finally {
     view.unmount();
+    answered();
     stopFixup();
   }
 });
@@ -189,6 +342,7 @@ test("a press that moves no focus is no move of the reader's once they press a k
   const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
     act(() => button("Save").focus());
     // Details prevents its mousedown, so the press leaves the focus on Save and no focusin
@@ -201,102 +355,133 @@ test("a press that moves no focus is no move of the reader's once they press a k
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
   } finally {
     view.unmount();
+    answered();
     stopFixup();
   }
 });
 
-test("a press that moves no focus is no move of the reader's when a write then disables the control", async () => {
+test("a focus-preserving Details press does not authorize a later unsolicited disable of Save", async () => {
   const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     act(() => button("Save").focus());
-    // Details cancels its mousedown, so the press leaves the focus on Save. Another reader's write
-    // then disables Save, with no key pressed in between.
+    // Details cancels its mousedown, so the press leaves the focus on Save. Another write then
+    // disables Save without any activation of Save itself.
     await user.click(button("Details"));
     expect(button("Save")).toHaveFocus();
+    scrolls.length = 0;
     view.rerender(<Region save="disabled" />);
-    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+    expect(scrolls).toEqual([]);
   } finally {
     view.unmount();
+    stopScrolls();
     stopFixup();
   }
 });
 
-test("a touch the browser cancels is no move of the reader's when a write then disables the control", async () => {
+test("a cancelled touch on the body does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     act(() => button("Save").focus());
     // A touch on the page that the browser turns into a scroll: its pointer goes down and the
     // browser cancels it, with no pointerup and no click, and the focus stays on Save. Another
-    // reader's write then disables Save. user-event has no form for a cancelled pointer.
+    // write then disables Save. user-event has no form for a cancelled pointer.
     fireEvent.pointerDown(document.body, { button: 0, pointerType: "touch" });
     fireEvent.pointerCancel(document.body, { pointerType: "touch" });
     expect(button("Save")).toHaveFocus();
+    scrolls.length = 0;
     view.rerender(<Region save="disabled" />);
-    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+    expect(scrolls).toEqual([]);
   } finally {
     view.unmount();
+    stopScrolls();
     stopFixup();
   }
 });
 
-test("a right press that moves no focus is no move of the reader's when a write then disables the control", async () => {
+test("a right press on the body does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     act(() => button("Save").focus());
     // A press of the right button on the page goes down and up with the focus still on Save,
-    // and no click follows a press of any button but the primary one. Another reader's write
-    // then disables Save. user-event moves the focus as its pointer goes down.
+    // and no click follows a press of any button but the primary one. Another write then
+    // disables Save. user-event moves the focus as its pointer goes down.
     fireEvent.pointerDown(document.body, { button: 2 });
     fireEvent.pointerUp(document.body, { button: 2 });
     expect(button("Save")).toHaveFocus();
+    scrolls.length = 0;
     view.rerender(<Region save="disabled" />);
-    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+    expect(scrolls).toEqual([]);
   } finally {
     view.unmount();
+    stopScrolls();
     stopFixup();
   }
 });
 
-test("a right press whose context menu takes its pointerup is no move of the reader's when a write then disables the control", async () => {
+test("a right press whose context menu takes its pointerup does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     act(() => button("Save").focus());
     // Where the context menu opens as the right button goes down, the menu takes the pointerup,
     // so the page hears the press go down and the contextmenu and nothing after them, with the
-    // focus still on Save. Another reader's write then disables Save. user-event sends no
-    // contextmenu without a pointerup.
+    // focus still on Save. Another write then disables Save. user-event sends no contextmenu
+    // without a pointerup.
     fireEvent.pointerDown(document.body, { button: 2 });
     fireEvent.contextMenu(document.body, { button: 2 });
     expect(button("Save")).toHaveFocus();
+    scrolls.length = 0;
     view.rerender(<Region save="disabled" />);
-    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+    expect(scrolls).toEqual([]);
   } finally {
     view.unmount();
+    stopScrolls();
     stopFixup();
   }
 });
 
-test("a press under way as the window blurs is no move of the reader's when a write then disables the control", async () => {
+test("a body press interrupted by window blur does not authorize a later unsolicited disable of Save", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const scrolls: WatchedScroll[] = [];
+  const stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     act(() => button("Save").focus());
     // A press goes down on the page with the focus still on Save, and the reader leaves the window
     // before its release, which the page may then never hear. The window keeps Save as its focused
-    // element as it blurs. Another reader's write then disables Save. user-event has no form for
-    // a blur of the window.
+    // element as it blurs. Another write then disables Save. user-event has no form for a blur
+    // of the window.
     fireEvent.pointerDown(document.body);
     fireEvent.blur(window);
     expect(button("Save")).toHaveFocus();
+    scrolls.length = 0;
     view.rerender(<Region save="disabled" />);
-    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+    expect(scrolls).toEqual([]);
   } finally {
     view.unmount();
+    stopScrolls();
     stopFixup();
   }
 });
@@ -420,14 +605,19 @@ test.each([
 test("a control that turns disabled gets the focus back once it is enabled again", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
-    act(() => button("Save").focus());
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     view.rerender(<Region />);
     await waitFor(() => expect(button("Save")).toHaveFocus());
   } finally {
     view.unmount();
+    answered();
     stopFixup();
   }
 });
@@ -435,20 +625,26 @@ test("a control that turns disabled gets the focus back once it is enabled again
 test("a Retry that fails twice has the focus back after each failure", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
-    act(() => button("Save").focus());
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
     // The reader presses Retry: it is disabled while its read runs again, and that read fails.
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     view.rerender(<Region />);
     await waitFor(() => expect(button("Save")).toHaveFocus());
     // The reader presses it again, and the read fails again.
+    act(() => button("Save").click());
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     view.rerender(<Region />);
     await waitFor(() => expect(button("Save")).toHaveFocus());
   } finally {
     view.unmount();
+    answered();
     stopFixup();
   }
 });
@@ -457,8 +653,12 @@ test("a key the reader presses where the keeper put the focus keeps it there", a
   const user = userEvent.setup();
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<Region />);
+  const answered = holdReaderWrite(button("Save"));
   try {
-    act(() => button("Save").focus());
+    act(() => {
+      button("Save").focus();
+      button("Save").click();
+    });
     view.rerender(<Region save="disabled" />);
     await waitFor(() => expect(button("First fallback")).toHaveFocus());
     // The reader acts on the control the keeper gave them, inside the region: from then on that
@@ -470,6 +670,7 @@ test("a key the reader presses where the keeper put the focus keeps it there", a
     expect(button("First fallback")).toHaveFocus();
   } finally {
     view.unmount();
+    answered();
     stopFixup();
   }
 });
@@ -497,7 +698,7 @@ function HandOnRegion({ answer, onHandOn }: { answer: Promise<void>; onHandOn: (
     onHandOn();
   }, [answered, onHandOn]);
   return (
-    <div ref={region}>
+    <div ref={region} {...ARM_ON_PRESS}>
       {answered ? null : <button type="button">Save</button>}
       <button data-fallback="first" type="button">
         First fallback
@@ -517,6 +718,7 @@ test("a site that hands the focus on from a passive effect keeps its own choice"
   const answer = Promise.withResolvers<void>();
   const handedOn = Promise.withResolvers<void>();
   const view = render(<HandOnRegion answer={answer.promise} onHandOn={handedOn.resolve} />);
+  const answered = holdReaderWrite(button("Save"));
   const actEnvironment = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
   // A held clock keeps the keeper's move, which waits one task, from running until the site's
   // effect has run. React runs that effect from its own scheduler, which the clock does not hold;
@@ -525,6 +727,7 @@ test("a site that hands the focus on from a passive effect keeps its own choice"
   try {
     await onFakeClock(async () => {
       act(() => button("Save").focus());
+      act(() => button("Save").click());
       // The answer lands outside `act`, so React draws its change and runs the effect in tasks of
       // its scheduler as a browser does, rather than all at once as `act` ends.
       reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
@@ -535,6 +738,7 @@ test("a site that hands the focus on from a passive effect keeps its own choice"
     // The keeper's move ran as the real clock came back, and found the focus already handed on.
     expect(button("Second fallback")).toHaveFocus();
   } finally {
+    answered();
     reactGlobals.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
     view.unmount();
   }
@@ -551,7 +755,7 @@ function BoxRegion({ shown = true }: { shown?: boolean }) {
   const region = useRef<HTMLDivElement>(null);
   useFocusKeeper(region, [firstInBox]);
   return (
-    <div ref={region}>
+    <div ref={region} {...ARM_ON_PRESS}>
       <div data-box>
         {shown ? (
           <span>
@@ -566,12 +770,17 @@ function BoxRegion({ shown = true }: { shown?: boolean }) {
 
 test("a control removed with its wrapper hands the focus to the one beside where it stood", async () => {
   const view = render(<BoxRegion />);
+  const answered = holdReaderWrite(button("Act"));
   try {
-    act(() => button("Act").focus());
+    act(() => {
+      button("Act").focus();
+      button("Act").click();
+    });
     view.rerender(<BoxRegion shown={false} />);
     await waitFor(() => expect(button("Chip")).toHaveFocus());
   } finally {
     view.unmount();
+    answered();
   }
 });
 

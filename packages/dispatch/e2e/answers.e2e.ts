@@ -15,8 +15,8 @@ import {
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
-import { selectRow } from "./inbox-pane";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { selectRow } from "./inbox-pane";
 import { onBody } from "./keyboard-issue";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { safariPress } from "./safari-press";

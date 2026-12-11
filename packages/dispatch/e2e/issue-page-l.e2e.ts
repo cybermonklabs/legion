@@ -52,7 +52,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { detailsRow, liveUpdateTakesTheParentLink, marginSlot } from "./issue-page-h";
+import { detailsRow, liveUpdateTakesTheParentLink, marginSection } from "./issue-page-h";
 import {
   branchMoreRows,
   expectActivePreset,
@@ -1014,7 +1014,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       if (parentChange === undefined)
         throw new Error(`${seeded.key} recorded no issue.updated for the parent change`);
       await expect(
-        marginSlot(page).locator(`[data-history-entry="event:${parentChange.id}"]`),
+        marginSection(page, "History").locator(`[data-history-entry="event:${parentChange.id}"]`),
         "the parent change has not landed in Details' separately read history"
       ).toHaveCount(1);
       await nextFrames(page);

@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
-import { type MarginSection, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
@@ -85,7 +85,6 @@ export async function liveUpdateTakesTheParentLink(
     .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
     .toBe(true);
 }
-
 
 /** The reader's pins, under the sections. */
 export function pinsList(page: Page): Locator {

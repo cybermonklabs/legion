@@ -16,6 +16,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { control } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   assigneeValue,
   hidePhoneOptions,
@@ -23,7 +24,6 @@ import {
   openFilterFields,
   phoneOptions,
 } from "./inbox-filter";
-import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   backToList,
   headControls,
@@ -876,9 +876,11 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
     await expect(choices.getByRole("option")).toHaveCount(5);
     const height = await page.evaluate(() => (matchMedia("(pointer: coarse)").matches ? 36 : 28));
     for (const row of await panel.locator("[data-field-row]").all()) {
-      await expect.poll(() => row.evaluate((node) => node.getBoundingClientRect().height), {
-        message: `${width}px: a Filter row shrank when the agent was removed`,
-      }).toBeCloseTo(height, 1);
+      await expect
+        .poll(() => row.evaluate((node) => node.getBoundingClientRect().height), {
+          message: `${width}px: a Filter row shrank when the agent was removed`,
+        })
+        .toBeCloseTo(height, 1);
     }
     await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
     await expect(assigneeValue(page)).toHaveText("You");
@@ -895,12 +897,12 @@ test("removing the agent while Type is open keeps the Filter usable and every ro
 // While a row is marked, the selection bar stands in the opened item's strip's place and holds the
 // item's controls. Another session withdraws the marked question through the server's API, with
 // no press or key of the reader's live: the selection empties, and the bar goes with the item's
-// More that held the focus, as the strip comes back with its own. That going is no act of the
+// Back that held the focus, as the strip comes back with its own. That going is no act of the
 // reader's, so the focus stays on the page's body and nothing scrolls, as
 // `components/focus-place.ts` answers every such loss. The question marked is not the one opened,
 // whose going would close the view.
 // SLOW(>=2s): two questions and a thread seeded, one marked and another opened, then a withdrawal.
-test("on a phone a marked question another session withdraws takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
+test("on a phone a marked question another session withdraws takes the selection bar from the focus on its Back, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -913,9 +915,9 @@ test("on a phone a marked question another session withdraws takes the selection
     await selectRow(page, seed.longId);
     await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
     // Focused by the page's own call, not by a press: no press of the reader's is armed.
-    const more = bar.getByRole("button", { exact: true, name: "More" });
-    await more.focus();
-    await expect(more).toBeFocused();
+    const back = bar.getByRole("button", { exact: true, name: "Back to the Inbox list" });
+    await back.focus();
+    await expect(back).toBeFocused();
     const offsets = await scrollOffsets(page);
     const before = await offsets();
 
@@ -927,14 +929,19 @@ test("on a phone a marked question another session withdraws takes the selection
     await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
     await expect(bar).toHaveCount(0);
     await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", seed.longId);
-    await expect(moreControl(page), "the bar's going drew no strip with its More").toBeVisible();
+    await expect(
+      readingView(page)
+        .locator("[data-inbox-reading-bar]")
+        .getByRole("button", { exact: true, name: "Back to the Inbox list" }),
+      "the bar's going drew no strip with its Back"
+    ).toBeVisible();
     await expectStillOnBody(page, offsets, before, "the selection bar went with the withdrawn row");
   } finally {
     await alice.close();
   }
 });
 
-// The page's own call puts the focus on the open question's More, and another session withdraws
+// The page's own call puts the focus on the open question's Back, and another session withdraws
 // that question: the list comes back saying the item left, with the focus on the body and the list
 // and the window where they stood before the question was opened (`components/focus-place.ts`'s
 // doc has the rule).
@@ -952,9 +959,11 @@ test("on a phone an open question another session withdraws brings the list back
     const before = await offsets();
     await selectRow(page, seed.shortId);
     // Focused by the page's own call, not by a press: no press of the reader's is armed.
-    const more = moreControl(page);
-    await more.focus();
-    await expect(more).toBeFocused();
+    const back = readingView(page)
+      .locator("[data-inbox-reading-bar]")
+      .getByRole("button", { exact: true, name: "Back to the Inbox list" });
+    await back.focus();
+    await expect(back).toBeFocused();
 
     await resolveAsk(
       seed.shortId,

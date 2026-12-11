@@ -98,7 +98,7 @@ export function VersionView({
   const [renderError, setRenderError] = useState<string | undefined>(undefined);
   const [referencesReady, setReferencesReady] = useState<EditorHandle>();
   const [decorationsReady, setDecorationsReady] = useState<EditorHandle>();
-  const revealed = useRef<EditorHandle | undefined>(undefined);
+  const [revealed, setRevealed] = useState<EditorHandle>();
   const onReferencesReady = useCallback((editor: EditorHandle) => {
     setReferencesReady(editor);
   }, []);
@@ -182,6 +182,8 @@ export function VersionView({
     if (parent === null || markdown === undefined || login === undefined) {
       return;
     }
+    const article = parent.closest("article");
+    article?.setAttribute("data-document-pending", "true");
 
     let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
@@ -236,7 +238,11 @@ export function VersionView({
       // The editor's root is hidden from the moment it is created until this
       // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,
       // rather than as an empty editor that fills a task later.
-      if (onReady === undefined) editor.reveal();
+      if (onReady === undefined) {
+        editor.reveal();
+        setRevealed(editor);
+        article?.removeAttribute("data-document-pending");
+      }
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       // Once the version's text is in: its references are drawn over what it reads now.
       setEditorHandle(editor);
@@ -269,6 +275,7 @@ export function VersionView({
       handle?.destroy();
       handle = undefined;
       if (mounted) {
+        article?.removeAttribute("data-document-pending");
         setEditorHandle(undefined);
         setRenderError(error instanceof Error ? error.message : String(error));
         onReady?.();
@@ -280,6 +287,7 @@ export function VersionView({
       disposeRefocus();
       handle?.destroy();
       ydoc?.destroy();
+      article?.setAttribute("data-document-pending", "true");
       setEditorHandle(undefined);
     };
   }, [
@@ -301,14 +309,15 @@ export function VersionView({
       editorHandle === undefined ||
       referencesReady !== editorHandle ||
       decorationsReady !== editorHandle ||
-      revealed.current === editorHandle
+      revealed === editorHandle
     ) {
       return;
     }
     editorHandle.reveal();
-    revealed.current = editorHandle;
+    setRevealed(editorHandle);
+    root.current?.closest("article")?.removeAttribute("data-document-pending");
     onReady();
-  }, [decorationsReady, editorHandle, onReady, referencesReady]);
+  }, [decorationsReady, editorHandle, onReady, referencesReady, revealed]);
 
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
@@ -341,6 +350,11 @@ export function VersionView({
       <article
         aria-label="Document"
         className="dispatch-doc"
+        data-document-pending={
+          (renderError === undefined &&
+            (editorHandle === undefined || revealed !== editorHandle)) ||
+          undefined
+        }
         data-read-only="true"
         onClick={followReference}
       >

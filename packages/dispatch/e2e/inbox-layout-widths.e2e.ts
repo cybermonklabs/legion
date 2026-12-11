@@ -170,7 +170,9 @@ function drawnLayout(page: Page): Promise<string> {
  *  two frames of its own, so the reads follow one another with no gap of the poll's. */
 function layoutNow(page: Page): Promise<string> {
   const width = page.viewportSize()?.width;
-  return settledValue(`the layout at ${width}x${HEIGHT}`, () => drawnLayout(page), [0]);
+  return settledValue(`the layout at ${width}x${HEIGHT}`, () => drawnLayout(page), {
+    intervals: [0],
+  });
 }
 
 /**

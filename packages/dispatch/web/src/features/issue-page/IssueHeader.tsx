@@ -2,6 +2,7 @@ import { type ReactNode, useRef, useState } from "react";
 
 import type { IssueDetails, UserIssueState } from "../../api/types";
 import { CloseIssueIcon } from "../../components/design-controls";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { PinIcon } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -222,6 +223,7 @@ export function IssueHeader({
 
   return (
     <header
+      {...ARM_ON_PRESS}
       className="contents"
       data-condensed={condensed ? "true" : "false"}
       data-issue-header=""

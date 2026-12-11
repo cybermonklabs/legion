@@ -154,7 +154,9 @@ for (const { font, width } of SCREENS) {
         const { created_at } = await askNow(seeded.askId);
         await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
         const hand = await openSurface(page, surface, seeded, "phone");
-        await expect(hand.frame.locator("[data-ask-byline] [data-ask-asker-name]")).toContainText("(for alice)");
+        await expect(hand.frame.locator("[data-ask-byline] [data-ask-asker-name]")).toContainText(
+          "(for alice)"
+        );
         await hand.grab();
         const before = await settled(hand);
         expect(

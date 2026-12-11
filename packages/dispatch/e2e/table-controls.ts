@@ -35,7 +35,7 @@ import {
 } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { clickExpandedControl, setExpanded, settledState, settledValue } from "./settled";
 import type { CoverageSpot } from "./table-controls-coverage";
 import { assertPageFits } from "./unclipped";
@@ -2863,7 +2863,13 @@ export async function expectBarDesign(
   if (phone) await closeControlPanel(surface.root);
   expectControlSizes((await readBar(bar, phone)).controls, at, phone, spot?.under(on));
   await expectNarrowingsListed(
-    page, bar, surface.root, count, at, spot?.under(on), INBOXES.includes(name)
+    page,
+    bar,
+    surface.root,
+    count,
+    at,
+    spot?.under(on),
+    INBOXES.includes(name)
   );
 }
 

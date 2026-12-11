@@ -30,7 +30,10 @@ test("the shell keeps only this following's reader close, through owner invalida
     expect(drawer().open).toBe(true);
     view.rerender(draw("CORE-2"));
     expect(drawer().open).toBe(false);
-    expect(drawer().closedByReader(), "owner invalidation was recorded as an explicit reader close").toBe(false);
+    expect(
+      drawer().closedByReader(),
+      "owner invalidation was recorded as an explicit reader close"
+    ).toBe(false);
     act(() => drawer().setOpen(false, "reader"));
     expect(drawer().closedByReader(), "the reader's close was not recorded").toBe(true);
     const original = drawer();
@@ -43,7 +46,9 @@ test("the shell keeps only this following's reader close, through owner invalida
     view.rerender(draw("CORE-3"));
     const address = "/issues/CORE-3/activity";
     act(() => held.navigate?.(address, { state: { continuedFrom: { address, following } } }));
-    expect(drawer().closedByReader(), "automatic continuation erased the reader's close").toBe(true);
+    expect(drawer().closedByReader(), "automatic continuation erased the reader's close").toBe(
+      true
+    );
     act(() => original.setOpen(true, "reader"));
     expect(drawer().open, "an expired owner's request opened the drawer").toBe(false);
     act(() => drawer().setOpen(true, "automatic"));

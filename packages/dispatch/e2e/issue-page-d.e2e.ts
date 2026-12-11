@@ -16,6 +16,7 @@ import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
   contentsPane,
+  detailsClose,
   filterRow,
   gotoIssue,
   iconRail,

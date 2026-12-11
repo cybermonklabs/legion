@@ -658,16 +658,16 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
   }
 });
 
-// At 390 px the selection bar stands in the reading strip's place while a row is marked, and holds
+// Below the split width the selection bar replaces the reading strip while a row is marked. It holds
 // the open item's Previous item, Next item and More after its Back. The reader's `x` on a control
 // of the strip marks the open row, and the bar that comes takes the focus on the same control, now
 // in the bar; their `x` there unmarks it, and the strip that comes back takes the focus on that
 // control again. Each key arms the phone's hand-off between its bars (`Inbox`'s
 // `armPhoneBarKey`), so each coming and going is the reader's own act. The strip's title link,
 // which the bar does not hold, hands the focus to the reading view's scroller.
-test("at 390 px x on a control of the reading strip moves the focus to the same control in the selection bar, and x there moves it back to the strip", async () => {
+test("below the split width x on a control of the reading strip moves the focus to the same control in the selection bar, and x there moves it back to the strip", async () => {
   const user = userEvent.setup();
-  const restoreViewport = phoneViewport();
+  const restoreViewport = movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
@@ -713,12 +713,12 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
   }
 });
 
-// At 390 px the selection bar stands in the list's own bar's place while a row is marked. A click
+// Below the split width the selection bar replaces the list's own bar while a row is marked. A click
 // on a row's mark that moves no focus - a script's, as a browser row sends it - while Inbox options
 // holds the focus is the reader's press all the same: it arms the phone's hand-off between its
 // bars, so the bar that hides Inbox options takes the focus on its first control.
-test("at 390 px a click on a row's mark that leaves the focus on Inbox options hands it to the selection bar's first control", async () => {
-  const restoreViewport = phoneViewport();
+test("below the split width a click on a row's mark that leaves the focus on Inbox options hands it to the selection bar's first control", async () => {
+  const restoreViewport = movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
@@ -747,9 +747,9 @@ test("at 390 px a click on a row's mark that leaves the focus on Inbox options h
 // off the list, so the selection empties and the bar goes with the Next item that held the focus,
 // and the strip comes back with its own. That going is no act of the reader's, so the focus stays
 // on the page's body and nothing scrolls, as `components/focus-place.ts` answers every such loss.
-test("at 390 px a refetch that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
+test("below the split width a refetch that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
   const user = userEvent.setup();
-  const restoreViewport = phoneViewport();
+  const restoreViewport = movableWindowWidth(PHONE_LAYOUT_WIDTH).restore;
   let served: readonly InboxRow[] = SNOOZED_ROWS;
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
   const getAsk = mockAskReads(SNOOZED_ROWS);
@@ -1654,7 +1654,7 @@ test("below the split width a pick whose option draws after a live update took a
     // The view draws its head and a skeleton while the block's document is read.
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     expect(view.querySelector("[data-ask-option]")).toBeNull();
-    await user.click(within(view).getByRole("button", { name: "More", exact: true }));
+    await user.click(within(view).getByRole("button", { name: "More" }));
 
     const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
     act(() => unsnooze.focus());

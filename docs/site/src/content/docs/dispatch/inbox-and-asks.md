@@ -524,8 +524,10 @@ offers **Ask back instead** and **Answer with it anyway**.
 
 An ask's replies read in the order you chose in **View → Thread order**: **Oldest first**, the
 default, or **Newest first**. That order is the same for every thread in Dispatch — the Inbox,
-the margin, a document's ask block, the Conversation tab — and the reply box sits next to the
-newest message, so it is under the root in **Newest first** and at the end in **Oldest first**.
+the margin, a document's ask block, the Conversation tab.
+The writing box and its buttons move together with that order.
+In **Newest first**, the box and then its buttons sit above the newest reply.
+In **Oldest first**, the replies come first, then the box and its buttons.
 
 The root and the two newest replies always show. Older ones fold behind **Show N earlier
 replies**, and **Show fewer replies** folds them back; a reply you have not read never folds.

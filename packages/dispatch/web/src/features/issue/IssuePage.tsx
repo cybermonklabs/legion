@@ -35,8 +35,8 @@ import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place
 import { outsideAskCard } from "../inbox/ask-card";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { useMarginSidebarBox, useMarginSidebarComing } from "../issue-page/margin-slot";
-import { priorityDigits } from "../issue-page/useHeaderKeys";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import { priorityDigits } from "../issue-page/useHeaderKeys";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,

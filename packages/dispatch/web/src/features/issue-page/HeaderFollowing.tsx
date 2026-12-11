@@ -1,8 +1,8 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { focusIsLoose } from "../shell/roving";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { focusIsLoose } from "../shell/roving";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
 import { ISSUE_ACTIONS_BUTTON } from "./IssueActionsMenu";

@@ -269,7 +269,11 @@ test("a drawer option-key landing cancelled by the reader stays cancelled after 
     const scrolls: WatchedScroll[] = [];
     stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
 
-    served[0] = { ...original, snoozed_until: null, options: [{ label: "Ship" }, { label: "Hold" }] };
+    served[0] = {
+      ...original,
+      snoozed_until: null,
+      options: [{ label: "Ship" }, { label: "Hold" }],
+    };
     await act(async () => {
       await queryClient.refetchQueries({ queryKey: ["ask-thread", "ask-a"] });
     });

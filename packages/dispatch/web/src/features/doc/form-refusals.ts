@@ -224,9 +224,7 @@ export function pressOfKeptRetry(
     const { press } = watched;
     if (
       surface.id === press.surface.id ||
-      (!drawn.has(press.surface.id) &&
-        surface.kind === press.surface.kind &&
-        surface.id > press.at)
+      (!drawn.has(press.surface.id) && surface.kind === press.surface.kind && surface.id > press.at)
     ) {
       return { ...press, byReader: !watched.moved, versions };
     }

@@ -22,9 +22,9 @@ import { appKeymap } from "../shell/keymap";
 import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { selectWordsOf } from "./inbox-fixture";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { useAskAnswerForm } from "./useAskAnswerForm";
-import { selectWordsOf } from "./inbox-fixture";
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
 // actions in three groups with their keys, the rewrite's one badge, whose turn it is only where

@@ -13,8 +13,8 @@ import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
-import { noCoverage, noDecisions } from "./waiting-reads";
 import { userOnFakeClock } from "./user";
+import { noCoverage, noDecisions } from "./waiting-reads";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends

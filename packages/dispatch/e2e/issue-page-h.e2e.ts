@@ -12,7 +12,10 @@ import {
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { MARGIN_SECTION_ORDER, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import {
+  MARGIN_SECTION_ORDER,
+  PROPERTY_LABELS,
+} from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
