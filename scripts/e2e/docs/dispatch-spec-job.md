@@ -73,19 +73,18 @@ The script waits for the Job's end on the cluster it created the Job on.
 A Job that a MultiKueue manager holds in its queue is suspended and has not failed;
 once it has started, it ends within its deadline of 5400 s, which the wait gives 900 s more to be recorded.
 The script then reads the report with its own credential and prints its object with its generation, `run.txt`, `rows.txt`, one line for each row of the JSON report and Playwright's exit status.
-It takes everything but the HTML report and the test results out of the tarball, since it reads neither; both stay in the object.
+It extracts nothing: it reads four files of the tarball, `run.txt`, `job.log`, `rows.txt` and `report.json`, and the HTML report and the test results stay in the object.
 The tarball comes from a pod that runs the code of `--commit`, which may be anyone's, and the script writes it under `$TMPDIR`, which may be a volume that other roles share or a `/tmp` that is memory in a gVisor pod.
 A gzip bomb is small to store and large to expand: a 305 KB tarball of one zero-filled file expands to 300 MB.
-The script therefore refuses a report larger than its cap of 256 MiB (`report_max_bytes`), stored, expanded or extracted: it prints the cap and exits 2.
+The script therefore refuses a report larger than its cap of 256 MiB (`report_max_bytes`), stored or expanded, and a file of it larger than its bound of 64 MiB, a quarter of the cap (`report_file_max_bytes`): it prints the cap or the file and its bound, and exits 2.
 The cap is about fifty times the largest report measured (a failing run's with its test results, 2.2 MB stored and 5.0 MB expanded).
-The tarball and what it extracts are each held to the cap and lie side by side in the script's scratch directory, so the script writes at most twice the cap to that shared space.
+The tarball is held to the cap and each of the four files to a quarter of it, a file being read one byte past its bound to tell one that is too long, and they lie side by side in the script's scratch directory, so the report takes at most twice the cap, and that one byte, of that shared space.
 The script reads the object's metadata first and refuses a `size` above the cap;
-it downloads that same generation, with `curl --max-filesize` at the cap;
-it reads the gzip stream, expanded, through `head -c`, and refuses one that expands past the cap, so a gzip bomb costs no more than the cap of `gzip`'s work and writes nothing;
-and before `tar` extracts anything, it adds up the sizes `tar -tv` lists for the members it would extract and refuses a sum above the cap, since a sparse member takes a few bytes of the stream and extracts to its full size, as holes the script would then read.
-A tarball that `gzip` or `tar` cannot read is not extracted, and ends as a report that could not be read.
-The script reads `run.txt`, `job.log` and `rows.txt` through their names, so a symbolic link in the tarball could make it print a file of this pod.
-It therefore reads nothing of a tarball that holds anything but files and directories: it prints the names of those entries, and none of their contents, and exits 2.
+it downloads that same generation, with `curl --max-filesize` at the cap and `Accept-Encoding: gzip`, so Cloud Storage serves the stored bytes with their length, even of an object stored with `contentEncoding: gzip`, which it would otherwise serve expanded with no length, and curl before 8.4.0 holds `--max-filesize` only to a length it is told in advance;
+it reads the gzip stream, expanded, through `head -c`, and refuses one that expands past the cap, so a gzip bomb costs no more than the cap of `gzip`'s work, in that read and in each `tar` below, and writes nothing;
+and it writes each of the four files through `tar -xzOf <tarball> ./<name>`, cut by `head -c` one byte past its bound, into a file of its own, and refuses one longer than its bound rather than cut it short.
+`tar -O` writes nothing for a symbolic link or a directory, and a sparse member's holes as zeros, which `head` counts whatever size the member's headers declare, so each file the script reads is a regular file it wrote, never a file of this pod.
+A member for which `tar` fails, one the tarball does not hold or one `tar` cannot read, makes no file, and the script reads the report as one without it, so a tarball that `gzip` or `tar` cannot read ends as a report that could not be read.
 A row passed where Playwright's outcome for it is `expected`.
 For the report of a negative-control run the lines read:
 
@@ -101,7 +100,7 @@ PLAYWRIGHT EXIT STATUS: 1
 | --- | --- |
 | 0 | Playwright exited 0 and every row of its report passed. |
 | 1 | Playwright exited 1 with a row in its report, or it exited 0 with a row that did not pass (a skipped one). |
-| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or one that may not delete the Job, a namespace that refuses the Job, a report that could not be read, a report larger than its cap, stored, expanded or extracted, a report that holds anything but files and directories, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
+| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or one that may not delete the Job, a namespace that refuses the Job, a report that could not be read, a report larger than its cap, stored or expanded, a file of the report larger than its bound, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
 | 3 | The Job reached no report inside its deadline, and nothing is proved. |
 | other | Playwright's own exit status, passed on. |
 

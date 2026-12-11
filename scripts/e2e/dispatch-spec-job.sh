@@ -101,10 +101,10 @@
 #          row that did not pass (a skipped one).
 #   2      the harness could not run: a usage error, a missing input, no Kubernetes credential or
 #          one that may not delete the Job, a namespace that refuses the Job, a report that could
-#          not be read, a report larger than its cap, as stored, expanded or extracted, a report
-#          that holds anything but files and directories, a Job that stopped before Playwright ran,
-#          whose report then holds its log, or a report that holds no row, whatever Playwright
-#          exited with. Nothing is proved.
+#          not be read, a report larger than its cap, as stored or expanded, a file of the report
+#          larger than its bound, a Job that stopped before Playwright ran, whose report then holds
+#          its log, or a report that holds no row, whatever Playwright exited with. Nothing is
+#          proved.
 #   3      the Job reached no report inside its deadline. Nothing is proved.
 #   other  Playwright's own exit status, passed on.
 #
@@ -135,12 +135,15 @@ memory=12Gi
 ephemeral_storage=2Gi    # the container's log and writable layer: everything else is on the disk
 disk=19Gi                # the tree, the caches and the report; a run uses about 5.2G of it
 shm=1Gi                  # Chromium's shared memory, more than the runtime's 64Mi /dev/shm
-# The most of the report this script reads back, as stored, expanded and extracted: about fifty
-# times the largest report measured (a failing run's, 5.0 MB expanded with its test results). The
-# tarball and what it extracts are each held to it and lie side by side in $work, so the script
-# writes at most twice the cap under $TMPDIR, which may be a volume that other roles share or a
-# /tmp that is memory in a gVisor pod.
+# The most of the report this script reads back, as stored and expanded: about fifty times the
+# largest report measured (a failing run's, 5.0 MB expanded with its test results). The tarball is
+# held to it, and each of the four files the script reads out of it to a quarter of it
+# (report_file_max_bytes); a file is read one byte past that bound, to tell one that is too long.
+# The tarball and the files lie side by side in $work, so the report takes at most twice the cap,
+# and that one byte, of $TMPDIR, which may be a volume that other roles share or a /tmp that is
+# memory in a gVisor pod.
 report_max_bytes=$((256 * 1024 * 1024))
+report_file_max_bytes=$((report_max_bytes / 4))
 
 image=""
 spec=""
@@ -831,12 +834,20 @@ token() {
     jq -r .access_token
 }
 # gcs_get <object name> <file> [<generation>]: the object's metadata, or with a generation the
-# bytes of that generation, into file; curl refuses more than report_max_bytes of either.
+# bytes of that generation, into file; curl refuses more than report_max_bytes of either. The media
+# read sends Accept-Encoding: gzip, so Cloud Storage serves the stored bytes, whose size the
+# metadata gave, with their Content-Length: an object stored with contentEncoding gzip it would
+# otherwise serve expanded, in chunks with no length, and curl before 8.4.0 holds --max-filesize
+# only to a length it is told in advance. The metadata read sends none, since curl would then
+# receive a gzip body that jq cannot read.
 gcs_get() {
-  local name query=""
+  local name query="" encoding=()
   name=$(jq -rn --arg n "$1" '$n|@uri')
-  [ -z "${3:-}" ] || query="?alt=media&generation=$3"
-  curl -sS -f --max-filesize "$report_max_bytes" -o "$2" -H @/dev/fd/3 \
+  if [ -n "${3:-}" ]; then
+    query="?alt=media&generation=$3"
+    encoding=(-H 'Accept-Encoding: gzip')
+  fi
+  curl -sS -f --max-filesize "$report_max_bytes" -o "$2" -H @/dev/fd/3 "${encoding[@]}" \
     "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
     3< <(printf 'Authorization: Bearer %s\n' "$(token)")
 }
@@ -848,13 +859,17 @@ mkdir "$report"
 # The tarball comes from a pod that runs the code of --commit, which may be anyone's, and $work is
 # on a volume that other roles share or in a /tmp that is memory, so the report is held to
 # report_max_bytes before anything of it is written there: the object's size, read from its
-# metadata; its bytes, of that same generation, by curl; its gzip stream expanded, read through
-# head, so a gzip bomb costs no more than the cap of gzip's work and writes nothing; and the sum of
-# the sizes tar -tv lists for the members it would extract, which counts a sparse member at its
-# full size: such a member takes a few bytes of the stream and extracts to holes that the reads
-# below would read. A tarball that gzip or tar cannot read is not extracted, so the report could
-# not be read.
-extracted=0
+# metadata; its bytes, of that same generation, by curl; and its gzip stream expanded, read through
+# head, so a gzip bomb costs no more than the cap of gzip's work, in that read and in each tar
+# below, and writes nothing. Nothing is extracted. The script reads four files of the report,
+# run.txt, job.log, rows.txt and report.json, each through tar -xzO, cut by head one byte past
+# report_file_max_bytes, into $report/<name>; the HTML report and the test results stay in the
+# object. tar -O writes nothing for a link or a directory, and a sparse member's holes as zeros,
+# which head counts whatever size the member's headers declare, so each file read below is a
+# regular file this script wrote. A file longer than its bound is refused, never cut short. A
+# member for which tar fails, one the tarball does not hold or one tar cannot read, leaves no file,
+# so a tarball that gzip or tar cannot read is a report that could not be read.
+read_back=0
 generation=""
 size=""
 if gcs_get "$report_object" "$work/meta.json"; then
@@ -870,32 +885,26 @@ if [[ $generation =~ ^[0-9]+$ ]] && gcs_get "$report_object" "$work/report.tgz" 
     echo "the report gs://$out_bucket/$report_object#$generation expands to more than its cap of $report_max_bytes bytes, so none of it is read"
     exit 2
   fi
-  # Only what this script reads: the HTML report and the test results stay in the object.
-  if listed=$(tar --numeric-owner --exclude=./playwright-report --exclude=./test-results -tvzf "$work/report.tgz" |
-    awk '{ s += $3 } END { print s + 0 }'); then
-    if ! [[ $listed =~ ^[0-9]+$ ]] || ! [ "$listed" -le "$report_max_bytes" ] 2> /dev/null; then
-      echo "the report gs://$out_bucket/$report_object#$generation holds members of $listed bytes, more than its cap of $report_max_bytes bytes, so none of it is read"
+  read_back=1
+  for file in run.txt job.log rows.txt report.json; do
+    # The statuses of tar and head, read from PIPESTATUS, so neither a member tar lacks nor the
+    # pipe head closes once it has its bytes ends this script. A head that could not write the
+    # file leaves a report that could not be read.
+    statuses=(0 0)
+    tar -xzOf "$work/report.tgz" "./$file" 2> /dev/null |
+      head -c "$((report_file_max_bytes + 1))" > "$report/$file" || statuses=("${PIPESTATUS[@]}")
+    if [ "${statuses[1]}" -ne 0 ]; then
+      read_back=0
+      break
+    fi
+    if [ "$(wc -c < "$report/$file")" -gt "$report_file_max_bytes" ]; then
+      echo "the report gs://$out_bucket/$report_object#$generation holds a $file larger than its bound of $report_file_max_bytes bytes, so none of it is read"
       exit 2
     fi
-    if tar --exclude=./playwright-report --exclude=./test-results -xzf "$work/report.tgz" -C "$report"; then
-      extracted=1
-    fi
-  fi
+    [ "${statuses[0]}" -eq 0 ] || rm "$report/$file"
+  done
 fi
-# tar keeps a symbolic link member as a link, and everything below reads the report through its
-# names, so a link there could make this script print a file of this pod: a report that holds
-# anything but files and directories is refused before any of it is read, and only the names of
-# those entries are printed.
-entries=$(find "$report" -mindepth 1 ! -type f ! -type d) || {
-  echo "the report gs://$out_bucket/$report_object could not be listed, so none of it is read"
-  exit 2
-}
-if [ -n "$entries" ]; then
-  echo "the report gs://$out_bucket/$report_object holds entries that are neither a file nor a directory, so none of it is read:"
-  printf '%s\n' "$entries"
-  exit 2
-fi
-if [ "$extracted" -eq 0 ] || [ ! -s "$report/run.txt" ]; then
+if [ "$read_back" -eq 0 ] || [ ! -s "$report/run.txt" ]; then
   echo "the report gs://$out_bucket/$report_object could not be read"
   case " $conditions " in
     *" Failed:DeadlineExceeded "*) exit 3 ;;
