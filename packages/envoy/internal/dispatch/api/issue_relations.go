@@ -21,48 +21,83 @@ type issueWaitsInput struct {
 	field    string
 }
 
+// issueDependencyMembers is what an issue write body names its dependency list with: its needs
+// and blocked_by members as sent, and owner, the body type's name, which the []string decoder's
+// refusal text names.
+type issueDependencyMembers struct {
+	needs, blockedBy json.RawMessage
+	owner            string
+}
+
+// issueDependencyBody is an issue write's body. Each route's body type answers its members in one
+// method, which both the decode of a sound body (validateJSONBody) and the fault order of a body
+// whose decode failed (dependencyFaultFirst) read.
+type issueDependencyBody interface {
+	dependencyMembers() issueDependencyMembers
+}
+
+func (input *createIssueInput) dependencyMembers() issueDependencyMembers {
+	return issueDependencyMembers{needs: input.Needs, blockedBy: input.BlockedBy, owner: "createIssueInput"}
+}
+
+func (input *updateIssueInput) dependencyMembers() issueDependencyMembers {
+	return issueDependencyMembers{needs: input.Needs, blockedBy: input.BlockedBy, owner: "updateIssueInput"}
+}
+
+func (input *patchIssueV2Input) dependencyMembers() issueDependencyMembers {
+	return issueDependencyMembers{needs: input.Needs, blockedBy: input.BlockedBy, owner: "patchIssueV2Input"}
+}
+
 // The body decoder checks the selected list's JSON type before authority and keyed-write
 // handling. Keep the decoded targets so the write does not parse the dependency payload again.
 func (input *createIssueInput) validateJSONBody(body []byte) error {
 	var err error
-	input.waits, err = decodeIssueWaits(input.Needs, input.BlockedBy, "createIssueInput", body)
+	input.waits, err = decodeIssueWaits(input, body)
 	return err
 }
 
 func (input *updateIssueInput) validateJSONBody(body []byte) error {
 	var err error
-	input.waits, err = decodeIssueWaits(input.Needs, input.BlockedBy, "updateIssueInput", body)
+	input.waits, err = decodeIssueWaits(input, body)
 	return err
 }
 
 func (input *patchIssueV2Input) validateJSONBody(body []byte) error {
 	var err error
-	input.waits, err = decodeIssueWaits(input.Needs, input.BlockedBy, "patchIssueV2Input", body)
+	input.waits, err = decodeIssueWaits(input, body)
 	return err
 }
 
-// decodeIssueWaits selects non-null needs unless both members carry identical JSON bytes.
-// The CLI sends that identical pair, so it keeps blocked_by's refusal identity. A null member
-// names no dependency change. The full body preserves type faults in repeated blocked_by members.
-func decodeIssueWaits(needs, blockedBy json.RawMessage, owner string, body []byte) (issueWaitsInput, error) {
-	if !absentOrNull(needs) && !bytes.Equal(needs, blockedBy) {
+// selectsNeeds reports whether the write's dependency list is its needs member: a non-null needs
+// whose JSON bytes differ from blocked_by's. The CLI sends identical JSON bytes under both names,
+// so its writes keep blocked_by's refusals.
+func (members issueDependencyMembers) selectsNeeds() bool {
+	return !absentOrNull(members.needs) && !bytes.Equal(members.needs, members.blockedBy)
+}
+
+// decodeIssueWaits decodes the dependency list selectsNeeds picks from source's members. A null
+// member names no dependency change. The whole body preserves type faults in repeated blocked_by
+// members.
+func decodeIssueWaits(source issueDependencyBody, body []byte) (issueWaitsInput, error) {
+	members := source.dependencyMembers()
+	if members.selectsNeeds() {
 		input := issueWaitsInput{field: needsMember}
-		if err := json.Unmarshal(needs, &input.targets); err != nil {
+		if err := json.Unmarshal(members.needs, &input.targets); err != nil {
 			return input, errorf(input.code(), "needs must be an array of issue keys")
 		}
 		input.provided = true
 		return input, nil
 	}
 	input := issueWaitsInput{field: blockedByMember}
-	if len(blockedBy) == 0 {
+	if len(members.blockedBy) == 0 {
 		return input, nil
 	}
 	var err error
-	input.targets, err = decodeBlockedByJSON(body, owner)
+	input.targets, err = decodeBlockedByJSON(body, members.owner)
 	if err != nil {
 		return input, invalidJSONBody(err)
 	}
-	input.provided = !absentOrNull(blockedBy)
+	input.provided = !absentOrNull(members.blockedBy)
 	return input, nil
 }
 
@@ -85,29 +120,22 @@ func absentOrNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-// dependencyFaultFirst preserves the first type fault in member order when blocked_by is
-// selected. A different, non-null needs intentionally ignores blocked_by's type faults.
+// dependencyFaultFirst answers the selected blocked_by's type fault where it comes before the
+// type fault that failed the body's decode, decodeErr. The body decode refuses its first type
+// fault in member order, and raises none for blocked_by, which it holds as raw JSON; the
+// validateJSONBody hook runs only after a decode that succeeds. A selected needs ignores
+// blocked_by's type faults.
 func dependencyFaultFirst(value any, body []byte, decodeErr error) error {
+	input, ok := value.(issueDependencyBody)
 	var first *json.UnmarshalTypeError
-	if !errors.As(decodeErr, &first) {
+	if !ok || !errors.As(decodeErr, &first) {
 		return nil
 	}
-	var needs, blockedBy json.RawMessage
-	var owner string
-	switch input := value.(type) {
-	case *createIssueInput:
-		needs, blockedBy, owner = input.Needs, input.BlockedBy, "createIssueInput"
-	case *updateIssueInput:
-		needs, blockedBy, owner = input.Needs, input.BlockedBy, "updateIssueInput"
-	case *patchIssueV2Input:
-		needs, blockedBy, owner = input.Needs, input.BlockedBy, "patchIssueV2Input"
-	default:
+	members := input.dependencyMembers()
+	if len(members.blockedBy) == 0 || members.selectsNeeds() {
 		return nil
 	}
-	if len(blockedBy) == 0 || (!absentOrNull(needs) && !bytes.Equal(needs, blockedBy)) {
-		return nil
-	}
-	_, err := decodeBlockedByJSON(body, owner)
+	_, err := decodeBlockedByJSON(body, members.owner)
 	var dependency *json.UnmarshalTypeError
 	if errors.As(err, &dependency) && dependency.Offset < first.Offset {
 		return invalidJSONBody(err)

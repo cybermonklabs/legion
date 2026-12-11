@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -1174,10 +1175,7 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
-	if card.BlockedBy == nil {
-		card.BlockedBy = []string{}
-	}
-	card.Needs = card.BlockedBy
+	model.NormalizeIssueDependencies(&card.BlockedBy, &card.Needs)
 	if !issue.state.PhaseSince.IsZero() {
 		since := issue.state.PhaseSince.UTC()
 		card.PhaseSince = &since

@@ -200,10 +200,11 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		requireDependencyIssueUnchanged(t, handler, row.method+" "+row.path, before)
 	}
 
-	// A body's faults are refused in the order blocked_by's decode as []string refused them: JSON
-	// syntax and trailing bytes first, then whichever of blocked_by and another member of the wrong
-	// type comes first in the body, each with the decoder's text (an element's path included), and
-	// a malformed blocked_by before a U+0000. A U+0000 beside a sound list is refused as before.
+	// A body's faults are refused in the order the []string decoder refused blocked_by's: JSON
+	// syntax first, then whichever of blocked_by and another member of the wrong type comes first
+	// in the body, each with the decoder's text (an element's path included), and only then bytes
+	// after the first JSON value. A malformed blocked_by is refused before a U+0000, and a U+0000
+	// beside a sound list is refused NUL_CHARACTER.
 	for _, route := range []struct{ method, path, owner string }{
 		{http.MethodPost, "/api/v1/issues", "createIssueInput"},
 		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput"},
@@ -214,7 +215,9 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		for _, row := range []struct {
 			name, raw, code, text string
 		}{
-			{"trailing bytes", head + `","needs":"bad"}{}`, "INVALID_JSON", "request body must contain one JSON value"},
+			{"trailing bytes", head + `","needs":["SPELL-2"]}{}`, "INVALID_JSON", "request body must contain one JSON value"},
+			{"blocked_by before trailing bytes", head + `","blocked_by":"bad"}{}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
+			{"an element of blocked_by before trailing bytes", head + `","blocked_by":[7]}{}`, "INVALID_JSON", "cannot unmarshal number into " + route.owner + ".blocked_by.0 of type string"},
 			{"blocked_by before labels", head + `","blocked_by":"bad","labels":42}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
 			{"labels before blocked_by", head + `","labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.owner + ".labels of type []string"},
 			{"an element of blocked_by", head + `","blocked_by":["SPELL-2",7]}`, "INVALID_JSON", "cannot unmarshal number into " + route.owner + ".blocked_by.1 of type string"},
@@ -576,10 +579,19 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
 }
 
-// TestIssueBlockedByDecodeKeepsTheMainDecoderText compares the bridge's refusal with the decoder
-// reading the same member through each route's shape without the needs member. The local
-// types keep those names and the v2 embedding, so the toolchain supplies the exact field path.
-func TestIssueBlockedByDecodeKeepsTheMainDecoderText(t *testing.T) {
+// dependencyMembersOf is an issueDependencyBody that holds its members as given, for a decode of
+// one blocked_by value under a route type's name.
+type dependencyMembersOf issueDependencyMembers
+
+func (members dependencyMembersOf) dependencyMembers() issueDependencyMembers {
+	return issueDependencyMembers(members)
+}
+
+// TestIssueBlockedByDecodeKeepsTheStringListDecoderText compares the route's refusal with the
+// []string decoder reading the same body through each route's shape without the needs member.
+// The local types keep those names and the v2 embedding, so the toolchain supplies the exact field
+// path.
+func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 	t.Parallel()
 	type createIssueInput struct {
 		BlockedBy []string `json:"blocked_by"`
@@ -604,14 +616,14 @@ func TestIssueBlockedByDecodeKeepsTheMainDecoderText(t *testing.T) {
 	} {
 		for _, raw := range []string{`"bad"`, `42`, `{}`, `true`, `["SPELL-2",7]`, `[["SPELL-2"]]`, `[null,{}]`} {
 			body := `{"blocked_by":` + raw + `}`
-			legacy := json.NewDecoder(strings.NewReader(body)).Decode(route.input())
-			if legacy == nil {
+			stringListErr := json.NewDecoder(strings.NewReader(body)).Decode(route.input())
+			if stringListErr == nil {
 				t.Fatalf("%s accepted malformed blocked_by %s", route.owner, raw)
 			}
-			_, got := decodeIssueWaits(nil, json.RawMessage(raw), route.owner, []byte(body))
-			want := "invalid JSON body: " + legacy.Error()
+			_, got := decodeIssueWaits(dependencyMembersOf{blockedBy: json.RawMessage(raw), owner: route.owner}, []byte(body))
+			want := "invalid JSON body: " + stringListErr.Error()
 			if got == nil || got.Error() != want {
-				t.Fatalf("%s blocked_by %s: bridge error %v, main-shaped decoder error %q", route.owner, raw, got, want)
+				t.Fatalf("%s blocked_by %s: the route's refusal %v, the []string decoder's %q", route.owner, raw, got, want)
 			}
 		}
 		for _, row := range []struct {
@@ -633,12 +645,12 @@ func TestIssueBlockedByDecodeKeepsTheMainDecoderText(t *testing.T) {
 		} {
 			t.Run(route.method+" "+route.path+"/"+row.name, func(t *testing.T) {
 				body := `{"project":"DUPDEC","title":"Duplicate dependency members","force":true,` + row.members + `}`
-				legacy := json.NewDecoder(strings.NewReader(body)).Decode(route.input())
-				if (row.want == nil || row.needsPrecedence) && legacy == nil {
-					t.Fatal("the main-shaped decoder accepted the malformed blocked_by control")
+				stringListErr := json.NewDecoder(strings.NewReader(body)).Decode(route.input())
+				if (row.want == nil || row.needsPrecedence) && stringListErr == nil {
+					t.Fatal("the []string decoder accepted the malformed blocked_by control")
 				}
-				if row.want != nil && !row.needsPrecedence && legacy != nil {
-					t.Fatalf("the main-shaped decoder refused valid repeated arrays: %v", legacy)
+				if row.want != nil && !row.needsPrecedence && stringListErr != nil {
+					t.Fatalf("the []string decoder refused valid repeated arrays: %v", stringListErr)
 				}
 				before := readTestIssue(t, handler, keys[0])
 				count := countRows(t, database, `select count(*) from issues where project_key = 'DUPDEC'`)
@@ -647,10 +659,10 @@ func TestIssueBlockedByDecodeKeepsTheMainDecoderText(t *testing.T) {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				if row.want == nil {
-					want := "invalid JSON body: " + legacy.Error()
+					want := "invalid JSON body: " + stringListErr.Error()
 					requireRefusal(t, row.name, response, "INVALID_JSON", want)
 					if got := decodeBody[errorBody](t, response); got.Error != want {
-						t.Fatalf("refusal text = %q, want the main decoder's %q", got.Error, want)
+						t.Fatalf("refusal text = %q, want the []string decoder's %q", got.Error, want)
 					}
 					requireDependencyIssueUnchanged(t, handler, row.name, before)
 					if after := countRows(t, database, `select count(*) from issues where project_key = 'DUPDEC'`); after != count {
