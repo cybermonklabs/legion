@@ -4,4 +4,4 @@ body: |-
   Dispatch, NATS and the webhook listener disable ECS Exec by default; set `ecsExec: true` to enable it. A task group made in a named network requires `clients`, `ingressCidrBlocks` or `ingressFromVpcCidr`; set `ingressFromVpcCidr: true` to keep the previous ingress rule. A named security group remains under the operator's control.
 time: 2026-12-11T18:04:41Z
 custom:
-  Issue: LEGION-836
+  Issue: pr9018
