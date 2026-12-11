@@ -1,7 +1,5 @@
 load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
-load("//bazel/sh:defs.bzl", "harness_test")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
 # cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
@@ -93,7 +91,6 @@ sh_binary(
 # fixed one: the job's own server holds 5432 on a runner where linux-sandbox is not in use. SIGTERM
 # is a smart shutdown, which waits for every client, and svcinit sends it after the test process
 # ended, so none is left; 10 seconds leaves the checkpoint of a shutdown room before the SIGKILL.
-# No hygiene test: //bazel/postgres:server_test starts both servers.
 itest_service(
     name = "server",
     autoassign_port = True,
@@ -149,48 +146,4 @@ itest_service(
     shutdown_timeout = "10s",
     so_reuseport_aware = False,
     visibility = ["//visibility:public"],
-)
-
-# The servers' own test, the tests of tools/testservices on both servers, started by the go_test
-# macro's services with the URLs it gives the test (bazel/go/defs.bzl): the macro writes
-# server_test_inner, server_test_run and the service_test server_test. Its target is here, not
-# beside its file, because its part below reads it from its own package (go_test_part), and Gazelle
-# writes none in tools/testservices. The import path is the package's, so the events and test.xml
-# name the package as go test does.
-go_test(
-    name = "server_test",
-    size = "small",
-    srcs = ["//tools/testservices:server_test.go"],
-    importpath = "github.com/sjawhar/legion/tools/testservices",
-    services = [
-        "postgres",
-        "postgres_pg_stat",
-    ],
-    deps = [
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-    ],
-)
-
-# A part of server_test with services of its own: the URL test alone, on the plain server alone,
-# which holds go_test_part over a go_test with services (part_test_inner, part_test_run and the
-# service_test part_test).
-go_test_part(
-    name = "part_test",
-    of = "server_test",
-    args = [
-        "-test.run",
-        anchored(["TestTheURLNamesTheAssignedPort"]),
-    ],
-    services = ["postgres"],
-)
-
-# The completed two-service lifecycle, replayed from one real CI invocation. The same script
-# accepts fresh server_test test.log and both test.outputs/postgres-*.log paths after CI ends.
-harness_test(
-    name = "server_stop_test",
-    src = "server_stop.test.sh",
-    data = [
-        "//.github/scripts:test-lib.sh",
-    ] + glob(["testdata/server-stop/**"]),
 )

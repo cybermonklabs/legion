@@ -22,3 +22,23 @@ The worker image carries Bazel:
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
+
+## Optional servers for a target
+
+`go_test` and `harness_test` accept `services = ["postgres"]`, `["postgres_pg_stat"]`, or `["seaweedfs"]`, including combinations.
+`bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
+The macros wrap an opted-in target in a `rules_itest` `service_test`.
+They wait for its health checks before the test starts and stop its servers when the target ends.
+
+An opted-in `go_test` runs its generated `_inner` and `_run` targets only through that wrapper.
+The selectors exclude those generated targets, which carry `manual`.
+`services` defaults to empty, so existing targets keep their rules, tags, environment and job services.
+
+`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
+`bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
+Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
+Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
+
+Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
+It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
+Without either opt-in, `tests3` keeps its container route.

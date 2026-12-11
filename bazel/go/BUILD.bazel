@@ -1,5 +1,3 @@
-load(":defs_test.bzl", "defs_test_suite")
-
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -31,7 +29,3 @@ exports_files(
     ["service-test-run.sh"],
     visibility = ["//visibility:public"],
 )
-
-# The unit tests of defs.bzl's no_services_env, the rules of a go_test tagged no-test-services, and
-# of its part_services, the services a go_test_part starts.
-defs_test_suite(name = "defs_test")

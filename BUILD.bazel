@@ -1245,7 +1245,6 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
-        "//tools/testservices:all_files",
         "//tools/testservices/seaweedready:all_files",
     ],
     visibility = ["//visibility:public"],
