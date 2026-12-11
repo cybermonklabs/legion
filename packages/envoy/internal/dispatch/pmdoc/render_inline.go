@@ -202,7 +202,7 @@ func (marks inlineMarks) delimiter(depth int) byte {
 // before it writes, or the one the outermost mark of following, the marks not yet opened after
 // it, opens, so that the two runs do not fuse into one. Where underscores is false
 // (runSpelling.starredSpaces) every such mark keeps `*`.
-func (r *renderer) chooseDelimiters(marks *inlineMarks, active inlineMarks, nodes []*Node, index int, following []Mark, underscores bool) {
+func (spaces *inlineSpaceAnswers) chooseDelimiters(marks *inlineMarks, active inlineMarks, index int, following []Mark, underscores bool) {
 	common := sharedMarks(active.marks, marks.marks)
 	copy(marks.written[:min(common, len(marks.written))], active.written[:])
 	if !underscores {
@@ -212,7 +212,7 @@ func (r *renderer) chooseDelimiters(marks *inlineMarks, active inlineMarks, node
 	besideStars := common < len(active.marks) && active.delimiter(common) == '*' ||
 		after < len(marks.marks) && after < len(following) && markDelimiter(following[after]) == '*'
 	for depth := common; depth < min(len(marks.marks), len(marks.written)); depth++ {
-		if marks.written[depth] == '*' && besideStars && r.spaceOnlyMark(nodes, index, marks.marks[depth]) {
+		if marks.written[depth] == '*' && besideStars && spaces.spaceOnlyMark(index, marks.marks[depth]) {
 			marks.written[depth] = '_'
 		}
 	}
@@ -526,9 +526,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	escapePipes := context.tableCell
 	r.htmlLine = 0
 	var active inlineMarks
-	// touching is the run of touching marked texts this writing last asked about
-	// (closesBeforeAstralPunctuation), whose answer stands for every emoji inside it.
-	var touching touchingRun
+	// All space predicates share answers within this writing, including lookahead, lookbehind
+	// and the bareHere loop. A retry by writeInlineRun starts a fresh set of answers.
+	spaces := inlineSpaceAnswers{nodes: nodes, ends: r.runEnds}
 	closeActive := func(from int) {
 		for depth := len(active.marks) - 1; depth >= from; depth-- {
 			if active.delimiter(depth) == '_' {
@@ -571,19 +571,19 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				orderedNext, orderedFollowing := orderMarks(active.marks, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
 				next, following = inlineMarksOf(orderedNext), inlineMarksOf(orderedFollowing)
 				common = sharedMarks(active.marks, next.marks)
-				r.chooseDelimiters(&next, active, nodes, index, following.marks, !spelling.starredSpaces)
+				spaces.chooseDelimiters(&next, active, index, following.marks, !spelling.starredSpaces)
 				after = sharedMarks(next.marks, following.marks)
 				// The marks the next text shares with this one keep their delimiters, and a mark
 				// it opens is chosen as that text will choose it, for the flanking checks of the run
 				// between the two (opensBeforePunctuation, fusesBeforePunctuation, delimiterRunAfter),
 				// which only a spelling with flanking, flankingFused or flankingAll makes.
 				if spelling.flanking || spelling.flankingFused || spelling.flankingAll {
-					spaced := !spelling.starredSpaces && index+1 < len(nodes) && after < len(following.marks) && r.hasSpaceOnlyDelimiter(nodes, index+1)
+					spaced := !spelling.starredSpaces && index+1 < len(nodes) && after < len(following.marks) && spaces.hasSpaceOnlyDelimiter(index+1)
 					var afterFollowing []Mark
 					if spaced {
 						_, afterFollowing = orderMarks(next.marks, orderedFollowing, nodes, index+1, escapePipes, wwwBare, spelling)
 					}
-					r.chooseDelimiters(&following, next, nodes, index+1, afterFollowing, spaced)
+					spaces.chooseDelimiters(&following, next, index+1, afterFollowing, spaced)
 				}
 				marksFrom := r.b.Len()
 				closedUnderscore := false
@@ -602,8 +602,8 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next, common, next.delimiter(common)) && first.flankingFused
 				flankFirst = !flankingNeutral(firstRune(n.Text)) &&
 					(len(next.marks) == common && closedUnderscore || afterRun && r.closesAfterPunctuation()) ||
-					index > 0 && firstRune(n.Text) > 0xffff && r.hasSpaceOnlyDelimiter(nodes, index-1) ||
-					r.closesBeforeAstralPunctuation(nodes, index, active, next, common, &touching)
+					index > 0 && firstRune(n.Text) > 0xffff && spaces.hasSpaceOnlyDelimiter(index-1) ||
+					r.closesBeforeAstralPunctuation(index, active, next, common, &spaces)
 				for depth := common; depth < len(next.marks); depth++ {
 					mark := next.marks[depth]
 					if next.delimiter(depth) == '_' {
@@ -652,7 +652,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
 			flankLast := beforeRun && !flankingNeutral(lastRune(n.Text)) ||
-				index+1 < len(nodes) && lastRune(n.Text) > 0xffff && r.hasSpaceOnlyDelimiter(nodes, index+1)
+				index+1 < len(nodes) && lastRune(n.Text) > 0xffff && spaces.hasSpaceOnlyDelimiter(index+1)
 			// The brackets rule follows the marks actually written, not hasLink: an autolink's
 			// link mark is stripped above. The verdict itself was taken when the link opened.
 			label := labelBracketsNone
@@ -746,6 +746,106 @@ func underscoreMark(mark Mark) string {
 	return "_"
 }
 
+// inlineSpaceAnswers belongs to one writeInlineNodes call. The touching interval avoids a scan
+// per emoji; the walk memo avoids a span walk per whitespace text for all three spaceOnlyMark callers.
+// Nodes and runEnds stay unchanged during that writing.
+type inlineSpaceAnswers struct {
+	nodes    []*Node
+	ends     runEnds
+	touching touchingRun
+	// A node's slots are its own marks followed by its runEnds marks. Offsets and walks are
+	// allocated on the first walk through whitespace, never for a nonblank-only walk.
+	offsets []int
+	walks   []spaceOnlyWalks
+}
+
+type spaceOnlyWalkAnswer uint8
+
+const (
+	spaceWalkUnasked spaceOnlyWalkAnswer = iota
+	spaceWalkBlank
+	spaceWalkOther
+)
+
+type spaceOnlyWalks struct {
+	before, after spaceOnlyWalkAnswer
+}
+
+// prepareWalks allocates one flat memo for this writing, with no allocation per node or query.
+func (spaces *inlineSpaceAnswers) prepareWalks() {
+	if spaces.offsets != nil {
+		return
+	}
+	spaces.offsets = make([]int, len(spaces.nodes))
+	slots := 0
+	for index, node := range spaces.nodes {
+		spaces.offsets[index] = slots
+		slots += len(node.Marks) + len(spaces.ends[node])
+	}
+	spaces.walks = make([]spaceOnlyWalks, slots)
+}
+
+// markSlot uses the same identity as containsSameMark, including attributes, not just mark type.
+// Only a backward walk accepts runEnds. Duplicate equal marks always select the first slot.
+func (spaces *inlineSpaceAnswers) markSlot(index int, mark Mark, backward bool) int {
+	node := spaces.nodes[index]
+	for slot, held := range node.Marks {
+		if sameMark(held, mark) {
+			return slot
+		}
+	}
+	if backward {
+		for slot, held := range spaces.ends[node] {
+			if sameMark(held, mark) {
+				return len(node.Marks) + slot
+			}
+		}
+	}
+	return -1
+}
+
+func (spaces *inlineSpaceAnswers) walkAnswer(index, slot, direction int) *spaceOnlyWalkAnswer {
+	walk := &spaces.walks[spaces.offsets[index]+slot]
+	if direction < 0 {
+		return &walk.before
+	}
+	return &walk.after
+}
+
+// spaceOnlyWalk is spaceOnlyMark's walk in one direction: -1 accepts own marks or runEnds, and +1
+// accepts own marks alone. It stops at a missing mark, a nonblank node or an answer already known
+// in that direction. Every blank slot passed has that same answer, which the fill loop after the
+// walk writes into each. Each slot is filled once per direction, regardless of query order; later
+// lookups, including a touching-run scan before or after lookahead, stop at the memo.
+func (spaces *inlineSpaceAnswers) spaceOnlyWalk(index int, mark Mark, direction int) bool {
+	at := index
+	answer := spaceWalkBlank
+	for at >= 0 && at < len(spaces.nodes) {
+		slot := spaces.markSlot(at, mark, direction < 0)
+		if slot < 0 {
+			break
+		}
+		if spaces.offsets != nil {
+			if known := *spaces.walkAnswer(at, slot, direction); known != spaceWalkUnasked {
+				answer = known
+				break
+			}
+		}
+		node := spaces.nodes[at]
+		if node.Type != "text" || node.Text == "" || !blankText(node.Text) {
+			answer = spaceWalkOther
+			break
+		}
+		spaces.prepareWalks()
+		at += direction
+	}
+	for fill := index; fill != at; fill += direction {
+		slot := spaces.markSlot(fill, mark, direction < 0)
+		*spaces.walkAnswer(fill, slot, direction) = answer
+	}
+	return answer == spaceWalkBlank
+}
+
 // spaceOnlyMark reports whether the whole contiguous span of mark around nodes[index] holds
 // only spaces or tabs, including texts carrying other marks inside it. It stops at the first
 // node of the span that holds anything else, on either side of nodes[index]. A text before
@@ -753,29 +853,16 @@ func underscoreMark(mark Mark) string {
 // marks, and its end, which touches the text after it, the last run's (runEnds): mark continues
 // into it where either holds mark, as where the stored tree's last run holds the mark it carries
 // on into a space.
-func (r *renderer) spaceOnlyMark(nodes []*Node, index int, mark Mark) bool {
-	spaces := func(node *Node) bool {
-		return node.Type == "text" && node.Text != "" && blankText(node.Text)
-	}
-	for at := index - 1; at >= 0 && (containsSameMark(nodes[at].Marks, mark) || containsSameMark(r.runEnds[nodes[at]], mark)); at-- {
-		if !spaces(nodes[at]) {
-			return false
-		}
-	}
-	for at := index; at < len(nodes) && containsSameMark(nodes[at].Marks, mark); at++ {
-		if !spaces(nodes[at]) {
-			return false
-		}
-	}
-	return true
+func (spaces *inlineSpaceAnswers) spaceOnlyMark(index int, mark Mark) bool {
+	return spaces.spaceOnlyWalk(index-1, mark, -1) && spaces.spaceOnlyWalk(index, mark, 1)
 }
 
 // hasSpaceOnlyDelimiter identifies the neighbour whose encoded whitespace requires punctuation
 // outside its delimiter too. An astral neighbour is encoded whole because the browser's flanking
 // check otherwise classifies just one UTF-16 unit, unlike Go's rune-based check.
-func (r *renderer) hasSpaceOnlyDelimiter(nodes []*Node, index int) bool {
-	for _, mark := range nodes[index].Marks {
-		if markDelimiter(mark) != 0 && r.spaceOnlyMark(nodes, index, mark) {
+func (spaces *inlineSpaceAnswers) hasSpaceOnlyDelimiter(index int) bool {
+	for _, mark := range spaces.nodes[index].Marks {
+		if markDelimiter(mark) != 0 && spaces.spaceOnlyMark(index, mark) {
 			return true
 		}
 	}
@@ -793,12 +880,12 @@ type touchingRun struct {
 // touchingMarksHoldSpaceOnlyText reports whether the run of touching marked texts around
 // nodes[index] holds a text of spaces or tabs alone (spaceOnlyText): the adjacent texts each under
 // a strong, emphasis or strikethrough mark, nodes[index] among them, with no unmarked text and no
-// other node between them. touching is this writeInlineNodes call's last interval: an index inside
-// its bounds reuses its answer, and an index outside them classifies the interval around it.
-// Lookups advance through the node slice, and a lookup again at the same index, where the bareHere
-// loop writes a www link's marks again, reads the same interval, so each interval is classified once
-// a writing. writeInlineRun's retry with escaped openers is a new writing, with a fresh touchingRun.
-func (r *renderer) touchingMarksHoldSpaceOnlyText(nodes []*Node, index int, touching *touchingRun) bool {
+// other node between them. spaces belongs to this writeInlineNodes call. An index inside its
+// touching bounds reuses that answer; an index outside them classifies the next interval.
+// Lookups advance through the node slice; a repeat at the same index in the bareHere loop reads
+// the same interval. A writeInlineRun retry is a new writing, with fresh interval and span answers.
+func (spaces *inlineSpaceAnswers) touchingMarksHoldSpaceOnlyText(index int) bool {
+	nodes, touching := spaces.nodes, &spaces.touching
 	if touching.first <= index && index < touching.end {
 		return touching.holds
 	}
@@ -817,7 +904,7 @@ func (r *renderer) touchingMarksHoldSpaceOnlyText(nodes []*Node, index int, touc
 	}
 	holds := false
 	for at := first; at < end && !holds; at++ {
-		holds = r.spaceOnlyText(nodes, at)
+		holds = spaces.spaceOnlyText(at)
 	}
 	*touching = touchingRun{first: first, end: end, holds: holds}
 	return holds
@@ -830,7 +917,8 @@ func (r *renderer) touchingMarksHoldSpaceOnlyText(nodes []*Node, index int, touc
 // (neutralizeSpaces), so a space between words inside all its marks' runs is not one. The node
 // before nodes[index] touches it with its end, which carries the last run's marks where asWritten
 // merged it from runs whose markers differ (runEnds).
-func (r *renderer) spaceOnlyText(nodes []*Node, index int) bool {
+func (spaces *inlineSpaceAnswers) spaceOnlyText(index int) bool {
+	nodes := spaces.nodes
 	node := nodes[index]
 	if node.Type != "text" || node.Text == "" || !blankText(node.Text) {
 		return false
@@ -838,7 +926,7 @@ func (r *renderer) spaceOnlyText(nodes []*Node, index int) bool {
 	var before, after []Mark
 	if index > 0 {
 		before = nodes[index-1].Marks
-		if end, merged := r.runEnds[nodes[index-1]]; merged {
+		if end, merged := spaces.ends[nodes[index-1]]; merged {
 			before = end
 		}
 	}
@@ -847,7 +935,7 @@ func (r *renderer) spaceOnlyText(nodes []*Node, index int) bool {
 	}
 	beside := carriesOtherMark(before, node.Marks) || carriesOtherMark(after, node.Marks)
 	for _, mark := range node.Marks {
-		if r.spaceOnlyMark(nodes, index, mark) || beside && (!containsSameMark(before, mark) || !containsSameMark(after, mark)) {
+		if spaces.spaceOnlyMark(index, mark) || beside && (!containsSameMark(before, mark) || !containsSameMark(after, mark)) {
 			return true
 		}
 	}
@@ -879,10 +967,10 @@ func carriesOtherMark(marks, held []Mark) bool {
 // bold text, which carries a mark it lacks (spaceOnlyText). The rule reaches only a run that holds
 // such a text, as gen/compare-writers.ts's space-only-text shape counts one: in a run of marks
 // that all hold words, such as bold `!` and an italic emoji, or one whose only space stands
-// between words inside all its marks' runs, the character is written as itself. touching keeps the
-// answer for this writing's last interval (touchingRun).
-func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, active, next inlineMarks, common int, touching *touchingRun) bool {
-	first := firstRune(nodes[index].Text)
+// between words inside all its marks' runs, the character is written as itself. spaces keeps the
+// interval and mark-span answers for this writing (inlineSpaceAnswers).
+func (r *renderer) closesBeforeAstralPunctuation(index int, active, next inlineMarks, common int, spaces *inlineSpaceAnswers) bool {
+	first := firstRune(spaces.nodes[index].Text)
 	if first <= 0xffff || !flankingNeutral(first) || common == len(active.marks) || !r.closesAfterPunctuation() {
 		return false
 	}
@@ -895,7 +983,7 @@ func (r *renderer) closesBeforeAstralPunctuation(nodes []*Node, index int, activ
 	if start > 0 && (written[start-1] == '*' || written[start-1] == '_' || written[start-1] == '~') {
 		return false
 	}
-	return writtenWith(next, common, run) && r.touchingMarksHoldSpaceOnlyText(nodes, index, touching)
+	return writtenWith(next, common, run) && spaces.touchingMarksHoldSpaceOnlyText(index)
 }
 
 // endLine judges the line just written when its text began with a lineCandidate: the character is

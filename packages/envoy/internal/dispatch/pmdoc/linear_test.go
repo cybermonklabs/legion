@@ -983,3 +983,126 @@ func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree 
 func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
 }
+
+// The first and last stored markers of merged words can differ. Looking backward from a space
+// accepts either marker on those words; looking forward accepts only their own marker. The
+// rows check which marks each direction accepts, not the reuse of answers a writing keeps
+// (TestInlineSpaceAnswersKeepDirectionAndQueryOrder).
+func TestInlineWhitespaceSpansKeepRunEndsDirectional(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, own, end            string
+		spaceFirst, unmarkedEmoji bool
+		want                      string
+	}{
+		{"forward ignores run end", "*", "_", true, false, "_&#32;_*!!*"},
+		{"backward accepts run end", "*", "_", false, false, "*!!**&#32;***x**"},
+		{"backward accepts own mark too", "_", "*", false, true, "*!!&#32;*😀"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			word := textNode("!!", []Mark{emphasisMark(row.own)})
+			space := textNode(" ", []Mark{emphasisMark("_")})
+			nodes := []*Node{word, space, textNode("x", []Mark{strongMark("*")})}
+			if row.spaceFirst {
+				nodes = []*Node{space, word}
+			}
+			if row.unmarkedEmoji {
+				nodes[2] = textNode("😀", nil)
+			}
+			end := []Mark{emphasisMark(row.end)}
+			r := &renderer{runEnds: runEnds{word: end}}
+			r.writeInlineRun(nodes, "", inlineContext{startsLine: true}, runSpelling{})
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			if got := r.b.String(); got != row.want {
+				t.Errorf("writing = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+// The answers one writing keeps (inlineSpaceAnswers) do not depend on the order of its questions.
+// Asked about every node and mark front to back, and on a fresh writing back to front, twice each
+// so that later questions read kept answers, spaceOnlyMark gives each row of want. Back to front,
+// the question at 2 keeps the walk back over 1 before the question at 1 walks forward from it; a
+// walk back takes the italic `*` of the merged text's run end at 5, which a walk forward does not.
+func TestInlineSpaceAnswersKeepDirectionAndQueryOrder(t *testing.T) {
+	t.Parallel()
+	italic, bold, struck, underscored := emphasisMark("*"), strongMark("*"), Mark{Type: "strike_through"}, emphasisMark("_")
+	merged := textNode("!!", []Mark{underscored})
+	nodes := []*Node{
+		textNode(" ", []Mark{italic}), textNode("\t", []Mark{italic, bold}), textNode("w", []Mark{italic}),
+		textNode("x", nil), textNode(" ", []Mark{italic}), merged,
+		textNode(" ", []Mark{italic}), textNode("\t", []Mark{italic, struck}), textNode(" ", []Mark{struck}),
+	}
+	ends := runEnds{merged: []Mark{italic}}
+	marks := []Mark{italic, bold, struck, underscored}
+	names := []string{"italic *", "bold *", "strikethrough", "italic _"}
+	const F, T = false, true
+	want := [][4]bool{
+		{F, T, T, T}, {F, T, T, T}, {F, T, T, T}, {F, T, T, T}, {T, T, T, T},
+		{T, T, T, F}, {F, T, T, F}, {F, T, T, T}, {F, T, T, T},
+	}
+	for _, reversed := range []bool{false, true} {
+		spaces := inlineSpaceAnswers{nodes: nodes, ends: ends}
+		for pass := range 2 {
+			for step := range nodes {
+				index := step
+				if reversed {
+					index = len(nodes) - 1 - step
+				}
+				for at, mark := range marks {
+					if got := spaces.spaceOnlyMark(index, mark); got != want[index][at] {
+						t.Errorf("reversed %t, pass %d: spaceOnlyMark(%d, %s) = %t, want %t", reversed, pass+1, index, names[at], got, want[index][at])
+					}
+				}
+			}
+		}
+	}
+}
+
+// A run of texts that are each a space or a tab alone, all under one mark while a second mark
+// toggles from one text to the next, is written once. Asking for each text whether a mark's whole
+// span holds only spaces or tabs (spaceOnlyMark, from chooseDelimiters and hasSpaceOnlyDelimiter)
+// walks that span again from each text, which grows with the square of the run. These CPU-time
+// rows hold the real Render of such a paragraph, its marks in the order every tree holds them, to
+// linear growth.
+func TestRenderIsLinearOnRunsOfMarkedWhitespace(t *testing.T) {
+	t.Parallel()
+	runTimedRow(t, t.Name())
+}
+
+// markedWhitespaceRows grows a paragraph to 16,000 texts between the words A and x.
+func markedWhitespaceRows() []timedRow {
+	var rows []timedRow
+	for _, shape := range []struct {
+		name          string
+		kept, toggled Mark
+	}{
+		{"italic spaces and tabs with bold on every other one", emphasisMark("*"), strongMark("*")},
+		{"struck spaces and tabs with bold on every other one", Mark{Type: "strike_through"}, strongMark("*")},
+		{"italic spaces and tabs with strikethrough on every other one", emphasisMark("*"), Mark{Type: "strike_through"}},
+	} {
+		rows = append(rows, timedRow{
+			shape: shape.name, operation: "Render", name: "rendering " + shape.name,
+			full: 16_000, walk: "the span of a mark of only spaces or tabs, walked again from each text",
+			input: func(size int) func() (string, error) {
+				nodes := make([]*Node, 0, size+2)
+				nodes = append(nodes, textNode("A", nil))
+				for k := range size {
+					if k%2 == 0 {
+						nodes = append(nodes, textNode(" ", []Mark{shape.kept, shape.toggled}))
+					} else {
+						nodes = append(nodes, textNode("\t", []Mark{shape.kept}))
+					}
+				}
+				nodes = append(nodes, textNode("x", nil))
+				tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: nodes}}}
+				return func() (string, error) { return rendered(Render(tree)) }
+			},
+		})
+	}
+	return rows
+}

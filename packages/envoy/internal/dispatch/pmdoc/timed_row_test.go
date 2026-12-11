@@ -1,10 +1,12 @@
-// These rows use CPU time to detect work repeated over the rest of the text from each opener. Most
-// hold a search in the standard library: a strings.IndexByte search for ';' from each '&', and a
+// These rows use CPU time to detect work repeated over the rest of the text. Most hold a search
+// in the standard library from each opener: a strings.IndexByte search for ';' from each '&', and a
 // strings.Index search for `-->` from each `<!--`. No counter sees the bytes read inside those
 // calls. The counted a_b&/Render leaf detects the first repeated scan when it runs in pmdoc code.
-// The touching-mark rows (touchingMarkedEmojiRows) time a whole Render, whose check for a
-// space-only text over a run of touching marks would repeat from each emoji. The counted build
-// counts that check's statements; CPU time holds the Render of those paragraphs to linear growth.
+// The touching-mark rows (touchingMarkedEmojiRows) and the marked-whitespace rows
+// (markedWhitespaceRows) time a whole Render: its check for a space-only text over a run of
+// touching marks would repeat from each emoji, and its walk of a mark's span of spaces or tabs
+// (spaceOnlyMark) from each text. The counted build counts those checks' statements; CPU time
+// holds the Render of those paragraphs to linear growth.
 
 package pmdoc
 
@@ -35,7 +37,8 @@ const timedCommentTarget = 1 << 20
 
 // timedRow is one shape and operation held by its CPU time: name labels its runs, full is its
 // largest size, walk is the work a fault would repeat over the rest of the text (a call no counter
-// sees, or the touching-mark check of a whole Render), and input builds the call at a size.
+// sees, or a whole Render's touching-mark check or marked-whitespace span walk), and input builds
+// the call at a size.
 type timedRow struct {
 	shape, operation, name string
 	full                   int
@@ -58,6 +61,7 @@ var timedRows = map[string][]timedRow{
 	}},
 	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments": unclosedCommentCutRows(),
 	"TestRenderIsLinearOnTouchingMarkedEmoji":                          touchingMarkedEmojiRows(),
+	"TestRenderIsLinearOnRunsOfMarkedWhitespace":                       markedWhitespaceRows(),
 }
 
 func rendered(markdown string, err error) (string, error) {
