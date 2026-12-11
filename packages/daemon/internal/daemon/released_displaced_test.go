@@ -200,10 +200,13 @@ func TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent(t *testing.T) {
 			t.Fatalf("open backstops for non-open %s reviewer = %d, want 0", issue1, n)
 		}
 
-		// A task queued for a released claim afterwards starts that claim.
-		r.deliver(rev1, "review the refreshed branch")
-		testwait.Eventually(t, "released reviewer to start once given a task", func() bool {
-			return len(r.rt.launchesOf(rev1)) == 1
+		// A task queued for a released claim afterwards starts that claim. The claim is issue1's
+		// implementer: a reviewer's launch also reads its recorded pull request from GitHub
+		// (workflowRuntime.reviewCommits), which this rig records none of.
+		impl1 := r.token(issue1, claim.RoleImplementer)
+		r.deliver(impl1, "carry on with the implementation")
+		testwait.Eventually(t, "released implementer to start once given a task", func() bool {
+			return len(r.rt.launchesOf(impl1)) == 1
 		})
 	})
 

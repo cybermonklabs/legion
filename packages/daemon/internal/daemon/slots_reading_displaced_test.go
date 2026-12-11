@@ -27,9 +27,12 @@ import (
 
 // TestAHolderWhoseProcessTheDaemonDisplacedInATurnIsWorkingSinceTheRelaunch seeds a root whose
 // architect has been in a turn for an hour, uses the wake pacing's burst on another root's boot
-// launch (parkRelaunch), and reports the architect's process displaced, as the Sandbox runtime
-// reports a process whose pod the daemon replaced. Its relaunch waits in the pacing; the root's
-// slot must read working since the displacement, not since the start of the turn it cut off.
+// launch (parkRelaunch), marks the architect for a waiting Envoy message, and reports the
+// architect's process displaced, as the Sandbox runtime reports a process whose pod the daemon
+// replaced. The message is the work that relaunches the claim: a displaced claim with no task and
+// no message mark is released instead (supervise's decideUnchargedEnd), and the mark dates
+// nothing. Its relaunch waits in the pacing; the root's slot must read working since the
+// displacement, not since the start of the turn it cut off.
 func TestAHolderWhoseProcessTheDaemonDisplacedInATurnIsWorkingSinceTheRelaunch(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -45,6 +48,10 @@ func TestAHolderWhoseProcessTheDaemonDisplacedInATurnIsWorkingSinceTheRelaunch(t
 	r.parkRelaunch(r.token(V, claim.RoleImplementer))
 
 	c := r.claim(architect)
+	r.handle(architect, supervise.MessageMarked{Claim: architect, At: r.clock.Now()})
+	if !r.claim(architect).MessageMarked() {
+		t.Fatalf("%s holds no message mark after MessageMarked, so its displacement would release it rather than relaunch it", architect)
+	}
 	displaced := r.clock.Now()
 	r.handle(architect, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone,
 		At: displaced, Displaced: true}})

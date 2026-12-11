@@ -247,7 +247,10 @@ func TestABootedDaemonShowsAStartingClaimAndNamesNoSuspenderToASession(t *testin
 		role := registrationRole(t, r, r.token(issue, claim.RolePlanner))
 		newest, old := api.DaemonAPIVersion(), registrationEntry("claim-registration-view", 1)-1
 		registrationAction(t, r, controller, "suspend", issue, claim.RoleImplementer, newest, true, false, true)
-		registrationAction(t, r, controller, "suspend", issue, claim.RoleReviewer, newest, false, true, true)
+		// The architect stands for the idle claim the controller suspends and resumes: a reviewer's
+		// launch also reads its recorded pull request from GitHub (workflowRuntime.reviewCommits),
+		// which this rig records none of, so its resume would never record a process.
+		registrationAction(t, r, controller, "suspend", issue, claim.RoleArchitect, newest, false, true, true)
 		tester := r.token(issue, claim.RoleTester)
 		if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(tester)+"/suspend", nil, true); status != http.StatusOK {
 			t.Fatalf("operator suspend = %d: %s", status, body)
@@ -288,7 +291,7 @@ func TestABootedDaemonShowsAStartingClaimAndNamesNoSuspenderToASession(t *testin
 			key, source string
 		}{
 			{r.token(issue, claim.RoleImplementer), "suspensionHeldBy", "controller"},
-			{r.token(issue, claim.RoleReviewer), "suspendedBy", "controller"},
+			{r.token(issue, claim.RoleArchitect), "suspendedBy", "controller"},
 			{tester, "suspendedBy", "operator"},
 		} {
 			if got := found[string(tc.token)][tc.key]; got != tc.source {
@@ -299,15 +302,15 @@ func TestABootedDaemonShowsAStartingClaimAndNamesNoSuspenderToASession(t *testin
 			t.Error("the operator listing lost the held suspension")
 		}
 		// All four current action routes return no source key.
-		registrationAction(t, r, controller, "resume", issue, claim.RoleReviewer, newest, false, false, true)
+		registrationAction(t, r, controller, "resume", issue, claim.RoleArchitect, newest, false, false, true)
 		registrationAction(t, r, controller, "stop", issue, claim.RoleMerger, newest, false, false, true)
 		registrationAction(t, r, controller, "retry", issue, claim.RoleMerger, newest, false, false, true)
-		// Resume above moved the reviewer; suspend it once it is ready and check the same source.
-		registrationReady(t, r, r.token(issue, claim.RoleReviewer))
-		registrationAction(t, r, controller, "suspend", issue, claim.RoleReviewer, newest, false, true, true)
-		operatorClaim := r.d.claim(r.token(issue, claim.RoleReviewer))
+		// Resume above moved the architect; suspend it once it is ready and check the same source.
+		registrationReady(t, r, r.token(issue, claim.RoleArchitect))
+		registrationAction(t, r, controller, "suspend", issue, claim.RoleArchitect, newest, false, true, true)
+		operatorClaim := r.d.claim(r.token(issue, claim.RoleArchitect))
 		if operatorClaim.SuspendedBy != "controller" {
-			t.Errorf("operator reviewer source = %q, want controller", operatorClaim.SuspendedBy)
+			t.Errorf("operator architect source = %q, want controller", operatorClaim.SuspendedBy)
 		}
 		// The log retains the actual source even though the answer did not carry it.
 		logged := false
