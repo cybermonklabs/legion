@@ -116,6 +116,12 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
+	listenerBinary string
+	// listenerEnv configures the listener process for the proof.
+	listenerEnv []string
+	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
+	dispatchTokenFile string
 }
 
 // rig is one run of the rig.
@@ -179,7 +185,10 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	listenerBinary := testenvoy.PinnedBinary(t)
+	listenerBinary := opts.listenerBinary
+	if listenerBinary == "" {
+		listenerBinary = testenvoy.PinnedBinary(t)
+	}
 	r := &rig{opts: opts, built: &built{}, root: t}
 	r.evidence = t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
@@ -212,6 +221,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	} else {
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
 			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
+			Env: opts.listenerEnv,
 		})
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)
@@ -235,7 +245,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if opts.dispatch {
 		// The driver runs from a temporary directory, so the checkout is named rather than found
 		// from the working directory.
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.nats.dispatchURL, root: root})
+		var env []string
+		if opts.dispatchTokenFile != "" {
+			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
+		}
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: rigRepoRoot(t), natsURL: r.nats.url, env: env})
 	}
 
 	work := t.TempDir()
