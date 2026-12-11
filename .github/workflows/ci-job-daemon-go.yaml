@@ -270,8 +270,6 @@ jobs:
           unit: legs
           leg: ${{ matrix.leg }}
           flags: --test_timeout=900 --test_env=LEGION_RUN_FUZZ_ITERS --test_env=LEGION_E2E_PG_DSN
-      # Read the selector's plan for whether it selected the workflow regression's target. An
-      # unreadable or invalid plan returns refused and fails this producer job.
       # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
       - id: workflow-regression-plan
         name: Read whether this run selected the workflow regression's target
@@ -289,12 +287,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The stable result of the workflow regression proof: one check, named for the proof, that
-  # passes only when every planned leg of the unit daemon-go/legs ran and passed and
-  # //packages/daemon/internal/workflow:workflow_test reported every case of
-  # WORKFLOW_REGRESSION_CASES as passed. It is skipped, and so proves nothing, when the change did
-  # not select that target. It posts no check, and its checkout and its downloads of this run's
-  # artifacts need only the read of the repository.
   # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
   unit-workflow-regression:
     name: unit daemon-go/workflow-regression

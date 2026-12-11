@@ -257,10 +257,7 @@ WORKFLOW_REGRESSION_CASES = {
 
 @dataclass(frozen=True)
 class Proof:
-    """A named proof: its check name, the declared unit whose legs it judges, its required cases
-    by target, where a refusal says that list lives, and each --test_env variable that disables
-    one of its assertions, with why. A generic --unit caller/unit is named
-    `<caller> / unit <caller>/<unit>`, and the OpenAPI proof has no unit."""
+    """refused_env maps each --test_env variable that disables an assertion to why it is refused."""
 
     name: str
     unit: str
