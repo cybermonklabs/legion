@@ -11,6 +11,7 @@ package tmux
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,6 +139,17 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation)
 		})
 	}
+	// The reviewer-git-filter control puts the old reviewer's git filter where an operator puts a
+	// directory of their own on every pane's PATH: the `runtime.tmux.pane_env` PATH, right behind
+	// the launcher directory, so the pane's git wrapper runs the filter as the first git it finds
+	// after itself.
+	filter := ""
+	if control == "reviewer-git-filter" {
+		filter = filepath.Join(evidence, "fixture-reviewer-filter")
+		adjust = append(adjust, func(opts *Options) {
+			opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, filter, rigPathMarker)}
+		})
+	}
 	r := newRig(t, adjust...)
 	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, source: source,
 		git: fixturegit.CompiledGit(t), f: fixturegit.Isolated(t, t.TempDir()), control: control}
@@ -148,6 +160,15 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 	}
 	for _, dir := range []string{p.ws.Clone, filepath.Dir(p.ws.Dir), evidence} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if filter != "" {
+		if err := os.MkdirAll(filter, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = --ext-diff ]; then\n    echo 'reviewer git: --ext-diff is not permitted' >&2\n    exit 97\n  fi\ndone\nexec " + shellprefix.Word(p.git) + " \"$@\"\n"
+		if err := execfile.Write(filepath.Join(filter, "git"), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,32 +196,22 @@ func (p *sharedReviewProof) spec(head string) runtime.SpawnSpec {
 	spec.Env[workspace.ReviewHeadEnv], spec.Env[workspace.ReviewBaseEnv] = head, p.base
 	spec.Env[workspace.ReviewGitExecEnv] = p.git
 	spec.Env["TMPDIR"] = p.r.dir
-	if p.control == "reviewer-git-filter" {
-		bin := filepath.Join(p.evidence, "fixture-reviewer-filter")
-		if err := os.MkdirAll(bin, 0o755); err != nil {
-			p.t.Fatal(err)
-		}
-		body := "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = --ext-diff ]; then\n    echo 'reviewer git: --ext-diff is not permitted' >&2\n    exit 97\n  fi\ndone\nexec " + shellprefix.Word(p.git) + " \"$@\"\n"
-		if err := execfile.Write(filepath.Join(bin, "git"), []byte(body), 0o755); err != nil {
-			p.t.Fatal(err)
-		}
-		spec.PathDirs = append([]string{bin}, spec.PathDirs...)
-	}
 	return spec
 }
 
-// panePath is the PATH the rig's runtime gives spec's pane (launchPath): the launcher directory,
-// spec's own directories, then the rig's daemon PATH, which is this process's. The launcher
-// directory's wrappers are installed over it, so the git wrapper runs the first git that PATH
-// holds after them, as the pane's own does.
-func (p *sharedReviewProof) panePath(spec runtime.SpawnSpec) string {
-	return launchPath(spec.PathDirs, os.Getenv("PATH"), workerbin.LauncherDir(p.r.stateDir))
+// panePath is the PATH rt, a runtime of the rig, gives a reviewer's pane (launchPath): the
+// launcher directory, then the rig's `runtime.tmux.pane_env` PATH (rig.newRuntime), which the
+// reviewer-git-filter control gives its filter's directory right behind the launcher directory.
+// The launcher directory's wrappers are installed over it, so the git wrapper runs the first git
+// that PATH holds after them, as the pane's own does.
+func (p *sharedReviewProof) panePath(rt *Runtime) string {
+	return launchPath(cmp.Or(rt.operatorEnv["PATH"], rt.paneEnv["PATH"]), workerbin.LauncherDir(p.r.stateDir))
 }
 
 func (p *sharedReviewProof) spawn() (sharedReviewLaunch, runtime.Locator, claim.RegisterRequest) {
 	p.t.Helper()
 	spec := p.spec(p.head)
-	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.panePath(spec), paneuser.Modes{}); err != nil {
+	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.panePath(p.r.rt), paneuser.Modes{}); err != nil {
 		p.t.Fatal(err)
 	}
 	loc, err := p.r.rt.Spawn(testwait.Context(p.t), spec)
@@ -429,7 +440,7 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 	x, w := physicalDir(t, x), physicalDir(t, p.ws.Dir)
 	id := newSessionID(t)
 	recorder := p.r.newRuntime(realOmp(omp, recordSession(x, id)))
-	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.panePath(spec), paneuser.Modes{}); err != nil {
+	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.panePath(recorder), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	loc, err := recorder.Spawn(testwait.Context(t), spec)

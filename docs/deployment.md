@@ -1211,7 +1211,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 
 | Variable | The runtime | Why |
 | --- | --- | --- |
-| `PATH` | sets | The launcher directory first, so the pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, then the directories the launch adds, then the operator's own `PATH` (`pane_env`'s, else the daemon's), exported by the pane's own command. |
+| `PATH` | sets | The launcher directory first, so the pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, then the operator's own `PATH` (`pane_env`'s, else the daemon's), exported by the pane's own command. |
 | `LEGION_TREE` | sets | The tree the pane's issue belongs to. |
 | `LEGION_ISSUE` | sets | The issue the pane serves. |
 | `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |

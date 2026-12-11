@@ -13,10 +13,10 @@ import (
 // of every variable the runtime sets, empties or removes in a pane, in the guide's own bytes. The
 // rows are read here and never in the guide itself: a test that reads the guide puts the guide in
 // this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. What holds the copy to the guide
-// is internal/textcheck's TestTheRuntimeTmuxBlockExtractIsTheGuidesTable, in the job whose
-// subject is a file's words; the copy's header says the rest. It is the two-part pattern of the
-// troubleshooting page's refusal table (cmd/legion/troubleshooting_refusals_test.go).
+// documentation edit would then start the whole daemon Go lane. This package's
+// TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves holds the copy's rows to the
+// runtime's own lists; no test compares the copy with the guide, so the copy is changed in the
+// same commit as the guide's heading or table. The copy's header says the rest.
 const runtimeTmuxBlockExtract = "runtime_tmux_block_extract.txt"
 
 // runtimeTmuxBlockHeading is the heading of the section the table stands under.

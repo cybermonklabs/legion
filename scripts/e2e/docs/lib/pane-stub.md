@@ -5,7 +5,7 @@ Python 3, standard library only.
 It is no program of its own: `pane_rig_write_stub` writes the stub every pane of a run launches from it, a `#!/usr/bin/env python3` line, the line `INSTRUCTIONS = '<path>'` that names the run's instructions, and this file after them.
 Under a pane user the stub runs as that user, which reads the stub the rig wrote under the run's own directory and never this file.
 
-It answers the gate's load probe as `stage1-skeleton.sh`'s stub does, and nothing else.
+It answers the gate's load probe and the gate's one read of its `--help`, whose two lines define `--resume-in-cwd` and `--session-id`, as `stage1-skeleton.sh`'s stub does, and nothing else.
 Started as a pane's agent it writes a report of what it is and of what it could read, and sleeps.
 The stub of a hostile pane (`pane_rig_hostile`) plants entries of its own where the daemon makes and reads directories the pane user writes, and then runs a loop that does what the run's word says (`pane_rig_hostile_act`), with a record of each thing it did beside its report:
 

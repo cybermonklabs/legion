@@ -122,8 +122,8 @@ var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 // ownedNames is every variable a launch spec may not set: the ones the runtime sets on some pane
 // itself, the composed ones, whose value is the operator's to begin and the runtime's to finish,
 // the ones only a pod's launcher sets (launcherOwned), and PATH, which the launch composes itself
-// (launchPath) from the launcher directory, the spec's PathDirs and the operator's PATH, so a
-// spec's own would reach no pane. The shared refusal reads one set (runtime.ValidateSpawnSpec).
+// (launchPath) from the launcher directory and the operator's PATH, so a spec's own would reach
+// no pane. The shared refusal reads one set (runtime.ValidateSpawnSpec).
 // PATH rides no pair, so it is no runtimeOwned name; the operator's pane variable of that name is
 // theirs to set (`runtime.tmux.pane_env`).
 var ownedNames = func() map[string]bool {
@@ -656,13 +656,12 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	// The pane's PATH is the launcher directory first, then any directories this spec's role adds
-	// (spec.PathDirs), then the pane's own PATH — the operator's own pane variable
-	// (`runtime.tmux.pane_env`) where that names one, else the daemon's own as the pane
-	// environment carries it — with the launcher directory removed (launchPath). The operator leads
-	// the PATH they write with that directory, and boot refuses one that does not, the pane
-	// variable's included (daemon's readTmux, CheckLauncherFirst).
-	path := launchPath(spec.PathDirs, cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), workerbin.LauncherDir(r.stateDir))
+	// The pane's PATH is the launcher directory first, then the pane's own PATH — the operator's
+	// own pane variable (`runtime.tmux.pane_env`) where that names one, else the daemon's own as
+	// the pane environment carries it — with the launcher directory removed (launchPath). The
+	// operator leads the PATH they write with that directory, and boot refuses one that does not,
+	// the pane variable's included (daemon's readTmux, CheckLauncherFirst).
+	path := launchPath(cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), workerbin.LauncherDir(r.stateDir))
 	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err

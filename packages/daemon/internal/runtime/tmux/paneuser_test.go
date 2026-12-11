@@ -174,11 +174,15 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 
 	t.Run("argv", func(t *testing.T) {
 		account := thisAccount(t)
+		stateDir := t.TempDir()
+		// The operator's own PATH (`runtime.tmux.pane_env`), led by the launcher directory as boot
+		// holds it (CheckLauncherFirst), with directories of its own that the daemon's PATH lacks.
+		path := strings.Join([]string{workerbin.LauncherDir(stateDir), "/legion/bin", "/usr/bin"}, string(filepath.ListSeparator))
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+			o.StateDir, o.PaneEnv = stateDir, map[string]string{"PATH": path}
 			o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, sudo)
 		})
 		spec := f.spec(t, claim.RoleTester)
-		spec.PathDirs = []string{"/legion/bin", "/usr/bin"}
 		if _, err := f.Spawn(context.Background(), spec); err != nil {
 			t.Fatalf("Spawn under a pane user: %v", err)
 		}
@@ -192,11 +196,10 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		if strings.Contains(marker, sudo) {
 			t.Errorf("the ownership marker runs through sudo: %q", marker)
 		}
-		// The PATH the launch composed — the launcher directory, then the directories this spec
-		// adds, then the pane's own, which no `pane_env` names here so it is the daemon's
-		// (launchPath) — exported for the pane's own process and told to the shim again, since
-		// sudo's secure_path replaces it.
-		path := strings.Join(append([]string{workerbin.LauncherDir(f.stateDir)}, append(spec.PathDirs, f.paneEnv["PATH"])...), string(filepath.ListSeparator))
+		// The PATH the launch composed — the launcher directory, then the operator's `pane_env`
+		// PATH, which already leads with that directory, so it stands as written (launchPath) —
+		// exported for the pane's own process and told to the shim again, since sudo's
+		// secure_path replaces it.
 		want := "export PATH=" + shellprefix.Word(path) + " && exec " +
 			shellprefix.Word(sudo) + " -n -E -H -u " + shellprefix.Word(account.Name) + " -- " +
 			shellprefix.Word(f.legion) + " worker-shim --path " + shellprefix.Word(path) + " --dir "

@@ -3,19 +3,20 @@
 # pane, sets to the empty value, or keeps the daemon's own out of, each with the reason Legion
 # needs it, copied here verbatim. Everything else of that section is left out: no check reads it.
 #
-# The check is in two halves, because a test that reads the guide puts the guide in its job's
-# filter - a declared read applies to every compiled source file of a run - and a documentation
-# edit would then start the whole daemon Go lane. The product half is
-# internal/runtime/tmux's TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves, which
-# holds the rows here to the runtime's own lists (VariablesTheRuntimeSets, EmptiedGHVariables,
-# variablesTheRuntimeRemoves and the others that test names); packages/daemon/internal/textcheck's
-# TestTheRuntimeTmuxBlockExtractIsTheGuidesTable holds these lines to the guide itself, as one
-# passage under that heading. Neither half alone is the guarantee: a heading renamed, or a row
-# reworded, added or deleted, in the guide alone fails the text-check half, and a variable the
-# runtime starts or stops setting fails the product half.
+# The copy is read here and never the guide itself, because a test that reads the guide puts the
+# guide in its job's filter - a declared read applies to every compiled source file of a run - and
+# a documentation edit would then start the whole daemon Go lane. internal/runtime/tmux's
+# TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves reads the heading here and the
+# variable and act of each row under it, and holds those rows to the runtime's own lists
+# (VariablesTheRuntimeSets, EmptiedGHVariables, variablesTheRuntimeRemoves and the others that
+# test names): a variable the runtime starts or stops setting, emptying or removing fails it until
+# a row here says so, and so does a row for a variable nothing sets, empties or removes any more,
+# a missing heading, a row whose act is none of the three, or a row with no reason. What a reason
+# says is a reader's to judge. No test compares these lines with the guide, so a heading or a row
+# changed in the guide alone fails nothing.
 #
 # So this file is changed only when that heading or its table changes, in the same commit as the
-# guide.
+# guide, by copying the guide's new lines here.
 #
 # The format: the lines that open with `#` are this header, the one blank line under them ends
 # it, and every line after that blank line is the guide's own bytes - the heading's line, the
@@ -25,7 +26,7 @@
 
 | Variable | The runtime | Why |
 | --- | --- | --- |
-| `PATH` | sets | The launcher directory first, so the pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, then the directories the launch adds, then the operator's own `PATH` (`pane_env`'s, else the daemon's), exported by the pane's own command. |
+| `PATH` | sets | The launcher directory first, so the pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, then the operator's own `PATH` (`pane_env`'s, else the daemon's), exported by the pane's own command. |
 | `LEGION_TREE` | sets | The tree the pane's issue belongs to. |
 | `LEGION_ISSUE` | sets | The issue the pane serves. |
 | `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |

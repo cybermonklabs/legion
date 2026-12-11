@@ -1127,10 +1127,7 @@ func (k Known) Validate() error {
 // since is started again, on its session, at the new head (supervise's ReviewHeadMoved). Model
 // is the model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
-// no model named to Claude Code. PathDirs are directories a tmux launch prepends to the pane's
-// PATH behind the daemon's launcher directory (tmux's launchPath); empty for every launch that
-// adds none. The Sandbox runtime ignores it: a pod's image already carries its wrappers on PATH.
-// MergedHeads are the final heads of the issue's merged pull
+// no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
 // requests that the issue's record names at the launch (internal/daemon's specs reads them from
 // internal/store's MergedHeads): the read a launch makes before its own replacement of the issue's
 // pod sends them (internal/runtime/sandbox's launchTaken, PodWorkspaceReader), so the
@@ -1146,7 +1143,6 @@ type SpawnSpec struct {
 	Generation        uint64
 	BootToken         string
 	Env               map[string]string
-	PathDirs          []string
 	Secrets           map[string]string
 	Prompt            PromptParts
 	Repository        ghrepo.Repository

@@ -79,8 +79,9 @@ func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 // read by TestAPaneRunsAsTheUserRuntimeTmuxNames.
 //
 // The last rows are the launch's own composition of that PATH: `runtime.tmux.pane_env`'s where
-// the operator names one there and the daemon's own otherwise, with the directories a spec
-// names in front of it (launchPath). Whichever it is, it rides no -e pair.
+// the operator names one there and the daemon's own otherwise, behind the launcher directory,
+// which leads it once however often either names it (launchPath). Whichever it is, it rides no
+// -e pair.
 func TestShimShellCommand(t *testing.T) {
 	got := shimShellCommand(shimCommand{
 		tmux:           "/usr/bin/tmux",
@@ -105,10 +106,10 @@ func TestShimShellCommand(t *testing.T) {
 		t.Errorf("no PATH, no provider keys: got %q", got)
 	}
 	for _, tc := range []struct {
-		name     string
-		paneEnv  func(launcher string) map[string]string
-		specDirs []string
-		path     func(f *fakeServerRuntime, launcher string) string
+		name    string
+		paneEnv func(launcher string) map[string]string
+		environ func(launcher string) []string
+		path    func(f *fakeServerRuntime, launcher string) string
 	}{
 		{
 			name: "pane_env's PATH",
@@ -122,14 +123,18 @@ func TestShimShellCommand(t *testing.T) {
 			path: func(f *fakeServerRuntime, launcher string) string { return launcher + ":" + f.paneEnv["PATH"] },
 		},
 		{
-			name: "the spec's own directories, behind the launcher directory and in front of pane_env's",
+			name: "pane_env's PATH that names the launcher directory again, which leads once",
 			paneEnv: func(launcher string) map[string]string {
-				return map[string]string{"PATH": launcher + ":/opt/toolchain/bin:/usr/bin"}
+				return map[string]string{"PATH": launcher + ":/opt/toolchain/bin:" + launcher + ":/usr/bin"}
 			},
-			specDirs: []string{"/spec/bin", "/usr/bin"},
-			path: func(_ *fakeServerRuntime, launcher string) string {
-				return launcher + ":/spec/bin:/usr/bin:/opt/toolchain/bin:/usr/bin"
+			path: func(_ *fakeServerRuntime, launcher string) string { return launcher + ":/opt/toolchain/bin:/usr/bin" },
+		},
+		{
+			name: "the daemon's own PATH led by the launcher directory, which leads once",
+			environ: func(launcher string) []string {
+				return []string{"PATH=" + launcher + ":/opt/go/bin:/usr/bin"}
 			},
+			path: func(_ *fakeServerRuntime, launcher string) string { return launcher + ":/opt/go/bin:/usr/bin" },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -140,9 +145,11 @@ func TestShimShellCommand(t *testing.T) {
 				if tc.paneEnv != nil {
 					o.PaneEnv = tc.paneEnv(launcher)
 				}
+				if tc.environ != nil {
+					o.Environ = tc.environ(launcher)
+				}
 			})
 			spec := f.spec(t, claim.RoleTester)
-			spec.PathDirs = tc.specDirs
 			if _, err := f.Spawn(context.Background(), spec); err != nil {
 				t.Fatalf("Spawn: %v", err)
 			}

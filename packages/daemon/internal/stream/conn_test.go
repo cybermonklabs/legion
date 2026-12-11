@@ -998,7 +998,7 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 		conn := h.conn()
 
 		result := async(func() error {
-			_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute)
+			_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
 			return err
 		})
 		request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
@@ -1037,7 +1037,7 @@ func TestARefusalTheShimCutKeepsTheShimsCount(t *testing.T) {
 	}{
 		{"a refusal of a workspace read", func(t *testing.T, p *peer, conn *Conn) error {
 			result := async(func() error {
-				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute)
+				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute, nil)
 				return err
 			})
 			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)

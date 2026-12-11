@@ -358,8 +358,8 @@ func TestValidateSpawnSpecRefuses(t *testing.T) {
 		{"the controller's marker", func(s *runtime.SpawnSpec) { s.Env["LEGION_CONTROLLER"] = "1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_CONTROLLER, which the runtime sets itself"},
 		{"the composed spend attributes", func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"spawn legion-omp-legion-43-tester: Env sets " + runtime.SpendAttributesVariable + ", which the runtime sets itself"},
-		// The launch composes the pane's PATH itself (launchPath), from the launcher directory,
-		// the spec's PathDirs and the operator's PATH, so a spec's own PATH would reach no pane.
+		// The launch composes the pane's PATH itself (launchPath), from the launcher directory
+		// and the operator's PATH, so a spec's own PATH would reach no pane.
 		{"the pane's PATH", func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/srv/tools/bin:/usr/bin" },
 			"spawn legion-omp-legion-43-tester: Env sets PATH, which the runtime sets itself"},
 	} {

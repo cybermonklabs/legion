@@ -48,24 +48,18 @@ func CheckLauncherFirst(path, stateDir string) error {
 }
 
 // launchPath is the PATH a launch's pane exports and tells its shim (shimShellCommand): the
-// launcher directory first, then any directories the spec adds (specDirs, SpawnSpec.PathDirs),
-// then the pane's own PATH — panePath, the operator's `runtime.tmux.pane_env`
-// PATH where they set one and the daemon's own as the pane environment carries it where they set
-// none — with the launcher directory removed so it leads once.
+// launcher directory first, then the pane's own PATH — panePath, the operator's
+// `runtime.tmux.pane_env` PATH where they set one and the daemon's own as the pane environment
+// carries it where they set none — with the launcher directory removed so it leads once.
 //
 // The launcher directory always leads, so a pane's gh, git and jj stay the wrappers that directory
-// holds and nothing a spec or an operator adds answers first (CheckLauncherFirst, which boot holds
-// the daemon's PATH and `pane_env`'s to). Directories in specDirs keep their own order, duplicates
-// and all, minus the launcher directory itself.
-func launchPath(specDirs []string, panePath, launcher string) string {
-	entries := make([]string, 0, 1+len(specDirs))
-	entries = append(entries, launcher)
-	for _, dir := range specDirs {
-		if dir != "" && filepath.Clean(dir) != launcher {
-			entries = append(entries, dir)
-		}
-	}
-	for _, dir := range filepath.SplitList(panePath) {
+// holds and nothing an operator adds answers first (CheckLauncherFirst, which boot holds the
+// daemon's PATH and `pane_env`'s to). Every other entry of panePath keeps its place, duplicates
+// and all.
+func launchPath(panePath, launcher string) string {
+	dirs := filepath.SplitList(panePath)
+	entries := append(make([]string, 0, 1+len(dirs)), launcher)
+	for _, dir := range dirs {
 		if filepath.Clean(dir) != launcher {
 			entries = append(entries, dir)
 		}

@@ -595,6 +595,9 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		GH:                   fakeGH,
 		ClaimRepository:      acmeWidgets,
 		ClaimRole:            claimNamedRole,
+		// The operator's own pane PATH (`runtime.tmux.pane_env`), which tells a pane's PATH apart
+		// from the daemon's own (rigPathMarker).
+		PaneEnv: map[string]string{"PATH": rigPaneEnvPath(r.stateDir, rigPathMarker)},
 	}
 	for _, f := range adjust {
 		f(&opts)
@@ -619,6 +622,17 @@ func (r *rig) recorded() [][]string {
 	return slices.Clone(r.argvs)
 }
 
+// rigPathMarker is a directory the rig's `runtime.tmux.pane_env` PATH holds and the daemon's own
+// PATH does not, so a pane's PATH is told apart from the daemon's (rig.newRuntime).
+const rigPathMarker = "/legion-test-path-marker"
+
+// rigPaneEnvPath is a `runtime.tmux.pane_env` PATH as an operator writes one for a rig's state
+// directory stateDir: the launcher directory first, as boot holds it (CheckLauncherFirst), then
+// dirs, then this process's own PATH, which is the rig daemon's.
+func rigPaneEnvPath(stateDir string, dirs ...string) string {
+	return strings.Join(slices.Concat([]string{workerbin.LauncherDir(stateDir)}, dirs, []string{os.Getenv("PATH")}), ":")
+}
+
 // tmux runs a command against the rig's server as a bystander would: not through the runtime. It
 // passes `-u`, as utf8Argv does, since a test reads some listings split on tabs and tmux prints a
 // tab as `_` to a client with neither TMUX nor a UTF-8 locale in its environment.
@@ -639,9 +653,8 @@ func (r *rig) mustTmux(args ...string) string {
 }
 
 // spec is a spawn spec for a claim, with a boot token minted for this launch and known to the
-// daemon, no repository — so the runtime makes the issue's own workspace (rig.workspace) — a PATH
-// distinguishable from the daemon's and led by the daemon's launcher directory, as a deployment's
-// own is (the runtime prepends nothing), and an Envoy secret.
+// daemon, no repository — so the runtime makes the issue's own workspace (rig.workspace) — and an
+// Envoy secret.
 func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 	r.t.Helper()
 	// The token is the one the claim's coordinates derive, as the daemon mints it and as
@@ -663,7 +676,6 @@ func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 		Role:       role,
 		Generation: 1,
 		BootToken:  bootToken,
-		PathDirs:   []string{"/legion-test-path-marker"},
 		Secrets:    map[string]string{"ENVOY_TOKEN": "envoy-" + randomHex(r.t, 8), "NATS_NKEY_SEED": "SU" + randomHex(r.t, 8)},
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            []string{r.rolePrompt},
@@ -2193,21 +2205,23 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(config, "public-leak-check", "path"), []byte(check+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := newRig(t, func(o *Options) {
-		o.GH = realGH
-		o.Environ = append(slices.Clone(o.Environ), leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+config)
-	})
-	if err := workerbin.Install(r.stateDir, r.legion, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
-		t.Fatalf("workerbin.Install: %v", err)
-	}
 	decoy := t.TempDir()
 	for _, name := range []string{"legion", "gh"} {
 		if err := os.WriteFile(filepath.Join(decoy, name), []byte("#!/bin/sh\necho decoy-"+name+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// The operator's `runtime.tmux.pane_env` PATH puts the decoy directory right behind the
+	// launcher directory.
+	r := newRig(t, func(o *Options) {
+		o.GH = realGH
+		o.Environ = append(slices.Clone(o.Environ), leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+config)
+		o.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(o.StateDir, decoy)}
+	})
+	if err := workerbin.Install(r.stateDir, r.legion, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
+		t.Fatalf("workerbin.Install: %v", err)
+	}
 	spec := r.spec("LEGION-10", "LEGION-10", claim.RoleArchitect)
-	spec.PathDirs = []string{decoy}
 	wantPath := filepath.Join(r.stateDir, "bin") + ":" + decoy + ":" + os.Getenv("PATH")
 
 	loc, err := r.rt.Spawn(ctx, spec)
@@ -2261,10 +2275,14 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 // shell adds one.
 func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	ctx := testwait.Context(t)
-	r := newRig(t)
+	requireTmux(t)
 	git := fixturegit.CompiledGit(t)
+	// The operator's `runtime.tmux.pane_env` PATH puts the compiled git's directory right behind
+	// the launcher directory.
+	r := newRig(t, func(o *Options) {
+		o.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(o.StateDir, filepath.Dir(git))}
+	})
 	spec := r.spec("LEGION-11", "LEGION-11", claim.RoleArchitect)
-	spec.PathDirs = []string{filepath.Dir(git)}
 	wantPath := filepath.Join(r.stateDir, "bin") + ":" + filepath.Dir(git) + ":" + os.Getenv("PATH")
 	if err := workerbin.Install(r.stateDir, r.legion, wantPath, paneuser.Modes{}); err != nil {
 		t.Fatalf("workerbin.Install: %v", err)

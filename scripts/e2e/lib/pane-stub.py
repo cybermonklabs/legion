@@ -7,7 +7,8 @@ then this file whole. That path is the one value of the run the stub carries (IN
 It answers the gate's load probe as stage1-skeleton.sh's stub does — pi-legion loaded from the
 package whose manifest the gate read, speaking Envoy plugin interface 1, pi-envoy publishing
 interface 1 from a file an @sjawhar/pi-envoy manifest owns, and the task agents, their models and
-the skills the role prompts name all resolved — and nothing else.
+the skills the role prompts name all resolved — and the gate's one read of its `--help` as that
+stub does too, with the two lines that define --resume-in-cwd and --session-id, and nothing else.
 
 Started as a pane's agent it answers no RPC frame at all: it writes a report of what it is and of
 what it could read, and then sleeps. That report is what the proofs read a pane by, because under
@@ -84,6 +85,14 @@ def answer_the_gate():
     for line in said:
         print(line, file=sys.stderr)
     print("{}")
+
+
+def answer_the_help():
+    """What `omp --help` says to the gate's one read of it (the daemon's checkPaneResumeInCWD,
+    capabilities.ReadOmpSessionFlags): the lines of its flags table that define --resume-in-cwd,
+    which every pane resume carries, and --session-id, as stage1-skeleton.sh's stub prints them."""
+    print("      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file")
+    print("      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it")
 
 
 def read(path):
@@ -462,6 +471,9 @@ def act_until_closed(hostile):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "models":
         answer_the_gate()
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "--help":
+        answer_the_help()
         return 0
     argv = sys.argv[1:]
     launched = any(

@@ -20,7 +20,6 @@ import (
 // symlink leads.
 func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	t.Parallel()
-	repo := ghrepo.MustParse("acme/widgets")
 	for _, tc := range []struct {
 		name string
 		// swapped is the name under the state directory the pane user puts its symlink at, and
