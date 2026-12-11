@@ -42,8 +42,9 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/api/handoff_position.go", fn: "completingTask"}: {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
 	// The one running step a fence's copy of the issue holds while a fix runs, the implementer's at
 	// the fix's place, so the entry fence reads the fix's completion at implementing (fixStanding).
-	{file: "internal/api/handoff.go", fn: "fixStanding"}: {calls: 1, tests: []string{
-		"TestAnImplementerCompletionWithAnOldEntryIsRefused", "TestTheFixCompletesWhileTheIssueIsInReviewing"}},
+	{file: "internal/intake/facts.go", fn: "fixStanding"}: {calls: 1, tests: []string{
+		"TestAnImplementerCompletionWithAnOldEntryIsRefused", "TestTheFixCompletesWhileTheIssueIsInReviewing",
+		"TestAFixRaisedAfterTheRoutesReadFencesTheCompletion"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
 	// The held task of the step the retried claim runs (record.Issue.StepOfClaimAgent).

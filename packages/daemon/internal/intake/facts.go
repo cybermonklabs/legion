@@ -3267,6 +3267,53 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
 }
 
+// CompletionFence is the fix-aware entry fence (EntryFence) on each caller's read: the completion
+// route before the fact (api's answerCompletion), and the workflow in the fact's transaction
+// (workflow's Engine.handoff). It compares the completion's entry with completing, the role's row
+// where its task stands, and supplies why that entry was handed out again (BehindEntryClause's
+// again: a move back, MovedBackAgain, a fix, or none).
+//
+// fix is the current running fix of the completing task (record.RunningFixOf), independent of the
+// fix the completion names: a fix can start after the route's read, or another fix can raise the
+// entry after the named fix ended. A named fix is judged only after this fence.
+//
+// A fix is asked as any step is. While a fix runs beside the issue's step (fix, nil for none and
+// for every role but the implementer), the implementer works the step the fix runs again, of phase
+// implementing, whatever phase the issue stands in, and the fix's task is owed to its claim and
+// sent while the fix runs (record.PhaseHolds). So the fence reads the implementer's completion at
+// implementing (fixStanding): one behind the fix's entry is refused HANDOFF_STALE_ENTRY, whose
+// words send the worker to that task, never HANDOFF_NOT_CURRENT_PHASE, which would say it works no
+// step of the issue. The fix's entry asks for the step's work to be done again at the head its
+// check failed at, so no head takes such a completion, as none takes one behind an entry a move
+// back raised: where the fix raised the entry the row is on, the clause names the fix, its check
+// and that head.
+func CompletionFence(issue record.Issue, role claim.Role, entry int64, completing record.PhaseRow, fix *record.TaskFix, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+	again := ""
+	if completing.EntryMovedBack {
+		again = MovedBackAgain
+	}
+	if fix != nil {
+		issue = fixStanding(issue, fix)
+		if fix.Entry == completing.Entry {
+			again = fmt.Sprintf("the entry the phase is on is fix %d of the task, for check %s failed at head %s", fix.Fix, fix.Check, fix.Head)
+		}
+	}
+	return EntryFence(issue, role, entry, completing.Entry, again, commit, pr, pending)
+}
+
+// fixStanding is issue as the fence reads the implementer's work on fix: standing in implementing,
+// held nowhere, with the one running step the fix runs again, the implementer's at the fix's place
+// (record.TaskFix.Place) of the fix's task, as the fix's start stands it. It is a copy the entry
+// fence alone reads (CompletionFence), so the fence asks whether the implementer works the phase
+// the completion is placed at (record.Issue.RunsAt) of the step it works, and nothing reads it as
+// the issue's record.
+func fixStanding(issue record.Issue, fix *record.TaskFix) record.Issue {
+	issue.Phase, issue.Hold = phase.Implementing, nil
+	issue.Running = []record.RunningStep{{Task: fix.Task, Place: record.TaskPlace{Kind: record.PlaceStep, Position: fix.Place},
+		Role: claim.RoleImplementer, Phase: phase.Implementing}}
+	return issue
+}
+
 // EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,
 // nil when the completion goes on. Two judges ask it, each on its own read of the role's phases
 // row: the completion route on its read, before the fact (api's answerCompletion), which is the
@@ -3276,9 +3323,9 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // row names (record.PhaseRow.Entry), and again why that entry was handed out for its work to be
 // done again: "" for an entry that was not, MovedBackAgain for one a move back raised
 // (record.PhaseRow.EntryMovedBack), and the fix's own clause for the entry of a fix that runs
-// beside the issue's step (api's answerCompletion, record.TaskFix.Entry); issue is the record as
-// the same read holds it, at the phase the completion is read at (implementing for a running fix's
-// implementer, as the route stands it), pr the pull request it holds, and pending the claim's
+// beside the issue's step (CompletionFence, record.TaskFix.Entry); issue is the record as the same
+// read holds it, at the phase the completion is read at (implementing for a running fix's
+// implementer, as CompletionFence stands it), pr the pull request it holds, and pending the claim's
 // queued task, which only the route reads.
 //
 // Like a completion of a run that is over (HANDOFF_STALE_GENERATION), a completion of a phase

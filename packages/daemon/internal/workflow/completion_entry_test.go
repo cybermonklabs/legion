@@ -1,9 +1,12 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -190,6 +193,126 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			if after := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); after.Verdict != second.Verdict || !after.CompletedAt.Equal(second.CompletedAt) ||
 				after.HandoffRecord != second.HandoffRecord || after.LastHandoff != second.LastHandoff || after.Entry != second.Entry {
 				t.Fatalf("the refused completion wrote the tester's row: %+v, want it as it stood: %+v", after, second)
+			}
+		})
+	}
+}
+
+// A fix can raise the implementer's entry after the completion route read it, while the task's
+// testing or reviewing step runs. The transaction's entry fence reads the current running fix
+// even when the route named no fix, or named a fix that ended before the next one started. It
+// refuses the old entry HANDOFF_STALE_ENTRY at implementing, naming the current fix, check and
+// head, even at the pull request's head: that verdict does not answer the fix's new work. Each
+// refusal leaves the fact unmarked and the issue, task, implementer's row and fix unchanged. The
+// current-entry control ends the fix with its own report, not the step running beside it.
+func TestAFixRaisedAfterTheRoutesReadFencesTheCompletion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		at         phase.Phase
+		earlierFix bool
+	}{
+		{"an ordinary completion while testing", phase.Testing, false},
+		{"an ordinary completion while reviewing", phase.Reviewing, false},
+		{"fix 1's completion while fix 2 runs", phase.Reviewing, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, head := range []struct {
+				name   string
+				commit string
+			}{
+				{"at the pull request's head", fixHead},
+				{"at a head the pull request left", formerHead},
+			} {
+				t.Run(head.name, func(t *testing.T) {
+					r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
+					if tc.at == phase.Reviewing && !tc.earlierFix {
+						move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+					}
+					fact := fixCompletion(head.commit)
+					fact.Task, fact.Entry, fact.Fix = "a", roleRowOf(t, r.pool, r.engine, fact.Issue, fact.Role).Entry, 0
+
+					r.fails(fixHead, "k-ci")
+					r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+					fixNumber, check := 1, "k-ci"
+					if tc.earlierFix {
+						// The route passed fix 1's entry before fix 1 ended and fix 2 raised it.
+						fact.Entry, fact.Fix = r.latestFix().Entry, 1
+						r.fixEnds(fixHead)
+						r.fails(fixHead, "k-ci2")
+						onStored(t, r.pool, r.engine, fact.Issue, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+							pr, err := r.engine.store.PullRequest(ctx, tx, issue.Key)
+							if err != nil {
+								return err
+							}
+							s, err := firstScope(ctx, tx, r.engine, issue)
+							if err != nil {
+								return err
+							}
+							if err := r.engine.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{}, pr, moveWhy{}); err != nil {
+								return err
+							}
+							return r.engine.fixRule(ctx, tx, issue.Key)
+						})
+						if result := r.apply("read-fix-2", intake.FixJobRead{
+							Key: fact.Issue, Generation: 1, Task: "a", Fix: 2, Name: "unit", URL: fixPage,
+						}); result.Refusal != nil {
+							t.Fatalf("the read of fix 2's job was refused: %+v", result.Refusal)
+						}
+						fixNumber, check = 2, "k-ci2"
+					}
+
+					before := issueOf(t, r.pool, r.engine, fact.Issue)
+					task := taskOf(t, r.pool, r.engine, fact.Issue)
+					row := roleRowOf(t, r.pool, r.engine, fact.Issue, fact.Role)
+					fix := r.latestFix()
+					pr := recordedPR(t, r.pool, fact.Issue)
+					if before.Phase != tc.at || before.RunningFix != fixNumber ||
+						fix.Fix != fixNumber || fix.State != record.FixRunning || fix.Check != check ||
+						fix.Head != fixHead || pr.HeadSHA != fixHead || row.Entry != fix.Entry || fact.Entry == 0 || row.Entry <= fact.Entry {
+						t.Fatalf("before the stale completion: issue %+v, fix %+v, row %+v, pull request %+v; want %s beside fix %d for %s at %s, above the completion's entry %d",
+							before, fix, row, pr, tc.at, fixNumber, check, fixHead, fact.Entry)
+					}
+
+					const id = "completion-read-before-fix"
+					result := r.apply(id, fact)
+					if refusalCode(result) != intake.StaleEntryCode || result.Refusal.Status != 409 || !result.Unspent || result.Duplicate || processed(t, r.pool, id) {
+						t.Fatalf("the stale completion = %+v (refusal %+v), want HANDOFF_STALE_ENTRY, unspent and unmarked", result, result.Refusal)
+					}
+					assertNames(t, "the entry refusal", result.Refusal.Message, []string{
+						fmt.Sprintf("%s handed the implementer phase implementing again: this completion is of entry %d, which is %d behind the entry %d the phase is on",
+							fact.Issue, fact.Entry, row.Entry-fact.Entry, row.Entry),
+						fmt.Sprintf("the entry the phase is on is fix %d of the task, for check %s failed at head %s", fixNumber, check, fixHead),
+						fmt.Sprintf("this completion is at commit %s while the pull request the record holds is at head %s", head.commit, pr.HeadSHA),
+						intake.StaleEntryInstruction,
+					})
+					if after := issueOf(t, r.pool, r.engine, fact.Issue); !reflect.DeepEqual(after, before) {
+						t.Fatalf("the refused completion changed the issue: %+v, want %+v", after, before)
+					}
+					if after := taskOf(t, r.pool, r.engine, fact.Issue); !reflect.DeepEqual(after, task) {
+						t.Fatalf("the refused completion changed the task: %+v, want %+v", after, task)
+					}
+					if after := roleRowOf(t, r.pool, r.engine, fact.Issue, fact.Role); !reflect.DeepEqual(after, row) {
+						t.Fatalf("the refused completion changed the implementer's row: %+v, want %+v", after, row)
+					}
+					if after := r.latestFix(); !reflect.DeepEqual(after, fix) {
+						t.Fatalf("the refused completion changed the fix: %+v, want %+v", after, fix)
+					}
+
+					current := fixCompletion(fixHead)
+					current.Task, current.Entry, current.Fix = fact.Task, row.Entry, fixNumber
+					current.HandoffRecord = fixRecord + "-current"
+					if result := r.apply("current-fix-completion", current); result.Refusal != nil || result.Duplicate || result.Unspent {
+						t.Fatalf("the current entry's completion = %+v (refusal %+v), want it taken", result, result.Refusal)
+					}
+					r.assertFixEnded("passed", fixHead, false, 0)
+					assertPhase(t, r.pool, tc.at)
+					if after := roleRowOf(t, r.pool, r.engine, fact.Issue, fact.Role); after.Entry != row.Entry ||
+						after.HandoffRecord != current.HandoffRecord || after.HandoffCommit != current.Commit || !after.Completed() {
+						t.Fatalf("the current entry's completion left the implementer's row %+v, want entry %d completed at %s with %s",
+							after, row.Entry, current.Commit, current.HandoffRecord)
+					}
+				})
 			}
 		})
 	}

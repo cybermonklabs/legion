@@ -1540,9 +1540,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	issue = &view
 	// The route judged the entry this completion is of on its own read of the role's row, before
 	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
-	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
-	// the old turn's report as the new entry's: the transition below acts on the row as it stands
-	// now, a retro and a merge end with no record that says which entry's work a completion is
+	// a move back and the phase entered again, a re-admission's promotion, or a fix's start — would
+	// otherwise take the old turn's report as the new entry's: the transition below acts on the row
+	// as it stands now, a retro and a merge end with no record saying which entry's work it is
 	// (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
 	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
 	// stopped since would be refused as late with its record written as the row's last one
@@ -1580,11 +1580,16 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 	}
-	again := ""
-	if row.EntryMovedBack {
-		again = intake.MovedBackAgain
+	// Read the task's current running fix even when the route named none: a fix can start after
+	// an ordinary completion passed the route, or a later fix can raise the entry after the named
+	// fix ended. The named-fix check below must not hide the current entry's refusal.
+	var runningFix *record.TaskFix
+	if fact.Role == claim.RoleImplementer {
+		if runningFix, err = record.RunningFixOf(ctx, tx, e.store, issue, issue.ViewTask); err != nil {
+			return intake.Result{}, err
+		}
 	}
-	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row.Entry, again, fact.Commit, pr, nil); refusal != nil {
+	if refusal := intake.CompletionFence(*issue, fact.Role, fact.Entry, row, runningFix, fact.Commit, pr, nil); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
