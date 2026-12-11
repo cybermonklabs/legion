@@ -80,7 +80,7 @@ func (r *durableRig) current(t *testing.T) string {
 // removeFromOutside deletes consumer name as the server's inactivity removal would.
 func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}

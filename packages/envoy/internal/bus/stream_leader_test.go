@@ -43,15 +43,20 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
+	// The context serves the start alone, but for its bucket lookups (deadlineHandles): each of its
+	// sends waits createdBucketSendWait, the span this row is about, and the start sends again each
+	// one the server leaves unanswered (sentAgain, awaitStream).
 	js, err := conn.JetStream(nats.MaxWait(createdBucketSendWait))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
+	// The put goes through the handle the start answered with, whose legacy part the start looked
+	// up on a context that waits to the test's deadline, so the put, sent once, waits that long.
 	if _, err := kv.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
 	}
@@ -196,7 +201,8 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	startJS := deadlineHandles(t, conn, js)
+	kv, err := EnsureKeyValue(wait, conn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("a start that finds the raised bucket: %v", err)
 	}
@@ -224,7 +230,8 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 	if _, err := raiseReplicas(wait, slog.Default(), js, bucket, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	startJS := deadlineHandles(t, conn, js)
+	kv, err := EnsureKeyValue(wait, conn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("a start at one copy that finds the raised bucket: %v", err)
 	}
@@ -331,7 +338,8 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		}
 		return listed, slices.Contains(listed, "KV_"+bucket)
 	})
-	kv, err := EnsureKeyValue(wait, conn, &missingOnceJetStream{JetStreamContext: js}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	startJS := deadlineHandles(t, conn, js)
+	kv, err := EnsureKeyValue(wait, conn, &missingOnceJetStream{JetStreamContext: startJS}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("a start at one copy whose create met another start's: %v", err)
 	}
@@ -423,7 +431,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	wait := forgedWait(t)
 	conn := clusterConn(t, cluster)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

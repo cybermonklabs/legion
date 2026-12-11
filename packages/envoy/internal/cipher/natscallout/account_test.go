@@ -227,7 +227,7 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 			admin, err := testnats.ConnectSeed(t, url, adminSeed)
 			require.NoError(t, err)
 			defer admin.Close()
-			adminJS, err := admin.JetStream()
+			adminJS, err := admin.JetStream(testnats.MaxWait(t))
 			require.NoError(t, err)
 			adminKV, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
 			require.NoError(t, err, "a static user of %s could not make the bucket through its import", envoyAccount)
@@ -250,7 +250,7 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 				nc, err := connectWithServiceToken(t, url, "dispatch-token")
 				require.NoError(t, err, "the auth service did not admit Dispatch's service")
 				require.Equal(t, row.setting, testnats.ConnAccount(t, nc), "the hub placed the service in another account")
-				js, err := nc.JetStream(nats.MaxWait(5 * time.Second))
+				js, err := nc.JetStream(testnats.MaxWait(t))
 				require.NoError(t, err)
 
 				_, err = js.Publish("$KV."+bucket+"."+key, value)

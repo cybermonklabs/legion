@@ -60,7 +60,7 @@ func TestAStreamEnsureWhoseReadIsLostWithItsConnectionFinishesAtTheReconnect(t *
 
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	adminJS, err := admin.JetStream()
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}

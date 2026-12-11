@@ -73,7 +73,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			js, err := admin.JetStream()
+			js, err := admin.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +98,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			}
 			check := testnats.Connect(t, uri)
 			t.Cleanup(check.Close)
-			checkJS, err := check.JetStream()
+			checkJS, err := check.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,7 +169,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := context.Background()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}

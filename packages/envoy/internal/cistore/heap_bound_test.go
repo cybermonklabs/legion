@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -386,7 +387,7 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	if os.Getenv(heapServerEnv) == "" {
 		t.Skip(heapServerEnv + " is not set: this test is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles")
 	}
-	if err := serveHeapBucket(os.Stdin, os.Stdout, t.TempDir()); err != nil {
+	if err := serveHeapBucket(t, os.Stdin, os.Stdout, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -394,8 +395,9 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 // serveHeapBucket runs a NATS server with its store in storeDir, creates the CI bucket on it as the
 // listener's store does, writes the server's address and this process's id to out, and then fills
 // the bucket at each `fill <records>` line in, answering each with what the bucket holds. It
-// returns when in ends, with the server shut down.
-func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
+// returns when in ends, with the server shut down. t is the child's test, whose deadline bounds
+// each JetStream request of the server's client (testnats.MaxWait).
+func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host:      testport.LoopbackIP().String(),
 		Port:      -1,
@@ -423,7 +425,7 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	defer conn.Close()
 	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(heapFillWindow), natsgo.PublishAsyncErrHandler(func(natsgo.JetStream, *natsgo.Msg, error) {
 		failed.Add(1)
-	}))
+	}), testnats.MaxWait(t))
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}

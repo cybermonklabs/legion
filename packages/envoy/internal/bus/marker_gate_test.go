@@ -97,7 +97,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			}
 			check := testnats.Connect(t, uri)
 			t.Cleanup(check.Close)
-			js, err := jetstream.New(check)
+			js, err := jetstream.New(check, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -247,7 +247,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 
 			check := testnats.Connect(t, uri)
 			t.Cleanup(check.Close)
-			js, err := jetstream.New(check)
+			js, err := jetstream.New(check, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -313,7 +313,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := context.Background()
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

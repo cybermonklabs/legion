@@ -112,7 +112,7 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" {
 		t.Fatalf("control: /healthz with the marker read = %d %v, want 200 healthy", code, body)
 	}
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

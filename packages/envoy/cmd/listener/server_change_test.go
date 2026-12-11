@@ -152,9 +152,13 @@ type serverChangeSoak struct {
 	via     *listenerProcess
 	gates   []*testnats.Gate
 	standIn *natsgo.Conn
-	// js reads the stream and buckets' cluster state on a connection of the test's own.
-	js     natsgo.JetStreamContext
-	client *http.Client
+	// js reads the stand-in's session consumer (awaitConsumerDrained) on a connection of the
+	// test's own, each read waited for 2 s and sent again.
+	js natsgo.JetStreamContext
+	// streams lists the streams on that connection and reads their copies (awaitReplicated),
+	// waiting to the test's deadline.
+	streams natsgo.JetStreamContext
+	client  *http.Client
 	// stopped closes when the test ends, so no background loop outlives it.
 	stopped chan struct{}
 
@@ -230,9 +234,19 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		t.Fatalf("connect the test's own client to the cluster: %v", err)
 	}
 	t.Cleanup(checks.Close)
+	// Each read of this context waits 2 s for its answer: the soak stops and restarts the
+	// cluster's members, a request a stopped member held is never answered, and
+	// awaitConsumerDrained, the one caller of this context, sends its read again every 500 ms
+	// until serverChangeRecovery rather than wait one out to the test's deadline.
 	js, err := checks.JetStream(natsgo.MaxWait(2 * time.Second))
 	if err != nil {
 		t.Fatalf("open JetStream on the test's own client: %v", err)
+	}
+	// The listing of the streams is sent once, so it waits to the test's deadline; the reads of
+	// their copies (testnats.AwaitStreamCopies) carry a wait of their own and are sent again.
+	streams, err := checks.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the streams on the test's own client: %v", err)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 64
@@ -242,6 +256,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		sender:      sender,
 		via:         via,
 		js:          js,
+		streams:     streams,
 		client:      &http.Client{Transport: transport},
 		stopped:     make(chan struct{}),
 		dropped:     make(chan time.Time, 1),
@@ -737,7 +752,7 @@ func drain[T any](signal chan T) {
 func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 	t.Helper()
 	names := []string{bus.Stream}
-	for name := range s.js.StreamNames() {
+	for name := range s.streams.StreamNames() {
 		if strings.HasPrefix(name, "KV_") {
 			names = append(names, name)
 		}
@@ -748,7 +763,7 @@ func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 		}
 	}
 	for _, name := range names {
-		testnats.AwaitStreamCopies(t, s.js, name, serverChangeReplicas)
+		testnats.AwaitStreamCopies(t, s.streams, name, serverChangeReplicas)
 	}
 }
 

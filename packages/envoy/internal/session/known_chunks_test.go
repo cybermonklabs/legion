@@ -27,7 +27,7 @@ import (
 // message on: live chunks and the markers replaced chunks left, read from the stream itself.
 func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestAChunkMarkerPassTheGrantRefusesPurgesNothingWarnsOnceAndTheStoreServes(
 func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	t.Parallel()
 	rig := newMarkerRig(t)
-	js, err := rig.conn.JetStream()
+	js, err := rig.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -389,7 +389,7 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 // reassembly of its own.
 func rawKnown(t *testing.T, conn *nats.Conn) nats.KeyValue {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

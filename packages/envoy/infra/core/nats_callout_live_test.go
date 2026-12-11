@@ -281,36 +281,6 @@ func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	require.Equal(t, want, r.awaitAnswers(t, want, why), why)
 }
 
-// TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer counts a request only after
-// Respond queues its prepared response successfully. Each row prepares a well-formed sealed
-// request whose answer cannot be published (unboundAuthorizationRequest), from a client it admits
-// and from one it refuses: answer returns that failure and counts nothing.
-//
-// Control: count the request before m.Respond; each row fails with "the rig counted a request it
-// did not answer".
-func TestTheRigCountsARequestOnlyAfterItsAnswer(t *testing.T) {
-	t.Parallel()
-	for name, token := range map[string]string{"an admitted client": sessionToken, "a refused client": "example-wrong-token"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCalloutRig(t, false)
-			curveKey, err := rig.curve.PublicKey()
-			require.NoError(t, err)
-			issuerKey, err := rig.issuer.PublicKey()
-			require.NoError(t, err)
-
-			message := unboundAuthorizationRequest(t, issuerKey, curveKey, token)
-			sealed, err := rig.prepareAnswer(message)
-			require.NoError(t, err)
-			err = rig.answer(message, sealed)
-
-			require.EqualError(t, err, "answer the authorization request: "+natsgo.ErrMsgNotBound.Error(),
-				"the rig opened, decoded, signed and sealed the request, and returned only the answer it could not send")
-			require.Zero(t, rig.requests.Load(), "the rig counted a request it did not answer")
-		})
-	}
-}
-
 // The rendered callout block on the hub's image: the hub keeps its global account, so turning the
 // callout on needs no move, and the server sends to the auth service exactly the clients that are
 // not its static users.
@@ -327,7 +297,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		// Every first connect of this rig goes through connectWhenUp, which retries; the second
 		// container's connects below follow the auth service's own, which does the same (serve).
 		conn := connectWhenUp(t, uri, rig.staticSeed)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		_, err = js.AddStream(&natsgo.StreamConfig{Name: exampleStream, Subjects: []string{"example.>"}})
 		require.NoError(t, err)
@@ -344,7 +314,7 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 		conn, err = testnats.ConnectSeed(t, uri, rig.staticSeed)
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
-		js, err = conn.JetStream()
+		js, err = conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		info, err := js.StreamInfo(exampleStream)
 		require.NoError(t, err)

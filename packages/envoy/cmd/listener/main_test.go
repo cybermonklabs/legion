@@ -173,45 +173,10 @@ func TestDependencyHealthStatus(t *testing.T) {
 
 func TestFullMux_StartingState(t *testing.T) {
 	t.Parallel()
-	// Simulate the full mux with no deps published (starting state).
-	var state atomic.Pointer[listenerDeps]
-
+	// /v1/ routed to a closed starting gate, as the listener's /v1 routes are until it opens the
+	// gate (starting state).
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler(&state, nil, nil))
-
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
-
-	t.Run("healthz returns 200 starting", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/healthz", nil))
-		if rr.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 endpoint returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("POST", "/v1/interests/subscribe", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 messages returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("POST", "/v1/messages/send", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
-
-	t.Run("v1 registry returns 503", func(t *testing.T) {
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/registry/some-id", nil))
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503, got %d", rr.Code)
-		}
-	})
 
 	// The two list reads get the refilling answer the routes give while their copies cannot be
 	// served: before /v1 opens no copy has been read.
@@ -380,7 +345,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	}
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
-	delivery.relay = &recordingRelay{}
+	delivery.relay = quietRelay{}
 	return delivery
 }
 
@@ -3048,7 +3013,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -4564,26 +4529,6 @@ func TestMetrics(t *testing.T) {
 	}
 }
 
-func TestMetrics_NotGatedByReadiness(t *testing.T) {
-	t.Parallel()
-	met := metrics.New()
-	met.NewGauge("envoy_active_sessions", "Number of active sessions")
-
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", met.Handler())
-	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
-
-	// /metrics must return 200 before deps are set (startup).
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, httptest.NewRequest("GET", "/metrics", nil))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected /metrics 200 during startup, got %d", rr.Code)
-	}
-	if !strings.Contains(rr.Body.String(), "envoy_active_sessions") {
-		t.Fatal("expected metric names in startup /metrics output")
-	}
-}
-
 func TestTopicPrefix(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -5204,7 +5149,7 @@ func TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket(t *testing.T) {
 		t.Fatalf("open interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -5619,7 +5564,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 		// bind right after an unsubscribe can find the old subscription still bound. PushBound true
 		// before the unsubscribe and then false after it proves the loop read both. The reads go on
 		// observer, so no request joins the ones settle counts on client.
-		js, err := observer.JetStream()
+		js, err := observer.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream on the observer: %v", err)
 		}

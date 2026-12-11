@@ -113,7 +113,7 @@ func fillCIBucket(b *testing.B, conn *natsgo.Conn, kv bus.KeyValue, keys int) {
 	if keys == 0 {
 		return
 	}
-	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(1024))
+	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(1024), testnats.MaxWait(b))
 	if err != nil {
 		b.Fatalf("jetstream: %v", err)
 	}

@@ -1786,7 +1786,7 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	}
 	t.Cleanup(observer.Close)
 	direct := testnats.Connect(t, url)
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the row's connection: %v", err)
 	}

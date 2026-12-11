@@ -245,7 +245,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			t.Parallel()
 			seed, server, uri := startGrantServer(t, image.Ref, core.ListenerPermissions(liveMachineID))
 			conn, errs := connect(t, uri, seed)
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			require.NoError(t, err)
 			config := &natsgo.KeyValueConfig{
 				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,

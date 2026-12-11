@@ -54,7 +54,14 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	bucket := func(replicas int) *natsgo.KeyValueConfig {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
-	listener, listenerJS, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed, 10*time.Second)
+	listener, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed)
+	// The listener's context serves its start alone, the raise below (bus.EnsureKeyValue), so it
+	// waits the ten seconds every production caller opens its context with (bus.RequestTimeout), a
+	// bound of one send: on the cluster the start sends again its lookup, its read of the bucket's
+	// stream, its raise and its reads of the raised copies when the members leave one unanswered
+	// (sentAgain, updateStream, awaitStream), which never draws an answer later.
+	listenerJS, err := listener.JetStream(natsgo.MaxWait(bus.RequestTimeout))
+	require.NoError(t, err)
 	// The listener's own grant creates the bucket, the request bus.EnsureKeyValue's create path
 	// sends; through the cluster, so the member each client below is on answers for the bucket
 	// before that client looks it up.
@@ -64,6 +71,9 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(refusedSeed)))
 	require.NoError(t, err)
 	t.Cleanup(refused.Close)
+	// This context serves the refused client's start alone (bus.EnsureKeyValue), and each of its
+	// sends waits 2 s: on the cluster the start sends again a request the members leave unanswered,
+	// and the raise must end within the 3 s this test is about.
 	refusedJS, err := refused.Conn.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
 	started := time.Now()
@@ -88,10 +98,10 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	}
 }
 
-// connectGranted connects to uri as the nkey user whose seed is seed, with JetStream requests that
-// wait up to maxWait, and returns the connection, its JetStream context, and the asynchronous
-// errors the server sends it, a permissions violation among them.
-func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
+// connectGranted connects to uri as the nkey user whose seed is seed, and returns the connection
+// and the asynchronous errors the server sends it, a permissions violation among them. Each caller
+// opens on the connection the JetStream context its own requests need.
+func connectGranted(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
 	conn, err := testnats.ConnectSeed(t, uri, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
@@ -102,7 +112,5 @@ func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*nat
 	}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(natsgo.MaxWait(maxWait))
-	require.NoError(t, err)
-	return conn, js, errs
+	return conn, errs
 }

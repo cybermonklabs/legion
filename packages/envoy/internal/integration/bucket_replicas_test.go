@@ -2,7 +2,6 @@ package integration
 
 import (
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -26,9 +25,22 @@ func TestEveryBucketIsCreatedAtThreeCopiesOnAThreeCopyDeployment(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(natsgo.MaxWait(10 * time.Second))
+	// The wait is the ten seconds every production caller opens its context with
+	// (bus.RequestTimeout), a bound of one send, and the context serves the redelivery state's
+	// start alone (redeliver.OpenState, bus.EnsureKeyValue): on the three-member cluster that start
+	// sends again its lookup, its create and its reads of the bucket's stream when the members
+	// leave one unanswered, which never draws an answer later, so a send that waited for the test's
+	// deadline would hold the start that long.
+	js, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
+	}
+	// The reads of the buckets' copies below go through a context of their own, which waits to the
+	// test's deadline, so the context above serves the start alone: testnats.AwaitStreamCopies
+	// bounds each of its reads by a wait it names, and sends it again.
+	checks, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the checks: %v", err)
 	}
 
 	registry, err := store.Open(t.Context(), conn, store.WithReplicas(replicas))
@@ -51,6 +63,6 @@ func TestEveryBucketIsCreatedAtThreeCopiesOnAThreeCopyDeployment(t *testing.T) {
 	}
 
 	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket, bus.WebhookRedeliveryBucket} {
-		testnats.AwaitStreamCopies(t, js, "KV_"+bucket, replicas)
+		testnats.AwaitStreamCopies(t, checks, "KV_"+bucket, replicas)
 	}
 }

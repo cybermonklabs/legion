@@ -90,7 +90,7 @@ func forEachDurableTopology(t *testing.T, row func(t *testing.T, r *durableForce
 
 func (r *durableForcedRig) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
-	js, err := r.conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}

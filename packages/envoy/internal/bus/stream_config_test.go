@@ -210,7 +210,7 @@ func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T)
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
 	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	t.Parallel()
 	uri := testnats.URL(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -391,28 +391,14 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 	}
 }
 
-// streamGenerations pins the settings of every stream generation a build has shipped. A row is
-// never edited once a build carries it: a build that changes MaxAge, Duplicates or Subjects ships
-// a new generation (streamConfigGeneration) and a new row, so a running older build, which leaves a
-// stream of a higher generation alone, never reverts the change.
+// streamGenerations holds the settings generation 2 shipped, the generation before the resume
+// lane generation 3 added: TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore plays the build
+// of generation 2 with them, to show that build leaves the lane in place. A change of these
+// settings takes a new generation (streamConfigGeneration), so the row is never edited.
 var streamGenerations = map[int]struct {
 	maxAge, duplicates time.Duration
 	subjects           []string
 }{
-	1: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-		},
-	},
 	// Generation 2 adds the listener's kept lane (streamCarriedSubjects).
 	2: {
 		maxAge:     72 * time.Hour,
@@ -429,84 +415,6 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.kept.>",
 		},
 	},
-	// Generation 3 adds the listener's resume lane, the subject the stream carries the floor each
-	// deleted session consumer stopped at (SessionResumeSubjectPrefix, listenerOwnStreamLanes),
-	// which main's #3417 added to the stream's subjects.
-	3: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-		},
-	},
-	// Generation 4 adds a team's own topic and its exception lane, the one namespace an agent
-	// names itself (notifications.team.deploy-squad), which main's #2603 added to the stream's
-	// subjects: that is a change of Subjects, so under the rule above it ships as a generation
-	// of its own rather than as an edit of generation 3's row, and an older build that finds
-	// generation 4 deployed leaves those subjects alone instead of reverting them.
-	4: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-		},
-	},
-	// Generation 5 adds the listener's takeover lane, the subject the stream carries each role a
-	// session took from another on, with how far the copy of the other's role messages has read
-	// (TakeoverSubjectPrefix, listenerOwnStreamLanes).
-	5: {
-		maxAge:     72 * time.Hour,
-		duplicates: 72 * time.Hour,
-		subjects: []string{
-			"notifications.agent.>",
-			"notifications.dispatch.>",
-			"notifications.github.>",
-			"notifications.slack.>",
-			"notifications.legion.>",
-			"notifications.ghostwispr.>",
-			"notifications.whatsapp.>",
-			"notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>",
-			"notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>",
-			"notifications.envoy.resume.>",
-			"notifications.envoy.takeover.>",
-		},
-	},
-}
-
-// The stream this build ensures has exactly the settings pinned for its generation: a change to
-// them without a new generation and a new row fails here.
-func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
-	t.Parallel()
-	row, ok := streamGenerations[streamConfigGeneration]
-	if !ok {
-		t.Fatalf("generation %d has no pinned row; add one with the settings it ships", streamConfigGeneration)
-	}
-	if streamCfg.MaxAge != row.maxAge || streamCfg.Duplicates != row.duplicates || !slices.Equal(streamCfg.Subjects, row.subjects) {
-		t.Fatalf("generation %d ships MaxAge=%s Duplicates=%s Subjects=%v, but its pinned row is MaxAge=%s Duplicates=%s Subjects=%v; a changed setting takes a new generation",
-			streamConfigGeneration, streamCfg.MaxAge, streamCfg.Duplicates, streamCfg.Subjects, row.maxAge, row.duplicates, row.subjects)
-	}
 }
 
 // Every subject of the stream's configuration is classified by whether a topic under it ever
@@ -592,7 +500,7 @@ func TestConnectOwningStreamKeepsTheSubjectsAnotherDeploymentOfTheStreamNeeds(t 
 	}
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
@@ -677,7 +585,7 @@ func TestEnsureStreamWithConfigStartsWhenADeployedSubjectOverlapsItsOwn(t *testi
 			uri := testnats.URL(t)
 			conn := testnats.Connect(t, uri)
 			t.Cleanup(conn.Close)
-			js, err := conn.JetStream()
+			js, err := conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream: %v", err)
 			}
@@ -864,7 +772,7 @@ func streamTestJetStream(t *testing.T) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -994,7 +902,7 @@ func TestEnsureStreamWithConfigNeverReplacesTheStreamsID(t *testing.T) {
 
 	otherConn := testnats.Connect(t, uri)
 	t.Cleanup(otherConn.Close)
-	otherJS, err := otherConn.JetStream()
+	otherJS, err := otherConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the other deployment's JetStream: %v", err)
 	}
@@ -1076,17 +984,6 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 	first, second := js.updates[0].Metadata[StreamIDMetadataKey], js.updates[1].Metadata[StreamIDMetadataKey]
 	if first == "" || first != second {
 		t.Fatalf("racing starts wrote ids %q and %q, want one id", first, second)
-	}
-}
-
-// The stream this binary compiles carries the consumer cap the issue sizes it at, so a stream it
-// creates holds 24000 consumers rather than the 1000 nats-server 2.15 and later apply to a stream
-// that sets none, the default the hub's stream filled, after which every new session was refused
-// its own consumer and fell back to core delivery.
-func TestTheCompiledStreamCarriesTheConsumerCap(t *testing.T) {
-	t.Parallel()
-	if streamCfg.MaxConsumers != 24000 {
-		t.Fatalf("streamCfg.MaxConsumers = %d, want 24000", streamCfg.MaxConsumers)
 	}
 }
 

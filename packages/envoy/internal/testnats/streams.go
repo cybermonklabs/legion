@@ -46,19 +46,6 @@ func (c *Cluster) JetStream(t testing.TB) natsgo.JetStreamContext {
 	return js
 }
 
-// MemberJetStream is a JetStream context on member i alone. Its requests use the same bound as
-// Cluster.JetStream, and its connection closes when t ends.
-func (c *Cluster) MemberJetStream(t testing.TB, i int) natsgo.JetStreamContext {
-	t.Helper()
-	conn := Connect(t, c.Servers[i].URL())
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(natsgo.MaxWait(jetStreamWait))
-	if err != nil {
-		t.Fatalf("open JetStream on member %s: %v", c.Name(i), err)
-	}
-	return js
-}
-
 // createConnectOptions are the options of CreateStream's own connection, which retries its first
 // dial and reconnects after a drop for as long as it is open: nats.go's handshake timeout for one
 // dial (a second) and its pause between two dials (100 ms). Neither bounds the create, which
@@ -150,90 +137,6 @@ func leaderUnknown(err error) bool {
 // within its wait, or the server's 503 with no leader (leaderUnknown).
 func readLost(err error) bool {
 	return errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || leaderUnknown(err)
-}
-
-// LeaderlessStream is a three-copy stream after HoldStreamWithoutLeader stopped its leader and
-// one peer, and a copy that answered a read with no leader. Restart starts those members again.
-type LeaderlessStream struct {
-	cluster *Cluster
-	Info    *natsgo.StreamInfo
-	Stopped []int
-	Kept    int
-}
-
-// Restart starts the members HoldStreamWithoutLeader stopped. The caller waits for the particular
-// fact it needs after the recovery, rather than this helper deciding an election duration.
-func (h *LeaderlessStream) Restart(t testing.TB) {
-	t.Helper()
-	for _, member := range h.Stopped {
-		h.cluster.Servers[member].Start(t)
-	}
-}
-
-// HoldStreamWithoutLeader stops a stream's leader and one peer, and returns only after the copy
-// left running has answered a read naming no leader. A member can take leadership alone while the
-// others first stop; that attempt is restored and selected again. readWait is the caller's read
-// limit, so a test keeps the limit its behaviour asserts rather than duplicating election setup.
-// Each attempt is one try of a wait on a server's own fact (until, testDeadline), so the attempts
-// have no count and no bound of their own: the wait's failure at its end names the stream and
-// prints the last attempt's stopped members, the copy it left running and the leader that copy
-// named.
-func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string, readWait time.Duration) *LeaderlessStream {
-	t.Helper()
-	var attempt leaderlessAttempt
-	what := fmt.Sprintf("the copy of stream %s left running, once its leader and one peer stop, to answer a read naming no leader", stream)
-	return until(t, boundOf(t), what, func() (leaderlessAttempt, bool) {
-		attempt.number++
-		read := AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
-		members := []int{cluster.Member(read.Cluster.Leader)}
-		for _, peer := range read.Cluster.Replicas {
-			members = append(members, cluster.Member(peer.Name))
-		}
-		if slices.Contains(members, -1) || len(slices.Compact(slices.Sorted(slices.Values(members)))) != 3 {
-			t.Fatalf("the read of %s names members %v, not three distinct members of the cluster", stream, members)
-		}
-		stopped, kept := members[:2], members[2]
-		for _, member := range stopped {
-			cluster.Servers[member].Stop(t)
-		}
-		js := cluster.MemberJetStream(t, kept)
-		// Each read of the copy left running is bounded by readWait, and a read that draws no
-		// answer is sent again (awaitInfo) until one is answered, with no bound of its own but that
-		// wait's end: its failure prints the last read and its error.
-		answer := awaitInfo(t, fmt.Sprintf("a read of %s on member %d, the copy left running, to be answered", stream, kept),
-			func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
-			func(*natsgo.StreamInfo) bool { return true },
-			describeStream)
-		if answer.Cluster == nil {
-			t.Fatalf("the read of %s on member %d names no cluster: %+v", stream, kept, answer)
-		}
-		attempt.stopped, attempt.kept, attempt.leader = stopped, kept, answer.Cluster.Leader
-		t.Logf("%s", attempt)
-		if answer.Cluster.Leader == "" {
-			attempt.held = &LeaderlessStream{cluster: cluster, Info: answer, Stopped: stopped, Kept: kept}
-			return attempt, true
-		}
-		for _, member := range stopped {
-			cluster.Servers[member].Start(t)
-		}
-		cluster.AwaitReady(t)
-		return attempt, false
-	}).held
-}
-
-// leaderlessAttempt is HoldStreamWithoutLeader's last attempt: its number, the members it stopped,
-// the copy it left running and the leader that copy named, and the held stream once that copy
-// named none.
-type leaderlessAttempt struct {
-	number  int
-	stopped []int
-	kept    int
-	leader  string
-	held    *LeaderlessStream
-}
-
-func (a leaderlessAttempt) String() string {
-	return fmt.Sprintf("attempt %d: stopped members %v; the copy left running, member %d, names leader %q", a.number, a.stopped, a.kept, a.leader)
 }
 
 // UpdateStream is a test's own update of a stream: a change an operator or another program makes

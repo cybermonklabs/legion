@@ -95,7 +95,7 @@ func recordSizeRegistration(t *testing.T, maxValue int32) (*listenerDeps, *clock
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(consumers.close)
-	consumers.relay = &recordingRelay{}
+	consumers.relay = quietRelay{}
 	consumers.clock = fake
 	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: consumers, clock: fake})
 	return deps, fake

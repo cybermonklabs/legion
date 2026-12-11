@@ -61,7 +61,11 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	writer, writerLegacy, writerErrs := connectGranted(t, uri, writerSeed, 10*time.Second)
+	writer, writerErrs := connectGranted(t, uri, writerSeed)
+	// The legacy context reads the claim's stored message once (requireTaskValue), so it waits to
+	// the test's deadline.
+	writerLegacy, err := writer.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
 	writerJS, err := jetstream.New(writer)
 	require.NoError(t, err)
 
@@ -82,7 +86,10 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, first)
 	requireTaskUpdatesCaughtUp(t, writerWatch)
 
-	listener, listenerLegacy, listenerErrs := connectGranted(t, uri, listenerSeed, 10*time.Second)
+	listener, listenerErrs := connectGranted(t, uri, listenerSeed)
+	// As the writer's: a read of the stored message, sent once.
+	listenerLegacy, err := listener.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
 	listenerJS, err := jetstream.New(listener)
 	require.NoError(t, err)
 	read, err := listenerJS.KeyValue(taskContext(t), legiontasks.Bucket)
@@ -99,7 +106,10 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	requireTaskUpdate(t, writerWatch, jetstream.KeyValuePut, value, second)
 	requireTaskUpdate(t, listenerWatch, jetstream.KeyValuePut, value, second)
 
-	// The listener's writes are refused, each by the server naming the subject.
+	// The listener's writes are refused, each by the server naming the subject. A refused call
+	// draws no answer: the server reports the refusal on the connection, where
+	// requirePublishRefused reads it, so the call ends when its context's second does, and that end
+	// is the error required here.
 	refused := func(call func(ctx context.Context) error) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -129,7 +139,7 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 
 	// The session is refused the bucket's open, every subject a call on the bucket publishes, and
 	// the subscribe a watch's delivery needs.
-	session, _, sessionErrs := connectGranted(t, uri, sessionSeed, time.Second)
+	session, sessionErrs := connectGranted(t, uri, sessionSeed)
 	sessionJS, err := jetstream.New(session)
 	require.NoError(t, err)
 	refused(func(ctx context.Context) error { _, err := sessionJS.KeyValue(ctx, legiontasks.Bucket); return err })

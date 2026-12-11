@@ -31,7 +31,7 @@ func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	}
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

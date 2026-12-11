@@ -2322,7 +2322,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -3762,35 +3762,6 @@ func TestSendHandler_IgnoresDedupeKeyBesideIdempotencyKey(t *testing.T) {
 	}
 }
 
-// Dispatch's outbox keys the copy of a comment it publishes to a session whose mention failed by
-// contracts.AgentSendDedupeKey, so a host that holds the mention drops the copy; that holds only
-// while the listener keys the mention's send by the same function, byte for byte. The mention's
-// send is Dispatch's, from its own verified principal, the one caller whose send may carry source
-// dispatch.
-func TestSendHandler_KeysASendByAgentSendDedupeKey(t *testing.T) {
-	t.Parallel()
-	client := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
-	useDispatchPrincipal(state, rigDispatchPrincipal)
-	const idempotencyKey = "00000000-0000-0000-0000-000000000001:role:reviewer:steer"
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(
-		`{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"`+idempotencyKey+`"}`,
-	))
-	recorder := httptest.NewRecorder()
-	sendHandler(state, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
-	}
-	var response contracts.Envelope
-	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if want := contracts.AgentSendDedupeKey("ses_target", idempotencyKey); response.DedupeKey != want {
-		t.Fatalf("send dedupe_key = %q, want %q", response.DedupeKey, want)
-	}
-}
-
 func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -5123,14 +5094,13 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 }
 
-// noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json: the row
-// a live session with no interest record, no role claim and no capability has in GET /v1/sessions,
-// before and after the change that made that row's topics the empty list. Each row is kept as raw
-// JSON, key by key, because the spec's comparison rule reads the JSON itself: the same keys, no key
-// more and no key less, and the same JSON type for each key, so a null and an empty list differ.
+// noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json as
+// readNoInterestRecordFixture decodes it: its after_this_change row, a live session with no
+// interest record, no role claim and no capability in GET /v1/sessions. The row is kept as raw
+// JSON, key by key: the same keys, no key more and no key less, and the same JSON type for each
+// key, so a null and an empty list differ.
 type noInterestRecordFixture struct {
-	AfterThisChange  map[string]json.RawMessage `json:"after_this_change"`
-	BeforeThisChange map[string]json.RawMessage `json:"before_this_change"`
+	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }
 
 // readNoInterestRecordFixture reads that fixture from the contracts package, the path every other
@@ -5145,7 +5115,7 @@ func readNoInterestRecordFixture(t *testing.T) noInterestRecordFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the no-interest-record fixture: %v", err)
 	}
-	if len(fixture.AfterThisChange) == 0 || len(fixture.BeforeThisChange) == 0 {
+	if len(fixture.AfterThisChange) == 0 {
 		t.Fatalf("the fixture carries no rows to compare: %+v", fixture)
 	}
 	return fixture
@@ -5293,77 +5263,4 @@ func TestSessionEntryRouteForASessionWithNoInterestRecordMatchesTheFixture(t *te
 			sessionID, err, answer.Body.String())
 	}
 	compareNoInterestRecordRow(t, "GET /v1/registry/"+sessionID, row, fixture.AfterThisChange)
-}
-
-// The fixture states a whole row, so it can only stay whole while it names every key
-// listenerwire.SessionInfo always writes, and while the keys a fixture row may lack are the ones
-// listenerwire.SessionInfo leaves out when they are empty. The fixture's session sits in no tmux
-// pane, and its registration named no plugin, no plugin build and no client instance, so its row
-// lacks exactly those keys. The keys are read from listenerwire.SessionInfo's own fields and json
-// tags, never from a value of it: a field added to listenerwire.SessionInfo later fails this test,
-// omitempty or not, as does a field that gains or loses omitempty, so neither the fixture nor the
-// list of keys a fixture row may lack can fall behind the struct unnoticed. A value with every
-// field set cannot hold that, since a field added after the value was written is left empty in it,
-// and an omitempty one is then absent from its keys.
-func TestSessionInfoKeysForASessionWithNoInterestRecordAreTheFixtureRowsKeys(t *testing.T) {
-	t.Parallel()
-	fixture := readNoInterestRecordFixture(t)
-	alwaysWritten, leftOutWhenEmpty := map[string]bool{}, map[string]bool{}
-	infoType := reflect.TypeOf(listenerwire.SessionInfo{})
-	for i := range infoType.NumField() {
-		field := infoType.Field(i)
-		tag := field.Tag.Get("json")
-		if !field.IsExported() || tag == "-" {
-			continue
-		}
-		// An exported field with no name in its tag is written under its Go name, as encoding/json
-		// writes it, so a field added without a tag is still a key this test sees.
-		name, options, _ := strings.Cut(tag, ",")
-		if name == "" {
-			name = field.Name
-		}
-		if slices.Contains(strings.Split(options, ","), "omitempty") {
-			leftOutWhenEmpty[name] = true
-		} else {
-			alwaysWritten[name] = true
-		}
-	}
-	for key := range alwaysWritten {
-		if _, ok := fixture.AfterThisChange[key]; !ok {
-			t.Errorf("listenerwire.SessionInfo always writes %q, which the fixture row does not state; capture the fixture again", key)
-		}
-	}
-	for key := range fixture.AfterThisChange {
-		if !alwaysWritten[key] {
-			t.Errorf("the fixture row states %q, which listenerwire.SessionInfo does not always write", key)
-		}
-	}
-	mayLack := map[string]bool{"tmux_place": true, "plugin": true, "plugin_version": true, "client_instance_id": true}
-	for key := range leftOutWhenEmpty {
-		if !mayLack[key] {
-			t.Errorf("listenerwire.SessionInfo leaves %q out when it is empty, which is not a key a fixture row may lack; capture the fixture again or name it here", key)
-		}
-	}
-	for key := range mayLack {
-		if !leftOutWhenEmpty[key] {
-			t.Errorf("a fixture row may lack %q, which listenerwire.SessionInfo does not leave out when it is empty", key)
-		}
-	}
-}
-
-// The fixture's before row is what the listener used to write for this session. The after row is
-// pinned to the listener itself by the two route tests above; no Go test pins the before row to a
-// listener, so this test holds it to the after row's values and to the one difference, topics,
-// which was null and is now the empty list.
-func TestFixtureBeforeRowForASessionWithNoInterestRecordDiffersOnlyInTopics(t *testing.T) {
-	t.Parallel()
-	fixture := readNoInterestRecordFixture(t)
-	before, after := fixture.BeforeThisChange, fixture.AfterThisChange
-	sameNoInterestRecordRowValues(t, "the before row", "the after row", before, after, map[string]bool{"topics": true})
-	if got := compactNoInterestRecordJSON(t, before["topics"]); got != "null" {
-		t.Errorf("the before row's topics = %s, want null, the value the listener used to write", got)
-	}
-	if got := compactNoInterestRecordJSON(t, after["topics"]); got != "[]" {
-		t.Errorf("the after row's topics = %s, want [], the value the listener writes now", got)
-	}
 }

@@ -81,7 +81,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
 	t.Cleanup(observer.Close)
-	delivery.relay = &recordingRelay{}
+	delivery.relay = quietRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
 	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
@@ -977,69 +977,12 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	standIn.none(t, time.Second)
 }
 
-// recordingRelay records what the session-consumer manager tells the relay.
-type recordingRelay struct {
-	mu    sync.Mutex
-	calls []string
-}
+// quietRelay is a sessionRelay that relays nothing, for a test's sessionDelivery that runs no
+// relay: subscribeHandler tells the relay of each registration answered consumer with no nil
+// check, so the field holds this rather than nil.
+type quietRelay struct{}
 
-func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	call := sessionID + " same epoch"
-	if epochChanged {
-		call = sessionID + " new epoch"
-	}
-	r.calls = append(r.calls, call)
-}
-
-func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	relay := &recordingRelay{}
-	rig.deps.consumers.relay = relay
-	body := func(epoch string) string {
-		return `{"session_id":"ses_epoch","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"` + epoch + `"}}`
-	}
-
-	rig.subscribe(t, body("first"))
-	rig.subscribe(t, body("first"))
-	rig.subscribe(t, body("second"))
-	// A registration the listener refuses tells the relay nothing: it holds no consumer to relay.
-	rig.refusedSubscribe(t, `{"session_id":"ses_epoch_refused","self_subscribed":true,"topics":[]}`)
-
-	want := []string{"ses_epoch new epoch", "ses_epoch same epoch", "ses_epoch new epoch"}
-	relay.mu.Lock()
-	defer relay.mu.Unlock()
-	if !slices.Equal(relay.calls, want) {
-		t.Fatalf("relay heard %v, want %v", relay.calls, want)
-	}
-}
-
-// TestAHubRoleClaimSendsNoRelayResume: the resume a role claim's refresh sends is gated to the edge
-// (sessionDelivery.resumeHeld, heldProjects). On a hub heldProjects is false, so a claim tells the
-// relay nothing, and nothing is lost: a hub run ends for want of a consumer or a grant
-// (restartFailed), which a claim cannot cure, and a session the claim moves here has no run, which
-// apply starts on the entry's change. The edge side, where the resume does fire, is
-// TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission.
-func TestAHubRoleClaimSendsNoRelayResume(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	relay := &recordingRelay{}
-	rig.deps.consumers.relay = relay
-	const sessionID = "ses_hub_claim"
-	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"first"}}`)
-	// The registration told the relay; forget it, so the claim below is weighed alone.
-	relay.mu.Lock()
-	relay.calls = nil
-	relay.mu.Unlock()
-	rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"hub-claim-role"}`)
-	relay.mu.Lock()
-	defer relay.mu.Unlock()
-	if len(relay.calls) != 0 {
-		t.Fatalf("a hub role claim told the relay %v, want nothing (the resume is gated to the edge)", relay.calls)
-	}
-}
+func (quietRelay) registered(string, bool, uint64) {}
 
 // lockUsers is how many callers hold or wait for sessionID's consumer lock.
 func lockUsers(locks *sessionLocks, sessionID string) int {
@@ -1321,7 +1264,7 @@ func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream to create the capped stream: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A record that names another session's consumer never hands that consumer to its key: the
@@ -220,7 +221,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 				}
 				consumers.applySettings(&made, filters)
 				tc.made(&made)
-				js, err := jetstream.New(owner.Connection())
+				js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 				if err != nil {
 					t.Fatal(err)
 				}

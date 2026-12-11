@@ -266,9 +266,8 @@ func TestAProxyWithLatencyHoldsEachLegHalfTheRoundTrip(t *testing.T) {
 
 // SetLatency slows a proxy that is running: bytes read before it cross at once, and each leg read
 // after it is held half the new round trip, as ProxyLatency holds it from the start. A row that
-// measures a client over a slow link connects first and slows the link after
-// (TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate). The fake clock never moves
-// before SetLatency, so a proxy that held those first bytes would never echo them.
+// measures a client over a slow link connects first and slows the link after. The fake clock never
+// moves before SetLatency, so a proxy that held those first bytes would never echo them.
 func TestSetLatencyHoldsOnlyWhatTheProxyReadsAfterIt(t *testing.T) {
 	t.Parallel()
 	const rtt = 200 * time.Millisecond
