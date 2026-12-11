@@ -1288,6 +1288,7 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/runtimeids:all_files",
     ],
     visibility = ["//visibility:public"],
 )
