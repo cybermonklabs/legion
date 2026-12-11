@@ -7,4 +7,4 @@ body: |-
   Runtime behavior is unchanged.
 time: 2026-12-11T17:50:07Z
 custom:
-  Issue: test-clock-snapshots
+  Issue: pr9017
