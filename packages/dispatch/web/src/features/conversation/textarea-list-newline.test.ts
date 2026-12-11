@@ -299,6 +299,33 @@ function plainItems(...words: readonly string[]) {
   return words.map((each) => [null, [[each, ""]]] as const);
 }
 
+/** Each list item's words as GFM reads them (`itemRuns`), in document order: its runs' text
+ *  joined, with a code span's line endings read as the spaces CommonMark reads them as. */
+function itemWordsRead(markdown: string): readonly string[] {
+  return itemRuns(markdown).map(([, runs]) =>
+    runs
+      .map(([words, marks]) =>
+        marks.includes("inlineCode") ? words.replace(/\r?\n/g, " ") : words
+      )
+      .join("")
+  );
+}
+
+/** Expects the newline key, which turned `before` into `after`, to have split one item into two
+ *  that hold its words (`itemWordsRead`): the items before it as they were, then the item that
+ *  keeps the start of its words and the new item that takes their end, with nothing between the
+ *  two but the whitespace CommonMark drops at the split, a line break or the blanks around it. */
+function expectWordsKept(before: string, after: string): void {
+  const held = itemWordsRead(before);
+  const split = itemWordsRead(after);
+  expect(split).toHaveLength(held.length + 1);
+  let index = 0;
+  while (index < held.length - 1 && held[index] === split[index]) index++;
+  const literal = (words: string) => words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const joined = `^${literal(split[index])}[ \\t\\n]*${literal(split[index + 1])}$`;
+  expect(held[index]).toMatch(new RegExp(joined));
+}
+
 // The words the newline key puts first in the new item's content were words where they stood, and
 // stay words there, as the editor holds them: where GFM would read block syntax at that place, a
 // backslash escapes their first character, or a number's `.` or `)`, as the editor's writer
@@ -311,22 +338,36 @@ function plainItems(...words: readonly string[]) {
 // after it that goes on with the paragraph the key splits at the line's end, which becomes the
 // first line of the new item's content. The caret ends before the backslash, so the words typed
 // there go before the words it escapes. Where that later line stands four or more columns past the
-// new item's content column, GFM would read it as code: its space or tab at that column is written
-// as its numeric reference, as the editor's writer writes whitespace that would open code, and a
-// tab that reaches past the column as spaces up to it and then its reference, so GFM reads the
-// line as the item's words, which start with that whitespace and the indentation after it. Where
-// the words open with a code span whose fence of three or more backticks would open fenced code
-// there, as where the span closes on a later line, both of its
-// delimiters take a fence of one backtick, or of two where its code holds a single one, so GFM
-// reads the editor's code span, which the caret ends before: a span after the caret, a span the
-// caret's place at the end of the line moves before, the split one, which opens again there, in a
-// numbered item, in a quote and with words and lines after it. Where its code holds runs of both
-// one and two backticks, the span keeps its fence and goes on the new item's first line, each
-// line ending in it, with the next line's quotes and indent, written as one space, as GFM reads a
-// line ending in a code span; a line after the span still moves with a wider number. A line after
+// new item's content column, GFM would read it as code, so it goes at that column, spaces or tabs
+// alike: CommonMark drops a paragraph line's leading spaces and tabs, so its indent was no word of
+// the item before the key, nor is it of the editor's, and the new item's words are the line's own.
+// Where the words open with a code span whose fence of three or more backticks would open fenced
+// code there, as where the span closes on a later line, both of its delimiters take a fence of one
+// backtick, or of two where its code holds a single one, so GFM reads the editor's code span,
+// which the caret ends before: a span after the caret, a span the caret's place at the end of the
+// line moves before, the split one, which opens again there, in a numbered item, in a quote and
+// with words and lines after it. Where its code holds runs of both one and two backticks, the span
+// keeps its fence and goes on the new item's first line, each line ending in it, with the next
+// line's quotes and indent, written as one space, as GFM reads a line ending in a code span, from
+// a caret on any of its lines; a line after the span still moves with a wider number. A line after
 // the marker line that opens with such a span and closes it there goes on with the paragraph and
 // opens no fence, and one that opens with three backticks and nothing after them on that line is
-// fenced code already, which the new item takes as it is. `|` marks the caret, before the key and
+// fenced code already, which the new item takes as it is. The line the key leaves before the caret
+// stays words too: where what is left of it would read as block syntax, judged with the lines
+// before it, as `-` or `==` under a paragraph's line, which underlines a heading, `#` there, an
+// empty heading, `***`, a thematic break, or `#`, `-` or `---` right after the marker, a backslash
+// escapes its first character, or a number's `.` or `)`; a line left that reads as words, as `1.`
+// or `+` under a paragraph's line, which cannot interrupt it, stays as it is. A backslash hard
+// break that ends the line the key leaves goes, as the editor's new item starts with the break,
+// which GFM reads as no words, for a caret at the end of that line and at the start of the next,
+// and what the line keeps is judged so too. Where a split at the start of a later line of a code
+// span would leave its closing delimiter of three or more backticks first on that line, which
+// would open fenced code, the code before the caret ends with the space GFM reads the line break
+// as, right before that delimiter on the line before, as the editor's code ends with the line
+// break it holds. GFM reads the editor's items and words after the key (`runs`) and after `Zed`
+// typed at the caret (`typed`), and the two items the key leaves, their words joined with the
+// whitespace CommonMark drops between them, hold the words GFM read in the item before the key, a
+// code span's line endings read as the spaces they are. `|` marks the caret, before the key and
 // after it.
 for (const [before, after, runs, typed] of [
   [
@@ -387,35 +428,43 @@ for (const [before, after, runs, typed] of [
     plainItems("a", "2. b"),
     plainItems("a", "Zed\n2. b"),
   ],
-  [
-    "- a|\n      2. b",
-    "- a\n- |\n  &#32;   2. b",
-    plainItems("a", "    2. b"),
-    plainItems("a", "Zed\n    2. b"),
-  ],
-  [
-    "- a|\n\t\t2. b",
-    "- a\n- |\n  &#9;\t2. b",
-    plainItems("a", "\t\t2. b"),
-    plainItems("a", "Zed\n\t\t2. b"),
-  ],
+  ["- a|\n      2. b", "- a\n- |\n  2\\. b", plainItems("a", "2. b"), plainItems("a", "Zed\n2. b")],
+  ["- a|\n\t\t2. b", "- a\n- |\n  2\\. b", plainItems("a", "2. b"), plainItems("a", "Zed\n2. b")],
   [
     "1. a|\n       2. b",
-    "1. a\n2. |\n   &#32;   2. b",
-    plainItems("a", "    2. b"),
-    plainItems("a", "Zed\n    2. b"),
+    "1. a\n2. |\n   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
   ],
   [
     "1. a|\n   \t   2. b",
-    "1. a\n2. |\n   &#9;   2. b",
-    plainItems("a", "\t   2. b"),
-    plainItems("a", "Zed\n\t   2. b"),
+    "1. a\n2. |\n   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
   ],
   [
     "9. a|\n       2. b",
-    "9. a\n10. |\n    &#32;   2. b",
-    plainItems("a", "    2. b"),
-    plainItems("a", "Zed\n    2. b"),
+    "9. a\n10. |\n    2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  [
+    "> - a|\n>       2. b",
+    "> - a\n> - |\n>   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  [
+    "- a|\n      more\n      c\n- d",
+    "- a\n- |\n  more\n      c\n- d",
+    plainItems("a", "more\nc", "d"),
+    plainItems("a", "Zed\nmore\nc", "d"),
+  ],
+  [
+    "- a|\n      \u00a02. b",
+    "- a\n- |\n  \u00a02. b",
+    plainItems("a", "\u00a02. b"),
+    plainItems("a", "Zed\n\u00a02. b"),
   ],
   [
     "- [Bold\\|\n](https://x.y) - y",
@@ -740,13 +789,266 @@ for (const [before, after, runs, typed] of [
     plainItems("Alpha\nmore", "2. x", "Bravo"),
     plainItems("Alpha\nmore", "Zed\n2. x", "Bravo"),
   ],
+  [
+    "- x ```a\n  bc|de\n  ` `` f```",
+    "- x ```a\n  bc```\n- |```de ` `` f```",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [null, [["de ` `` f", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["de ` `` f", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - x ```a\n>   bc|de\n>   ` `` f```",
+    "> - x ```a\n>   bc```\n> - |```de ` `` f```",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [null, [["de ` `` f", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["de ` `` f", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x ```a\n  |bc\n  d```\n- Bravo",
+    "- x ```a ```\n- |`bc\n  d`\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc\nd", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc\nd", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- x ``` a\n  |bc ```\n- Bravo",
+    "- x ``` a  ```\n- |``` bc ```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n  more ```a\n  |bc```\n- Bravo",
+    "- Alpha\n  more ```a ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["Alpha\nmore ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["Alpha\nmore ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "> - x ```a\n>   |bc\n>   d```",
+    "> - x ```a ```\n> - |`bc\n>   d`",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc\nd", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc\nd", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- Alpha\n  -|x\n- Bravo",
+    "- Alpha\n  \\-\n- |x\n- Bravo",
+    plainItems("Alpha\n-", "x", "Bravo"),
+    plainItems("Alpha\n-", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  ==|x\n- Bravo",
+    "- Alpha\n  \\==\n- |x\n- Bravo",
+    plainItems("Alpha\n==", "x", "Bravo"),
+    plainItems("Alpha\n==", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  #|x\n- Bravo",
+    "- Alpha\n  \\#\n- |x\n- Bravo",
+    plainItems("Alpha\n#", "x", "Bravo"),
+    plainItems("Alpha\n#", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  ***|x\n- Bravo",
+    "- Alpha\n  \\***\n- |x\n- Bravo",
+    plainItems("Alpha\n***", "x", "Bravo"),
+    plainItems("Alpha\n***", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  -\\\n  |x\n- Bravo",
+    "- Alpha\n  \\-\n- |x\n- Bravo",
+    plainItems("Alpha\n-", "x", "Bravo"),
+    plainItems("Alpha\n-", "Zedx", "Bravo"),
+  ],
+  [
+    "> - Alpha\n>   ==|x",
+    "> - Alpha\n>   \\==\n> - |x",
+    plainItems("Alpha\n==", "x"),
+    plainItems("Alpha\n==", "Zedx"),
+  ],
+  [
+    "- Alpha\n  - Bravo\n    ---|x\n- Charlie",
+    "- Alpha\n  - Bravo\n    \\---\n  - |x\n- Charlie",
+    plainItems("Alpha", "Bravo\n---", "x", "Charlie"),
+    plainItems("Alpha", "Bravo\n---", "Zedx", "Charlie"),
+  ],
+  ["- #|x", "- \\#\n- |x", plainItems("#", "x"), plainItems("#", "Zedx")],
+  ["- ---|x", "- \\---\n- |x", plainItems("---", "x"), plainItems("---", "Zedx")],
+  ["- -|x", "- \\-\n- |x", plainItems("-", "x"), plainItems("-", "Zedx")],
+  ["- 1.|x", "- 1\\.\n- |x", plainItems("1.", "x"), plainItems("1.", "Zedx")],
+  ["1. #|x", "1. \\#\n2. |x", plainItems("#", "x"), plainItems("#", "Zedx")],
+  [
+    "- Alpha\\|\n  more\n- Bravo",
+    "- Alpha\n- |\n  more\n- Bravo",
+    plainItems("Alpha", "more", "Bravo"),
+    plainItems("Alpha", "Zed\nmore", "Bravo"),
+  ],
+  [
+    "- Alpha\n  -\\|\n  Bravo\n- Charlie",
+    "- Alpha\n  \\-\n- |\n  Bravo\n- Charlie",
+    plainItems("Alpha\n-", "Bravo", "Charlie"),
+    plainItems("Alpha\n-", "Zed\nBravo", "Charlie"),
+  ],
+  [
+    "- #\\|\n  Bravo",
+    "- \\#\n- |\n  Bravo",
+    plainItems("#", "Bravo"),
+    plainItems("#", "Zed\nBravo"),
+  ],
 ] as const) {
-  test(`the newline key escapes block syntax the new item's words open with: ${JSON.stringify(before)}`, () => {
+  test(`the newline key leaves no block syntax in the words it splits: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("|");
     const text = after.replace("|", "");
-    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    const source = before.replace("|", "");
+    expect(pressNewline(source, before.indexOf("|"))).toEqual({ caret, text });
     expect(itemRuns(text)).toEqual(runs);
     expect(itemRuns(typeZed(text, caret))).toEqual(typed);
+    expectWordsKept(source, text);
   });
 }
 
