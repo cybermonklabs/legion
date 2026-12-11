@@ -22,6 +22,19 @@
   ],
   "hosted": [
     {
+      "script": "carry-root-replay.sh",
+      "go_version_file": "tools/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "jj": false,
+      "evidence_variable": "CARRY_ROOT_REPLAY_EVIDENCE_DIR",
+      "timeout_minutes": 32,
+      "dispatch_only": true,
+      "needs": "go, git, python3, gcc, g++, ld and dpkg-query on a Linux runner, anonymous access to the public fixture ref for the checkout's tools tree, and the Go module proxy and checksum database",
+      "why_hosted": "A standard ubuntu-24.04 runner supplies the Go and native tools. The driver fetches public source trees anonymously and runs fresh build, vet and package listings with one within-job Go cache and module cache. It starts no container, runs no Bazel and needs no secret or worker image. It is dispatch_only because its checkout's tools tree must have a published fixture; an absent fixture fails by name."
+    },
+    {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
