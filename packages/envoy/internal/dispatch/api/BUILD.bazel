@@ -1247,6 +1247,8 @@ go_test(
         "issue_steps_plan_test.go",
         "issue_summary_test.go",
         "issue_title_test.go",
+        "issue_tree_history_fields_generated_test.go",
+        "issue_tree_history_fields_test.go",
         "issues_test.go",
         "item_blocks_test.go",
         "item_row_owner_lock_test.go",
@@ -1764,6 +1766,7 @@ go_test(
         "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
+        "//packages/contracts:files_fixtures_historical_tree_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
@@ -2127,6 +2130,17 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/envoy:tree",
     ],
+)
+
+# The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
+# inventory of the issue tree's members at a stored version) and the Bun tests of
+# //packages/contracts read by relative path (scripts/gen-go.test.ts's historicalTreeShapesOutput),
+# named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["issue_tree_history_fields_generated_test.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
