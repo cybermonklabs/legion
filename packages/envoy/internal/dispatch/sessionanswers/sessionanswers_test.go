@@ -575,7 +575,8 @@ var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fi
 // leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
 // the statistics. The test reads its window's start off its own clock once the tests run, which
 // moves it by far less than the hour between two rows. Every connection the Fill takes goes back
-// to the store's pool before it returns, its transaction committed or rolled back.
+// to the store's pool before it returns, its transaction committed or rolled back, but the
+// vacuum's, which testdb.ExecSetupMaintenance takes out of the pool and closes.
 func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
