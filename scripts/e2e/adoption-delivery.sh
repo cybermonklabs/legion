@@ -1,32 +1,40 @@
 #!/usr/bin/env bash
 # The live proof that a phase task reaches its role across the adoption of the working copy.
 # The whole daemon is booted by the function `legion
-# start` calls, over a real PostgreSQL and a real nats-server, and four real `omp --mode rpc` panes
+# start` calls, over a real PostgreSQL and a real nats-server, and six real `omp --mode rpc` panes
 # run under it — the real `legion worker-shim`, this checkout's `legion`, and this checkout's
-# @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's own — against four
-# HTTP model stand-ins of the driver's own. Each pane works a real jj workspace, added to a clone
-# the driver makes, as a pod's is, and the runtime has the pane's own shim adopt it over the
-# claim's worker stream, as the tmux runtime does. Three checks: `stale-adopt`, a workspace another
-# workspace made stale, with a changed tracked file and a new file no jj command recorded, is
-# brought up to date with `jj workspace update-stale`, the phase task's prompt names the commit
-# that holds the two edits, `jj status` there then exits 0 and names no stale working copy, and
-# both edits are in that commit; `refused-adoption-resent`, a stale git index.lock in a
+# @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's own — against six
+# HTTP model stand-ins of the driver's own, over four issues. Each pane works a real jj workspace,
+# added to a clone the driver makes, as a pod's is, and the runtime has the pane's own shim adopt
+# it over the claim's worker stream, as the tmux runtime does. Four checks: `stale-adopt`, a
+# workspace another workspace made stale, with a changed tracked file and a new file no jj command
+# recorded, is brought up to date with `jj workspace update-stale`, the phase task's prompt names
+# the commit that holds the two edits, `jj status` there then exits 0 and names no stale working
+# copy, and both edits are in that commit; `refused-adoption-resent`, a stale git index.lock in a
 # workspace's git directory refuses the adoption more times than prompt_failure_limit, the claim
 # keeps its launch and its generation and is charged nothing, the issue's architect gets one
 # `worker-stalled` notice, and once the lock is removed the task reaches the stand-in at the
-# daemon's next sweep with no message and no operator call; and `ended-turn-holds-nothing`, the
+# daemon's next sweep with no message and no operator call; `ended-turn-holds-nothing`, the
 # tester's phase task waits behind the implementer's turn on their shared workspace, and once that
-# turn ends in a provider error (a 529) the tester's prompt reaches its stand-in at the next sweep
+# turn ends in a provider error (a 529) the tester's prompt reaches its stand-in at the next sweep;
+# and `adopt-owner-only`, on a workspace an issue's implementer and reviewer share, the
+# implementer's phase task makes the implement App the author of the undescribed working-copy
+# change the driver authored, and then a reviewing task and an older daemon's update-round ask,
+# each written to the store while the daemon is stopped and restored by its next boot, are dropped
+# unsent, and the operator's message of no phase reaches the reviewer, each leaving that change
+# undescribed and the implementer's with no adoption for the reviewer
 # (packages/daemon/internal/daemon/adoption_delivery_live_test.go, which this script builds with
 # `-tags e2e`, and packages/daemon/internal/daemon/localruntime_live_test.go, the runtime that
-# starts a pane with no tmux). Each check prints `== <name>`, what it observed and `ok <name>`; the
-# first that fails ends the run non-zero, naming it.
+# starts a pane with no tmux). Each check prints `== <name>`, what it observed and `ok <name>`; a
+# check that fails prints `FAIL <name> at <assertion>` instead and the next check still runs, and
+# the run ends non-zero.
 #
-# The whole job took 4 min 15 s measured on a GitHub-hosted runner,
-# the driver 36.48 s of it; its row in .github/e2e-scripts.json gives it 15
+# The whole job of the three-check run, before `adopt-owner-only`, took 4 min 15 s measured on a
+# GitHub-hosted runner, the driver 36.48 s of it; its row in .github/e2e-scripts.json gives it 25
 # minutes. The driver waits out nothing of the provider-error ladder: the one 30 s rung the third
-# check arms is what the tester's task must not wait for. Four panes each start Oh My Pi once, and
-# the tester's pane starts only once the third check has the implementer in a turn.
+# check arms is what the tester's task must not wait for. Six panes each start Oh My Pi once, and
+# the tester's pane starts only once the third check has the implementer in a turn; the fourth
+# check boots the daemon twice more with every pane still running.
 #
 # Run it from a checkout on a Linux host with go, git, jj (the worker image's, which
 # packages/daemon/docker/worker.Dockerfile's ARG JJ_TOOL names: the adoption reads jj's debug

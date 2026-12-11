@@ -22,7 +22,8 @@
 // another role of the issue works one. The origin's one commit holds a README.md and a .gitignore
 // that leaves out /tmp/, the TMPDIR the runtime gives each pane inside its working directory.
 //
-// The three checks, each its own issue of the run's project:
+// The four checks, each its own issue of the run's project and each a subtest of its own, so a
+// check that fails ends that check alone and the next one runs (step):
 //
 //   - stale-adopt: before the daemon boots, the clone's own workspace rebases the implementer's
 //     working-copy commit onto a commit that changes a file, which leaves the implementer's
@@ -55,6 +56,21 @@
 //     cap, so the implementer's turn ends in a provider error and its own task waits out the
 //     ladder's first 30 s rung; the tester's phase task is sent at the next sweep, before that rung
 //     ends, and its prompt reaches its stand-in.
+//   - adopt-owner-only: the implementer and the reviewer of one issue in implementing share one
+//     workspace, since the local runtime gives every role of an issue one directory
+//     (localRuntime.workDir), so the check proves the author and gating rule for a shared working
+//     copy, not the production topology, in which a reviewer works a clone of its own. Before the
+//     daemon boots, @ there is undescribed and authored by the driver. The implementer's phase
+//     task, which its seed left pending, adopts the working copy, and @ then carries the implement
+//     App's identity; the reviewer answers a warm-up task of no phase. Three inputs of the
+//     reviewer's follow, each read on its own, and after each @ is still that change, undescribed
+//     and the implementer's, and the reviewer's claim has adopted nothing: a task of reviewing,
+//     written to the store while the daemon is stopped and restored by its next boot, which drops
+//     it as a task of a phase its issue has left; an ask an older daemon queued for an update
+//     round, under an `update:` delivery id and of the phase the issue is in, written and restored
+//     the same way, which the daemon drops and never sends; and the operator's task of no phase,
+//     which reaches the reviewer's stand-in. Every read of @ is jj's own, which takes no snapshot
+//     of the workspace (--ignore-working-copy).
 //
 // What stands in is each pane's model endpoint, one HTTP stand-in per claim (adoptionStandin),
 // over the live-proof base this proof shares with the other agent proofs (live_agent_proof_test.go),
@@ -62,13 +78,18 @@
 // adoption sets as the working copy's author (idleRigAppTokens). Each pane's operator overlay sets
 // `retry.enabled: false`, so the host walks no fallback chain and a failed turn reaches the daemon.
 //
+// The fourth check stops the daemon twice and boots it again with every pane still running: the
+// driver holds the API port for the whole run (apiSocket), so each boot serves where every pane
+// was told, and each shim redials the worker stream's socket in the state directory, which each
+// boot binds again.
+//
 // What the daemon already holds when it boots is what provider_error_retry_live_test.go's seed
 // says: each issue holding its tree's admission slot in the phase it stands in, each claim
 // mid-launch, which this boot relaunches, and a task pending on each claim, which keeps admission's
-// repair of a slotted worker off it (internal/admit's resumeSlottedWorkers). The two implementers
-// of the first two checks and the tester of the third hold their phase's task, the one this proof
-// watches go; the third check's implementer works no phase of its issue and holds a warm-up task
-// of no phase, which adopts nothing.
+// repair of a slotted worker off it (internal/admit's resumeSlottedWorkers). The implementers of
+// the first, second and fourth checks and the tester of the third hold their phase's task, the one
+// this proof watches go; the third check's implementer and the fourth's reviewer work no phase of
+// their issue and hold a warm-up task of no phase, which adopts nothing.
 package daemon
 
 import (
@@ -76,11 +97,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -89,17 +112,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The four model stand-ins, by the provider name each is given in the run's models.yml: one per
+// The six model stand-ins, by the provider name each is given in the run's models.yml: one per
 // claim, so the endpoint a request reached says which pane sent it.
 const (
 	// adoptStaleProvider is the stale-adopt implementer's.
@@ -112,6 +137,12 @@ const (
 	// adoptWaitingProvider is the ended-turn-holds-nothing tester's, whose phase task waits for
 	// that turn.
 	adoptWaitingProvider = "waiting"
+	// adoptOwnerProvider is the adopt-owner-only implementer's, the role whose phase its issue is
+	// in.
+	adoptOwnerProvider = "owner"
+	// adoptOffPhaseProvider is the adopt-owner-only reviewer's, every input of which is off its
+	// issue's phase.
+	adoptOffPhaseProvider = "offphase"
 )
 
 // adoptionPromptFailureLimit is the proof's prompt_failure_limit: the count of answered failures
@@ -148,7 +179,25 @@ const (
 	// adoptionHeldMessage is a phase task held behind another claim of its issue in a turn
 	// (supervise's sendPending).
 	adoptionHeldMessage = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt or start the working copy they share"
+	// adoptionPhaseLeftMessage is a pending task dropped unsent because its issue has left the
+	// phase, run or entry the task was queued for (supervise's sendPending, dropPhaseLeft).
+	adoptionPhaseLeftMessage = "supervise: the issue has left the phase, run or entry this task was queued for; it is dropped rather than sent"
+	// adoptionUpdateAskMessage is a pending task under the delivery id of an ask an older daemon
+	// queued for an update round, dropped unsent (supervise's sendPending, dropUpdateAsk).
+	adoptionUpdateAskMessage = "supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent"
+	// adoptionTurnEndedMessage is the end of a claim's turn (supervise's turnEndedLine), the pair
+	// of turnStartedLine's.
+	adoptionTurnEndedMessage = "supervise: a turn ended"
 )
+
+// adoptionAtTemplate is the one jj template every read of the adopt-owner-only working copy takes
+// (ownerAt): its change, its commit, its description, and its author's name and email.
+const adoptionAtTemplate = `change_id ++ "|" ++ commit_id ++ "|" ++ description ++ "|" ++ author.name() ++ "|" ++ author.email()`
+
+// adoptionUpdateTaskPrefix opens the delivery id of an ask an older daemon queued for an update
+// round, before the round and a word of the ask's own (supervise's updateTaskPrefix, whose round
+// updateRoundOf reads back as everything between the prefix and the id's last colon).
+const adoptionUpdateTaskPrefix = "update:"
 
 // adoptionStaleSentence opens the sentence the daemon adds to a task whose adoption brought a
 // stale working copy up to date (supervise's staleEditsSentence), and adoptionEditsCommit reads the
@@ -158,12 +207,12 @@ const adoptionStaleSentence = "Before this task, the working copy was stale."
 var adoptionEditsCommit = regexp.MustCompile(`left the edits that no jj command had recorded in commit ([0-9a-f]{40})`)
 
 // adoptionDeliveryLive is one run of the proof: the booted daemon, the local runtime that started
-// each pane, the daemon's own log as this driver reads it back, the three issues it drives, the
+// each pane, the daemon's own log as this driver reads it back, the four issues it drives, the
 // clones it made, and each claim's stand-in.
 type adoptionDeliveryLive struct {
 	liveAgentProof
-	// stale, locked and shared are the three issues, one per check.
-	stale, locked, shared string
+	// stale, locked, shared and owner are the four issues, one per check.
+	stale, locked, shared, owner string
 	// home and profile are the Oh My Pi home and profile every pane runs under. The driver's own
 	// jj and git run under that home too, so they read the repository configuration the panes'
 	// jj reads.
@@ -183,6 +232,20 @@ type adoptionDeliveryLive struct {
 	lock string
 	// gate is the file the tester's launch waits for (localRuntime.gate).
 	gate string
+	// root is the top-level test, whose life each daemon's is: a daemon the adopt-owner-only check
+	// boots must outlive that check, which r.t is while it runs (step).
+	root *testing.T
+	// apiSocket is the daemon's API port, held from before the first boot until the test ends and
+	// handed to each boot (heldSocketListen), so a daemon booted again serves where every pane was
+	// told, and no other process takes the port between two boots.
+	apiSocket *os.File
+	// driver is the identity the driver's own jj commits as (fixtureenv.Isolated's JJ_USER and
+	// JJ_EMAIL), and ownerChange is the change of the adopt-owner-only workspace's working-copy
+	// commit, which the driver authored, read before the daemon boots.
+	driver      appauth.GitIdentity
+	ownerChange string
+	// failedAt is the named assertion the running check failed at (fails), "" for none.
+	failedAt string
 }
 
 // adoptionClaim is one claim the proof seeds: its issue and role, the phase of the task its seed
@@ -204,10 +267,10 @@ type adoptionWorkspace struct {
 	clone, dir, name string
 }
 
-// TestAPhaseTaskReachesItsRoleAcrossTheAdoptionLive drives the three checks in turn: a stale
+// TestAPhaseTaskReachesItsRoleAcrossTheAdoptionLive drives the four checks in turn: a stale
 // working copy brought up to date with the commit of its edits named in the task, a refused
-// adoption sent again once its cause is gone, and a phase task sent once another role's turn has
-// ended in a provider error.
+// adoption sent again once its cause is gone, a phase task sent once another role's turn has
+// ended in a provider error, and the working copy's author taken by the phase owner's task alone.
 func TestAPhaseTaskReachesItsRoleAcrossTheAdoptionLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -215,13 +278,15 @@ func TestAPhaseTaskReachesItsRoleAcrossTheAdoptionLive(t *testing.T) {
 	r.step("stale-adopt", r.staleAdopt)
 	r.step("refused-adoption-resent", r.refusedAdoptionResent)
 	r.step("ended-turn-holds-nothing", r.endedTurnHoldsNothing)
+	r.step("adopt-owner-only", r.adoptOwnerOnly)
 }
 
 // newAdoptionDeliveryLive readies everything a pane needs before the daemon boots: the `legion`
 // binary and the two plugins built from this checkout, an Oh My Pi profile of the run's own routed
-// to the four stand-ins, a clone and a workspace per issue, the stale workspace and the stale
-// lock, the three issues seeded with their claims mid-launch, and the daemon booted over the local
-// runtime with the proof's own prompt failure limit and boot timeout.
+// to the six stand-ins, a clone and a workspace per issue, the stale workspace, the stale lock and
+// the read of the owner-only workspace's @, the four issues seeded with their claims mid-launch,
+// the API port held for every boot, and the daemon booted over the local runtime with the proof's
+// own prompt failure limit and boot timeout.
 func newAdoptionDeliveryLive(t *testing.T) *adoptionDeliveryLive {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -234,6 +299,7 @@ func newAdoptionDeliveryLive(t *testing.T) *adoptionDeliveryLive {
 	r := &adoptionDeliveryLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		stale:          proof.cfg.Project + "-1", locked: proof.cfg.Project + "-2", shared: proof.cfg.Project + "-3",
+		owner: proof.cfg.Project + "-4", root: t,
 		stands: map[claim.Token]*adoptionStandin{}, workspaces: map[string]adoptionWorkspace{},
 	}
 	r.claims = []adoptionClaim{
@@ -241,6 +307,8 @@ func newAdoptionDeliveryLive(t *testing.T) *adoptionDeliveryLive {
 		{issue: r.locked, role: claim.RoleImplementer, phase: phase.Implementing, provider: adoptLockedProvider, marker: "LOCKED-" + randomSuffix(t)},
 		{issue: r.shared, role: claim.RoleImplementer, provider: adoptEndingProvider, marker: "WARM-IMPLEMENTER-" + randomSuffix(t)},
 		{issue: r.shared, role: claim.RoleTester, phase: phase.Testing, provider: adoptWaitingProvider, marker: "TESTED-" + randomSuffix(t)},
+		{issue: r.owner, role: claim.RoleImplementer, phase: phase.Implementing, provider: adoptOwnerProvider, marker: "OWNER-" + randomSuffix(t)},
+		{issue: r.owner, role: claim.RoleReviewer, provider: adoptOffPhaseProvider, marker: "WARM-REVIEWER-" + randomSuffix(t)},
 	}
 	for i, seeded := range r.claims {
 		r.claims[i].task = "Say the word " + seeded.marker + " and nothing else."
@@ -280,17 +348,21 @@ func newAdoptionDeliveryLive(t *testing.T) *adoptionDeliveryLive {
 	r.makeWorkspaces(work)
 	r.staleTheWorkspace()
 	r.lockTheWorkspace()
+	r.readTheOwnerWorkspace()
 	r.seed()
+	r.apiSocket = takeHeldSocket(t, net.JoinHostPort(r.cfg.Bind, strconv.Itoa(r.cfg.Port)))
 	r.daemon = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	return r
 }
 
-// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), and
-// the workflow's App tokens stood in for by leases whose identity carries an email, which the
-// adoption's frame needs (idleRigAppTokens). The clock is the real one.
+// overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
+// API listener on the socket the driver holds for the whole run (apiSocket), and the workflow's
+// App tokens stood in for by leases whose identity carries an email, which the adoption's frame
+// needs (idleRigAppTokens). The clock is the real one.
 func (r *adoptionDeliveryLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
+	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	return o
 }
@@ -315,6 +387,51 @@ func (r *adoptionDeliveryLive) seededFor(issue string, role claim.Role) adoption
 	}
 	r.t.Fatalf("this proof seeds no %s on %s", role, issue)
 	return adoptionClaim{}
+}
+
+// ---- how a check runs and fails ----------------------------------------------------------------
+
+// step runs one check as a subtest of its own, between its `== name` and `ok name (<s>s)` lines, as
+// the live-proof rig's steps run (rig_live_test.go), so a check that fails ends that subtest alone
+// and the next check runs: each check drives an issue of its own, and a negative control of one
+// check reads that check's own failure where its mutation fails an earlier check too. A failed
+// subtest fails the test, so the run still ends non-zero and prints no PASS line of the test. The
+// subtest's test is every handle a check reads through (the driver's own, its git and jj runner's,
+// the runtime's and the daemon's), since a FailNow of the top-level test from inside a subtest
+// ends the whole run. A check that fails prints `FAIL name at <assertion> (<s>s)`, naming the
+// assertion it failed at where it names one (fails).
+func (r *adoptionDeliveryLive) step(name string, body func()) {
+	parent := r.t
+	parent.Run(name, func(t *testing.T) {
+		r.lend(t)
+		r.failedAt = ""
+		started := time.Now()
+		defer func() {
+			r.lend(parent)
+			if t.Failed() {
+				at := r.failedAt
+				if at == "" {
+					at = "none of its named assertions (a wait or a read of its own)"
+				}
+				fmt.Printf("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
+			}
+		}()
+		fmt.Printf("== %s\n", name)
+		body()
+		fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
+	})
+}
+
+// lend makes t the test of every handle a check reads through (step).
+func (r *adoptionDeliveryLive) lend(t *testing.T) {
+	r.t, r.fixture.TB, r.rt.t, r.d.t = t, t, t, t
+}
+
+// fails ends the running check at its named assertion.
+func (r *adoptionDeliveryLive) fails(assertion, format string, args ...any) {
+	r.t.Helper()
+	r.failedAt = assertion
+	r.t.Fatalf(assertion+": "+format, args...)
 }
 
 // ---- the clones and the workspaces -------------------------------------------------------------
@@ -363,7 +480,7 @@ func (r *adoptionDeliveryLive) makeWorkspaces(work string) {
 	r.run(seed, "git", "add", "README.md", ".gitignore")
 	r.run(seed, "git", "commit", "--quiet", "-m", "the default branch")
 	r.run(seed, "git", "push", "--quiet", origin, "main")
-	for _, issue := range []string{r.stale, r.locked, r.shared} {
+	for _, issue := range []string{r.stale, r.locked, r.shared, r.owner} {
 		w := adoptionWorkspace{clone: filepath.Join(work, "clones", issue), dir: r.rt.workDir(issue), name: strings.ToLower(issue)}
 		r.run(work, "git", "clone", "--quiet", origin, w.clone)
 		r.run(w.clone, fixturegit.JJInit("", true)...)
@@ -374,8 +491,8 @@ func (r *adoptionDeliveryLive) makeWorkspaces(work string) {
 		r.workspaces[issue] = w
 	}
 	r.note("made a clone of the run's origin per issue, each a colocated jj repository, with the pane's workspace added to it as a git worktree "+
-		"(%s for %s, %s for %s, %s for %s); jj %s", r.workspaces[r.stale].dir, r.stale, r.workspaces[r.locked].dir, r.locked,
-		r.workspaces[r.shared].dir, r.shared, r.run(work, "jj", "--version"))
+		"(%s for %s, %s for %s, %s for %s, %s for %s); jj %s", r.workspaces[r.stale].dir, r.stale, r.workspaces[r.locked].dir, r.locked,
+		r.workspaces[r.shared].dir, r.shared, r.workspaces[r.owner].dir, r.owner, r.run(work, "jj", "--version"))
 }
 
 // staleTheWorkspace makes the stale-adopt implementer's workspace stale as another role of the
@@ -422,15 +539,63 @@ func (r *adoptionDeliveryLive) lockTheWorkspace() {
 	r.note("left a stale %s in %s's git directory; its @ is %s", r.lock, w.dir, at)
 }
 
+// readTheOwnerWorkspace reads @ of the adopt-owner-only workspace before the daemon boots, with the
+// read every later one makes (ownerAt): an undescribed commit the driver authored, under the
+// identity the driver's own jj commits as, whose change every later read follows.
+func (r *adoptionDeliveryLive) readTheOwnerWorkspace() {
+	t := r.t
+	t.Helper()
+	r.driver = appauth.GitIdentity{Name: shimwire.EnvValue(r.fixture.Env, "JJ_USER"), Email: shimwire.EnvValue(r.fixture.Env, "JJ_EMAIL")}
+	at := r.ownerAt()
+	if at.description != "" || at.author != r.driver {
+		t.Fatalf("%s's @ is %s, want an undescribed commit the driver authored as %s <%s>, whose author the adoption changes",
+			r.workspaces[r.owner].dir, at, r.driver.Name, r.driver.Email)
+	}
+	r.ownerChange = at.change
+	r.note("%s's @ before the boot is %s", r.workspaces[r.owner].dir, at)
+}
+
+// workingCopyAt is the adopt-owner-only workspace's @ as one read gives it (ownerAt): its change,
+// its commit, its description and its author.
+type workingCopyAt struct {
+	change, commit, description string
+	author                      appauth.GitIdentity
+}
+
+func (at workingCopyAt) String() string {
+	return fmt.Sprintf("change %s, commit %s, description %q, author %s <%s>", at.change, at.commit, at.description, at.author.Name, at.author.Email)
+}
+
+// ownerAt reads @ of the adopt-owner-only workspace with adoptionAtTemplate, taking no snapshot of
+// the workspace (--ignore-working-copy), so the read writes nothing an adoption meets. The read is
+// of the current @, and its caller keys it by the change (ownerChange): an adoption rewrites @
+// under the same change and leaves the commit it replaced with the author that commit had, so no
+// commit id is followed.
+func (r *adoptionDeliveryLive) ownerAt() workingCopyAt {
+	r.t.Helper()
+	dir := r.workspaces[r.owner].dir
+	out := r.run(dir, "jj", "--ignore-working-copy", "log", "-r", "@", "--no-graph", "-T", adoptionAtTemplate)
+	fields := strings.Split(out, "|")
+	if len(fields) < 5 {
+		r.t.Fatalf("jj log of @ in %s printed %q, want the five fields of %s", dir, out, adoptionAtTemplate)
+	}
+	last := len(fields) - 1
+	return workingCopyAt{
+		change: fields[0], commit: fields[1], description: strings.Join(fields[2:last-1], "|"),
+		author: appauth.GitIdentity{Name: fields[last-1], Email: fields[last]},
+	}
+}
+
 // ---- the seed ----------------------------------------------------------------------------------
 
-// seed records the three issues as the daemon would hold them at the moment their workers began:
+// seed records the four issues as the daemon would hold them at the moment their workers began:
 // each a root handed to Legion, in the phase it stands in, holding its tree's admission slot with
 // its lifecycle open, each of its claims mid-launch, which this boot relaunches, and the task each
 // claim's start left pending on it. The phase task of a phase worker is of the issue's own
 // generation and phase, which is what admission's repair of a slotted worker passes over
-// (workflow.StartFor, the delivery's StillWorked); the warm-up task of the implementer of the
-// issue in testing names no phase and no run, as an operator's task does.
+// (workflow.StartFor, the delivery's StillWorked); the warm-up tasks of the implementer of the
+// issue in testing and of the reviewer of the owner-only issue name no phase and no run, as an
+// operator's task does. No pull request is recorded for any issue.
 func (r *adoptionDeliveryLive) seed() {
 	t := r.t
 	t.Helper()
@@ -439,6 +604,7 @@ func (r *adoptionDeliveryLive) seed() {
 		{Key: r.stale, Title: "the issue whose implementer's workspace another workspace made stale", Phase: phase.Implementing},
 		{Key: r.locked, Title: "the issue whose implementer's workspace holds a stale git index.lock", Phase: phase.Implementing},
 		{Key: r.shared, Title: "the issue whose tester's phase task waits for the implementer's turn", Phase: phase.Testing},
+		{Key: r.owner, Title: "the issue whose reviewer's inputs off its phase leave the implementer's author on the working copy the two share", Phase: phase.Implementing},
 	}
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
@@ -485,9 +651,10 @@ func (r *adoptionDeliveryLive) seed() {
 		}
 		writePrompt(t, r.cfg, token)
 	}
-	r.note("seeded %s and %s in %s, each with its implementer mid-launch holding that phase's task, and %s in %s with its tester mid-launch "+
-		"holding that phase's task, its launch held at its start, and its implementer mid-launch holding a warm-up task of no phase",
-		r.stale, r.locked, phase.Implementing, r.shared, phase.Testing)
+	r.note("seeded %s and %s in %s, each with its implementer mid-launch holding that phase's task, %s in %s with its tester mid-launch "+
+		"holding that phase's task, its launch held at its start, and its implementer mid-launch holding a warm-up task of no phase, "+
+		"and %s in %s with its implementer mid-launch holding that phase's task and its reviewer mid-launch holding a warm-up task of no phase",
+		r.stale, r.locked, phase.Implementing, r.shared, phase.Testing, r.owner, phase.Implementing)
 }
 
 // ---- the checks --------------------------------------------------------------------------------
@@ -710,6 +877,208 @@ func (r *adoptionDeliveryLive) endedTurnHoldsNothing() {
 		implementer, errored.Attrs["httpStatus"], ladderDelays[0], tester, gap.Round(time.Millisecond))
 }
 
+// adoptOwnerOnly is R5 on the working copy an issue's roles share: only the task of the role whose
+// phase the issue is in takes the working copy's author. The implementer and the reviewer of the
+// issue in implementing work one jj workspace here, because the local runtime gives every role of
+// an issue one directory (localRuntime.workDir), so the check proves the author and gating rule
+// for a shared working copy, not the production review-clone topology, in which a reviewer works a
+// clone of its own at the head its launch gives it. The issue has no pull request head on record,
+// so the reviewer-head gate holds nothing (supervise's reviewHeadHolds).
+//
+// The control comes first: the implementer's own phase task adopts the working copy, and @ takes
+// the implement App's identity in place of the driver's, without which no read after it would
+// judge anything. Then three inputs of the reviewer's, each read on its own: a task of reviewing
+// and an older daemon's ask of an update round, each written to the store while the daemon is
+// stopped and restored by its next boot, which drops it before any adoption or send
+// (offPhaseInput), and the operator's task of no phase, which is sent and adopts nothing
+// (supervise's adopts). After each, @ is still the change the driver read before the boot,
+// undescribed and the implementer's, and the reviewer's claim has adopted nothing.
+func (r *adoptionDeliveryLive) adoptOwnerOnly() {
+	t := r.t
+	owned, warm := r.seededFor(r.owner, claim.RoleImplementer), r.seededFor(r.owner, claim.RoleReviewer)
+	implementer, reviewer := r.token(r.owner, claim.RoleImplementer), r.token(r.owner, claim.RoleReviewer)
+	owning, offPhase := r.stands[implementer], r.stands[reviewer]
+	implementerApp := r.appIdentity(claim.RoleImplementer)
+
+	r.awaitReady(implementer)
+	r.await("the "+adoptOwnerProvider+" stand-in to receive "+string(implementer)+"'s phase task", paneReady, func() bool {
+		return owning.requestsHolding(owned.marker) > 0
+	})
+	if at := r.ownerAt(); at.author == r.driver {
+		r.fails("control-author", "%s's phase task reached its stand-in and @ is still the driver's, %s: the control adopted nothing", implementer, at)
+	}
+	controlled := r.wantImplementersAt("control-author", string(implementer)+"'s phase task", implementerApp)
+	adopted := r.logs(func(record loggedRecord) bool {
+		return record.Message == idleRigAdoptedLine && record.Attrs["claim"] == string(implementer)
+	})
+	if len(adopted) != 1 || adopted[0].Attrs["identity"] != implementerApp.Name {
+		r.fails("control-adoption", "the daemon wrote %d adoptions of %s's working copy (%v), want one, as %s", len(adopted), implementer, adopted, implementerApp.Name)
+	}
+	r.note("%s's phase task reached its stand-in, the daemon adopted the working copy once for it, as %s, and @ is now %s", implementer, adopted[0].Attrs["identity"], controlled)
+
+	r.awaitReady(reviewer)
+	var held api.OperatorClaim
+	r.await(string(reviewer)+" to answer its warm-up task", paneReady, func() bool {
+		held = r.claim(reviewer)
+		return held.Pending == nil && held.State != string(supervise.StateWorking)
+	})
+	if held.PluginContract != api.DaemonAPIVersion() || offPhase.requestsHolding(warm.marker) == 0 || r.adoptionsOf(reviewer) != 0 {
+		r.fails("reviewer-warm", "%s registered plugin contract %d, its stand-in answered %d requests carrying its warm-up task and the daemon adopted for it %d times, "+
+			"want contract %d, the task answered and no adoption", reviewer, held.PluginContract, offPhase.requestsHolding(warm.marker), r.adoptionsOf(reviewer), api.DaemonAPIVersion())
+	}
+	r.note("%s registered on this daemon's contract %d, answered its warm-up task of no phase and is %s, holding nothing; it has adopted nothing", reviewer, held.PluginContract, held.State)
+
+	issue := r.issue(r.owner)
+	if issue.Phase != phase.Implementing {
+		t.Fatalf("%s is in %s, want %s, the implementer's phase", r.owner, issue.Phase, phase.Implementing)
+	}
+	marker := "REVIEWING-" + randomSuffix(t)
+	reviewing := supervise.Delivery{ID: "restored-reviewing-" + randomSuffix(t), Task: "Say the word " + marker + " and nothing else.",
+		Generation: issue.Generation, Phase: phase.Reviewing, QueuedAt: time.Now()}
+	dropped := r.offPhaseInput("off-phase", reviewer, reviewing, marker, adoptionPhaseLeftMessage, implementerApp)
+	r.note("the daemon dropped %s as a task of %v, a phase %s has left, and %s later %s had started no turn, its stand-in had no request carrying %s, "+
+		"its claim had adopted nothing and @ was still the implementer's", reviewing.ID, dropped.Attrs["queuedFor"], r.owner, adoptionNextSweep, reviewer, marker)
+
+	issue = r.issue(r.owner)
+	marker = "UPDATE-" + randomSuffix(t)
+	round := supervise.PodRound("owner-only-" + strings.ToLower(randomSuffix(t)))
+	update := supervise.Delivery{ID: adoptionUpdateTaskPrefix + round + ":" + randomSuffix(t), Task: "Say the word " + marker + " and nothing else.",
+		Generation: issue.Generation, Phase: phase.Implementing, QueuedAt: time.Now()}
+	dropped = r.offPhaseInput("update", reviewer, update, marker, adoptionUpdateAskMessage, implementerApp)
+	if dropped.Attrs["asked"] != round {
+		r.fails("update-drop", "the daemon's drop of %s names the round %v, want %s, the round its id carries", update.ID, dropped.Attrs["asked"], round)
+	}
+	r.note("the daemon dropped %s, of %s, as an ask of the update round %s, and %s later %s had started no turn, its stand-in had no request carrying %s, "+
+		"its claim had adopted nothing and @ was still the implementer's", update.ID, update.Phase, round, adoptionNextSweep, reviewer, marker)
+
+	from := r.daemon.count()
+	marker = "MESSAGE-" + randomSuffix(t)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(reviewer)+"/deliver",
+		api.DeliverRequest{Task: "Say the word " + marker + " and nothing else."}, true)
+	if status != http.StatusOK {
+		t.Fatalf("deliver %s's message = %d %s, want 200", reviewer, status, body)
+	}
+	r.await("the "+adoptOffPhaseProvider+" stand-in to receive the operator's message", paneReady, func() bool {
+		return offPhase.requestsHolding(marker) > 0
+	})
+	r.awaitLogFrom(string(reviewer)+"'s turn of the message to end", from, 2*time.Minute, func(record loggedRecord) bool {
+		return record.Message == adoptionTurnEndedMessage && record.Attrs["claim"] == string(reviewer)
+	})
+	r.await(string(reviewer)+" to hold nothing once its turn has ended", 2*time.Minute, func() bool {
+		held = r.claim(reviewer)
+		return held.Pending == nil && held.State != string(supervise.StateWorking)
+	})
+	if got := r.adoptionsOf(reviewer); got != 0 {
+		r.fails("message-adoption", "the daemon adopted the working copy %d times for %s, want none: a message names no phase", got, reviewer)
+	}
+	at := r.wantImplementersAt("message-author", "the operator's message to "+string(reviewer), implementerApp)
+	r.note("the operator's message of no phase reached %s's stand-in and its turn ended, its claim adopted nothing, and @ is still %s", reviewer, at)
+}
+
+// offPhaseInput is one input of the reviewer's that the daemon restores from the store: it writes
+// d as token's pending task while the daemon is stopped and boots the daemon again (restartWith),
+// then waits for whichever comes first of what the daemon can do with the task: drop it, with the
+// line drop naming d's id, or send it, which adopts the working copy for a task of a phase before
+// the prompt goes (an adoption of token's claim, then marker at its stand-in). @ is read first, at
+// <name>-author, since a send would have made the review App its author. Then the drop is read,
+// at <name>-drop, and adoptionNextSweep after it what the drop leaves, at <name>-absent: no turn of
+// token's since the boot, which a prompt of the task would have started, no request carrying
+// marker at its stand-in and no adoption of its claim, and @ at <name>-author again. The wait
+// outlasts the grace that holds an adoption for a turn's report (turnEndReportGrace), so a send
+// the drop did not stop would have adopted by then. It answers the drop's record.
+func (r *adoptionDeliveryLive) offPhaseInput(name string, token claim.Token, d supervise.Delivery, marker, drop string, implementerApp appauth.GitIdentity) *loggedRecord {
+	r.t.Helper()
+	stand := r.stands[token]
+	from := r.restartWith(token, d)
+	r.note("stopped the daemon with every pane running, wrote %s's pending task %s (phase %s, generation %d) to the store and booted the daemon again",
+		token, d.ID, d.Phase, d.Generation)
+	var dropped *loggedRecord
+	r.await("the daemon to drop or send "+string(token)+"'s restored task "+d.ID, paneReady, func() bool {
+		dropped = r.daemon.firstAfter(from, func(record loggedRecord) bool {
+			return record.Message == drop && record.Attrs["claim"] == string(token) && record.Attrs["delivery"] == d.ID
+		})
+		return dropped != nil || r.adoptionsOf(token) > 0 || stand.requestsHolding(marker) > 0
+	})
+	r.wantImplementersAt(name+"-author", string(token)+"'s restored task "+d.ID, implementerApp)
+	if dropped == nil {
+		r.fails(name+"-drop", "the daemon wrote no %q for %s's task %s", drop, token, d.ID)
+	}
+	time.Sleep(time.Until(dropped.at.Add(adoptionNextSweep)))
+	turned := r.daemon.firstAfter(from, func(record loggedRecord) bool {
+		return record.Message == turnStartedLine() && record.Attrs["claim"] == string(token)
+	})
+	switch {
+	case turned != nil:
+		r.fails(name+"-absent", "%s started a turn %v after the boot that restored %s, want none: the task was dropped", token, turned.Attrs, d.ID)
+	case stand.requestsHolding(marker) != 0:
+		r.fails(name+"-absent", "%s's stand-in received %d requests carrying %s, want none", token, stand.requestsHolding(marker), marker)
+	case r.adoptionsOf(token) != 0:
+		r.fails(name+"-absent", "the daemon adopted the working copy %d times for %s, want none", r.adoptionsOf(token), token)
+	}
+	r.wantImplementersAt(name+"-author", fmt.Sprintf("%s's restored task %s and %s more", token, d.ID, adoptionNextSweep), implementerApp)
+	return dropped
+}
+
+// restartWith stops the daemon, with every pane still running, writes d as token's pending task
+// through the store (a claim holds at most one: PutDelivery), and boots the daemon again over the
+// same store, the same API port, whose socket the driver holds for the whole run (apiSocket), and
+// the same worker-stream socket in the state directory, which each shim redials. The boot restores
+// the claim with that task, unconfirmed and unread, as it restores any claim it finds, and the
+// shim's hello has it sent or dropped (supervise's sendPending). The new daemon outlives the check,
+// as the first one does, while a boot that fails ends the check alone (startDaemonLoggingFor). It
+// answers the mark of the daemon's log that the new boot's records follow.
+func (r *adoptionDeliveryLive) restartWith(token claim.Token, d supervise.Delivery) int {
+	r.t.Helper()
+	r.d.stop()
+	if err := r.st.PutDelivery(context.Background(), token, d); err != nil {
+		r.t.Fatalf("write %s's pending task %s while the daemon is stopped: %v", token, d.ID, err)
+	}
+	from := r.daemon.count()
+	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, r.overrides(), slog.New(r.daemon))
+	r.d.t = r.t
+	return from
+}
+
+// wantImplementersAt reads @ (ownerAt) and fails the check at assertion unless it is still the
+// change the driver read before the boot, authored by the implementer's App, app, and undescribed;
+// after names what the read follows.
+func (r *adoptionDeliveryLive) wantImplementersAt(assertion, after string, app appauth.GitIdentity) workingCopyAt {
+	r.t.Helper()
+	at := r.ownerAt()
+	switch {
+	case at.author != app:
+		r.fails(assertion, "after %s @ is %s, want it authored by the implementer's App, %s <%s>", after, at, app.Name, app.Email)
+	case at.change != r.ownerChange:
+		r.fails(assertion, "after %s @ is %s, want change %s, the one the driver read before the boot", after, at, r.ownerChange)
+	case at.description != "":
+		r.fails(assertion, "after %s @ is %s, want it undescribed", after, at)
+	}
+	return at
+}
+
+// adoptionsOf is how many times the daemon has adopted the working copy for token (an adoption the
+// shim answered ok, idleRigAdoptedLine), across every boot of the run.
+func (r *adoptionDeliveryLive) adoptionsOf(token claim.Token) int {
+	return len(r.logs(func(record loggedRecord) bool {
+		return record.Message == idleRigAdoptedLine && record.Attrs["claim"] == string(token)
+	}))
+}
+
+// appIdentity is the identity the daemon adopts a working copy under for role: the lease of the
+// role's App (appauth.AppRoleFor) as the proof's token stand-in mints it (idleRigAppTokens).
+func (r *adoptionDeliveryLive) appIdentity(role claim.Role) appauth.GitIdentity {
+	r.t.Helper()
+	app, err := appauth.AppRoleFor(role, nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	lease, err := idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}.Token(context.Background(), app, "")
+	if err != nil {
+		r.t.Fatalf("mint the %s App's lease: %v", app, err)
+	}
+	return lease.Identity
+}
+
 // paneLog is everything token's panes have written, every launch's log in turn (localRuntime's
 // paneLogs).
 func (r *adoptionDeliveryLive) paneLog(token claim.Token) string {
@@ -734,7 +1103,7 @@ func (r *adoptionDeliveryLive) paneLog(token claim.Token) string {
 
 // ---- the Oh My Pi profile and the overlays ----------------------------------------------------
 
-// writeOmpProfile writes the profile every pane shares: the four stand-in providers, one model
+// writeOmpProfile writes the profile every pane shares: the six stand-in providers, one model
 // each, and the settings a pane needs to run unattended.
 func (r *adoptionDeliveryLive) writeOmpProfile() {
 	t := r.t
