@@ -15,5 +15,7 @@ body: |-
   entry. Its loopback admin port lists the held records, reads a hook's delivery page and arms
   the fault point. `cmd/intake-hooks` lists the repository and organization hooks that deliver to
   intake, in the hook list's format.
+  The processor image builds from its complete source closure. CI keeps its formatting and
+  binary-packaging steps, and checks the settlement example against the daemon's decoder.
 custom:
   Issue: pr7752

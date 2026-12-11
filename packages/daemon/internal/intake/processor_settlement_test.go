@@ -36,7 +36,7 @@ func TestTheProcessorsSettlementDecodesAsAChecksFact(t *testing.T) {
 	if err := json.Unmarshal(fields["repo"], &repo); err != nil {
 		t.Fatalf("the settlement's repo: %v", err)
 	}
-	fact, unread, refused := decodeChecks(envelope.Topic, ghrepo.MustParse(repo), fields)
+	fact, unread, refused := decodeChecks(envelope.Topic, ghrepo.MustParse(repo), nil, fields)
 	if refused != "" {
 		t.Fatalf("the daemon refuses the processor's settlement: %s", refused)
 	}

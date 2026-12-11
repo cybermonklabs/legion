@@ -31,11 +31,17 @@ RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/intake-processor ./cmd/intake-processor
 COPY packages/envoy/cipheraddr ./cipheraddr
+COPY packages/envoy/cipherclient ./cipherclient
+COPY packages/envoy/githubrate ./githubrate
 COPY packages/envoy/httpoutage ./httpoutage
 COPY packages/envoy/internal/buildversion ./internal/buildversion
 COPY packages/envoy/internal/bus ./internal/bus
+COPY packages/envoy/internal/cipher/githubname ./internal/cipher/githubname
 COPY packages/envoy/internal/cipher/oauthwire ./internal/cipher/oauthwire
+COPY packages/envoy/internal/cipher/proof ./internal/cipher/proof
+COPY packages/envoy/internal/cipher/record ./internal/cipher/record
 COPY packages/envoy/internal/cipherclient ./internal/cipherclient
+COPY packages/envoy/internal/cipherclient/brokercall ./internal/cipherclient/brokercall
 COPY packages/envoy/internal/cistore ./internal/cistore
 COPY packages/envoy/internal/clock ./internal/clock
 COPY packages/envoy/internal/contracts ./internal/contracts
@@ -45,15 +51,19 @@ COPY packages/envoy/internal/fold ./internal/fold
 COPY packages/envoy/internal/ghrename ./internal/ghrename
 COPY packages/envoy/internal/googleidentity ./internal/googleidentity
 COPY packages/envoy/internal/id ./internal/id
+COPY packages/envoy/internal/intake/admin ./internal/intake/admin
 COPY packages/envoy/internal/intake/bodies ./internal/intake/bodies
 COPY packages/envoy/internal/intake/cilane ./internal/intake/cilane
 COPY packages/envoy/internal/intake/delivery ./internal/intake/delivery
+COPY packages/envoy/internal/intake/github ./internal/intake/github
 COPY packages/envoy/internal/intake/handover ./internal/intake/handover
 COPY packages/envoy/internal/intake/held ./internal/intake/held
 COPY packages/envoy/internal/intake/hooks ./internal/intake/hooks
 COPY packages/envoy/internal/intake/lease ./internal/intake/lease
 COPY packages/envoy/internal/intake/pending ./internal/intake/pending
 COPY packages/envoy/internal/intake/processor ./internal/intake/processor
+COPY packages/envoy/internal/intake/reads ./internal/intake/reads
+COPY packages/envoy/internal/intake/reconcile ./internal/intake/reconcile
 COPY packages/envoy/internal/intake/stores ./internal/intake/stores
 COPY packages/envoy/internal/intake/sweep ./internal/intake/sweep
 COPY packages/envoy/internal/kvwatch ./internal/kvwatch
@@ -82,8 +92,8 @@ RUN mkdir -p /out \
       "Third-party software in the Legion webhook intake processor image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/envoy-intake-processor" /tmp/go-notices
 
-# The merge window worker's base: the processor reaches GitHub, Dispatch, the secrets broker and
-# NATS over TLS, so the image holds the CA certificates and no other package.
+# The processor's runtime: it reaches GitHub, Dispatch, the secrets broker and NATS over TLS, so
+# the image holds the CA certificates and no other package.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
