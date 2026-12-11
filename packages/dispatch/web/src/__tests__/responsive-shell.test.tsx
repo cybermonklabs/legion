@@ -196,7 +196,9 @@ function renderShellAt(
   api.getIssueSubscribers = async () => [];
   api.listProjectArchitectureSources = async () => [];
   // Each ask card refreshes its own thread; the row the Inbox listed carries the one Dispatch
-  // would answer with.
+  // would answer with. On the issue page the margin's open-ask cards read it inside the page's
+  // read of several records (`PageReadTogether`), whose members the suite's network answers by
+  // this same method (`__tests__/network.ts`).
   api.getAsk = async (id) => {
     const row = inbox.find((ask) => ask.id === id);
     if (row === undefined) {
@@ -255,7 +257,7 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 test("compact top bar shows only asks waiting on the viewer", async () => {
-  renderShellAt(800, [
+  const queryClient = renderShellAt(800, [
     {
       anchor: null,
       answer: null,
@@ -340,6 +342,15 @@ test("compact top bar shows only asks waiting on the viewer", async () => {
 
   // One number now: the asks waiting on the reader and the threads they have not read.
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
+  // The margin's open-ask cards read their threads through the page's reads, which go once the
+  // lists the cards come from have answered, so the count can be drawn first: the row waits until
+  // the cards' thread reads, and every read they make next, have answered, so no answer lands on
+  // a card after the row.
+  await waitFor(() => {
+    const threads = queryClient.getQueryCache().findAll({ queryKey: ["ask-thread"] });
+    expect(threads.length).toBeGreaterThan(0);
+    expect(queryClient.isFetching()).toBe(0);
+  });
 });
 
 test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {

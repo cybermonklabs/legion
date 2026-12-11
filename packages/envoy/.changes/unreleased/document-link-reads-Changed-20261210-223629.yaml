@@ -30,10 +30,19 @@ body: |-
   read, as before.
   An ask block's `#id` reads the map of the document its block stands on with no read of the
   ask's own.
+  The issue margin's open-ask cards ("Needs you") read through the same requests: a page has one
+  such loader for its document views and those cards, which sends once each document view's
+  link titles have mounted, or at once on a page with no document view. A card's thread, its
+  replies included, and the asks its options' `#id`s name are members of those requests, and an
+  ask block's thread in a document is too; until they answer, a card shows the question and
+  options of the issue's ask list.
   Ask, comment and message reference reads are read again only by an event that can change them,
   after a gap in the live feed, or on a window focus while in error, no longer when a tab is shown
   again after 30 seconds; so is every read a document view sends through the read of several
-  records, an agent conversation's file and a project's architecture among them.
+  records, an agent conversation's file and a project's architecture among them. A reference read
+  Dispatch answered `404`, its target gone, is neither tried again nor read again on a window
+  focus, and an event's refresh of a record the page already holds goes with the page's next
+  request rather than waiting for the readers that hold the page's last one.
 time: 2026-12-10T22:36:29Z
 custom:
     Issue: document-link-reads

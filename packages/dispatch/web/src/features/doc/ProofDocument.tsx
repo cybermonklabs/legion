@@ -1528,7 +1528,9 @@ export function ProofDocument({
             (`DISPATCH_READING_SURFACES`). The link titles and the ask blocks read their records
             together, in reads of several records (`ReadTogether`), let go once every link title
             has mounted (`DocumentReferences`). */}
-        <ReadTogether>
+        <ReadTogether
+          waiting={version === undefined && shownLoadError === undefined && !admissionHidesEditor}
+        >
           <DocumentReferences editor={editorHandle} source={textSource} />
           <DocumentRefPicker
             editor={editorHandle}

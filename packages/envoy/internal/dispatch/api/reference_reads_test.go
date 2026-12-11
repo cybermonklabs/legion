@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -184,7 +187,7 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 	s.referenceReads = mux
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil)
 
-	busy := s.referenceRead(context.Background(), request, "/api/v1/comments/busy")
+	busy := s.referenceRead(context.Background(), httptest.NewRecorder(), request, "/api/v1/comments/busy")
 	if busy.Status != http.StatusServiceUnavailable || busy.RetryAfter != "7" {
 		t.Fatalf("a busy member answered status=%d retry_after=%q, want 503 and 7", busy.Status, busy.RetryAfter)
 	}
@@ -196,12 +199,64 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 		t.Errorf("the busy member is written %s, want its retry_after and no other header", written)
 	}
 
-	fine := s.referenceRead(context.Background(), request, "/api/v1/comments/fine")
+	fine := s.referenceRead(context.Background(), httptest.NewRecorder(), request, "/api/v1/comments/fine")
 	written, err = json.Marshal(fine)
 	if err != nil {
 		t.Fatalf("write the answered member: %v", err)
 	}
 	if fine.Status != http.StatusOK || strings.Contains(string(written), "retry_after") {
 		t.Errorf("an answered member is written %s with status %d, want 200 and no retry_after", written, fine.Status)
+	}
+}
+
+// A read of several records its client closes while a member reads is no server fault, as a single
+// read its client closed is not: no member writes the ERROR line a failure writes, and the request's
+// line reads 499. Each member runs on a goroutine of its own, so a member only reads the close from
+// the request (accesslog.Part) and the request's handler marks the line once the members are done.
+// The first member's stand-in read closes the request and fails with the cancel it met; the second
+// meets the closed request too.
+func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
+	logged := captureDebugLog(t)
+	ctx, closeRequest := context.WithCancel(context.Background())
+	defer closeRequest()
+	s := &server{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
+		closeRequest()
+		s.writeHandlerError(w, r, fmt.Errorf("read comment %s: %w", r.PathValue("id"), r.Context().Err()))
+	})
+	s.referenceReads = mux
+	// The route's query as register's decoder reads it, which the handler reads (v2Query).
+	row := madeUpRow()
+	row.Query, row.List = referenceReadsQuery{}, listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax}
+	route := madeUpV2Route(row)
+	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
+		decoded, err := decodeV2Request(r, route)
+		if err != nil {
+			t.Errorf("decode the read of several records: %v", err)
+			return
+		}
+		s.listReferenceReads(w, decoded)
+	})
+	caller := context.WithValue(ctx, resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
+	request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/first", "/api/v1/comments/second"), nil).WithContext(caller)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
+		t.Errorf("request lines %q, want one with status=%d", lines, accesslog.StatusClientClosed)
+	}
+	if closed, failures := handlerErrorLines(logged); len(failures) != 0 || len(closed) == 0 {
+		t.Errorf("logged %q and %q, want no ERROR line and a debug line for a request its client closed", failures, closed)
+	}
+	answer := decodeBody[page[referenceRead]](t, response)
+	if len(answer.Items) != 2 {
+		t.Fatalf("answered %s, want both members", response.Body.String())
+	}
+	for _, member := range answer.Items {
+		if member.Status != http.StatusInternalServerError {
+			t.Errorf("member %s answered %d, want the 500 its single read answers a cancel with", member.Read, member.Status)
+		}
 	}
 }

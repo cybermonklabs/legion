@@ -48,7 +48,7 @@ import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -297,12 +297,7 @@ export function AskBody({
   // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
   // The block's document, where the ask names one, is that scope's first answer, so its map is
   // read with no read of the ask's own (`TextSource.document`).
-  const source = textSourceOf(
-    "ask",
-    displayedAsk.id,
-    displayedAsk.issue_key,
-    displayedAsk.block_artifact?.id
-  );
+  const source = askTextSource(displayedAsk);
   // The document the ask was asked on: the Inbox row's `document`, else the caller's `owner`.
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);

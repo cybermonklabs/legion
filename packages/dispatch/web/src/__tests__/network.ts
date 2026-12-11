@@ -27,6 +27,7 @@ import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
+import type { ReadMember } from "../features/refs/reference-reads-together";
 import { TEST_ORIGIN } from "./register-dom";
 
 /** Every request a test let reach the network since the last report, each `<METHOD> <path>`. */
@@ -43,10 +44,11 @@ export function requestsThatReachedNetwork(): string[] {
 
 /**
  * The routes the application shell reads on every rendered page, answered with the API's empty
- * shape so that a page under test renders its loaded-empty state rather than its error state. A
- * test that asserts one of these answers spies the `api` method that fetches it, and such a test
- * never reaches a handler. Every other route is answered by the file that needs it
- * (`answerRequests`).
+ * shape so that a page under test renders its loaded-empty state rather than its error state, and
+ * the read of several records a page sends its references' single reads in, answered member by
+ * member as each single read is answered (`answerSingleRead`). A test that asserts one of these
+ * answers spies the `api` method that fetches it, and such a test never reaches a handler. Every
+ * other route is answered by the file that needs it (`answerRequests`).
  */
 const shellHandlers: RequestHandler[] = [
   // No identity, which is what a page with no `api.whoami` spy showed before MSW: the read failed
@@ -131,62 +133,92 @@ const shellHandlers: RequestHandler[] = [
   }),
 ];
 
+/** The path under `/api/v1` of each single read the server's route answers
+ *  (`referenceReadRoutes`), one segment for each `*`, which names one record. */
+const SINGLE_READS = [
+  "asks/*",
+  "comments/*",
+  "issues/*/messages/*",
+  "issues/*/summary",
+  "projects/*/artifacts/*/summary",
+  "references",
+  "references/questions",
+  "agents/*/artifacts/*",
+  "projects/*/architecture",
+] as const;
+
+/** A single read a member names: its route, the segments of its path under `/api/v1`, decoded,
+ *  and its URL, whose query the read takes. */
+interface SingleRead {
+  readonly path: readonly string[];
+  readonly route: (typeof SINGLE_READS)[number];
+  readonly url: URL;
+}
+
+/** The single read `read` names, or undefined where the server's route answers it none: a read
+ *  that is no path under `/api/v1/` - one with a scheme or a host among them - one with a
+ *  fragment, one whose path a client would clean (a dot segment, an empty one), or one whose path
+ *  matches no route, segment for segment. */
+function singleReadOf(read: string): SingleRead | undefined {
+  const prefix = "/api/v1/";
+  if (!read.startsWith(prefix) || read.includes("#")) return undefined;
+  const url = new URL(read, TEST_ORIGIN);
+  if (url.pathname !== read.split("?", 1)[0]) return undefined;
+  const path = url.pathname.slice(prefix.length).split("/");
+  if (path.some((segment) => segment === "")) return undefined;
+  const route = SINGLE_READS.find((pattern) => {
+    const parts = pattern.split("/");
+    if (parts.length !== path.length) return false;
+    return parts.every((part, index) => part === "*" || part === path[index]);
+  });
+  return route === undefined
+    ? undefined
+    : { path: path.map((segment) => decodeURIComponent(segment)), route, url };
+}
+
 /** One member of a read of several records, answered by the api client's method for the single
  *  read `read` names: its body, or the status, the error body and the `Retry-After` (whole
  *  seconds, as `retry_after`) of its refusal. A read the server's route answers none of
- *  (`referenceReadRoutes`) is that member's 400 INVALID_QUERY. */
-async function answerSingleRead(
-  read: string
-): Promise<{ read: string; status: number; body: unknown; retry_after?: string }> {
+ *  (`singleReadOf`) is that member's 400 INVALID_QUERY, as the server answers it. */
+async function answerSingleRead(read: string): Promise<ReadMember> {
   // Imported here rather than at the top: the preload loads this module before any test file,
   // and the client's module graph (its build, origins and timing modules) must load where a
   // test's own imports load it, not at the network's enable.
   const { ApiError, api } = await import("../api/client");
-  const url = new URL(read, TEST_ORIGIN);
-  const [, , , ...path] = url.pathname.split("/").map((segment) => decodeURIComponent(segment));
-  const query = url.searchParams;
-  const single = (): Promise<unknown> | undefined => {
-    const [first, second, third, fourth, fifth] = path;
-    if (first === "asks" && second !== undefined && path.length === 2) return api.getAsk(second);
-    if (first === "comments" && second !== undefined && path.length === 2) {
-      return api.getComment(second);
-    }
-    if (first === "issues" && second !== undefined && third === "messages" && fourth) {
-      return api.getMessage(second, fourth);
-    }
-    if (first === "issues" && second !== undefined && third === "summary") {
-      return api.getIssueSummary(second);
-    }
-    if (first === "projects" && second !== undefined && third === "architecture") {
-      return api.getArchitecture(second);
-    }
-    if (
-      first === "projects" &&
-      second !== undefined &&
-      third === "artifacts" &&
-      fourth !== undefined &&
-      fifth === "summary"
-    ) {
-      return api.getProjectDocumentSummary(second, fourth);
-    }
-    if (first === "agents" && second !== undefined && third === "artifacts" && fourth) {
-      return api.getAgentArtifact(second, fourth);
-    }
-    if (first === "references" && second === undefined) {
-      return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
-    }
-    if (first === "references" && second === "questions") {
-      const kind = query.get("kind") as Parameters<typeof api.getReferenceQuestions>[0];
-      return api.getReferenceQuestions(kind, query.get("id") ?? "");
-    }
-    return undefined;
-  };
-  const answer = single();
-  if (answer === undefined) {
+  const named = singleReadOf(read);
+  if (named === undefined) {
     return { body: { code: "INVALID_QUERY", error: `no single read ${read}` }, read, status: 400 };
   }
+  const { path, route, url } = named;
+  const query = url.searchParams;
+  const [, second = "", , fourth = ""] = path;
+  const single = (): Promise<unknown> => {
+    switch (route) {
+      case "asks/*":
+        return api.getAsk(second);
+      case "comments/*":
+        return api.getComment(second);
+      case "issues/*/messages/*":
+        return api.getMessage(second, fourth);
+      case "issues/*/summary":
+        return api.getIssueSummary(second);
+      case "projects/*/artifacts/*/summary":
+        return api.getProjectDocumentSummary(second, fourth);
+      case "references":
+        return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
+      case "references/questions": {
+        const kind = query.get("kind") as Parameters<typeof api.getReferenceQuestions>[0];
+        return api.getReferenceQuestions(kind, query.get("id") ?? "");
+      }
+      case "agents/*/artifacts/*":
+        return api.getAgentArtifact(second, fourth);
+      case "projects/*/architecture":
+        return api.getArchitecture(second);
+    }
+  };
   try {
-    return { body: await answer, read, status: 200 };
+    // The single read's own body is what the member carries, whatever its route's shape.
+    return { body: (await single()) as ReadMember["body"], read, status: 200 };
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     const member = { body: { code: error.code, error: error.message }, read, status: error.status };

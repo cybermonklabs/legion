@@ -2,8 +2,11 @@ import {
   createContext,
   createElement,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -17,9 +20,9 @@ import {
 
 /**
  * The reads a page draws its references by, sent together: a document view that links a hundred
- * comments, asks and issues reads each record's single read inside one read of several records
- * (`GET /api/v1/reference-reads`), which answers each member as that record's own route answers
- * it, rather than sending a hundred requests. The record each link reads stays under its own
+ * comments, asks and issues, and the margin's open-ask cards, send each record's single read
+ * inside reads of several records (`GET /api/v1/reference-reads`). Each member is what that
+ * record's own route answers, rather than one request per record. Each record stays under its own
  * query key (`reference-target.ts`), so the hover card, the Conversation and every event refresh
  * rule share it; under a page that gathers its reads (`ReadTogether`) only the request that
  * fetches it differs. A read is named by the path and query its single read is
@@ -37,12 +40,12 @@ import {
  * read of several, one of a single read included, so no record a page gathers is read on its own.
  *
  * Waves and holds. A page's reads arrive in waves, and when the next wave comes is the page's to
- * say, never a guess of how long an answer or a render takes. The first wave is everything the
- * page mounts before it says so (`open`): a document view opens once its editor has built and
- * every link title of the text it built has mounted (`DocumentReferences`), so the reads of the
- * ask blocks drawn while the editor built and the link titles go in one flush. A later wave is
- * made by an answer: a question map names the ask each `#id` reads, the graph read of a link
- * written with a shortened id names the record it is read under, a block of a comment or a
+ * say, never a guess of how long an answer or a render takes. The shell opens its loader at
+ * mount (`PageReadTogether`), paused while its document or margin lists still load. A document
+ * releases its pause once its editor has built and every link title has mounted
+ * (`DocumentReferences`), so its ask blocks, link titles and margin cards go in one flush.
+ * A later wave is made by an answer: a question map names the ask each `#id` reads, the graph read
+ * of a link written with a shortened id names the record it is read under, a block of a comment or a
  * message that its graph read answers is gone reads that post, and a rendered body draws the
  * links of what those answer only once it has painted them. Each reader that waits on such an
  * answer holds the page's reads while it waits, and releases them in the commit that mounts the
@@ -59,8 +62,11 @@ import {
  * last request is not full - unless it carries a read a reader holds for, which goes at once with
  * whatever else that request holds: a reader waits on its answer, so holding it would hold the
  * page for ever, and a page whose every read fits one request then sends the reads its answers
- * make in one more. A page that unmounts sends whatever it still holds, so no query waits on a
- * page that is gone.
+ * make in one more. A refresh of a query that already holds data - an event's, the one after a
+ * gap in the feed - is no read of a wave: no reader waits on it to draw, so it goes at the next
+ * flush once the page has let its first wave go, whatever holds, in a request of the refreshes
+ * alone where the rest of that request is held. A page that unmounts sends whatever it still
+ * holds, so no query waits on a page that is gone.
  */
 
 /** What a read of several records answers, as the client reads `GET /api/v1/reference-reads`. */
@@ -81,12 +87,16 @@ interface Waiting {
   readonly reject: (error: unknown) => void;
 }
 
-/** One read waiting to be sent: its path, whether a reader may hold the page's reads until it
- *  answers (a question map, a block's graph read), which leads the requests and is never held,
- *  and every query waiting on it: two queries never share a key, but two keys can name one read. */
+/** One read waiting to be sent: its path, and how long it is in a request's query string
+ *  (`readLength`), measured once as it arrives; whether a reader may hold the page's reads until it
+ *  answers (a question map, a block's graph read), which leads the requests and is never held;
+ *  whether it refreshes a query that already holds data, which no hold keeps back either; and
+ *  every query waiting on it: two queries never share a key, but two keys can name one read. */
 interface Pending {
   readonly path: string;
+  readonly length: number;
   readonly enables: boolean;
+  refresh: boolean;
   readonly waiting: Waiting[];
 }
 
@@ -103,8 +113,13 @@ function readLength(path: string): number {
  * query string. An item longer than the whole budget goes alone: a request of none names nothing.
  */
 export function fullBatches<T>(items: readonly T[], pathOf: (item: T) => string): T[][] {
+  return packBatches(items, (item) => readLength(pathOf(item)));
+}
+
+/** `fullBatches` of items whose length in a query string (`readLength`) is `lengthOf`'s. */
+function packBatches<T>(items: readonly T[], lengthOf: (item: T) => number): T[][] {
   const batches: T[][] = [];
-  let rest = items.map((item) => ({ item, length: readLength(pathOf(item)) }));
+  let rest = items.map((item) => ({ item, length: lengthOf(item) }));
   while (rest.length > 0) {
     const batch: T[] = [];
     const left: typeof rest = [];
@@ -128,6 +143,16 @@ export function fullBatches<T>(items: readonly T[], pathOf: (item: T) => string)
   return batches;
 }
 
+/** `release`, run by the first call of the answer alone: releasing twice releases once. */
+function releasedOnce(release: () => void): () => void {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    release();
+  };
+}
+
 /** The failure a member's status answers, as the client makes one of a refused single read
  *  (`errorFrom` in `api/client.ts`): its status, its body, and the wait the `Retry-After` its
  *  single read's route wrote names (`retry_after`), so a member refused for a busy moment is
@@ -145,12 +170,14 @@ function memberError(member: ReadMember): ApiError {
 export class ReadsTogether {
   readonly #readSeveral: ReadSeveral;
   readonly #pending = new Map<string, Pending>();
-  /** Whether the page has mounted every read of its first wave (`open`). */
+  /** Whether the page's provider has mounted (`open`): no read goes before it. */
   #opened = false;
   /** Whether the page is gone (`close`), so whatever still waits goes, holds or not. */
   #closed = false;
   /** How many readers hold the page's last request, the one that may not be full (`hold`). */
   #holds = 0;
+  /** Views still mounting their first wave, including the page's loading view (`pause`). */
+  #pauses = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readSeveral: ReadSeveral = (reads) => api.getReferenceReads(reads)) {
@@ -160,25 +187,47 @@ export class ReadsTogether {
   /** The answer of the single read at `path`, sent in a read of several with the other reads
    *  waiting: the member's body, or the `ApiError` of its refusal. `enables` says a reader may
    *  hold the page's reads until it answers (a question map, a block's graph read), so it leads
-   *  the next request and goes whatever holds. */
-  read(path: string, enables = false): Promise<unknown> {
+   *  the next request and goes whatever holds. `refresh` says the read fetches a query that
+   *  already holds data - an event's refresh, the refresh after a gap in the feed - which no
+   *  reader waits on to draw: it goes at the next flush, whatever holds, though never before the
+   *  page has let its first wave go. */
+  read(path: string, enables = false, refresh = false): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
     const pending = this.#pending.get(path);
     if (pending === undefined) {
-      this.#pending.set(path, { enables, path, waiting: [{ reject, resolve }] });
+      this.#pending.set(path, {
+        enables,
+        length: readLength(path),
+        path,
+        refresh,
+        waiting: [{ reject, resolve }],
+      });
     } else {
+      pending.refresh ||= refresh;
       pending.waiting.push({ reject, resolve });
     }
     this.#schedule();
     return promise;
   }
 
-  /** Lets the reads go: the page has mounted every read of its first wave. Once open, the reads
-   *  go as they arrive, by the rules above. */
+  /** Lets the reads go: the page's provider has mounted (`PageReadTogether`, or `ReadTogether`'s
+   *  own loader). From then the reads go as they arrive, by the rules above, while no view keeps
+   *  its first wave together (`pause`). */
   open(): void {
     if (this.#opened) return;
     this.#opened = true;
     this.#schedule();
+  }
+
+  /** Keeps the first wave together while a document or its loading view mounts. Unlike a hold,
+   *  this keeps even a full request back. Cleanup releases it too, so a failed or unmounted view
+   *  cannot strand reads belonging to the margin. Releasing twice releases once. */
+  pause(): () => void {
+    this.#pauses += 1;
+    return releasedOnce(() => {
+      this.#pauses -= 1;
+      this.#schedule();
+    });
   }
 
   /** Holds the page's last request, the one that may not be full, until the answer it returns is
@@ -186,13 +235,10 @@ export class ReadsTogether {
    *  releases it once the reads that answer made have been asked. Releasing twice releases once. */
   hold(): () => void {
     this.#holds += 1;
-    let held = true;
-    return () => {
-      if (!held) return;
-      held = false;
+    return releasedOnce(() => {
       this.#holds -= 1;
       this.#schedule();
-    };
+    });
   }
 
   /** Sends whatever still waits, held or not, and every read after it as it comes: the page is
@@ -219,21 +265,30 @@ export class ReadsTogether {
   }
 
   #flush(): void {
-    if ((!this.#opened && !this.#closed) || this.#pending.size === 0) return;
+    if (this.#pending.size === 0 || (!this.#closed && (!this.#opened || this.#pauses > 0))) return;
     const held = this.#holds > 0 && !this.#closed;
     const waiting = [...this.#pending.values()];
     const ordered = [
       ...waiting.filter((read) => read.enables),
       ...waiting.filter((read) => !read.enables),
     ];
-    const batches = fullBatches(ordered, (read) => read.path);
+    const batches = packBatches(ordered, (read) => read.length);
     batches.forEach((batch, index) => {
       // The last request waits while a reader holds, unless a reader waits on a read it
-      // carries: it is looked at again as each hold is released.
-      if (held && index === batches.length - 1 && !batch.some((read) => read.enables)) return;
-      for (const read of batch) this.#pending.delete(read.path);
-      void this.#answer(batch);
+      // carries: it is looked at again as each hold is released. A refresh in it goes now, in a
+      // request of the refreshes alone, and the rest goes on waiting.
+      if (held && index === batches.length - 1 && !batch.some((read) => read.enables)) {
+        const refreshes = batch.filter((read) => read.refresh);
+        if (refreshes.length > 0) this.#send(refreshes);
+        return;
+      }
+      this.#send(batch);
     });
+  }
+
+  #send(batch: readonly Pending[]): void {
+    for (const read of batch) this.#pending.delete(read.path);
+    void this.#answer(batch);
   }
 
   async #answer(batch: readonly Pending[]): Promise<void> {
@@ -287,14 +342,109 @@ export function useHoldReadsTogether(holding: boolean): void {
   }, [holding, together]);
 }
 
-/** Gathers the reference reads of everything under it into reads of several records
- *  (`ReadsTogether`), held until the page opens them, and sends what it still holds when it
- *  unmounts. */
-export function ReadTogether({ children }: { children: ReactNode }): ReactNode {
-  const [together] = useState(() => new ReadsTogether());
+/** A loader shared by the page's document views and its margin's open asks. It is separate from
+ *  `ReadsTogetherContext`: Conversation, the Inbox drawer and hover cards keep their own reads. */
+const PageReadsTogetherContext = createContext<ReadsTogether | undefined>(undefined);
+
+/** Owns one loader per address without remounting the page or the margin's composers when the
+ *  address changes. Closing the old loader sends every read it still holds. A page with no
+ *  document view opens at mount; a document or a loading view pauses it before effects ask any
+ *  reads, and releases that pause when its first wave mounts, it fails, or it unmounts. */
+export function PageReadTogether({
+  children,
+  page,
+}: {
+  children: ReactNode;
+  page: string;
+}): ReactNode {
+  const [current, setCurrent] = useState(() => ({ page, together: new ReadsTogether() }));
+  if (current.page !== page) {
+    setCurrent({ page, together: new ReadsTogether() });
+  }
+  const { together } = current;
   useEffect(() => {
     together.resume();
+    together.open();
     return () => together.close();
   }, [together]);
-  return createElement(ReadsTogetherContext.Provider, { value: together }, children);
+  return createElement(PageReadsTogetherContext.Provider, { value: together }, children);
+}
+
+/** Keeps the page's opening reads together while a loading view can still mount a document or
+ *  the margin's open-ask cards. An error or empty view passes false, and unmounting releases its
+ *  pause. Layout effects run before reads subscribe, and each flush runs on a later task, so
+ *  replacing a loading view hands the pause over without sending the reads in between. */
+export function usePageReadsPending(pending: boolean): void {
+  const together = useContext(PageReadsTogetherContext);
+  useLayoutEffect(() => {
+    if (pending) return together?.pause();
+  }, [pending, together]);
+}
+
+/** Includes only the margin's open-ask cards in the page's loader: `gathered` is true for them.
+ *  Other margin records keep their existing reads. Without the shell provider a bare margin keeps
+ *  those reads too. */
+export function MarginReadTogether({
+  children,
+  gathered,
+}: {
+  children: ReactNode;
+  gathered: boolean;
+}): ReactNode {
+  const together = useContext(PageReadsTogetherContext);
+  return createElement(
+    ReadsTogetherContext.Provider,
+    { value: gathered ? together : undefined },
+    children
+  );
+}
+
+const FirstWaveMountedContext = createContext<(() => void) | undefined>(undefined);
+
+/** What a document view calls once the reads of its first wave have mounted: it releases the
+ *  pause its `ReadTogether` keeps on the page's loader. Undefined outside a `ReadTogether`. */
+export function useFirstWaveMounted(): (() => void) | undefined {
+  return useContext(FirstWaveMountedContext);
+}
+
+/** Gathers a document view's reference reads, sharing the page's loader with the margin where
+ *  the shell provides one. `waiting` is false when no editor can arrive (an error or an
+ *  unloadable body). A standalone view owns its loader and closes it when it unmounts. */
+export function ReadTogether({
+  children,
+  waiting = true,
+}: {
+  children: ReactNode;
+  waiting?: boolean;
+}): ReactNode {
+  const page = useContext(PageReadsTogetherContext);
+  const [own] = useState(() => page ?? new ReadsTogether());
+  const together = page ?? own;
+  const mounted = useRef<ReadsTogether | undefined>(undefined);
+  const release = useRef<(() => void) | undefined>(undefined);
+  const firstWaveMounted = useCallback(() => {
+    mounted.current = together;
+    release.current?.();
+    release.current = undefined;
+  }, [together]);
+  useLayoutEffect(() => {
+    if (!waiting || mounted.current === together) return;
+    const unpause = together.pause();
+    release.current = unpause;
+    return () => {
+      unpause();
+      if (release.current === unpause) release.current = undefined;
+    };
+  }, [together, waiting]);
+  useEffect(() => {
+    if (page !== undefined) return;
+    own.resume();
+    own.open();
+    return () => own.close();
+  }, [own, page]);
+  return createElement(
+    ReadsTogetherContext.Provider,
+    { value: together },
+    createElement(FirstWaveMountedContext.Provider, { value: firstWaveMounted }, children)
+  );
 }

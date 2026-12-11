@@ -17,7 +17,7 @@ import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
-import { useReadsTogether } from "../refs/reference-reads-together";
+import { useFirstWaveMounted } from "../refs/reference-reads-together";
 import {
   fetchReferenceHref,
   needsSpecSlug,
@@ -178,7 +178,7 @@ export function DocumentReferences({
   const reports = useRef(0);
   const opened = useRef(false);
   const [drawnReport, setDrawnReport] = useState(0);
-  const together = useReadsTogether();
+  const firstWaveMounted = useFirstWaveMounted();
 
   const onKeys = useCallback((keys: readonly OfferedReference[]) => {
     if (!opened.current) {
@@ -311,7 +311,7 @@ export function DocumentReferences({
   // On a page that gathers its reads (`ReadTogether`), its reads go once the editor has built and
   // the titles of every candidate it reported have mounted, so the link titles, the reads of the
   // ask blocks drawn while it built and the key and question-map reads of its text go in one
-  // flush (`ReadsTogether.open`). The editor reports its candidates as it is handed the
+  // flush (`ReadTogether`). The editor reports its candidates as it is handed the
   // references (the effect above), and a report renders the titles it names in the next commit,
   // whose children subscribe before this effect runs; a document with no candidate reports none,
   // and its reads go at once. The titles a `#id` or a shortened id resolves to mount once the map
@@ -320,8 +320,8 @@ export function DocumentReferences({
   useEffect(() => {
     if (editor === undefined || drawnReport !== reports.current) return;
     opened.current = true;
-    together?.open();
-  }, [drawnReport, editor, together]);
+    firstWaveMounted?.();
+  }, [drawnReport, editor, firstWaveMounted]);
 
   // One mount per reference, since a title is a query of its own, read through the page's reads
   // where the page gathers them; a reference two candidates write differently is read once.

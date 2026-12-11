@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,
@@ -30,6 +30,9 @@ import type { TextSource } from "./text-references";
  * The page runs on the app's client (`appClient`: a 30 s `staleTime`, a fetch on window focus
  * once stale), on the fake clock, so the scheduler's one-second interval
  * (`MIN_REFETCH_INTERVAL_MS`) and the app's staleness are moved through and never waited for.
+ * The page's question maps and the ask its links read are kept fresh by events rather than by
+ * that staleness (`EVENT_FRESH`), so a focus or a mount reads one of them again only while it is
+ * in error (`failTheAskRead`).
  */
 
 beforeAll(async () => {
@@ -279,6 +282,28 @@ async function deliver(page: Page, event: DispatchEvent): Promise<void> {
   await tick(MIN_REFETCH_INTERVAL_MS + 100, 100);
 }
 
+/** Leaves the ask every link reads in error, as a refresh of it that the server refused for a
+ *  busy moment (a 503) does, and clears the ask's spy; a question map that refresh read stays
+ *  counted. The links keep drawing what the ask answered before, and its next read answers
+ *  again. A read in error is stale and read again on a window focus (`refetchFailedOnFocus`),
+ *  and again when a reference to it mounts (`REFERENCE_READ`), which a healthy read the page
+ *  holds is not, so a read of the ask after this one proves a focus or a mount reached the
+ *  page's reads. */
+async function failTheAskRead(page: Page): Promise<void> {
+  page.getAsk.mockRejectedValueOnce(
+    new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" })
+  );
+  act(() => {
+    void page.client.invalidateQueries({ exact: true, queryKey: ["ask", SOURCE_ASK] });
+  });
+  await tick(100, 10);
+  expect(page.getAsk, "the ask's refresh was sent").toHaveBeenCalledTimes(1);
+  expect(page.client.getQueryState(["ask", SOURCE_ASK])?.status, "the ask's read failed").toBe(
+    "error"
+  );
+  page.getAsk.mockClear();
+}
+
 for (const row of [
   {
     event: versionOf("doc-x", "CORE-9"),
@@ -445,12 +470,15 @@ test("a version that moves q2 to another ask relinks #q2 after one read", async 
 test("a window focus 31 s after the page loaded reads no question map", async () => {
   const page = await openPage();
   try {
+    await failTheAskRead(page);
     act(() => focusManager.setFocused(false));
     await tick(31_000);
     act(() => focusManager.setFocused(true));
     await tick(100, 10);
-    // The row's control: the ask each link reads keeps the app's staleness, so the focus, 31 s
-    // past it, read it again. The question maps beside it are held.
+    // The row's control: the ask each link reads is in error (`failTheAskRead`), and a window
+    // focus reads a read in error again, so the focus, 31 s past the load, read it again. The
+    // question maps beside it, held since the load and 31 s past the app's staleness, are not
+    // read.
     expect(page.getAsk, "the focus reached the page's reads").toHaveBeenCalled();
     expectCalls(page, []);
   } finally {
@@ -467,15 +495,18 @@ test("a text that mounts again over a held map reads none", async () => {
     page.view.rerender(<PageView client={page.client} without="c-0" />);
     await tick(100, 10);
     expect(linksBySource(page.view.container)["c-0"]).toBeUndefined();
+    await failTheAskRead(page);
     await tick(31_000);
     page.view.rerender(<PageView client={page.client} />);
     await tick(100, 10);
     expect(linksBySource(page.view.container)["c-0"]).toEqual([
       `/issues/CORE-1/asks/${SOURCE_ASK}`,
     ]);
-    // The row's control: the ask the remounted link reads keeps the app's staleness, so the
-    // remount, 31 s past its read, read it again. The question maps beside it are held.
-    expect(page.getAsk, "the remount reached the page's stale reads").toHaveBeenCalled();
+    // The row's control: the ask the remounted link reads is in error (`failTheAskRead`), and a
+    // reference that mounts reads a read in error again, so the remount, 31 s past its map's
+    // read, read it again. The question maps beside it, its own source's map among them, are
+    // held.
+    expect(page.getAsk, "the remount reached the page's failed reads").toHaveBeenCalled();
     expectCalls(page, []);
   } finally {
     page.close();

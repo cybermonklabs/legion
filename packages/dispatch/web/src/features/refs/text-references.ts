@@ -135,6 +135,18 @@ export function textSourceOf(
     : { ...source, document };
 }
 
+/** The source of an ask's own text - its question, its options, its answers: the ask, on its
+ *  issue, with the document its block is on where it is a decision block's, which is the scope's
+ *  first answer (`refs.ScopeOf`), so a `#id` in it reads that document's map with no read of the
+ *  ask's own (`TextSource.document`). */
+export function askTextSource(ask: {
+  readonly block_artifact?: { readonly id: string } | null;
+  readonly id: string;
+  readonly issue_key: string | null;
+}): TextSource | undefined {
+  return textSourceOf("ask", ask.id, ask.issue_key, ask.block_artifact?.id);
+}
+
 /** What a caller already knows about the text. Each is read only where the text holds a
  *  candidate for it; everything absent leaves its candidates unresolved. */
 export interface TextReferenceFacts {

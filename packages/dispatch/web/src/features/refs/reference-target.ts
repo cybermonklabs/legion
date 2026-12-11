@@ -1,6 +1,7 @@
 import {
   type FetchStatus,
   type QueryClient,
+  type QueryFunctionContext,
   type QueryKey,
   type QueryMeta,
   QueryObserver,
@@ -12,10 +13,18 @@ import {
   type UseQueryResult,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
+import {
+  ApiError,
+  api,
+  artifactVersionPath,
+  isNoRoute,
+  isNotOfferedYet,
+  isRefusal,
+} from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
@@ -220,28 +229,67 @@ type ShownTarget = Omit<
  *  keeps one identity across renders. */
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
+/** Whether Dispatch answered that a read's target does not exist: a 404 of the route that read
+ *  it. A build that serves no such route (`isNoRoute`, and `isNotOfferedYet` once the client's
+ *  own tries of it are spent) said nothing of the target, and a later try may reach one that
+ *  does, so that 404 stays a failure that can pass. */
+function answeredMissing(error: unknown): boolean {
+  return answeredNotFound(error) && !isNoRoute(error) && !isNotOfferedYet(error);
+}
+
 /** Whether a read stands on anything but Dispatch's answer that its target does not exist: what
  *  a mount asks again (`REFERENCE_READ`). */
 function notAnsweredMissing(query: { readonly state: { readonly error: unknown } }): boolean {
-  return !answeredNotFound(query.state.error);
+  return !answeredMissing(query.state.error);
+}
+
+/** A query client's own retry rule: `queryRetry` on the page (`APP_QUERY_DEFAULTS`), whatever a
+ *  test's client sets. */
+type ClientRetry = NonNullable<ReturnType<QueryClient["getDefaultOptions"]>["queries"]>["retry"];
+
+/** The retry rule of a drawn reference's read under a client whose own rule is `own`: that rule,
+ *  except that a target Dispatch answered does not exist (`answeredMissing`) is no failure to try
+ *  again at once. */
+function referenceRetry(own: NonNullable<ClientRetry>): (count: number, error: Error) => boolean {
+  return (failureCount, error) => {
+    if (answeredMissing(error)) return false;
+    if (typeof own === "function") return own(failureCount, error);
+    return typeof own === "number" ? failureCount < own : own;
+  };
+}
+
+/** The window-focus rule of a drawn reference's read whose own rule is `own` (its read's, else
+ *  its client's, TanStack's `true` where neither says): that rule, except that a read Dispatch
+ *  answered with its target's absence (`answeredMissing`) is not read again on focus. Other
+ *  pages' reads of the same summary or block keep `refetchFailedOnFocus` as it is. */
+function referenceFocus(
+  own: unknown
+): (query: { readonly state: { readonly error: unknown } }) => boolean | "always" {
+  return (query) => {
+    if (answeredMissing(query.state.error)) return false;
+    if (typeof own === "function") return (own as (query: unknown) => boolean | "always")(query);
+    return own === undefined ? true : (own as boolean | "always");
+  };
 }
 
 /**
  * What every read a drawn reference observes is held to when its read failed, which is two
- * cases. A target Dispatch answered
- * does not exist (a 404) is an answer: the reference is drawn as the words its writer wrote by
- * design (R8), and the read is not asked again because another reference to the same target
- * mounts, or the same one mounts again. TanStack's default asks such a read again on every
- * mount, each time with the tries `queryRetry` allows - by `retryOnMount` where the read holds
- * no data, and by `refetchOnMount` where it does, since a failed fetch marks the data it keeps
- * stale - so a page naming one missing target in several places asked for it over and over.
- * A failure that can pass - a 5xx, a dropped connection - is asked again when a reference to
- * that target next mounts, within the retry rule, so a target the page could not read a moment
- * ago comes to be named. A read that stands answered is held as it is: it is never stale by age
- * (`staleTime`), and only an event's invalidation makes it so. An invalidation still asks
- * either again, and so does a focus where the read asks for that (`refetchFailedOnFocus`, and
- * TanStack's default for every other read). It is an observer's option, never a query's: a page
- * of its own that observes the same key - an ask's, a document's - keeps TanStack's default.
+ * cases. A target Dispatch answered does not exist (a 404 of the route that read it,
+ * `answeredMissing`) is an answer: the reference is drawn as the words its writer wrote by design
+ * (R8), and the read is not asked again - not by its own retries (`useReferenceQuery` gives every
+ * drawn read the client's retry rule with that answer taken out of it, `referenceRetry`), not by
+ * a window focus (its focus rule with that answer taken out of it, `referenceFocus`, which a
+ * page's read of several records keeps too), and not because another reference to the same target
+ * mounts, or the same one mounts again. TanStack's default asks such a read again on every mount,
+ * by `retryOnMount` where the read holds no data and by `refetchOnMount` where it does, since a
+ * failed fetch marks the data it keeps stale, so a page naming one missing target in several
+ * places would ask for it over and over. A failure that can pass - a 5xx, a dropped connection,
+ * a build that serves no such route - is retried as the client's rule says, asked again when a
+ * reference to that target next mounts, and on a window focus, so a target the page could not
+ * read a moment ago comes to be named. A read that stands answered is held as it is: it is never
+ * stale by age (`staleTime`), and only an event's invalidation makes it so. An invalidation still
+ * asks either again. It is an observer's option, never a query's: a page of its own that
+ * observes the same key - an ask's, a document's - keeps TanStack's default.
  */
 export const REFERENCE_READ = {
   refetchOnMount: notAnsweredMissing,
@@ -276,9 +324,12 @@ function singleRead(
  * rules share it. Every fetch the query makes then goes through the page's reads - the first, a
  * retry, an event's refresh, the focus read of a failed read and the whole-cache refresh after a
  * gap in the feed - so none of them is a request of its own. Every such read is fetched again
- * only by those (`EVENT_FRESH`), whatever its builder gives other surfaces - an agent
+ * only by those (`EVENT_FRESH`, with a read Dispatch answered with its target's absence not read
+ * again on focus, `referenceFocus`), whatever its builder gives other surfaces - an agent
  * conversation's file, a project's architecture - so a tab shown again sends the page no read of
- * several records for a link nothing changed. Elsewhere, `options` as they are.
+ * several records for a link nothing changed. A fetch of a query that already holds data - an
+ * event's refresh, the refresh after a gap - is a refresh (`ReadsTogether.read`): it goes at the
+ * page's next flush, and no reader's hold keeps it back. Elsewhere, `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
@@ -287,9 +338,15 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   const read = options.meta?.referenceRead;
   if (together === undefined || typeof read !== "string") return options;
   const enables = options.meta?.referenceReadEnables === true;
-  // The member is the single read's own body, the data the query's own function answers: the
-  // route answers it by that read's handler (`GET /api/v1/reference-reads`).
-  return { ...options, ...EVENT_FRESH, queryFn: () => together.read(read, enables) } as TOptions;
+  return {
+    ...options,
+    ...EVENT_FRESH,
+    refetchOnWindowFocus: referenceFocus(EVENT_FRESH.refetchOnWindowFocus),
+    // The member is the single read's own body, the data the query's own function answers: the
+    // route answers it by that read's handler (`GET /api/v1/reference-reads`).
+    queryFn: (context: QueryFunctionContext) =>
+      together.read(read, enables, context.client.getQueryData(context.queryKey) !== undefined),
+  } as TOptions;
 }
 
 /**
@@ -304,7 +361,9 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
  * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
  * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
  * the hold ends, under the same rule. On a page that gathers its reads (`ReadTogether`), the read
- * goes with the page's others (`readTogetherOptions`). Undefined while there is no read.
+ * goes with the page's others (`readTogetherOptions`). Its retries and its window focus are its
+ * own rules, else the client's, with a target Dispatch answered does not exist taken out
+ * (`referenceRetry`, `referenceFocus`). Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,
@@ -315,8 +374,23 @@ export function useReferenceQuery<
 ): UseQueryResult<TData, Error> | undefined {
   const held = useContext(ReferenceReadsHeld);
   const together = useReadsTogether();
+  const defaults = useQueryClient().getDefaultOptions().queries;
   const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
-    options === undefined ? [] : [readTogetherOptions({ ...REFERENCE_READ, ...options }, together)];
+    options === undefined
+      ? []
+      : [
+          readTogetherOptions(
+            {
+              ...REFERENCE_READ,
+              ...options,
+              retry: referenceRetry(options.retry ?? defaults?.retry ?? 3),
+              refetchOnWindowFocus: referenceFocus(
+                options.refetchOnWindowFocus ?? defaults?.refetchOnWindowFocus
+              ),
+            },
+            together
+          ),
+        ];
   const [result] = useQueries({ queries, subscribed: !held });
   return result as UseQueryResult<TData, Error> | undefined;
 }
@@ -500,7 +574,7 @@ export const questionsQuery = (source: TextSource | undefined) =>
 /** The question map a text's `#id`s resolve against (`useQuestionMap`): its answer, and whether a
  *  read of it is still out, which a reader on a page that gathers its reads holds them for
  *  (`useHoldReadsTogether`), since the asks the map names are read once it answers. */
-export interface QuestionMapRead {
+interface QuestionMapRead {
   readonly answer: ReferenceQuestions | undefined;
   readonly awaiting: boolean;
 }

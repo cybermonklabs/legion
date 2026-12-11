@@ -22,10 +22,13 @@ import {
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
+import { MarginAskCard } from "../margin/CommentsTab";
+import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { fullBatches } from "../refs/reference-reads-together";
+import { fullBatches, PageReadTogether } from "../refs/reference-reads-together";
 import { blockQuery } from "../refs/reference-target";
 import { shortForm } from "../refs/routes";
+import type { EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
 
@@ -553,9 +556,19 @@ function CurrentRoute(): ReactNode {
 
 /** The past version of the document, rendered as the document page renders it, with the reader
  *  standing at `at`. */
-function renderVersion(markdown: string = TEXT, at = "/") {
-  const fake = fakeDocumentRuntime();
-  const queryClient = seededQueryClient();
+function renderVersion(
+  markdown: string = TEXT,
+  at = "/",
+  {
+    beside,
+    fake = fakeDocumentRuntime(),
+    queryClient = seededQueryClient(),
+  }: {
+    beside?: ReactNode;
+    fake?: ReturnType<typeof fakeDocumentRuntime>;
+    queryClient?: QueryClient;
+  } = {}
+) {
   queryClient.setQueryData(["artifact", "artifact-1", "version", 1], {
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
@@ -572,18 +585,21 @@ function renderVersion(markdown: string = TEXT, at = "/") {
     <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={fake.runtime}>
-          <CurrentRoute />
-          <VersionView
-            artifactId="artifact-1"
-            asks={[]}
-            createdAt="2026-09-09T00:00:00Z"
-            definePlace={undefined}
-            highlight={undefined}
-            issueKey="CORE-1"
-            keyScope="document"
-            owner={undefined}
-            version={1}
-          />
+          <PageReadTogether page={at}>
+            <CurrentRoute />
+            <VersionView
+              artifactId="artifact-1"
+              asks={[]}
+              createdAt="2026-09-09T00:00:00Z"
+              definePlace={undefined}
+              highlight={undefined}
+              issueKey="CORE-1"
+              keyScope="document"
+              owner={undefined}
+              version={1}
+            />
+            {beside}
+          </PageReadTogether>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -698,6 +714,149 @@ test("a document's link titles read their records together, and a refresh of one
     view.unmount();
     getReferenceReads.mockRestore();
     getComment.mockRestore();
+  }
+});
+
+// The real margin card and document share one loader. A late editor keeps the margin's thread
+// and its options' map in the document's first request, while the card still draws the issue
+// list's question and options. Its answer fills the card's own ask-thread key, replies included;
+// the map's answer then reads the option's ask through the same loader.
+test("a margin ask shares the document's reads and draws its question and options before its thread", async () => {
+  const cardId = "9a8b7c6d-0000-4000-8000-000000000001";
+  const optionId = "9a8b7c6d-0000-4000-8000-000000000002";
+  const cardAsk: Ask = { ...ask, id: cardId, options: [{ label: "#q2" }] };
+  const optionAsk: Ask = { ...ask, id: optionId, question: "Take the blue road?" };
+  const replyTexts = ["First reply on the margin ask.", "Second reply on the margin ask."];
+  const cardThread: AskRead = {
+    ...askRead,
+    ask: cardAsk,
+    replies: replyTexts.map((body, index) => ({
+      ...commentFixture,
+      anchor: null,
+      ask_id: cardId,
+      body,
+      id: `margin-reply-${index}`,
+    })),
+  };
+  const map = {
+    document: artifact.id,
+    questions: [{ ask: optionId, block_id: "q2", reference: `dispatch://CORE-1/ask/${optionId}` }],
+  };
+  const queryClient = seededQueryClient();
+  // The page does not know the document's map yet, as on a freshly opened issue page, so the
+  // options' `#q2` reads it through the page's loader. The version's own text writes no `#id`.
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: ["references", "questions", "artifact", artifact.id],
+  });
+  const references = LINKED_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`);
+  const base = fakeDocumentRuntime();
+  const releaseBuild = base.holdBuilds();
+  const fake: ReturnType<typeof fakeDocumentRuntime> = {
+    ...base,
+    runtime: {
+      ...base.runtime,
+      // The real reference plugin reports candidates synchronously when it is handed its
+      // reader. Report them here too, before DocumentReferences opens the first wave.
+      createEditor: async (...args): Promise<EditorHandle> => {
+        const editor = await base.runtime.createEditor(...args);
+        return {
+          ...editor,
+          setReferences(value) {
+            editor.setReferences(value);
+            value?.onKeys(plain(references));
+          },
+        };
+      },
+    },
+  };
+  const releaseReads = Promise.withResolvers<void>();
+  const getAsk = spyOn(api, "getAsk");
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  // The card of a block's ask reads the block's question from its document, one read for the
+  // page whatever its cards (`useBlockQuestion`); this document holds no such block, so the card
+  // shows the ask's own question.
+  const blockText = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    blocks: [],
+    markdown: "",
+  } as never);
+  const getReferenceReads = spyOn(api, "getReferenceReads").mockImplementation(async (reads) => {
+    await releaseReads.promise;
+    return {
+      items: reads.map((read) => ({
+        body: read.startsWith("/api/v1/references/questions?")
+          ? map
+          : read === `/api/v1/asks/${cardId}`
+            ? cardThread
+            : read === `/api/v1/asks/${optionId}`
+              ? { ...askRead, ask: optionAsk }
+              : commentReadOf(read.slice(read.lastIndexOf("/") + 1)),
+        read,
+        status: 200,
+      })),
+      limit: reads.length,
+      offset: 0,
+      total: reads.length,
+    } as never;
+  });
+  const { editors, view } = renderVersion(references.join(" and "), "/", {
+    beside: (
+      <MarginAskCard
+        artifactSlug="spec"
+        ask={cardAsk}
+        owner={{ key: "CORE-1", kind: "issue" }}
+        section="needs-you"
+        selected={false}
+      />
+    ),
+    fake,
+    queryClient,
+  });
+  try {
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["ask-thread", cardId])?.fetchStatus).toBe("fetching")
+    );
+    // One loader turn after the card subscribed: a request could have gone, but the document
+    // still builds, so the first wave is not open yet.
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+    expect(getReferenceReads).not.toHaveBeenCalled();
+    await act(async () => releaseBuild());
+    await waitFor(() => expect(getReferenceReads).toHaveBeenCalledTimes(1));
+    const card = view.container.querySelector<HTMLElement>(`[data-margin-item="${cardId}"]`);
+    if (card === null) throw new Error("the margin's open ask card was not drawn");
+    expect(within(card).getByText(cardAsk.question)).toBeDefined();
+    expect(card.textContent).toContain("#q2");
+    expect(card.textContent).not.toContain(replyTexts[0]);
+    const first = getReferenceReads.mock.calls[0]?.[0] ?? [];
+    expect(first).toContain(`/api/v1/asks/${cardId}`);
+    for (const id of LINKED_COMMENTS) expect(first).toContain(`/api/v1/comments/${id}`);
+    expect(first.some((read) => read.startsWith("/api/v1/references/questions?"))).toBe(true);
+    expect(getAsk).not.toHaveBeenCalled();
+
+    await act(async () => releaseReads.resolve());
+    await waitFor(() => {
+      for (const text of replyTexts) expect(within(card).getByText(text)).toBeDefined();
+      expect(queryClient.getQueryData<AskRead>(["ask-thread", cardId])).toEqual(cardThread);
+      expect(queryClient.getQueryData<AskRead>(["ask", optionId])?.ask).toEqual(optionAsk);
+      expect(drawnTitles(editors[0]?.references)).toEqual(
+        Object.fromEntries(references.map((reference) => [reference, "CORE-1 · comment by alice"]))
+      );
+    });
+    expect(getReferenceReads.mock.calls.flatMap(([reads]) => reads)).toContain(
+      `/api/v1/asks/${optionId}`
+    );
+    expect(getAsk).not.toHaveBeenCalled();
+  } finally {
+    releaseBuild();
+    releaseReads.resolve();
+    view.unmount();
+    queryClient.clear();
+    getReferenceReads.mockRestore();
+    subscribers.mockRestore();
+    blockText.mockRestore();
+    getAsk.mockRestore();
   }
 });
 

@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -136,11 +137,17 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	group.SetLimit(referenceReadsAtOnce)
 	for index, read := range listed.Items {
 		group.Go(func() error {
-			answers[index] = s.referenceRead(ctx, r, read)
+			answers[index] = s.referenceRead(ctx, w, r, read)
 			return nil
 		})
 	}
 	_ = group.Wait()
+	// A member whose read met its client's close says so for the request (readAnswer is an
+	// accesslog.Part) and marks nothing; the request is marked here, on its handler's goroutine,
+	// so its line reads 499 with one debug line, as a single read its client closed does.
+	if err := r.Context().Err(); err != nil {
+		accesslog.ClosedByClient(w, err)
+	}
 	WriteJSON(w, http.StatusOK, newPage(answers, listed.Total, pageQuery{Limit: listed.Limit, Offset: listed.Offset}))
 }
 
@@ -149,32 +156,27 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 // body and none of the conditional headers, so a member is always the body and never a 304. Every
 // read it answers writes JSON; a body that holds none is no answer a page could read, so the
 // member says so as a server fault rather than passing on bytes no client reads. The member
-// carries the Retry-After the answer wrote, and no other header.
-func (s *server) referenceRead(ctx context.Context, r *http.Request, read string) referenceRead {
-	answer := &readAnswer{header: http.Header{}}
+// carries the Retry-After the answer wrote, and no other header. w is the request's own writer,
+// which the member's answer reads the client's close from (readAnswer). Every path writes a
+// status: a refusal and a failure through writeHandlerError, and a read that wrote none, or no
+// JSON, through the server fault below.
+func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) referenceRead {
+	answer := &readAnswer{header: http.Header{}, request: w}
 	sub, refusal := referenceReadRequest(ctx, r, read, s.referenceReads)
-	switch {
-	case refusal != nil:
+	if refusal != nil {
 		s.writeHandlerError(answer, r, refusal)
-	default:
-		readCtx, err := store.ForConcurrentRead(sub.Context())
-		if err != nil {
-			s.writeHandlerError(answer, r, err)
-			break
-		}
+	} else if readCtx, err := store.ForConcurrentRead(sub.Context()); err != nil {
+		s.writeHandlerError(answer, r, err)
+	} else {
 		s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
 		if !json.Valid(answer.body.Bytes()) {
-			answer = &readAnswer{header: http.Header{}}
+			answer = &readAnswer{header: http.Header{}, request: w}
 			s.writeHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
 		}
 	}
-	status := answer.status
-	if status == 0 {
-		status = http.StatusOK
-	}
 	return referenceRead{
 		Read:       read,
-		Status:     status,
+		Status:     answer.status,
 		Body:       bytes.TrimSpace(answer.body.Bytes()),
 		RetryAfter: answer.header.Get("Retry-After"),
 	}
@@ -213,12 +215,21 @@ func referenceReadRefusal(read string) error {
 }
 
 // readAnswer records what one member's single read answered: its status and its body. A read
-// that writes a body without a status answers 200, as net/http does.
+// that writes a body without a status answers 200, as net/http does. It is an accesslog.Part of the
+// request whose writer is request: a member's read that meets the client's close reads that close
+// from the request (accesslog.ClientClosed) and marks nothing, since members run on goroutines of
+// their own. It has no Unwrap to request, so a route layer inside the member that flushes its own
+// writer (http.ResponseController) never flushes the request's answer mid-read.
 type readAnswer struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	header  http.Header
+	status  int
+	body    bytes.Buffer
+	request http.ResponseWriter
 }
+
+// RequestClosedByClient says whether the client of the request this answer is a member of closed
+// it (accesslog.Part).
+func (a *readAnswer) RequestClosedByClient() bool { return accesslog.ClientClosed(a.request) }
 
 func (a *readAnswer) Header() http.Header { return a.header }
 

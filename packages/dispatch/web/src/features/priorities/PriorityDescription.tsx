@@ -582,7 +582,7 @@ export function PriorityDescription({
           onClick={followReference}
         >
           <div ref={root} />
-          <ReadTogether>
+          <ReadTogether waiting={!unreadable}>
             <DocumentReferences editor={editor} source={undefined} />
           </ReadTogether>
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />

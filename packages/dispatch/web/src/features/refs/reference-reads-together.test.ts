@@ -260,6 +260,26 @@ test("a request that carries a read a reader waits on goes at once, and the read
   );
 });
 
+// A refresh of a query that already holds data - an event's, the one after a gap in the feed -
+// is no read of a wave: no reader waits on it to draw, so it goes at the next flush while a
+// reader holds, in a request of the refreshes alone, and the read of the wave beside it goes on
+// waiting for the hold.
+test("a refresh of a read that holds data goes while a reader holds, and the wave's read waits", async () => {
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  together.open();
+  const release = together.hold();
+  const wave = together.read(comment(1));
+  const refreshed = together.read(comment(2), false, true);
+  expect(await refreshed).toEqual({ read: comment(2) });
+  expect(reads.sent).toEqual([[comment(2)]]);
+  await afterTheLoadersTurn();
+  expect(reads.sent).toEqual([[comment(2)]]);
+  release();
+  expect(await wave).toEqual({ read: comment(1) });
+  expect(reads.sent).toEqual([[comment(2)], [comment(1)]]);
+});
+
 // A full request goes at once, whatever holds: only the page's last request waits.
 test("a full request of records goes at once while a reader holds", async () => {
   const sent: string[][] = [];
@@ -286,4 +306,37 @@ test("a page that is gone sends the reads it held", async () => {
   together.close();
   expect(await held).toEqual({ read: comment(1) });
   expect(reads.sent).toEqual([[comment(1)]]);
+});
+
+// A document pauses the whole first wave, not only the last request. Replacing its loading
+// view with the document hands the pause over in one commit; either cleanup releases once.
+test("a loading view hands its pause to the document before the shared first wave goes", async () => {
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  const loaded = together.pause();
+  together.open();
+  const pending = together.read(comment(1));
+  await afterTheLoadersTurn();
+  expect(reads.sent).toEqual([]);
+  const drawn = together.pause();
+  loaded();
+  loaded();
+  await afterTheLoadersTurn();
+  expect(reads.sent).toEqual([]);
+  drawn();
+  expect(await pending).toEqual({ read: comment(1) });
+  expect(reads.sent).toEqual([[comment(1)]]);
+});
+
+test("closing a page sends its reads despite a document pause and a reader's hold", async () => {
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  const drawn = together.pause();
+  const held = together.hold();
+  const pending = together.read(comment(1));
+  together.close();
+  expect(await pending).toEqual({ read: comment(1) });
+  expect(reads.sent).toEqual([[comment(1)]]);
+  drawn();
+  held();
 });

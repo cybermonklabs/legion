@@ -14,6 +14,7 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -103,6 +104,7 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
+  usePageReadsPending(documentRoute !== undefined && artifact.isPending);
   // Quote reply and Define on words of a comment or an ask in the document's margin
   // (`threads/quote-reply.ts`).
   useSelectionBarKeys("document");

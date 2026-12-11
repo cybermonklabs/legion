@@ -30,9 +30,9 @@ var _ = declareRow(func(s *server) routeRow {
 			referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
 		Handler:  s.listReferenceReads,
 		Resource: "reference-reads", Kind: kindCollection,
-		Query:    referenceReadsQuery{},
-		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[referenceRead]{}},
+		Query: referenceReadsQuery{},
+		List:  listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
+		Shape: routeShape{Status: http.StatusOK, Response: page[referenceRead]{}},
 		Refusals: listRefusals(
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},
 			valuePastBoundRefusal,

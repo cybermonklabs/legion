@@ -319,10 +319,11 @@ test("an event that names an ask, a comment or a message fetches the link to it 
 });
 
 // A target Dispatch answers does not exist is an answer, drawn as the words its writer wrote, so
-// its 404 is asked once a page: the first reference that mounts asks it, with the tries the
-// dashboard's retry rule allows, and a second and a third reference to it - another mention,
-// the same body drawn again - read the answer that is there rather than ask again
-// (`REFERENCE_READ`). An event that invalidates the read still asks once more.
+// its 404 is asked once a page: the first reference that mounts asks it once, with no retry
+// though the dashboard's retry rule retries other failures (`referenceRetry`), and a second and a
+// third reference to it - another mention, the same body drawn again - read the answer that is
+// there rather than ask again (`REFERENCE_READ`). An event that invalidates the read still asks
+// once more.
 test("a target Dispatch answers does not exist is asked once, however many references to it mount", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no issue CORE-404" })
@@ -332,8 +333,8 @@ test("a target Dispatch answers does not exist is asked once, however many refer
   });
   const route = { key: "CORE-404", kind: "issue" } as const;
   const { queryKey } = issueSummaryQuery("CORE-404");
-  // The tries of one read: the request and the two retries `queryRetry` allows a 404.
-  const oneRun = 3;
+  // One read is one request: a 404 is no failure `queryRetry` tries again for a drawn reference.
+  const oneRun = 1;
   const first = renderTarget(queryClient, route);
   const mounted = [first];
   try {
@@ -349,6 +350,11 @@ test("a target Dispatch answers does not exist is asked once, however many refer
       expect(later.result.current.missing).toBe(true);
       expect(getIssueSummary).toHaveBeenCalledTimes(oneRun);
     }
+
+    // A focus is not another try of this answer either, though the query is in error.
+    await act(() => refocus(queryClient));
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle");
+    expect(getIssueSummary).toHaveBeenCalledTimes(oneRun);
 
     await act(() => queryClient.invalidateQueries({ queryKey }));
     expect(getIssueSummary).toHaveBeenCalledTimes(2 * oneRun);
@@ -375,8 +381,8 @@ test("a target that has gone since it was read is asked once, however many refer
   });
   const route = { key: "CORE-1", kind: "issue" } as const;
   const { queryKey } = issueSummaryQuery("CORE-1");
-  // The tries of one read that answers 404: the request and the two retries `queryRetry` allows.
-  const oneRun = 3;
+  // One read that answers 404 is one request: a drawn reference's read does not retry it.
+  const oneRun = 1;
   const first = renderTarget(queryClient, route);
   const mounted = [first];
   try {
@@ -400,6 +406,10 @@ test("a target that has gone since it was read is asked once, however many refer
     mounted.push(third);
     expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle");
     expect(third.result.current.missing).toBe(true);
+    expect(getIssueSummary).toHaveBeenCalledTimes(1 + oneRun);
+
+    await act(() => refocus(queryClient));
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle");
     expect(getIssueSummary).toHaveBeenCalledTimes(1 + oneRun);
   } finally {
     for (const hook of mounted) hook.unmount();
