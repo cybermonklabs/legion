@@ -121,8 +121,7 @@ func TestHeldLowerRoute(t *testing.T) {
 					row = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
 					stored = b.stored(row, record)
 					a.update(ctx, agentsStream, func(config *nats.StreamConfig) { config.MaxBytes = b.current(row) })
-					// The hold's preflight adds one barrier record before lower measures this bucket.
-					a.fillBucket(ctx, bus.LegionAgentBucket, stored-record)
+					a.fillBucket(ctx, bus.LegionAgentBucket, stored)
 				})
 				names := declaredNames()
 				before := s.jsreadStores(names)

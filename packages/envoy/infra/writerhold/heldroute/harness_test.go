@@ -347,10 +347,11 @@ type stack struct {
 
 // startStack starts one fixture's stack: its databases, its cluster with the setup admin in the
 // rendered authorization, the issuer, the signing key, the two brokers and the bootstrap row. seed
-// makes the fixture's starting stores as the setup admin, whose connection then closes; the cut
-// then renders the authorization without the admin and with the hub's streamsOperatorMade input
-// on, restarts every server, and requires the admin refused and the auth service answering, all
-// before any hold. Every process stops, and the databases are dropped, when t ends.
+// makes the fixture's starting stores as the setup admin; their names and placements are retained
+// before its connection closes. The cut then renders the authorization without the admin and with
+// the hub's streamsOperatorMade input on, restarts every server, and requires the admin refused,
+// the auth service answering and the seeded stores readable before any hold. Every process stops,
+// and the databases are dropped, when t ends.
 func startStack(t *testing.T, res resources, seed func(ctx context.Context, a *admin)) *stack {
 	t.Helper()
 	fixtureSlots <- struct{}{}
@@ -383,8 +384,9 @@ func startStack(t *testing.T, res resources, seed func(ctx context.Context, a *a
 	s.bootstrap(ctx)
 	a := s.connectAdmin(ctx)
 	seed(ctx, a)
+	seeded := s.rememberSeededStores(ctx, a.nc)
 	a.nc.Close()
-	s.cut(ctx)
+	s.cut(ctx, seeded)
 	s.logVersions(ctx)
 	return s
 }
@@ -827,11 +829,54 @@ func (s *stack) bootstrap(ctx context.Context) {
 	}
 }
 
+// rememberSeededStores retains the complete seeded catalog's placements before the admin closes.
+// Monitoring must account for each store's configured copies before its hosting members are kept;
+// an intentionally absent store is not expected, and a one-copy store has only one hosting member.
+func (s *stack) rememberSeededStores(ctx context.Context, nc *nats.Conn) map[string][]string {
+	infos, _, err := streams.ListStreams(ctx, nc, nil)
+	if err != nil {
+		s.t.Fatalf("read the seeded stores before the cut: %v", err)
+	}
+	if len(infos) == 0 {
+		s.t.Fatal("the seeded fixture holds no stores before the cut")
+	}
+	var seeded map[string][]string
+	if err := waitUntil(ctx, 200*time.Millisecond, "the seeded stores' complete placements", func() bool {
+		placed := make(map[string][]string, len(infos))
+		for _, server := range s.servers {
+			led, err := s.jszLeaders(ctx, server)
+			if err != nil {
+				return false
+			}
+			for _, info := range infos {
+				leader, present := led[info.Config.Name]
+				if !present {
+					continue
+				}
+				if info.Config.Replicas > 1 && leader == "" {
+					return false
+				}
+				placed[info.Config.Name] = append(placed[info.Config.Name], server.name)
+			}
+		}
+		for _, info := range infos {
+			if len(placed[info.Config.Name]) != info.Config.Replicas {
+				return false
+			}
+		}
+		seeded = placed
+		return true
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	return seeded
+}
+
 // cut removes the setup admin from the rendered authorization and turns the hub's
 // streamsOperatorMade input on, restarts each member through holdnative's host, so the admin's
-// connections end with their servers, waits for the cluster, every stream's leader and the auth
-// service, and requires the admin's credential refused.
-func (s *stack) cut(ctx context.Context) {
+// connections end with their servers, waits for the cluster and the seeded placements' leaders,
+// requires each seeded store readable as JSRead, and requires the admin's credential refused.
+func (s *stack) cut(ctx context.Context, seeded map[string][]string) {
 	s.writeConfig("auth.conf", s.authorization(false))
 	for _, server := range s.servers {
 		if _, err := s.host.Restart(ctx, server.name, 2*time.Minute); err != nil {
@@ -839,19 +884,8 @@ func (s *stack) cut(ctx context.Context) {
 		}
 	}
 	s.awaitMembers(ctx)
-	s.awaitStreamLeaders(ctx)
-	within, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := waitUntil(within, 250*time.Millisecond, "the auth service answering after the cut", func() bool {
-		nc, err := s.connect(jsreadAccount, natsgrant.JSReadInbox, "heldroute cut check", nil)
-		if err != nil {
-			return false
-		}
-		nc.Close()
-		return true
-	}); err != nil {
-		s.t.Fatal(err)
-	}
+	s.awaitStreamLeaders(ctx, seeded)
+	s.requireSeededReadable(ctx, seeded)
 	credential, err := nats.NkeyOptionFromSeed(s.keys["admin.file"])
 	if err != nil {
 		s.t.Fatalf("read the setup admin's key: %v", err)
@@ -864,22 +898,49 @@ func (s *stack) cut(ctx context.Context) {
 	s.t.Logf("the setup admin is refused after the cut: %v", err)
 }
 
-// awaitStreamLeaders waits until every member sees a leader for every stream the cluster holds.
-func (s *stack) awaitStreamLeaders(ctx context.Context) {
+// requireSeededReadable waits for the post-cut auth service, then requires each seeded store's
+// STREAM.INFO to answer on its own JSRead connection within the same one-minute deadline.
+func (s *stack) requireSeededReadable(ctx context.Context, seeded map[string][]string) {
+	within, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var nc *nats.Conn
+	if err := waitUntil(within, 250*time.Millisecond, "the auth service answering after the cut", func() bool {
+		var err error
+		nc, err = s.connect(jsreadAccount, natsgrant.JSReadInbox, "heldroute cut check", nil)
+		return err == nil
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	defer nc.Close()
+	for _, name := range slices.Sorted(maps.Keys(seeded)) {
+		_, found, err := writerhold.StreamInfo(within, nc, name)
+		if err != nil {
+			s.t.Fatalf("read the seeded %s as JSRead after the cut: %v", name, err)
+		}
+		if !found {
+			s.t.Fatalf("the seeded %s is absent after the cut", name)
+		}
+	}
+}
+
+// awaitStreamLeaders waits for every seeded store on each member that hosted it before the cut.
+// Replicated stores must name a leader; a one-copy store needs no election, but must be present.
+// The expected names and placements never come from the post-cut monitoring view.
+func (s *stack) awaitStreamLeaders(ctx context.Context, seeded map[string][]string) {
 	within, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if err := waitUntil(within, 200*time.Millisecond, "every stream's leader on every member", func() bool {
-		var names []string
-		for i, server := range s.servers {
+	if err := waitUntil(within, 200*time.Millisecond, "the seeded stores' leaders on their hosting members", func() bool {
+		for _, server := range s.servers {
 			led, err := s.jszLeaders(within, server)
 			if err != nil {
 				return false
 			}
-			if i == 0 {
-				names = slices.Collect(maps.Keys(led))
-			}
-			for _, name := range names {
-				if led[name] == "" {
+			for name, members := range seeded {
+				if !slices.Contains(members, server.name) {
+					continue
+				}
+				leader, present := led[name]
+				if !present || (len(members) > 1 && leader == "") {
 					return false
 				}
 			}
@@ -890,29 +951,16 @@ func (s *stack) awaitStreamLeaders(ctx context.Context) {
 	}
 }
 
-// jszLeaders reads server's /jsz: each stream it holds, with its group's leader as it sees it.
+// jszLeaders reads server's /jsz: every stream it holds, with an empty leader when none is reported.
 func (s *stack) jszLeaders(ctx context.Context, server natsServer) (map[string]string, error) {
-	var body struct {
-		AccountDetails []struct {
-			Streams []struct {
-				Name    string `json:"name"`
-				Cluster *struct {
-					Leader string `json:"leader"`
-				} `json:"cluster"`
-			} `json:"stream_detail"`
-		} `json:"account_details"`
-	}
+	var body writerhold.Jsz
 	if err := s.monitor(server).Get(ctx, "/jsz?accounts=true&streams=true", &body); err != nil {
 		return nil, err
 	}
 	led := map[string]string{}
-	for _, account := range body.AccountDetails {
+	for _, account := range body.Accounts {
 		for _, stream := range account.Streams {
-			if stream.Cluster != nil {
-				led[stream.Name] = stream.Cluster.Leader
-			} else {
-				led[stream.Name] = ""
-			}
+			led[stream.Name] = stream.Cluster.Leader
 		}
 	}
 	return led, nil
@@ -995,11 +1043,18 @@ func (s *stack) streams(words ...string) result {
 	return s.streamsWith(s.settings, words...)
 }
 
-// streamsWith is streams under settings.
+// streamsWith runs streams under settings, supplying held words a reason before the caller's
+// flags, so an explicit reason still wins. Other words keep their command routing and arguments.
 func (s *stack) streamsWith(settings streamset.Settings, words ...string) result {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(s.t.Context(), commandWithin)
 	defer cancel()
+	if len(words) > 0 {
+		switch words[0] {
+		case "update", "lower", "census":
+			words = slices.Insert(slices.Clone(words), 1, "--reason", "verify the held provisioning route with streams "+words[0])
+		}
+	}
 	return s.command(ctx, "streams", words, append(s.hubFlags(), settingsArgs(settings)...))
 }
 
@@ -1161,15 +1216,16 @@ func (r storeReading) stamps() (version, inputs, id string) {
 	return r.Config.Metadata[topology.VersionMetadataKey], r.Config.Metadata[topology.InputsMetadataKey], r.Config.Metadata[topology.StreamIDMetadataKey]
 }
 
-// readStores reads each of names on nc with STREAM.INFO (streams.StreamInfo). For a bucket it also
-// reads the records each key holds, from a STREAM.INFO filtered to the bucket's keys.
+// readStores reads each of names on nc with STREAM.INFO (writerhold.StreamInfo), resending only
+// unanswered reads within its bound. For a bucket it also reads the records each key holds, from a
+// STREAM.INFO filtered to the bucket's keys.
 func readStores(t *testing.T, nc *nats.Conn, names []string) map[string]storeReading {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	out := map[string]storeReading{}
 	for _, name := range names {
-		info, found, err := streams.StreamInfo(ctx, nc, name)
+		info, found, err := writerhold.StreamInfo(ctx, nc, name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
@@ -1757,24 +1813,41 @@ func (a *admin) fillBucket(ctx context.Context, bucket string, bytes uint64) {
 	a.t.Logf("the setup admin filled %s to %d bytes; one record's overhead is %d bytes", stream, bytes, overhead)
 }
 
-// fillCount stores count messages of one byte on stream, cycling through subjects, and waits for
-// the stream to hold them all.
+// fillCount stores count messages of one byte on stream, cycling through subjects in bounded
+// batches, requiring every JetStream publish acknowledged without retry, then the exact count.
 func (a *admin) fillCount(ctx context.Context, stream string, subjects []string, count uint64) {
 	a.t.Helper()
 	_, start := a.stored(ctx, stream)
-	for i := range count {
-		if err := a.nc.Publish(subjects[int(i%uint64(len(subjects)))], []byte("c")); err != nil {
-			a.t.Fatalf("publish message %d on %s: %v", i, stream, err)
-		}
-		if i%10000 == 9999 {
-			if err := a.nc.FlushTimeout(time.Minute); err != nil {
-				a.t.Fatalf("flush the publishes on %s: %v", stream, err)
+	const batchSize = 1000
+	futures := make([]jetstream.PubAckFuture, 0, batchSize)
+	settle := func() {
+		for _, future := range futures {
+			select {
+			case <-future.Ok():
+			case err := <-future.Err():
+				a.t.Fatalf("acknowledge a publish on %s: %v", stream, err)
+			case <-ctx.Done():
+				a.t.Fatalf("wait for the publishes on %s: %v", stream, ctx.Err())
 			}
 		}
+		futures = futures[:0]
 	}
-	if err := a.nc.FlushTimeout(time.Minute); err != nil {
-		a.t.Fatalf("flush the publishes on %s: %v", stream, err)
+	payload := []byte("c")
+	noRetries := jetstream.WithRetryAttempts(0)
+	for i := range count {
+		if err := ctx.Err(); err != nil {
+			a.t.Fatalf("publish message %d on %s: %v", i, stream, err)
+		}
+		future, err := a.js.PublishAsync(subjects[int(i%uint64(len(subjects)))], payload, noRetries)
+		if err != nil {
+			a.t.Fatalf("publish message %d on %s: %v", i, stream, err)
+		}
+		futures = append(futures, future)
+		if len(futures) == batchSize {
+			settle()
+		}
 	}
+	settle()
 	want := start + count
 	if err := waitUntil(ctx, 250*time.Millisecond, fmt.Sprintf("%s holding %d messages", stream, want), func() bool {
 		_, msgs := a.stored(ctx, stream)
