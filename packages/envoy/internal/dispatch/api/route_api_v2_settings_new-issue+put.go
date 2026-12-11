@@ -1,0 +1,20 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPut, Pattern: "/settings/new-issue", Auth: authAny,
+		Resource: "new-issue", Kind: kindSingleton,
+		Description: "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment.",
+		Handler:     s.putNewIssueSettings,
+		Body:        requestBody{Kind: bodyJSON, Type: putNewIssueSettingsInput{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: newIssueSettings{}},
+		Scope:       scopeDeployment,
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+	}
+})

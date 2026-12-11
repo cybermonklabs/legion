@@ -13,9 +13,9 @@ import (
 
 // The project list at a cut answers each project's delivery-rank setting as the newest project
 // event at the cut carries it, not as project_rank_orders holds it now. RANK's setting is stored
-// as board_rank_alone in SQL, since no route writes it, and a gated-steps write appends a
-// project.updated that carries it; after the cut the setting is stored back as priority_first in
-// SQL, which appends no event. At the cut RANK answers board_rank_alone, and now priority_first.
+// as board_rank_alone directly in SQL, and a gated-steps write appends a project.updated carrying
+// it; after the cut it is stored back as priority_first in SQL, which appends no event. At the cut
+// RANK answers board_rank_alone, and now priority_first.
 // BARE holds the null row its create wrote and answers priority_first at the cut and now.
 func TestTheProjectListAtACutAnswersTheSettingOfTheEventAtTheCut(t *testing.T) {
 	t.Parallel()

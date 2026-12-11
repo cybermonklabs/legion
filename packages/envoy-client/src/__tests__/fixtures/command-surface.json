@@ -1,5 +1,5 @@
 {
-  "commands": 63,
+  "commands": 62,
   "refusals": 38,
   "runs": [
     {
@@ -153,39 +153,25 @@
       "tool": "dispatch_architecture_source",
       "call": "valid",
       "args": {
-        "action": "add",
-        "branch": "main",
-        "project": "CORE",
-        "repo": "acme/infra"
+        "action": "list",
+        "project": "CORE"
       },
       "requests": [
         {
-          "method": "PUT",
-          "path": "/api/v1/projects/CORE/architecture-sources/acme/infra",
+          "method": "GET",
+          "path": "/api/v1/projects/CORE/architecture-sources",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
             "User-Agent": "dispatch-client/0.1.0"
           },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "branch": "main"
-          }
+          "body": null
         }
       ],
       "outcome": "result",
       "text": [
-        "CORE takes acme/infra@main as an architecture source. Dispatch imports it on its five-minute schedule; dispatch architecture-sync --project CORE --repo acme/infra imports it now."
+        "Architecture sources of CORE:",
+        "- acme/infra@main: commit abc1234, 3 components"
       ]
     },
     {
@@ -2107,42 +2093,6 @@
       ]
     },
     {
-      "tool": "dispatch_project_update",
-      "call": "valid",
-      "args": {
-        "project": "CORE",
-        "proven_sessions": "on"
-      },
-      "requests": [
-        {
-          "method": "PUT",
-          "path": "/api/v1/projects/CORE/proven-sessions",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            }
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Project CORE (Core): proven sessions on."
-      ]
-    },
-    {
       "tool": "dispatch_projects",
       "call": "valid",
       "args": {},
@@ -2911,39 +2861,25 @@
       "tool": "dispatch_spec_source",
       "call": "valid",
       "args": {
-        "action": "add",
-        "branch": "main",
-        "project": "CORE",
-        "repo": "acme/app"
+        "action": "list",
+        "project": "CORE"
       },
       "requests": [
         {
-          "method": "PUT",
-          "path": "/api/v1/projects/CORE/spec-sources/acme/app",
+          "method": "GET",
+          "path": "/api/v1/projects/CORE/spec-sources",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
             "User-Agent": "dispatch-client/0.1.0"
           },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "branch": "main"
-          }
+          "body": null
         }
       ],
       "outcome": "result",
       "text": [
-        "CORE names acme/app@main a spec source: a repository whose approved spec it holds."
+        "Spec sources of CORE:",
+        "- acme/app@main"
       ]
     },
     {

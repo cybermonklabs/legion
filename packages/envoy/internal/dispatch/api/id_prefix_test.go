@@ -63,8 +63,7 @@ func seedExec(t *testing.T, database *store.Store, what, query string, args ...a
 	}
 }
 
-// storeRankOrder stores setting as project's delivery-rank setting in its row of
-// project_rank_orders. No route writes the setting, so a test stores it in SQL.
+// storeRankOrder arranges a project's delivery-rank setting directly, without writing an event.
 func storeRankOrder(t *testing.T, database *store.Store, project, setting string) {
 	t.Helper()
 	seedExec(t, database, project+"'s delivery-rank setting", `insert into project_rank_orders (project_key, rank_order) values ($1, $2)

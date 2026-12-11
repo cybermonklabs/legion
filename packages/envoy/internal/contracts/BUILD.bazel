@@ -47,7 +47,6 @@ go_library(
         "dispatch_tool_dispatch_premortem_convert_generated.go",
         "dispatch_tool_dispatch_priorities_generated.go",
         "dispatch_tool_dispatch_project_generated.go",
-        "dispatch_tool_dispatch_project_update_generated.go",
         "dispatch_tool_dispatch_projects_generated.go",
         "dispatch_tool_dispatch_proposed_generated.go",
         "dispatch_tool_dispatch_read_generated.go",

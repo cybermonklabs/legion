@@ -354,9 +354,9 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "legion/daemon")
       return response({ project: segments[3], state_url: "https://daemon.internal.example" });
     if (rest === "architecture-sources") return response([architectureSource()]);
+    if (rest === "spec-sources") return response([specSourceBody(segments[3], "acme/app", "main")]);
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
-    // `dispatch spec-source --action add`: the repository named a spec source on the branch the
-    // call sent.
+    // A config write names the repository and branch in the request.
     if (rest.startsWith("spec-sources/") && method === "PUT") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
       return response(

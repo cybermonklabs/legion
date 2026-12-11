@@ -15,6 +15,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func TestDeliveryRankOrderWritesPersistAndRespectProjectScope(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig.makePrivate(t)
+	issue := rig.issue(t, brokerTestProject, "Rank setting read", map[string]any{"priority": 1})
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/projects/" + brokerTestProject + "/delivery-rank-order"
+		set := rig.send(t, scopedToken, http.MethodPut, path, map[string]any{"rank_order": "board_rank_alone"})
+		if set.Code != http.StatusOK {
+			t.Fatalf("%s set: %d %s", version, set.Code, set.Body.String())
+		}
+		var stored string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select rank_order from project_rank_orders where project_key = $1`, brokerTestProject).Scan(&stored); err != nil || stored != "board_rank_alone" {
+			t.Fatalf("%s stored setting: %q, %v", version, stored, err)
+		}
+		rank := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+brokerTestProject+"/delivery-rank",
+			deliveryRankRequest{Returned: []string{}, Starting: []string{issue}})
+		requireDeliveryRank(t, rank, brokerTestProject, deliveryrank.BoardRankAlone,
+			[]deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{issue}}})
+		var eventRank string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'rank_order' from events where project_key = $1 and type = 'project.updated' order by seq desc limit 1`, brokerTestProject).Scan(&eventRank); err != nil || eventRank != "board_rank_alone" {
+			t.Fatalf("%s project event: %q, %v", version, eventRank, err)
+		}
+		for _, invalid := range []map[string]any{{"rank_order": "wrong"}, {}, {"rank_order": nil}} {
+			bad := rig.send(t, scopedToken, http.MethodPut, path, invalid)
+			if bad.Code != http.StatusBadRequest {
+				t.Fatalf("%s invalid setting %v: %d %s", version, invalid, bad.Code, bad.Body.String())
+			}
+		}
+		var after string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select rank_order from project_rank_orders where project_key = $1`, brokerTestProject).Scan(&after); err != nil || after != stored {
+			t.Fatalf("%s invalid write changed setting: %q, %v", version, after, err)
+		}
+		privatePath := "/api/" + version + "/projects/" + privateTestProject + "/delivery-rank-order"
+		refused := rig.send(t, scopedToken, http.MethodPut, privatePath, map[string]any{"rank_order": "board_rank_alone"})
+		if refused.Code != http.StatusForbidden {
+			t.Fatalf("%s private project write: %d %s", version, refused.Code, refused.Body.String())
+		}
+		reset := rig.send(t, scopedToken, http.MethodPut, path, map[string]any{"rank_order": "priority_first"})
+		if reset.Code != http.StatusOK {
+			t.Fatalf("%s reset: %d %s", version, reset.Code, reset.Body.String())
+		}
+	}
+}
+
 func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

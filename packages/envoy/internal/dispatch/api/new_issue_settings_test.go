@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A deployment that configured neither setting answers both empty, so the bar files an issue
@@ -79,5 +82,122 @@ func TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake(t *testing.T) {
 	deps, err := NewDeps(withDocumentService(t, DepsInput{NewIssueLabel: " from-the-bar ", NewIssueSession: " sess-1 "}))
 	if err != nil || deps.NewIssueLabel != "from-the-bar" || deps.NewIssueSession != "sess-1" {
 		t.Fatalf("settings with blanks around them = %q, %q, %v; want them trimmed", deps.NewIssueLabel, deps.NewIssueSession, err)
+	}
+}
+
+func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
+	t.Parallel()
+	s := &server{}
+	for _, tc := range []struct {
+		name, method, body string
+		handler            http.HandlerFunc
+	}{
+		{"read", http.MethodGet, "", s.getNewIssueSettings},
+		{"write", http.MethodPut, `{"label":"intake","session":""}`, s.putNewIssueSettings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(tc.method, "/api/v1/settings/new-issue", strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", "application/json")
+			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			if tc.method == http.MethodPut {
+				label, session := "intake", ""
+				request = withDecodedV2(request, &v2Request{body: putNewIssueSettingsInput{Label: &label, Session: &session}, bodyRead: true})
+			}
+			answer := httptest.NewRecorder()
+			tc.handler(answer, request)
+			if code, _ := refusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != "DATABASE_UNAVAILABLE" {
+				t.Fatalf("%s: status=%d body=%s, want DATABASE_UNAVAILABLE", tc.name, answer.Code, answer.Body.String())
+			}
+		})
+	}
+}
+
+func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
+	t.Parallel()
+	s := &server{}
+	label, session := "intake", ""
+	for _, tc := range []struct {
+		name    string
+		body    any
+		handler http.HandlerFunc
+	}{
+		{"new-issue", putNewIssueSettingsInput{Label: &label, Session: &session}, s.putNewIssueSettings},
+		{"rank-order", deliveryRankOrderInput{RankOrder: "priority_first"}, s.putDeliveryRankOrder},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPut, "/api/v2/settings/test", strings.NewReader("not JSON"))
+			request.Header.Set("Content-Type", "application/json")
+			request.SetPathValue("key", "CORE")
+			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = withDecodedV2(request, &v2Request{body: tc.body, bodyRead: true})
+			answer := httptest.NewRecorder()
+			tc.handler(answer, request)
+			if code, _ := refusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != "DATABASE_UNAVAILABLE" {
+				t.Fatalf("%s: status=%d body=%s, want decoded request to reach DATABASE_UNAVAILABLE", tc.name, answer.Code, answer.Body.String())
+			}
+		})
+	}
+}
+
+func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
+	t.Parallel()
+	first, database, _ := newTestServer(t, testServerOptions{newIssueLabel: "environment", newIssueSession: "env-session"})
+	second, _, _ := newTestServer(t, testServerOptions{store: database, newIssueLabel: "environment", newIssueSession: "env-session"})
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/settings/new-issue"
+		if got := decodeBody[newIssueSettings](t, dispatchRequest(t, second, http.MethodGet, path, nil, "alice")); got.Label != "environment" || got.Session != "env-session" {
+			t.Fatalf("%s fallback: %+v", version, got)
+		}
+		response := dispatchRequest(t, first, http.MethodPut, path,
+			map[string]any{"label": "written-" + version, "session": "session-2"}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s write: %d %s", version, response.Code, response.Body.String())
+		}
+		got := decodeBody[newIssueSettings](t, dispatchRequest(t, second, http.MethodGet, path, nil, "alice"))
+		if got.Label != "written-"+version || got.Session != "session-2" {
+			t.Fatalf("%s second server read: %+v", version, got)
+		}
+		restarted, _, _ := newTestServer(t, testServerOptions{store: database, newIssueLabel: "different-environment", newIssueSession: "other-session"})
+		if read := decodeBody[newIssueSettings](t, dispatchRequest(t, restarted, http.MethodGet, path, nil, "alice")); read != got {
+			t.Fatalf("%s restarted server did not use stored values: %+v", version, read)
+		}
+		for _, bad := range []map[string]any{
+			{"label": "x", "session": "not a session"},
+			{"label": strings.Repeat("x", contracts.IssueLabelMax+1), "session": ""},
+			{"label": "missing-session"},
+			{"session": "session-2"},
+			{"label": nil, "session": ""},
+			{"label": "", "session": nil},
+		} {
+			refused := dispatchRequest(t, first, http.MethodPut, path, bad, "alice")
+			if refused.Code != http.StatusBadRequest {
+				t.Fatalf("%s invalid write: %d %s", version, refused.Code, refused.Body.String())
+			}
+			if read := decodeBody[newIssueSettings](t, dispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read != got {
+				t.Fatalf("%s refused write changed value: %+v", version, read)
+			}
+		}
+		cleared := dispatchRequest(t, first, http.MethodPut, path, map[string]any{"label": "", "session": ""}, "alice")
+		if cleared.Code != http.StatusOK {
+			t.Fatalf("%s clear: %d %s", version, cleared.Code, cleared.Body.String())
+		}
+		if read := decodeBody[newIssueSettings](t, dispatchRequest(t, second, http.MethodGet, path, nil, "alice")); read.Label != "" || read.Session != "" {
+			t.Fatalf("%s clear restored environment: %+v", version, read)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `delete from new_issue_settings`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestNewIssueSettingsRefuseProjectScopedCredentials(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/settings/new-issue"
+		response := rig.send(t, scopedToken, http.MethodPut, path, map[string]any{"label": "x", "session": ""})
+		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != "PROJECT_SCOPE_DEPLOYMENT" {
+			t.Fatalf("%s scoped write: %d %s", version, response.Code, response.Body.String())
+		}
 	}
 }

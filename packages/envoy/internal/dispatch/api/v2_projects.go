@@ -97,7 +97,7 @@ type projectV2 struct {
 	// ProvenSessions is model.Project's ProvenSessions: the project's proven-sessions setting,
 	// which PATCH /api/v2/projects/{key} writes.
 	ProvenSessions bool `json:"proven_sessions"`
-	// RankOrder is model.Project's read-only delivery-rank setting.
+	// RankOrder is model.Project's delivery-rank setting, read-only in this project representation.
 	RankOrder       string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
 	CreatedAt       time.Time `json:"created_at"`
 	DefaultAssignee *string   `json:"default_assignee,omitempty"`

@@ -722,7 +722,9 @@ export function parseCommand(
         if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
           bareDashes.add(flag);
           problems.push(
-            `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
+            tool === "dispatch_config"
+              ? `${fieldFlag(tool, field)} - is not accepted. Give the literal ${fieldFlag(tool, field)}; dispatch config does not read values from stdin.`
+              : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
         }
         break;

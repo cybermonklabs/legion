@@ -19,7 +19,9 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -113,11 +115,41 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 // PROJECT_NOT_FOUND.
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
-	if !s.decodeOptionalJSON(w, r, &input) {
+	var ignored string
+	if r.Body != nil && r.Body != http.NoBody {
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
+		switch {
+		case err != nil:
+			ignored = "unreadable"
+		case int64(len(data)) > maxJSONRequestBytes:
+			ignored = "oversized"
+		case len(data) > 0 && !json.Valid(data):
+			ignored = "non-JSON"
+		case len(data) > 0:
+			// A valid object may name an actor; other JSON was ignored before this field existed.
+			var envelope struct {
+				Actor json.RawMessage `json:"actor"`
+			}
+			if json.Unmarshal(data, &envelope) == nil && len(envelope.Actor) > 0 && string(envelope.Actor) != "null" {
+				if refusal := unstorableJSON("actor", envelope.Actor); refusal != nil {
+					s.writeHandlerError(w, r, refusal)
+					return
+				}
+				var supplied model.Actor
+				if err := json.Unmarshal(envelope.Actor, &supplied); err != nil {
+					writeError(w, r, apicode.InvalidJSON, "actor must be an object")
+					return
+				}
+				input.Actor = &supplied
+			}
+		}
+	}
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
 		return
 	}
-	if _, ok := s.requireActor(w, r, input.Actor); !ok {
-		return
+	if ignored != "" {
+		slog.Warn("dispatch: ignored "+ignored+" daemon DELETE body", "caller", actor.ID, "caller_kind", actor.Kind, "project", r.PathValue("key"))
 	}
 	project, ok := s.legionProject(w, r)
 	if !ok {

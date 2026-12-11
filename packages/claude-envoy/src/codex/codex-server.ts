@@ -341,7 +341,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "premortem-convert": SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
-  "project-update": SESSION_COMMAND,
   projects: SESSION_COMMAND,
   proposed: SESSION_COMMAND,
   proxy: {

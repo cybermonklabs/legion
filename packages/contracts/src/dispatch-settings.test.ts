@@ -21,6 +21,29 @@ const OMITTED: Record<string, string> = {
     "Cross-project aggregate; config reads each project's sources through the project route.",
   "POST /api/v1/settings/new-issue/_test":
     "Test-only process-local hook, not a production setting write.",
+  "GET /api/v1/going/capability":
+    "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
+  "GET /api/v1/credentials/capabilities":
+    "Relays the broker's RFC 8414 capabilities, not a setting owned by Dispatch.",
+};
+
+const OMITTED_V2: Record<string, string> = {
+  "GET /api/v2/settings/text-model":
+    "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
+  "GET /api/v2/settings/credential-broker":
+    "Relays the broker's RFC 8414 capabilities, not a setting owned by Dispatch.",
+  "PATCH /api/v2/projects/{key}":
+    "Alternative atomic route for the declared project settings; config writes their individual v1 routes.",
+  "PUT /api/v2/projects/{key}/controller":
+    "Operational controller publication, not a configuration setting.",
+  "POST /api/v2/projects/{key}/architecture-syncs":
+    "Imports architecture sources; dispatch architecture-sync sends the equivalent v1 action.",
+  "POST /api/v2/projects/{key}/artifacts":
+    "Creates an artifact, not a configuration setting.",
+  "POST /api/v2/projects/{key}/delivery-rank":
+    "Computes a delivery order without writing a setting.",
+  "POST /api/v2/projects/{key}/related-searches":
+    "Searches related issues without writing a setting.",
 };
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
@@ -40,6 +63,8 @@ function settingOperations(paths?: OpenApiPaths): string[] {
     /^\/api\/v1\/projects\/\{key\}\/(?:legion\/daemon|architecture-source|spec-source)/;
   return Object.entries(catalogue).flatMap(([path, methods]) =>
     path.startsWith("/api/v1/settings/") ||
+    path === "/api/v1/going/capability" ||
+    path === "/api/v1/credentials/capabilities" ||
     nestedSetting.test(path) ||
     (projectResource.test(path) && ("put" in methods || "delete" in methods))
       ? Object.keys(methods).map((method) => `${method.toUpperCase()} ${path}`)
@@ -96,4 +121,41 @@ test("a new project-setting family is detected and an omitted operational route 
   );
   expect(operations).toContain("PUT /api/v1/projects/{key}/controller");
   expect(OMITTED["PUT /api/v1/projects/{key}/controller"]).toBeTruthy();
+});
+
+test("v2 setting and project write routes have a declared v1 twin or an explicit omission", () => {
+  const v2 = (JSON.parse(
+    openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))
+  ) as { paths: OpenApiPaths }).paths;
+  const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
+  const candidates = Object.entries(v2).flatMap(([path, methods]) =>
+    Object.keys(methods)
+      .filter((method) =>
+        path.startsWith("/api/v2/settings/") ||
+        (path.startsWith("/api/v2/projects/{key}") && method !== "get")
+      )
+      .map((method) => `${method.toUpperCase()} ${path}`)
+  );
+  expect(candidates.length).toBeGreaterThan(10);
+  expect(candidates).toContain("GET /api/v2/settings/text-model");
+  expect(candidates).toContain("GET /api/v2/settings/credential-broker");
+  expect(candidates.filter((operation) =>
+    !OMITTED_V2[operation] && !declared.has(operation.replace("/api/v2/", "/api/v1/"))
+  )).toEqual([]);
+  expect(Object.entries(OMITTED_V2).every(([operation, reason]) => candidates.includes(operation) && reason.length > 0)).toBe(true);
+});
+
+test("every declared v1 operation is present in the server catalogue", () => {
+  const v1 = (JSON.parse(
+    openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))
+  ) as { paths: OpenApiPaths }).paths;
+  const missing = (operations: Iterable<string>) => [...operations].filter((operation) => {
+    const [method = "", path = ""] = operation.split(" ");
+    return !Object.hasOwn(v1[path] ?? {}, method.toLowerCase());
+  });
+  const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
+  expect(missing(declared)).toEqual([]);
+  expect(missing([...declared, "GET /api/v1/settings/nonexistent"])).toEqual([
+    "GET /api/v1/settings/nonexistent",
+  ]);
 });

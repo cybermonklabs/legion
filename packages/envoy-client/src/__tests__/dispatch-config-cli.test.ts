@@ -48,8 +48,8 @@ beforeEach(() => {
         path === "/api/v1/projects/CORE/spec-sources"
       )
         return Response.json([]);
-      if (path === "/api/v1/settings/delivery" || path === "/api/v1/settings/new-issue")
-        return Response.json(null);
+      if (path === "/api/v1/settings/delivery") return Response.json(null);
+      if (path === "/api/v1/settings/new-issue") return Response.json({ label: "", session: "" });
       if (path !== "/api/v1/projects/CORE/legion/daemon") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       }
@@ -169,6 +169,11 @@ describe("dispatch config through the CLI", () => {
       );
       expect(result.code).toBe(1);
       expect(result.stdout + result.stderr).toContain("AskGate");
+      const message = result.stdout + result.stderr;
+      expect(message).toContain("dispatch config set");
+      expect(message).toContain("single quotes");
+      expect(message).not.toContain("--value-file");
+      expect(message).not.toContain("AskGate reviews");
       expect(requests).toEqual([]);
     }
   );
@@ -180,6 +185,10 @@ describe("dispatch config through the CLI", () => {
       writeAskgateRecord(join(home, "sessions", session), selfOwner(home), mode);
       const unset = await run("config", "unset", "legion-daemon", "--project", "CORE");
       expect(unset.code).toBe(1);
+      const message = unset.stdout + unset.stderr;
+      expect(message).toContain("dispatch config unset");
+      expect(message).not.toContain("--value-file");
+      expect(message).not.toContain("AskGate reviews");
       expect(unset.stdout + unset.stderr).toContain("AskGate");
       expect(requests).toEqual([]);
       expect(current).toBe("https://daemon.internal.example");
@@ -247,6 +256,18 @@ describe("dispatch config through the CLI", () => {
     expect(requests).toEqual([]);
   });
 
+  test.each([
+    ["set", "not-a-setting", "value", "--project", "CORE"],
+    ["set", "legion-daemon", "https://daemon.internal.example"],
+    ["set", "architecture-sources/owner/repo", " ", "--project", "CORE"],
+    ["set", "delivery", "[]"],
+    ["unset", "default-assignee", "--project", "CORE"],
+  ])("refuses invalid config inputs before making a request: %j", async (...args) => {
+    const result = await run("config", ...args);
+    expect(result.code).toBe(2);
+    expect(requests).toEqual([]);
+  });
+
   test("list without a project names every setting and scopes unavailable project values", async () => {
     const result = await run("config", "list");
     expect(result.code).toBe(0);
@@ -259,7 +280,7 @@ describe("dispatch config through the CLI", () => {
       { setting: "architecture-sources", scope: "project" },
       { setting: "spec-sources", scope: "project" },
       { setting: "delivery-rank-order", scope: "project" },
-      { setting: "new-issue", scope: "deployment", value: null },
+      { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
       { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(result.stderr).toContain("--project KEY");
@@ -291,7 +312,7 @@ describe("dispatch config through the CLI", () => {
       { setting: "architecture-sources", scope: "project", value: [] },
       { setting: "spec-sources", scope: "project", value: [] },
       { setting: "delivery-rank-order", scope: "project", value: "priority_first" },
-      { setting: "new-issue", scope: "deployment", value: null },
+      { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
       { setting: "delivery", scope: "deployment", value: null },
     ]);
     expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
@@ -338,10 +359,10 @@ describe("dispatch config through the CLI", () => {
       }
     }
   );
-  test("reads settings Dispatch does not let callers change", async () => {
+  test("reads deployment and project settings", async () => {
     const newIssue = await run("config", "get", "new-issue");
     expect(newIssue.code).toBe(0);
-    expect(newIssue.stdout).toContain("null");
+    expect(JSON.parse(newIssue.stdout)).toEqual({ label: "", session: "" });
     const rank = await run("config", "get", "delivery-rank-order", "--project", "CORE");
     expect(rank.code).toBe(0);
     expect(rank.stdout).toContain("priority_first");

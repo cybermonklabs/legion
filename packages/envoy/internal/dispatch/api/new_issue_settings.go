@@ -1,8 +1,12 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -10,14 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// newIssueSettings is what the dashboard's search bar needs to file a person's typed words as an
-// issue when those words match nothing it found: the label that issue carries and the session it
-// is routed to, as the deployment configured them (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL,
-// DISPATCH_NEW_ISSUE_SESSION). Each is empty where the deployment set none: with no label the
-// issue carries none, and with no session the bar makes the issue and starts no conversation on
-// it. The bar writes the issue through the routes every other client writes through
-// (POST /api/v1/issues and the issue's own artifact, patch and message routes), so this read is
-// the only thing the configuration adds to the API.
+// newIssueSettings is the label and session the search bar uses for a new issue. A stored pair
+// takes precedence over the deployment's environment; no stored row preserves that environment.
 type newIssueSettings struct {
 	Label   string `json:"label"`
 	Session string `json:"session"`
@@ -26,9 +24,7 @@ type newIssueSettings struct {
 // newIssueSettingsFrom trims the two settings and answers them with the name of the first field
 // the bar could not use: "label" where the label is longer than one an issue may carry, "session"
 // where the session id names no route, and "" where both are usable. The first problem wins, as
-// each boundary refused on its own before. Both trust boundaries check here - the deployment's
-// environment at boot (NewDeps) and the test hook's request body (setNewIssueSettings) - and each
-// states its own refusal, because a startup error and a 400 are read by different people.
+// each boundary refuses on its own: boot, the test hook, and the settings write.
 func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	set := newIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
 	if itemblocks.Units16(set.Label) > contracts.IssueLabelMax {
@@ -42,13 +38,21 @@ func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	return set, ""
 }
 
-// configuredNewIssue is what the two settings stand at now: what the test hook last set, else
-// what the deployment configured.
-func (s *server) configuredNewIssue() newIssueSettings {
+// configuredNewIssue is the test override, else the stored pair, else the environment.
+func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 	if set := s.newIssueOverride.Load(); set != nil {
-		return *set
+		return *set, nil
 	}
-	return newIssueSettings{Label: s.deps.NewIssueLabel, Session: s.deps.NewIssueSession}
+	pool, err := s.readyPool()
+	if err != nil {
+		return newIssueSettings{}, err
+	}
+	var set newIssueSettings
+	err = pool.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return newIssueSettings{Label: s.deps.NewIssueLabel, Session: s.deps.NewIssueSession}, nil
+	}
+	return set, err
 }
 
 // getNewIssueSettings is GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue.
@@ -56,7 +60,12 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.configuredNewIssue())
+	set, err := s.configuredNewIssue(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, set)
 }
 
 // newIssueSettingsInput is the body of POST /api/v1/settings/new-issue/_test and of POST
@@ -70,13 +79,9 @@ type newIssueSettingsInput struct {
 	Session string `json:"session" required:"true"`
 }
 
-// setNewIssueSettings is POST /api/v1/settings/new-issue/_test and POST
-// /api/v2/_test/settings/new-issue, {label, session}: from now on this process answers GET
-// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue with these two values in place of
-// the ones its environment set, so a browser test can read the bar with a label and a session
-// configured and then with the session cleared, which no deployment setting can change while the
-// server runs. It acts on the process the call lands on, as the slow-write hook does. Test-only:
-// mounted only under Deps.TestHooksEnabled.
+// setNewIssueSettings is the test-only POST hook. It replaces the answer on this process,
+// without changing the stored setting, so a browser test can try both configured and cleared
+// values. It is mounted only under Deps.TestHooksEnabled.
 func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -98,5 +103,53 @@ func (s *server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.newIssueOverride.Store(&set)
+	WriteJSON(w, http.StatusOK, set)
+}
+
+type putNewIssueSettingsInput struct {
+	Label   *string      `json:"label" required:"true"`
+	Session *string      `json:"session" required:"true"`
+	Actor   *model.Actor `json:"actor"`
+}
+
+func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
+	input := v2Body[putNewIssueSettingsInput](r)
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	if input.Label == nil || input.Session == nil {
+		writeError(w, r, apicode.InvalidBody, "label and session are required; send an empty string to clear either")
+		return
+	}
+	set, problem := newIssueSettingsFrom(*input.Label, *input.Session)
+	switch problem {
+	case "label":
+		writeError(w, r, apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
+		return
+	case "session":
+		writeError(w, r, apicode.InvalidBody, "session must be a session id, or empty for no conversation")
+		return
+	}
+	by, err := json.Marshal(actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	_, err = pool.Exec(r.Context(), `
+		insert into new_issue_settings (singleton, label, session, updated_by)
+		values (true, $1, $2, $3)
+		on conflict (singleton) do update set label = excluded.label, session = excluded.session,
+			updated_by = excluded.updated_by, updated_at = now()
+	`, set.Label, set.Session, by)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, set)
 }

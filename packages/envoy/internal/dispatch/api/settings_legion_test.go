@@ -111,6 +111,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 	}{
 		{"missing actor", `{}`, "ACTOR_KIND"},
 		{"session actor", `{"actor":{"kind":"session","id":"session-1"}}`, "INVALID_PROJECT"},
+		{"unstorable actor", `{"actor":{"kind":"session","id":"bad\u0000id"}}`, "NUL_CHARACTER"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
@@ -121,6 +122,48 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 			server.deleteLegionSetting(res, req)
 			if res.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, res).Code != tc.code {
 				t.Fatalf("status=%d body=%s, want 400 %s", res.Code, res.Body.String(), tc.code)
+			}
+		})
+	}
+}
+
+// A legacy DELETE body was ignored before the actor field existed. It remains accepted, and the
+// warning identifies who sent it so operators can find callers before a later refusal.
+func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
+	// Not parallel: captureLog replaces the process-wide logger.
+	handler := newTestHandler(t)
+	seedLegionProjects(t, handler, "CORE")
+	logged := captureLog(t)
+	for _, tc := range []struct {
+		name, version, contentType, body string
+		warn                             bool
+	}{
+		{"plain text", "v1", "text/plain", "legacy payload", true},
+		{"malformed JSON", "v2", "application/json", "{not-json", true},
+		{"JSON without actor", "v2", "application/json", `{"legacy":"value"}`, false},
+		{"no body", "v1", "application/json", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/api/" + tc.version + "/projects/CORE/legion/daemon"
+			written := dispatchRequest(t, handler, http.MethodPut, path, map[string]string{"state_url": "https://daemon.internal.example"}, "alice")
+			if written.Code != http.StatusOK {
+				t.Fatalf("set daemon: status=%d body=%s", written.Code, written.Body.String())
+			}
+			before := len(logged.String())
+			request := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", tc.contentType)
+			request.Header.Set("X-Dispatch-User", "alice")
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if answer.Code != http.StatusNoContent {
+				t.Fatalf("delete with legacy body: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+			log := logged.String()[before:]
+			if tc.warn && (!strings.Contains(log, "ignored non-JSON daemon DELETE body") || !strings.Contains(log, "caller=alice")) {
+				t.Fatalf("warning = %q, want ignored body and caller=alice", log)
+			}
+			if !tc.warn && strings.Contains(log, "ignored non-JSON daemon DELETE body") {
+				t.Fatalf("empty body produced warning: %q", log)
 			}
 		})
 	}

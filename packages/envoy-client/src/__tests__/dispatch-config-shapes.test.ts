@@ -27,6 +27,7 @@ let project: {
 let assignee: string;
 let sources: Record<string, Record<string, string>>;
 let delivery: Record<string, unknown> | null;
+let newIssue: { label: string; session: string };
 let multipleProjects: boolean;
 
 beforeEach(() => {
@@ -37,6 +38,7 @@ beforeEach(() => {
   sources = { "architecture-sources": {}, "spec-sources": {} };
   delivery = null;
   multipleProjects = false;
+  newIssue = { label: "", session: "" };
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -82,6 +84,12 @@ beforeEach(() => {
         if (request.method === "PUT") delivery = { ...body, actor: undefined };
         return Response.json(delivery);
       }
+      if (path === "/api/v1/settings/new-issue") {
+        if (request.method === "PUT") {
+          newIssue = { label: String(body?.label), session: String(body?.session) };
+        }
+        return Response.json(newIssue);
+      }
       const prefix = "/api/v1/projects/CORE/";
       if (!path.startsWith(prefix))
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
@@ -95,6 +103,8 @@ beforeEach(() => {
         project.proven_sessions = request.method === "PUT";
       } else if (rest === "default-assignee" && request.method === "PUT") {
         assignee = body?.assignee as string;
+      } else if (rest === "delivery-rank-order" && request.method === "PUT") {
+        project.rank_order = body?.rank_order as string;
       } else {
         const [kind, owner, repo] = rest.split("/");
         if (!kind || !Object.hasOwn(sources, kind))
@@ -220,6 +230,37 @@ describe("config setting shapes through the CLI", () => {
     }
     expect(missingList.stdout).not.toContain("other/wrong");
     expect(missingList.stdout).not.toContain("wrong@example.com");
+  });
+
+  test("sets and resets the delivery rank order", async () => {
+    const set = await run("set", "delivery-rank-order", "board_rank_alone", "--project", "CORE");
+    expect(set.code, set.stdout + set.stderr).toBe(0);
+    await expectValue("delivery-rank-order", "board_rank_alone");
+    const unset = await run("unset", "delivery-rank-order", "--project", "CORE");
+    expect(unset.code, unset.stdout + unset.stderr).toBe(0);
+    await expectValue("delivery-rank-order", "priority_first");
+    expect(requests.filter(({ method }) => method === "PUT").map(({ path, body }) => ({ path, rank_order: body?.rank_order }))).toEqual([
+      { path: "/api/v1/projects/CORE/delivery-rank-order", rank_order: "board_rank_alone" },
+      { path: "/api/v1/projects/CORE/delivery-rank-order", rank_order: "priority_first" },
+    ]);
+  });
+
+  test("sets and clears the new-issue defaults", async () => {
+    const value = { label: "intake", session: "session-1" };
+    const set = await run("set", "new-issue", JSON.stringify(value));
+    expect(set.code, set.stdout + set.stderr).toBe(0);
+    const read = await run("get", "new-issue");
+    expect(read.code).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(value);
+    const unset = await run("unset", "new-issue");
+    expect(unset.code, unset.stdout + unset.stderr).toBe(0);
+    const cleared = await run("get", "new-issue");
+    expect(cleared.code).toBe(0);
+    expect(JSON.parse(cleared.stdout)).toEqual({ label: "", session: "" });
+    expect(requests.filter(({ method }) => method === "PUT").map(({ path, body }) => ({ path, label: body?.label, session: body?.session }))).toEqual([
+      { path: "/api/v1/settings/new-issue", label: "intake", session: "session-1" },
+      { path: "/api/v1/settings/new-issue", label: "", session: "" },
+    ]);
   });
 
   test("round-trips the default repository, gated steps and proven sessions", async () => {

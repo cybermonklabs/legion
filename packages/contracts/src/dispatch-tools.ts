@@ -1167,9 +1167,9 @@ export const PROJECT_KEY_RULE =
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
- *  `dispatch_project_update` and `dispatch_plans`, which send it in the request path, and
- *  `dispatch_search` past an empty one. A missing project is each schema's own refusal. */
+ *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank` and
+ *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one.
+ *  A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { project } = value as { readonly project?: unknown };
@@ -1178,35 +1178,11 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
 
-/** A GitHub repository as `owner/name`, as the three source commands send it in a request path:
- *  `dispatch architecture-sync --repo` in
- *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
- *  `dispatch architecture-source --repo` in
- *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}`, and
- *  `dispatch spec-source --repo` in `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`. A name
- *  of `.` or `..` would resolve away as a path segment, so it is refused here rather than sent;
- *  the server holds the rest of GitHub's rule (`parseSourceRepo`) for both kinds of source. The
- *  owner takes an underscore, since a managed user's login ends in `_<shortcode>`
- *  (`mona-cat_octo`): the server takes a source in such an account, and a refusal here would put
- *  it out of reach of the commands, an architecture source saved and never synced. */
+/** A GitHub repository as `owner/name`, as architecture-sync and config send it in a request
+ *  path. A name of `.` or `..` would resolve away as a path segment. The server holds the rest
+ *  of GitHub's rule (`parseSourceRepo`) for both kinds of source. The owner takes an underscore,
+ *  since a managed user's login ends in `_<shortcode>` (`mona-cat_octo`). */
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
-
-const sourceActionValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const { action, repo, branch } = value as {
-      readonly action?: unknown;
-      readonly repo?: unknown;
-      readonly branch?: unknown;
-    };
-    if (action === "list") return repo === undefined && branch === undefined;
-    if (typeof repo !== "string" || !SOURCE_REPO_PATTERN.test(repo)) return false;
-    return action === "add"
-      ? typeof branch === "string" && branch.trim() !== ""
-      : branch === undefined;
-  },
-  message:
-    "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-};
 
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 
@@ -1420,7 +1396,17 @@ function configProblem(value: unknown): string | undefined {
     input.value !== "false"
   )
     return "Expected true or false.";
-  if (action === "set" && (entry.shape === "json" || entry.shape === "object")) {
+  if (
+    action === "set" &&
+    name === "delivery-rank-order" &&
+    input.value !== "priority_first" &&
+    input.value !== "board_rank_alone"
+  )
+    return "Expected priority_first or board_rank_alone.";
+  if (
+    action === "set" &&
+    (entry.shape === "json" || entry.shape === "object" || name === "new-issue")
+  ) {
     try {
       const parsed: unknown = JSON.parse(input.value as string);
       if (entry.shape === "json" && !Array.isArray(parsed)) return "Expected a JSON array.";
@@ -1429,6 +1415,15 @@ function configProblem(value: unknown): string | undefined {
         (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       )
         return "Expected a JSON object.";
+      if (
+        name === "new-issue" &&
+        (parsed === null ||
+          typeof parsed !== "object" ||
+          Array.isArray(parsed) ||
+          typeof (parsed as Record<string, unknown>).label !== "string" ||
+          typeof (parsed as Record<string, unknown>).session !== "string")
+      )
+        return "Expected a JSON object with string label and session.";
     } catch {
       return "Expected valid JSON.";
     }
@@ -3369,8 +3364,16 @@ export const dispatchToolSpecs = [
     description:
       "Read or change Dispatch settings. Use dispatch config list, get, set or unset. " +
       "The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. " +
-      "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. Structured values are JSON. " +
-      "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared.",
+      "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. " +
+      "Removing a spec source or moving it to another branch requires the person scope. " +
+      "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync; " +
+      "removing it also removes the components it projected. Structured values are JSON. " +
+      "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
+      "delivery-rank-order takes priority_first or board_rank_alone; unset restores priority_first. " +
+      "new-issue takes a JSON object with string label and session; unset clears both to empty strings. " +
+      "Turning proven-sessions off requires the person scope. Enable it only after the project's daemon " +
+      "and pods use their own tokens: enabling it earlier blocks architect and role-holder writes " +
+      "using the shared token and records results made with that token without a role.",
     arguments: (z) => ({
       action: z.enum(["list", "get", "set", "unset"]).describe("Action to take."),
       setting: z.string().describe("Setting name.").optional(),
@@ -3557,37 +3560,6 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
-    name: "dispatch_project_update",
-    example: { project: "CORE", proven_sessions: "on" },
-    description:
-      "Turn a project's proven-sessions setting on or off. With it on, an architect's write of an " +
-      "issue's spec or Verification document passes only on a credential that proves the " +
-      "architect's session. A role-holder publication then passes only on a credential that " +
-      "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
-      "broker token that names P. A result recorded on an issue of the project then stores the " +
-      "role its session holds only on a credential that proves that session, and no role on any " +
-      "other. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
-      "any credential that may write the project's issues may send. off sends DELETE on the same " +
-      "path, which needs the person scope: a credential without it is refused with 403 " +
-      "OAUTH_SCOPE_REQUIRED, and the shared token and a pod's token hold none. A token scoped to " +
-      "another project turns the setting on, as the shared token does, and off only with the " +
-      "person scope. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
-      "does not exist and for a private project that it does not name. Only the project's " +
-      "roll-out issue turns it on, once the project's daemon and pods write with their own " +
-      "tokens. Turned on before that, it stops every architect write and every role-holder " +
-      "publication on the shared token, and stores every result recorded on the shared token " +
-      "with no role, until a person turns it off. The answer names the " +
-      "project and the setting as Dispatch stored it.",
-    arguments: (z) => ({
-      project: z.string().describe("Project key whose setting to change, such as CORE."),
-      proven_sessions: z
-        .enum(["on", "off"])
-        .describe("on turns the setting on; off turns it off and needs the person scope."),
-    }),
-    validation: projectKeyValidation,
-    strict: true,
-  },
-  {
     name: "dispatch_priorities",
     example: {},
     description:
@@ -3628,7 +3600,7 @@ export const dispatchToolSpecs = [
       "was saved again on another branch and has not imported from it yet, or that it never " +
       "imported), and a credential or branch problem is that source's failed line, or with repo " +
       "the error 409 SOURCE_ACCESS. Sources are saved in Settings or with " +
-      "dispatch architecture-source --action add " +
+      "dispatch config set architecture-sources/<owner>/<repo> <branch> --project <KEY> " +
       "(PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}); " +
       "404 SOURCE_NOT_FOUND when the project has none, or none for that repository.",
     arguments: (z) => ({
@@ -3651,68 +3623,28 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_architecture_source",
-    example: { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+    example: { action: "list", project: "CORE" },
     description:
-      "Add, list or remove the architecture sources of a project: the repositories whose " +
-      ".dispatch/architecture/ files make its component model, one source per repository, each " +
-      "read from a branch. action add names repo a source read from branch, or moves it to that " +
-      "branch, once Dispatch proves its GitHub App can read repo and branch is the name of one of " +
-      "its branches; otherwise add is 409 SOURCE_ACCESS (a SHA, HEAD or a refs/ path included) " +
-      "and nothing is written. A source saved again keeps its components until its next import. " +
-      "add imports nothing: the server's five-minute schedule or dispatch architecture-sync does. " +
-      "list prints each source as owner/repo@branch with its last imported commit, its component " +
-      "count and its last error. remove takes repo off the list with the components it " +
-      "projected; every other source's components stay. 404 SOURCE_NOT_FOUND when remove names " +
-      "no source of the project.",
+      "List a project's architecture sources, repositories whose .dispatch/architecture/ files " +
+      "make its component model. Each line names the branch, last imported commit, component " +
+      "count and last error. Use dispatch config set or unset architecture-sources/<owner>/<repo> " +
+      "to change sources.",
     arguments: (z) => ({
-      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
-      project: z
-        .string()
-        .describe("Project key whose architecture sources to change or list, such as CORE."),
-      repo: z
-        .string()
-        .describe(
-          "The repository, owner/name, that add names or remove takes off; list takes none."
-        )
-        .optional(),
-      branch: z
-        .string()
-        .describe(
-          "The branch whose .dispatch/architecture/ files the source imports; add needs it."
-        )
-        .optional(),
+      action: z.enum(["list"]).describe("list the sources."),
+      project: z.string().describe("Project key whose architecture sources to list, such as CORE."),
     }),
-    validation: sourceActionValidation,
     strict: true,
   },
   {
     name: "dispatch_spec_source",
-    example: { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+    example: { action: "list", project: "CORE" },
     description:
-      "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. " +
-      "action add names repo a spec source read from branch, or moves it to that branch; list prints each " +
-      "source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read " +
-      "repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). " +
-      "remove, and an add that moves a source to another branch, need the person scope: a credential " +
-      "without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 " +
-      "SOURCE_NOT_FOUND when remove names no source of the project.",
+      "List the repositories whose approved spec a project holds. Use dispatch config set or " +
+      "unset spec-sources/<owner>/<repo> to change sources.",
     arguments: (z) => ({
-      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
-      project: z
-        .string()
-        .describe("Project key whose spec sources to change or list, such as CORE."),
-      repo: z
-        .string()
-        .describe(
-          "The repository, owner/name, that add names or remove takes off; list takes none."
-        )
-        .optional(),
-      branch: z
-        .string()
-        .describe("The branch whose files The Spec of the repository is read from; add needs it.")
-        .optional(),
+      action: z.enum(["list"]).describe("list the sources."),
+      project: z.string().describe("Project key whose spec sources to list, such as CORE."),
     }),
-    validation: sourceActionValidation,
     strict: true,
   },
   {

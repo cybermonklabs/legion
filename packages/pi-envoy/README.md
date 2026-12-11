@@ -861,6 +861,9 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
   as above: a name whose extension is `.md` or `.markdown`, or a name with no extension and a path
   that, as the command resolves it, ends in `.md` or `.markdown`
 
+`dispatch config set` and `unset` carry no prose for a person.
+AskGate marks their literal calls without a model review, and the CLI refuses an unmarked call in both modes.
+
 Every other Dispatch command is outside the gate, and its text posts unreviewed: among them
 `dispatch issue-update --reason`, `dispatch resolve-ask --reason` and `dispatch suggest`.
 `dispatch proxy` is outside the gate too. The comment POST that it sends for its command posts
@@ -1079,7 +1082,7 @@ In `warn` mode the CLI posts an unmatched write after it records it in the sessi
   already holds counts them as carried: in `warn` mode the write has already posted when the
   ledger is read, so a read of the stored version would see the new text and count nothing.
 
-The gated writes are the same list for the gate and the CLI (`gatedWrite` in `@legion/envoy-client/askgate-marker`): the eleven commands above, an `issue` with a spec and an `artifact` that uploads a markdown document.
+The gated writes are the same list for the gate and the CLI (`gatedWrite` in `@legion/envoy-client/askgate-marker`): the eleven commands above, an `issue` with a spec, an `artifact` that uploads a markdown document, and `config set` or `unset`.
 `--help`, `--dry-run` and every other command need no
 marker. So a pipe to a program other than one trailing `head` or `tail`, a loop, a variable,
 `xargs`, an alias, a script, `python3 -c`, `node -e`, or a process an eval cell starts runs, and
@@ -1089,7 +1092,7 @@ nothing. A literal call whose last command gives no argument vector is refused i
 A gate that did not load refuses each literal call it would review at the hook, so those never reach the CLI.
 pi-envoy still writes the record, and the gate mints nothing.
 So every gated write that does reach the CLI, one outside the literal form or a subagent's literal one, is refused where the session set `OMP_ASKGATE=block`.
-At the warn default, such a write posts with a warning and an `unmarked` entry.
+At the warn default, a prose write posts with a warning and an `unmarked` entry; an unmarked `config set` or `unset` is refused.
 
 **Where the gate binds.** AskGate binds only in a session that has Dispatch, judged at load from
 the session's own envoy.json and the variables over it (`DISPATCH_URL` and the other Dispatch

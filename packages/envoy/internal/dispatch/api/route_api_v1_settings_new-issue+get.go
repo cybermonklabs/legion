@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/settings/new-issue",
 	Auth:        authAny,
-	Description: "What the dashboard's search bar files a person's unmatched typed words as: {label, session}, the label that new issue carries and the session it is routed to and its first message goes to, as this deployment configured them (DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). Each is \"\" where it configured none: no label on the issue, and no conversation started on it. The bar writes the issue itself, through POST /api/v1/issues and the issue's own artifact, patch and message routes.",
+	Description: "What the dashboard's search bar files a person's unmatched typed words as: {label, session}. PUT /api/v1/settings/new-issue sets both for the deployment. Until a pair is stored, DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty. The bar writes the issue itself through the issue routes.",
 	Handler:     (*server).getNewIssueSettings,
 	Successor:   successorIs(http.MethodGet, "/settings/new-issue"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

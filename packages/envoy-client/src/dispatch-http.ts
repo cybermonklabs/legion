@@ -2624,28 +2624,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "projects"]);
   }
 
-  /** `PUT /api/v1/projects/{key}/proven-sessions`: turn the project's proven-sessions setting on.
-   *  A bearer names its session in `actor`. It answers the project as `listProjects` lists it. A
-   *  token scoped to another project turns it on, as the shared token does. A token scoped to one
-   *  project is 403 PROJECT_SCOPE for a project that does not exist and for a private project
-   *  that it does not name. */
-  async turnOnProvenSessions(
-    project: string,
-    input: { readonly actor?: Actor } = {}
-  ): Promise<Project> {
-    return this.#json("PUT", ["api", "v1", "projects", project, "proven-sessions"], input);
-  }
-
-  /** `DELETE /api/v1/projects/{key}/proven-sessions`: turn the project's proven-sessions setting
-   *  off. The route needs the person scope, so a credential without it is 403
-   *  OAUTH_SCOPE_REQUIRED, a token scoped to another project included, and its writer is the
-   *  person the credential acts for. It answers the project as `listProjects` lists it. A token
-   *  scoped to one project is 403 PROJECT_SCOPE for a project that does not exist and for a
-   *  private project that it does not name. */
-  async turnOffProvenSessions(project: string): Promise<Project> {
-    return this.#json("DELETE", ["api", "v1", "projects", project, "proven-sessions"]);
-  }
-
   /** `GET /api/v1/projects/{key}/architecture-sources`: the project's architecture sources, one
    *  per repository, in the order the project added them; `[]` when it has none.
    *
@@ -2725,70 +2703,10 @@ export class DispatchClient {
     );
   }
 
-  /** `PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}`: name `repo`
-   *  (`owner/name`) an architecture source of the project, read from `branch`, or move it to that
-   *  branch. 409 SOURCE_ACCESS when the GitHub App cannot read `repo` or `branch` is not one of
-   *  its branches, and nothing is written. The write imports nothing: the server's five-minute
-   *  schedule, or `syncArchitectureSource`, does, and a source saved again keeps its components
-   *  until then. */
-  async putArchitectureSource(
-    project: string,
-    repo: string,
-    branch: string,
-    actor: Actor
-  ): Promise<ArchitectureSource> {
-    const [owner, name] = ownerAndName(repo);
-    return this.#json(
-      "PUT",
-      ["api", "v1", "projects", project, "architecture-sources", owner, name],
-      { branch, actor }
-    );
-  }
-
-  /** `DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}`: remove `repo` from the
-   *  project's architecture sources, with the components it projected; every other source's
-   *  components stay. 404 SOURCE_NOT_FOUND when it is none. The route requires the actor, so the
-   *  body carries it alone. */
-  async deleteArchitectureSource(project: string, repo: string, actor: Actor): Promise<void> {
-    const [owner, name] = ownerAndName(repo);
-    await this.#json(
-      "DELETE",
-      ["api", "v1", "projects", project, "architecture-sources", owner, name],
-      { actor }
-    );
-  }
-
   /** `GET /api/v1/projects/{key}/spec-sources`: the repositories whose approved spec the project
    *  holds, by repository; [] when it names none. */
   async listSpecSources(project: string): Promise<SpecSource[]> {
     return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
-  }
-
-  /** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: name `repo` (`owner/name`) a spec
-   *  source of the project, read from `branch`, or move it to that branch. A source stays on until
-   *  it is removed. 409 SOURCE_ACCESS when the GitHub App cannot read `repo` or `branch` is not
-   *  one of its branches; a move to another branch needs the person scope (403
-   *  OAUTH_SCOPE_REQUIRED otherwise). */
-  async putSpecSource(
-    project: string,
-    repo: string,
-    branch: string,
-    actor: Actor
-  ): Promise<SpecSource> {
-    const [owner, name] = ownerAndName(repo);
-    return this.#json("PUT", ["api", "v1", "projects", project, "spec-sources", owner, name], {
-      branch,
-      actor,
-    });
-  }
-
-  /** `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: remove `repo` from the
-   *  project's spec sources; 404 SOURCE_NOT_FOUND when it is none. The route needs the person
-   *  scope, so a credential without it is 403 OAUTH_SCOPE_REQUIRED, and its writer is the person
-   *  the credential acts for. */
-  async deleteSpecSource(project: string, repo: string): Promise<void> {
-    const [owner, name] = ownerAndName(repo);
-    await this.#json("DELETE", ["api", "v1", "projects", project, "spec-sources", owner, name]);
   }
 
   async resolveAsk(id: string, input: ResolveAskInput): Promise<AskWithTrees> {

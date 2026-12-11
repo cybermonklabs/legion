@@ -18,6 +18,11 @@ Each Dispatch setting has a row declared in one `cmd/dispatch/settings_<feature>
 `envoy-dispatch settings` prints that table.
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
+The search bar's new-issue label and session come from the deployment's environment until a caller writes the pair through `PUT /api/v1/settings/new-issue` or `PUT /api/v2/settings/new-issue`.
+The stored pair then wins over the environment on every process and after a restart.
+While this release rolls, an earlier process still answers from its environment; wait until every process runs this release before changing the pair.
+Rolling back to an earlier process makes it answer from its environment again, but leaves the stored pair for a later return to this release.
+
 Agents normally authenticate with a personal `dsp_` token minted in Settings, sent as `Authorization: Bearer <token>`.
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 

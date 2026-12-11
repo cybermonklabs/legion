@@ -1151,6 +1151,30 @@ describe("AskGate", () => {
     }
   );
 
+  test.each([
+    ["PUT", "/api/v1/projects/ACME/proven-sessions"],
+    ["DELETE", "/api/v1/projects/ACME/proven-sessions"],
+    ["PUT", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+  ])("refuses %s %s and names only config", async (method, path) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const stateDir = tempDir();
+    writeRecord(stateDir, SESSION);
+    const ran = await dispatch(
+      ["api", "--method", method, "--path", path],
+      sessionEnvironment(broker.url, server.url, stateDir)
+    );
+    expect(ran.code).toBe(1);
+    expect(ran.stdout).toContain("dispatch config");
+    expect(ran.stdout).not.toContain("dispatch project-update");
+    expect(ran.stdout).not.toContain("dispatch spec-source");
+    expect(ran.stdout).not.toContain("dispatch architecture-source");
+    expect(server.sent).toHaveLength(0);
+  });
+
   test("POST to a document's comments names dispatch comment and dispatch suggest", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();

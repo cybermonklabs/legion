@@ -144,16 +144,6 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
@@ -170,28 +160,6 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
-  },
-  // `dispatch architecture-source --action add` saves a source and `--action remove` takes it off.
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  // `dispatch spec-source --action add` names a spec source and `--action remove` takes it off.
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
   },
 ];
 
@@ -223,7 +191,7 @@ export function writeRoute(method: string, path: string): WriteRoute | undefined
   return {
     method: method as DispatchApiMethod,
     pattern: setting.pattern,
-    commands: existing ? [...existing.commands, "config"] : ["config"],
+    commands: ["config"],
   };
 }
 

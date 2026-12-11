@@ -46,12 +46,7 @@ import {
 } from "./issues";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
-import {
-  architectureSyncCommand,
-  projectCommand,
-  projectsCommand,
-  projectUpdateCommand,
-} from "./projects";
+import { architectureSyncCommand, projectCommand, projectsCommand } from "./projects";
 import { readCommand } from "./read";
 import {
   constraintCommand,
@@ -178,7 +173,6 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_search: reading(searchCommand),
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
-  dispatch_project_update: acting(projectUpdateCommand),
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),

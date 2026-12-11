@@ -142,9 +142,9 @@ export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: s
 /**
  * The one predicate of a gated write, the gate's and the CLI's: `ask`, `message`, `edit-ask`,
  * `answer`, `comment`, the four corrections (`edit-comment`, `delete-comment`, `edit-message`,
- * `delete-message`), `doc-edit` and `request-approval`, an `issue` with a spec, and an `artifact`
- * that uploads a markdown document (uploadIsDocument, its path resolved against `cwd`, the
- * directory the CLI runs in).
+ * `delete-message`), `doc-edit`, `request-approval`, and `config set` or `config unset`, an
+ * `issue` with a spec, and an `artifact` that uploads a markdown document (uploadIsDocument,
+ * its path resolved against `cwd`, the directory the CLI runs in).
  */
 export function gatedWrite(
   tool: string,
