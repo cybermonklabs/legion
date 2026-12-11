@@ -26,7 +26,8 @@ The command's exit status decides its result, named `command-<step number>`.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
-When NATS is enabled, Go runs packages one at a time because they share one server.
+When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
+A shell command that runs Go tests against that server must pass `-p 1` itself.
 `--patch <file>` applies a patch to the selected commit before the tests.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `--env` refuses those names.
