@@ -81,6 +81,9 @@ message from Dispatch's Agents page as that person's own turn.
   Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
+  An attempt a Stop withdrew gets no take, since no answer posts on it,
+  and a restart's recovery of command replies writes one
+  only when it posts Codex's refusal of a `/` Send.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
   `not_known` needs a local take recorded after the final reply.
   These takes use immutable empty files at

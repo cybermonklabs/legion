@@ -174,6 +174,9 @@ Neither identical timestamps nor a clock change can make a row before the queue 
 Cards carry a separate take id, not the id that describes a person's own user turn.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
+An attempt a Stop withdrew gets no take, since no answer posts on it,
+and a restart's recovery of command replies writes one
+only when it posts Codex's refusal of a `/` Send.
 A `!` line is plain input, not a shell command.
 Takes are immutable files in `turns/<encoded-session>.taken/` under `PLUGIN_DATA`.
 Every reader and writer falls back to `CLAUDE_PLUGIN_DATA` when `PLUGIN_DATA` is unset or blank.

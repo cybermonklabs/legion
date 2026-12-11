@@ -32,7 +32,11 @@ import {
   stopAnswerOwed,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
-import { MOVED_COMMAND_REFUSAL, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  INTERRUPTED_COMMAND_REPLY,
+  MOVED_COMMAND_REFUSAL,
+  typedInputReply,
+} from "@legion/pi-shared/dispatch-user-turn"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -52,7 +56,7 @@ import {
   type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
-import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { codexCommandRefusal, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelDelivery,
   type ChannelDeliveryPath,
@@ -5887,3 +5891,107 @@ for (const posted of ["success", "landed", "failed"] as const) {
     }
   })
 }
+
+// After a restart, the recovery of command replies (`recoverCommandReplies`) answers each command
+// the process before it accepted and never answered. Codex's refusal of a `/` Send records the
+// take of its message under the session that accepted it once the refusal posted, as the live
+// refusal does, so the answers reader lists that message; the interrupted and not-sent answers a
+// Claude Code session recovers record none, so neither of their messages is listed.
+test("a restart's recovery records the take of Codex's refusal of a / Send, and none of an interrupted or a not-sent command", async () => {
+  const directory = receiptDirectories()
+  const codexSession = "ses_codex"
+  const interrupted = "55555555-5555-4555-8555-555555555555"
+  const notSent = "77777777-7777-4777-8777-777777777777"
+  // What each process before the restart left: its commands accepted, queued or started, and
+  // never answered.
+  const codexFile = userTurnStateFile(directory, codexSession)
+  const codexDied = userTurnState(codexFile, await readUserTurnState(codexFile))
+  await codexDied.handle(`${MESSAGE}#1`)
+  await codexDied.queueCommand(`${MESSAGE}#1`)
+  const claudeFile = userTurnStateFile(directory, SESSION)
+  const claudeDied = userTurnState(claudeFile, await readUserTurnState(claudeFile))
+  for (const id of [interrupted, notSent]) {
+    await claudeDied.handle(`${id}#1`)
+    await claudeDied.queueCommand(`${id}#1`)
+  }
+  await claudeDied.startCommand(
+    `${interrupted}#1`,
+    () => true,
+    () => undefined,
+  )
+  const posted: { readonly id: string; readonly reply: Readonly<Record<string, unknown>> }[] = []
+  const dispatch = async () =>
+    ({
+      deliveryReply: async (
+        _resource: string,
+        id: string,
+        reply: Readonly<Record<string, unknown>>,
+      ) => {
+        posted.push({ id, reply })
+      },
+      recoverMessageDelivery: async () => {
+        throw new Error("an answered command's attempt is recovered no more")
+      },
+    }) as unknown as DispatchClient
+  const warnings: string[] = []
+  const codex = createCodexUserTurnRouter({
+    // As the server wires it (`../src/envoy-channel-server`): each take is a marker on disk.
+    taken: (take) => {
+      void recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
+    },
+    sessionId: () => codexSession,
+    state: userTurnState(codexFile, await readUserTurnState(codexFile)),
+    nativeAdmission: { ready: () => true, held: () => false },
+    dispatch,
+    reply: async () => {
+      throw new Error("the recovery of command replies posts through the session's Dispatch")
+    },
+    deliver: async () => {
+      throw new Error("a / Send was queued as a turn")
+    },
+    expect: () => {
+      throw new Error("a / Send expects no native row")
+    },
+    ask: async () => {
+      throw new Error("a / Send has no side question")
+    },
+    warn: (text) => {
+      warnings.push(text)
+    },
+  })
+  await codex.recover()
+  const claude = await harness({ directory, link: fakeMod({}).link, dispatch, recordTakes: true })
+  await claude.recover()
+  expect(posted).toEqual([
+    {
+      id: MESSAGE,
+      reply: { actor: { kind: "session", id: codexSession }, attempt: 1, ...codexCommandRefusal() },
+    },
+    {
+      id: interrupted,
+      reply: {
+        actor: { kind: "session", id: SESSION },
+        attempt: 1,
+        body: INTERRUPTED_COMMAND_REPLY,
+      },
+    },
+    {
+      id: notSent,
+      reply: {
+        actor: { kind: "session", id: SESSION },
+        attempt: 1,
+        body: MOVED_COMMAND_REFUSAL,
+        command_outcome: "not_sent",
+      },
+    },
+  ])
+  // Each session's take markers, read as the answers reader reads them (`readTakenMessages`).
+  // `taken` starts the marker's write without waiting for it, as the server's does.
+  await until("the take marker of Codex's refusal", async () =>
+    (await recordedTakes(directory, codexSession)).has(MESSAGE),
+  )
+  expect(await recordedTakes(directory, codexSession)).toEqual(new Set([MESSAGE]))
+  expect(await recordedTakes(directory, SESSION)).toEqual(new Set())
+  expect(warnings).toEqual([])
+  expect(claude.warnings).toEqual([])
+})
