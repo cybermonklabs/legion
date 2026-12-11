@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -90,21 +91,21 @@ type storeAttributeRead struct {
 // tree beside them for a caller that sent `Dispatch-Trees: 1`; every tree field is omitempty, so
 // an answer without the header keeps its bytes.
 type lensKindRead struct {
-	ID        string               `json:"id"`
-	Ref       string               `json:"ref"`
-	Words     string               `json:"words"`
-	WordsTree model.DisplayTree    `json:"words_tree,omitempty"`
-	Sources   []lensKindSourceRead `json:"sources"`
+	ID        string                   `json:"id"`
+	Ref       string                   `json:"ref"`
+	Words     string                   `json:"words"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	Sources   []lensKindSourceRead     `json:"sources"`
 }
 
 // lensKindSourceRead is one constraint a lens kind is held to.
 type lensKindSourceRead struct {
-	ID            string            `json:"id"`
-	Ref           string            `json:"ref"`
-	Standard      string            `json:"standard"`
-	StandardTree  model.DisplayTree `json:"standard_tree,omitempty"`
-	Reference     string            `json:"reference"`
-	ReferenceTree model.DisplayTree `json:"reference_tree,omitempty"`
+	ID            string                   `json:"id"`
+	Ref           string                   `json:"ref"`
+	Standard      string                   `json:"standard"`
+	StandardTree  displaymodel.DisplayTree `json:"standard_tree,omitempty"`
+	Reference     string                   `json:"reference"`
+	ReferenceTree displaymodel.DisplayTree `json:"reference_tree,omitempty"`
 }
 
 // getBlockSchema answers the installed block schema and, read from the store on this request, the

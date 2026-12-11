@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -37,8 +38,8 @@ type personNode struct {
 	// author deleted keeps its row with the title "", the body the delete cleared. TitleTree is
 	// that title as the tree a reader is shown, for a caller that sent `Dispatch-Trees: 1`
 	// (personNodeTitleTrees), and absent otherwise and for an empty title.
-	Title     string            `json:"title"`
-	TitleTree model.DisplayTree `json:"title_tree,omitempty"`
+	Title     string                   `json:"title"`
+	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:

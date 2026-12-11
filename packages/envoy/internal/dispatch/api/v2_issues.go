@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -287,7 +288,7 @@ type issueReadV2 struct {
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
-	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
@@ -394,7 +395,7 @@ type issueDecisionsV2Query struct {
 // address of the issue's decisions document beside it while one an earlier release stored still
 // stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
-	page[model.Decision]
+	page[displaymodel.Decision]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
@@ -424,8 +425,8 @@ type issueReferencesV2Query struct {
 // sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
 type referenceRowV2 struct {
 	model.ReferenceLink
-	Artifact *artifactV2       `json:"artifact"`
-	NameTree model.DisplayTree `json:"name_tree,omitempty"`
+	Artifact *artifactV2              `json:"artifact"`
+	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
@@ -538,13 +539,13 @@ type issueChecksV2Query struct {
 	At string `query:"at"`
 }
 
-// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: model.CheckBlock, its
+// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: displaymodel.CheckBlock, its
 // compared_nothing naming which of the kinds of nothing stopped a check that compared with
 // nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
 // /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
 // (R3).
 type checkV2 struct {
-	model.CheckBlock
+	displaymodel.CheckBlock
 	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
 }
 
@@ -926,7 +927,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 // listIssueDecisionsV2 answers GET /api/v2/issues/{key}/decisions: one page of the decisions GET
 // /api/v1/issues/{key}/decisions answers in its decisions member, read from the store
 // (decisionEntries), its document member beside them (standingDecisionsDocument), and with
-// include=open_questions the spec's open asks as ask rows. The page is of model.Decision, which
+// include=open_questions the spec's open asks as ask rows. The page is of displaymodel.Decision, which
 // the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
 // route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
@@ -1107,7 +1108,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 // issue that resolves to one and holds no pull request. Which it is the reader that compared the
 // check already holds (comparisonReader.repositoryOf, read once per issue), so the parting reads
 // nothing more.
-func comparedNothingV2(ctx context.Context, reader *comparisonReader, check model.CheckBlock) string {
+func comparedNothingV2(ctx context.Context, reader *comparisonReader, check displaymodel.CheckBlock) string {
 	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
 		return check.ComparedNothing
 	}
