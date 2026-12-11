@@ -6046,26 +6046,6 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue))
-		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start'
-			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
-			and exists (select 1 from outbox first_message
-				where first_message.kind = $3 and first_message.issue = outbox.issue and first_message.id < outbox.id
-				and first_message.payload->>'op' = 'start'
-				and first_message.payload->>'wakeKind' = ` + sqlText(string(pods.WakeRoleMessage)) + `
-				and coalesce(first_message.payload->>'wakeDetail', '') <> ''
-				and coalesce(first_message.payload->>'phase', '') = ''
-				and coalesce(first_message.payload->>'task', '') = ''
-				and coalesce(first_message.payload->>'entry', '0') = '0'
-				and coalesce(first_message.payload->>'news', 'false') = 'false'
-				and coalesce(first_message.payload->>'needsSlot', 'false') = 'false'
-				and coalesce(first_message.payload->>'freshSession', 'false') = 'false'
-				and coalesce(first_message.payload->>'retroWake', 'false') = 'false'
-				and coalesce(first_message.payload->>'afterSignOff', 'false') = 'false'
-				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
-				and coalesce(nullif(first_message.payload->>'claim', ''),
-					'legion-' || lower(split_part(first_message.issue, '-', 1)) || '-' || lower(first_message.issue) || '-' || (first_message.payload->>'role'))
-					= coalesce(nullif(outbox.payload->>'claim', ''),
-					'legion-' || lower(split_part(outbox.issue, '-', 1)) || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
 
