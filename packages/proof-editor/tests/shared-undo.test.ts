@@ -72,11 +72,14 @@ test("U1: shared Undo and Redo change only the reader's own typing", async () =>
       peerWord(room);
       expectText(room, "AlphaXYZ", "WBravo");
 
+      const binding = ySyncPluginKey.getState(room.alice.state).binding;
       for (const redo of ["Mod-Shift-z", "Mod-y"] as const) {
         expect(pressKey(room.alice, "Mod-z").defaultPrevented).toBe(true);
+        expect(binding.beforeTransactionSelection).toBeNull();
         room.sync();
         expectText(room, "Alpha", "WBravo");
         expect(pressKey(room.alice, redo).defaultPrevented).toBe(true);
+        expect(binding.beforeTransactionSelection).toBeNull();
         room.sync();
         expectText(room, "AlphaXYZ", "WBravo");
       }

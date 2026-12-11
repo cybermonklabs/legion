@@ -2517,14 +2517,30 @@ describe("the log follows the block's life", () => {
         expect(books.log.element(cItem)).toBeDefined();
         expect(undo.undo()).not.toBeNull();
         expect(books.log.element(cItem)).toBeUndefined();
-        alice.receive(relayed(room, page.flush(), relay));
+        const restored = page.flush();
+        if (relay === "sender") room.receive(restored);
+        alice.receive(relayed(room, restored, relay));
         if (edit === "Tab") alice.write(tab(c));
         if (edit === "outliner drag") alice.writeSteps(dragTo(c, 0));
         if (edit === "retype") alice.write(retypeList);
-        page.receive(relayed(room, alice.flush(), relay));
+        const replaced = alice.flush();
+        if (relay === "sender") room.receive(replaced);
+        page.receive(relayed(room, replaced, relay));
         expect(watch.plans).toEqual([]);
         expect(holders(page.doc, cItem)).toBe(1);
         expect(textOf(elementById(page.doc, c))).toBe("C");
+        if (edit === "retype") {
+          for (const writer of [alice, page, room]) {
+            const final = initProseMirrorDoc(writer.doc.getXmlFragment("prosemirror"), schema).doc;
+            expect(final.childCount).toBe(1);
+            expect(final.child(0).type.name).toBe("ordered_list");
+            expect(final.child(0).children.map((item) => item.textContent)).toEqual([
+              "A",
+              "B",
+              "C",
+            ]);
+          }
+        }
       });
     }
 

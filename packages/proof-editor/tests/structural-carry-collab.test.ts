@@ -11,7 +11,7 @@
 
 import { afterEach, beforeAll, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
+import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
   initProseMirrorDoc,
@@ -61,7 +61,7 @@ import {
   UNIT_TESTS_ITEM,
 } from "./carry-documents";
 import { withDomWindow } from "./dom-window";
-import { pressKey, typeText } from "./marks-editor";
+import { press, pressKey, typeText } from "./marks-editor";
 import { placeInCell, tableContext } from "./table-actions";
 
 let schema: Schema;
@@ -450,6 +450,7 @@ interface CarryCase {
   readonly unit: string;
   readonly type: (view: EditorView, unitId: string) => void;
   readonly replace: (room: Room, unitId: string) => void;
+  readonly expectedList?: { type: string; items: readonly string[] };
 }
 
 /**
@@ -476,6 +477,16 @@ async function expectCarried(c: CarryCase, delivery: Delivery, order: Order): Pr
       expectConverged(room);
       for (const doc of [room.alice.doc, bob.doc, room.server]) {
         expect(readUnit(doc, unitId)).toEqual(before);
+        if (c.expectedList !== undefined) {
+          const list = yXmlFragmentToProseMirrorRootNode(
+            doc.getXmlFragment("prosemirror"),
+            schema
+          ).child(0);
+          expect({
+            type: list.type.name,
+            items: list.children.map((item) => item.textContent),
+          }).toEqual({ ...c.expectedList, items: [...c.expectedList.items] });
+        }
       }
     }
   );
@@ -565,6 +576,7 @@ describe("carries text typed into an item of a retyped list", () => {
     replace: (room) => apiRetypes(room),
     type: typesKept,
     unit: "KTARGET",
+    expectedList: { type: "ordered_list", items: ["KFIRST", "KKEPTTARGET", "KLAST"] },
   });
 });
 
@@ -574,7 +586,77 @@ describe("carries text typed into a list Milkdown's syncListOrderPlugin retypes"
     replace: (room) => aliceNumbersTheList(room),
     type: typesKept,
     unit: "KTARGET",
+    expectedList: { type: "ordered_list", items: ["KFIRST", "KKEPTTARGET", "KLAST"] },
   });
+});
+
+describe("an item's delete and Undo before a peer retypes its list", () => {
+  for (const relay of ["sender", "room"] as const) {
+    test(`the ordered list keeps its exact items on both pages and the server, through the ${relay} relay`, async () => {
+      await withRoom(
+        "Intro\n\n- KFIRST\n- KTARGET\n- KLAST\n",
+        { relay, undo: "shared" },
+        async (room) => {
+          const { alice, bob } = room;
+          const unitId = textblockId(bob.view.state.doc, "KTARGET");
+          const item = itemOf(bob.view.state.doc, unitId);
+          bob.view.dispatch(
+            bob.view.state.tr.setSelection(NodeSelection.create(bob.view.state.doc, item.pos))
+          );
+          expect(press(bob.view, "Delete", { keyCode: 46 })).toBe(true);
+          await room.settle();
+          expect(bob.view.state.doc.child(1).children.map((node) => node.textContent)).toEqual([
+            "KFIRST",
+            "KLAST",
+          ]);
+          expect(pressKey(bob.view, "Mod-z").defaultPrevented).toBe(true);
+          await room.settle();
+          for (const page of [alice, bob]) {
+            expect(page.view.state.doc.child(1).children.map((node) => node.textContent)).toEqual([
+              "KFIRST",
+              "KTARGET",
+              "KLAST",
+            ]);
+          }
+          const listPos = alice.view.state.doc.child(0).nodeSize;
+          const list = alice.view.state.doc.child(1);
+          alice.view.dispatch(
+            alice.view.state.tr.setNodeMarkup(
+              listPos,
+              alice.view.state.schema.nodes.ordered_list,
+              list.attrs
+            )
+          );
+          expect(alice.view.state.doc.child(1).type.name).toBe("ordered_list");
+          await room.settle();
+          expectConverged(room);
+          const expected = [
+            { type: "paragraph", text: "Intro" },
+            { type: "ordered_list", items: ["KFIRST", "KTARGET", "KLAST"] },
+          ];
+          for (const doc of [
+            alice.view.state.doc,
+            bob.view.state.doc,
+            yXmlFragmentToProseMirrorRootNode(room.server.getXmlFragment("prosemirror"), schema),
+          ]) {
+            const shape: unknown[] = [];
+            doc.forEach((node) => {
+              if (node.type.name === "paragraph") {
+                shape.push({ type: node.type.name, text: node.textContent });
+              } else {
+                const items: string[] = [];
+                node.forEach((child) => {
+                  items.push(child.textContent);
+                });
+                shape.push({ type: node.type.name, items });
+              }
+            });
+            expect(shape).toEqual(expected);
+          }
+        }
+      );
+    });
+  }
 });
 
 /** Bob's text carried into the item Alice's Tab moved; answers the unit's id. */
