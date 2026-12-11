@@ -580,18 +580,23 @@ test("live span prefixes retain two spaces", async ({ browser }) => {
     ];
     await expectDrawn(typed, drawn, "as typed");
 
-    await selectTextIn(page, typed, SPACED_WORD);
+    // A copy of text inside one paragraph is written as its plain text (Milkdown's clipboard
+    // plugin, `isPureText`), so the selection runs from the paragraph above through the typed
+    // word: a slice of two paragraphs goes through the live serializer, what `getMarkdown()`
+    // writes.
+    await selectTextIn(page, documentEditor(page), `Alpha${SPACED_WORD}`);
     const { text: written } = await copy(page);
     await test.info().attach("live writer's Markdown", {
       body: written,
       contentType: "text/plain",
     });
-    soft(written, "the authorship span around the word alone").toMatch(
+    const typedLine = written.replace(/\n+$/, "").split(/\n\n+/).at(-1) ?? "";
+    soft(typedLine, "the authorship span around the word alone").toMatch(
       /<span data-proof="authored" data-by="[^"]*">Zed<\/span>/
     );
     // The writer may spell a space as a numeric character reference, which reads as the space.
-    const span = written.indexOf("<span");
-    const before = (span < 0 ? written : written.slice(0, span)).replace(
+    const span = typedLine.indexOf("<span");
+    const before = (span < 0 ? typedLine : typedLine.slice(0, span)).replace(
       /&#(?:x([0-9a-f]+)|(\d+));/gi,
       (_, hex?: string, decimal?: string) =>
         String.fromCodePoint(hex === undefined ? Number(decimal) : Number.parseInt(hex, 16))
@@ -599,6 +604,7 @@ test("live span prefixes retain two spaces", async ({ browser }) => {
     soft(before, "the text before the authorship span, its references read").toBe("  ");
 
     const spaced: readonly Expected[] = [
+      paragraph("Alpha", []),
       {
         name: "the typed paragraph",
         reading: { marks: [["proofAuthored", 2, 5]], text: SPACED_WORD },
