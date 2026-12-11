@@ -725,7 +725,7 @@ func TestAHelperErrorWithTheReaperParkedReachesTheTest(t *testing.T) {
 	helper, ctx := helperCommand(t, "together-delayed-error")
 	out, err := helper.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("the helper did not exit on its own before the test binary's deadline less its margin, so h.stop hung on the parked reaper: %v\n%s", err, out)
+		t.Fatalf("the helper did not exit on its own before the test binary's deadline less its margin: %v\n%s", err, out)
 	}
 	if err != nil {
 		t.Fatalf("the helper: %v\n%s", err, out)
