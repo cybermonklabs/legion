@@ -5,6 +5,51 @@
   "type": "module",
   "private": true,
   "exports": {
+    "./components/forms": {
+      "types": "./src/components/forms/index.ts",
+      "bun": "./src/components/forms/index.ts",
+      "default": "./src/components/forms/index.ts"
+    },
+    "./components/forms/types": {
+      "types": "./src/components/forms/types.ts",
+      "bun": "./src/components/forms/types.ts",
+      "default": "./src/components/forms/types.ts"
+    },
+    "./components/forms/Status": {
+      "types": "./src/components/forms/Status.tsx",
+      "bun": "./src/components/forms/Status.tsx",
+      "default": "./src/components/forms/Status.tsx"
+    },
+    "./components/forms/Priority": {
+      "types": "./src/components/forms/Priority.tsx",
+      "bun": "./src/components/forms/Priority.tsx",
+      "default": "./src/components/forms/Priority.tsx"
+    },
+    "./components/forms/Person": {
+      "types": "./src/components/forms/Person.tsx",
+      "bun": "./src/components/forms/Person.tsx",
+      "default": "./src/components/forms/Person.tsx"
+    },
+    "./components/forms/Kind": {
+      "types": "./src/components/forms/Kind.tsx",
+      "bun": "./src/components/forms/Kind.tsx",
+      "default": "./src/components/forms/Kind.tsx"
+    },
+    "./components/forms/Link": {
+      "types": "./src/components/forms/Link.tsx",
+      "bun": "./src/components/forms/Link.tsx",
+      "default": "./src/components/forms/Link.tsx"
+    },
+    "./components/forms/Time": {
+      "types": "./src/components/forms/Time.tsx",
+      "bun": "./src/components/forms/Time.tsx",
+      "default": "./src/components/forms/Time.tsx"
+    },
+    "./components/forms/Attribution": {
+      "types": "./src/components/forms/Attribution.tsx",
+      "bun": "./src/components/forms/Attribution.tsx",
+      "default": "./src/components/forms/Attribution.tsx"
+    },
     "./components/Select": {
       "types": "./src/components/Select.tsx",
       "bun": "./src/components/Select.tsx",

@@ -622,6 +622,21 @@ export const designApp: DesignApp = {
       reason: "A git committed-tree test helper type that shares the package name, not a copy.",
     },
     {
+      file: join(source, "features/issue-page/PullRequestLink.tsx"),
+      symbol: "PullRequestLink",
+      reason: "Pre-migration Dispatch pull-request link; replaced by foundation PullRequestLink in surface moves.",
+    },
+    {
+      file: join(source, "features/steps/StepsTab.tsx"),
+      symbol: "Time",
+      reason: "Pre-migration StepsTab local time helper; replaced by foundation Time in surface moves.",
+    },
+    {
+      file: join(source, "features/issue-page/history-entries.tsx"),
+      symbol: "TimeValue",
+      reason: "Pre-migration history entry time helper; replaced by foundation Time in surface moves.",
+    },
+    {
       file: join(source, "features/issue-page/shared-controls-fixture.tsx"),
       symbol: "colourOf",
       reason: "classifies utility names in a test fixture; draws no colour",
