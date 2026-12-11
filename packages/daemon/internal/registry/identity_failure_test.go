@@ -37,6 +37,9 @@ func TestBrokenSidecarsDoNotBlockOtherTeams(t *testing.T) {
 			}
 		}},
 		{"state directory unreadable", func(t *testing.T, e Entry) {
+			if os.Geteuid() == 0 {
+				t.Skip("root can read a mode-000 directory")
+			}
 			if err := os.Chmod(e.StateDir, 0000); err != nil {
 				t.Fatal(err)
 			}
@@ -86,21 +89,45 @@ func TestBrokenSidecarsDoNotBlockOtherTeams(t *testing.T) {
 	}
 }
 
-func TestABoundSidecarWithMissingFieldsIsRefused(t *testing.T) {
-	path := registryFile(t)
-	e := entry("BROKEN", -1)
-	e.StateDir = t.TempDir()
-	e.ProcessStart, e.Control = "boot:123", filepath.Join(e.StateDir, "legiond.sock")
-	mustClaim(t, path, e)
-	data, err := json.Marshal(identityRecord{Team: e.Team, PID: e.PID, StartedAt: e.StartedAt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(identityPath(e), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Read(path); err == nil {
-		t.Fatal("bound sidecar without identity was accepted")
+func TestABoundSidecarWithMissingFieldsDoesNotBlockOtherTeams(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, control string
+	}{
+		{"missing process start", "", "/control"},
+		{"missing control", "boot:123", ""},
+		{"both missing", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := registryFile(t)
+			e := entry("BROKEN", -1)
+			e.StateDir = t.TempDir()
+			e.ProcessStart, e.Control, e.Revision = "boot:123", filepath.Join(e.StateDir, "legiond.sock"), "rev"
+			mustClaim(t, path, e)
+			good := entry("GOOD", -2)
+			mustClaim(t, path, good)
+			bound, found, err := Find(path, e.Team)
+			if err != nil || !found || bound.ProcessStart != e.ProcessStart || bound.Control != e.Control {
+				t.Fatalf("valid sidecar control = %+v, %v, %v", bound, found, err)
+			}
+			data, err := json.Marshal(identityRecord{Team: e.Team, PID: e.PID, StartedAt: e.StartedAt, ProcessStart: tc.start, Control: tc.control, Revision: "rev"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(identityPath(e), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := Find(path, e.Team)
+			if err != nil || !found || got.ProcessStart != "" || got.Control != "" || got.Revision != "" {
+				t.Fatalf("incomplete bound sidecar = %+v, %v, %v", got, found, err)
+			}
+			if _, found, err := Find(path, good.Team); err != nil || !found {
+				t.Fatalf("other entry found=%v: %v", found, err)
+			}
+			mustClaim(t, path, entry("NEW", -3))
+			if err := RemoveIf(path, good); err != nil {
+				t.Fatalf("remove other entry: %v", err)
+			}
+		})
 	}
 }
 

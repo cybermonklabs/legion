@@ -48,7 +48,7 @@ func readIdentity(entry *Entry) error {
 		return nil
 	}
 	if saved.ProcessStart == "" || saved.Control == "" {
-		return fmt.Errorf("read daemon identity at %s: missing process start or control socket", path)
+		return nil
 	}
 	entry.ProcessStart, entry.Control, entry.Revision = saved.ProcessStart, saved.Control, saved.Revision
 	return nil

@@ -470,8 +470,8 @@ func TestAStaleSocketOfACrashedDaemonIsReplacedOnlyUnderTheLock(t *testing.T) {
 func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	legions := legionState(t)
-	plantBrokenSidecars(t, legions)
 	dsn := testpg.Clone(t, "state_lock")
+	plantBrokenSidecars(t, legions)
 	_, natsURL := testnats.StartInProcess(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	home := t.TempDir()
@@ -672,6 +672,10 @@ func plantBrokenSidecars(t *testing.T, registryPath string) {
 	t.Cleanup(func() { _ = os.RemoveAll(dirs[1] + "-old") })
 	if err := os.WriteFile(dirs[1], []byte("file"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		t.Log("root can read a mode-000 directory; the other sidecar cases still run")
+		return
 	}
 	if err := os.Chmod(dirs[2], 0000); err != nil {
 		t.Fatal(err)
