@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "kvwatch",
     srcs = [
+        "certify.go",
         "copy.go",
         "entry.go",
         "kvwatch.go",
@@ -30,6 +31,9 @@ go_test(
     srcs = [
         "abandoned_watch_test.go",
         "caught_up_test.go",
+        "certification_availability_test.go",
+        "certification_prefix_test.go",
+        "certification_test.go",
         "copy_test.go",
         "create_request_wait_test.go",
         "end_test.go",

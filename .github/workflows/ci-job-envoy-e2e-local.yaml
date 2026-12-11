@@ -62,7 +62,7 @@ jobs:
       # The refusal test and the acceptance run both run in the checkout and import nats from
       # the node_modules this install writes there.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

@@ -117,8 +117,7 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // ErrPublishDenied and the subject, `bus: NATS denied the publish to
 // "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
 // bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
-// - the listener's task relay, which reads a bucket only some listener users may read - names the
-// subject the grant is missing.
+// names the subject the grant is missing.
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })

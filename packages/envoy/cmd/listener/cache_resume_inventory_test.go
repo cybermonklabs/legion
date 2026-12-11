@@ -256,11 +256,9 @@ func requireWatcherInventory(t *testing.T) {
 		"ci verify requests":  "kvwatch.NoMarkerPurge",
 	}
 	for _, row := range cacheResumeRows {
-		expected := want[row.name]
-		if expected == "" {
-			if len(ages[row.site]) != 0 {
-				t.Errorf("%s has resume ages %v, want none for its external purger", row.name, ages[row.site])
-			}
+		expected, declared := want[row.name]
+		if !declared {
+			t.Errorf("%s declares no expected resume age; name the constant its watcher resumes within", row.name)
 		} else if !slices.Equal(ages[row.site], []string{expected}) {
 			t.Errorf("%s configures resume ages %v, want %s", row.name, ages[row.site], expected)
 		}
@@ -328,7 +326,7 @@ func requireMarkerPurgeInventory(t *testing.T) {
 		}
 	}
 	for _, row := range cacheResumeRows {
-		if row.age == 0 || row.age == kvwatch.NoMarkerPurge {
+		if row.age == kvwatch.NoMarkerPurge {
 			continue
 		}
 		var pkg, name string

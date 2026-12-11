@@ -65,6 +65,7 @@ go_test(
         "record_binding_test.go",
         "replicated_conflict_test.go",
         "republished_row_test.go",
+        "role_certification_test.go",
         "role_claim_grant_test.go",
         "role_claim_leader_lost_test.go",
         "role_claim_lost_write_test.go",

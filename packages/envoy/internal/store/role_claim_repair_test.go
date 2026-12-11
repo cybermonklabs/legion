@@ -889,89 +889,6 @@ func TestARoleCopySurplusClaimIsOutWithinTheRepairBound(t *testing.T) {
 	}
 }
 
-// The role holder change hook (OnRoleHolderChange), which wakes the Envoy listener's task relay to
-// send a claim's task value to its role's holder, hears each change the repair makes to the copy:
-// a claim the copy lost that the whole read puts back, and a claim the bucket no longer holds that
-// the read's sweep takes out. Neither change has another source here, so the relay hears a claim
-// change the copy missed once the repair has made it. It holds for both whole reads that repair a
-// copy that follows its bucket: the one a check that found the copy differs asks for, and the one
-// a missed change starts - the watcher's consumer held lost, a delete marker of a key no claim
-// ever named takes the stream past the copy, a probe finds the copy behind, and the missed change
-// passes.
-func TestTheRoleClaimRepairTellsTheRoleHolderChangeHook(t *testing.T) {
-	t.Parallel()
-	const (
-		lost    = "planner"
-		holder  = "ses_hook_lost"
-		surplus = "surplus-role"
-		gone    = "ses_hook_surplus"
-	)
-	for _, tc := range []struct {
-		name string
-		// behind readies the copy for the trigger before the loss is planted, and repair makes the
-		// whole read and returns its report.
-		behind func(t *testing.T, rig *repairRig)
-		repair func(t *testing.T, rig *repairRig) RoleClaimRepairReport
-	}{
-		{
-			name:   "the whole read a check asks for",
-			behind: func(*testing.T, *repairRig) {},
-			repair: func(_ *testing.T, rig *repairRig) RoleClaimRepairReport { return rig.repair() },
-		},
-		{
-			name:   "the whole read a missed change starts",
-			behind: func(t *testing.T, rig *repairRig) { holdRoleWatcherLost(t, rig) },
-			repair: func(t *testing.T, rig *repairRig) RoleClaimRepairReport {
-				before := rig.reg.RoleClaimRepair()
-				behindAt := rig.clock.Now()
-				if err := rig.roles.Delete("never-claimed"); err != nil {
-					t.Fatalf("write a delete marker of a key no claim named: %v", err)
-				}
-				wait := missedChangeWait(t, rig)
-				rig.clock.Set(behindAt.Add(roleMissedChangeBound))
-				wait.Fire()
-				return rig.awaitRead(before)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newRepairRig(t, func(roles natsgo.KeyValue) {
-				putRoleClaim(t, roles, lost, holder, repairBaseNow)
-			})
-			tc.behind(t, rig)
-			loseRoleClaim(rig.reg, lost)
-			rig.reg.applyRoleClaim(roleClaimEntry(surplus, gone, 1))
-
-			var mu sync.Mutex
-			heard := map[string]int{}
-			stop := rig.reg.OnRoleHolderChange(func(role string) {
-				mu.Lock()
-				defer mu.Unlock()
-				heard[role]++
-			})
-			t.Cleanup(stop)
-			heardOf := func(role string) int {
-				mu.Lock()
-				defer mu.Unlock()
-				return heard[role]
-			}
-
-			repaired := tc.repair(t, rig)
-			if repaired.PutBack != 1 || repaired.TookOut != 1 {
-				t.Fatalf("the whole read's report = %+v, want one claim put back and one taken out", repaired)
-			}
-			waitFor(t, func() bool { return heardOf(lost) > 0 && heardOf(surplus) > 0 })
-			if got := holderOf(rig.reg, lost); got != holder {
-				t.Fatalf("after the whole read the copy names %q for %s, want %s", got, lost, holder)
-			}
-			if got := holderOf(rig.reg, surplus); got != "" {
-				t.Fatalf("after the whole read the copy names %q for %s, want nobody", got, surplus)
-			}
-		})
-	}
-}
-
 // The first read of an epoch fills the copy rather than repairing it, so it counts nothing. The
 // start's read of a bucket holding claims, and the first read of that bucket recreated with other
 // claims, each report none put back and none taken out, and neither logs a repair; the time of each
@@ -1513,20 +1430,38 @@ func TestTheReapersScanFillsNoCopy(t *testing.T) {
 }
 
 // The check reads the bucket's metadata alone and fills no copy. At each of two intervals the loop
-// makes one scan, whose entries carry no value (jetstream.MetaOnly), and the copy and its holder
-// change hook hear nothing; no other consumer is made, and no whole read completes.
+// makes one scan, whose entries carry no value (jetstream.MetaOnly); the copy's role entries stay
+// the seeded claims, each at the revision of its seeded record, no other consumer is made, and no
+// whole read completes.
 func TestTheRoleCopyCheckReadsOnlyMetadataEachInterval(t *testing.T) {
 	t.Parallel()
 	faults := &roleHandleFaults{}
+	seededAt := map[string]uint64{}
 	rig := newCheckLoopRig(t, func(roles natsgo.KeyValue) {
-		putRoleClaim(t, roles, "planner", "ses_metadata_a", repairBaseNow)
-		putRoleClaim(t, roles, "reviewer", "ses_metadata_b", repairBaseNow)
+		seededAt["planner"] = putRoleClaim(t, roles, "planner", "ses_metadata_a", repairBaseNow)
+		seededAt["reviewer"] = putRoleClaim(t, roles, "reviewer", "ses_metadata_b", repairBaseNow)
 	}, roleCheckSeams{}, faults.option())
 	rig.caughtUp()
+	seeded := map[string][]string{"ses_metadata_a": {"planner"}, "ses_metadata_b": {"reviewer"}}
+	if held := rolesBySession(t, rig.reg); !maps.EqualFunc(held, seeded, slices.Equal) {
+		t.Fatalf("before the checks RolesBySession = %v, want the seeded claims %v", held, seeded)
+	}
+	// heldAt is the revision the copy holds each seeded role at, read from its fence under
+	// holdersMu in the role handle's epoch.
+	heldAt := func() map[string]uint64 {
+		rig.reg.holdersMu.RLock()
+		defer rig.reg.holdersMu.RUnlock()
+		epoch := rig.reg.roleViewEpoch()
+		at := map[string]uint64{}
+		for role := range seededAt {
+			at[role] = rig.reg.roleHolders.FenceFor(epoch, role)
+		}
+		return at
+	}
+	if at := heldAt(); !maps.Equal(at, seededAt) {
+		t.Fatalf("before the checks the copy holds the seeded roles at revisions %v, want their records' %v", at, seededAt)
+	}
 	started := rig.reg.RoleClaimRepair()
-	var heard atomic.Int64
-	stop := rig.reg.OnRoleHolderChange(func(string) { heard.Add(1) })
-	t.Cleanup(stop)
 	creates := testnats.FollowConsumerCreates(t, rig.conn, "KV_"+bus.RoleClaimBucket)
 	_, _, mark, _ := faults.counts()
 	for interval := 1; interval <= 2; interval++ {
@@ -1544,9 +1479,12 @@ func TestTheRoleCopyCheckReadsOnlyMetadataEachInterval(t *testing.T) {
 		if got := creates.Take(t); len(got) != 1 {
 			t.Fatalf("check %d made the consumers %+v, want its scan's one", interval, got)
 		}
-	}
-	if n := heard.Load(); n != 0 {
-		t.Fatalf("the checks changed %d roles' entries in the copy, want none", n)
+		if held := rolesBySession(t, rig.reg); !maps.EqualFunc(held, seeded, slices.Equal) {
+			t.Fatalf("after check %d RolesBySession = %v, want the seeded claims %v unchanged", interval, held, seeded)
+		}
+		if at := heldAt(); !maps.Equal(at, seededAt) {
+			t.Fatalf("after check %d the copy holds the seeded roles at revisions %v, want their records' %v unchanged", interval, at, seededAt)
+		}
 	}
 	if after := rig.reg.RoleClaimRepair(); after.Completed != started.Completed {
 		t.Fatalf("after two checks %d whole reads completed, want %d as before them", after.Completed, started.Completed)

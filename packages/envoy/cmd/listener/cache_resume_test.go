@@ -12,7 +12,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/legiontasks"
 )
 
 // cacheReadProbe decorates the real adapter, not a second copy. The one-shot begin hook runs
@@ -118,7 +116,6 @@ var cacheResumeRows = []cacheResumeRow{
 	{"known session store", "internal/session.knownCache", "internal/session/known.go KnownSessions.startWatch", bus.KnownSessionBucket, kvchunk.MarkerGrace, true},
 	{"cistore", "internal/cistore.ciCache", "internal/cistore/cistore.go Open", bus.CIStateBucket, kvwatch.NoMarkerPurge, false},
 	{"ci verify requests", "internal/cistore.verifyCache", "internal/cistore/verify_watch.go VerifyWatch.watcherOn", bus.CIStateBucket, kvwatch.NoMarkerPurge, false},
-	{taskRelayName, "cmd/listener.taskCache", "cmd/listener/task_relay.go taskRelay.open", legiontasks.Bucket, 0, false},
 }
 
 type cacheResumeFixture struct {
@@ -337,38 +334,6 @@ func openCacheResumeFixture(t *testing.T, row cacheResumeRow) *cacheResumeFixtur
 			}
 			return false
 		}
-	case taskRelayName:
-		js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		createTaskBucketOn(t, js)
-		rig := newTaskRigOn(t, conn.ConnectedUrl(), "test-machine", taskRelayReadInterval)
-		rig.relays.setOwned(true)
-		waitFor(t, "the task relay's watcher to start", func() bool {
-			rig.tasks.mu.Lock()
-			defer rig.tasks.mu.Unlock()
-			return rig.tasks.watcher != nil
-		})
-		rig.tasks.mu.Lock()
-		old := rig.tasks.watcher
-		rig.tasks.mu.Unlock()
-		old.End(testwait.Context(t))
-		// This row tests the real task adapter's Resumed handling, not production policy.
-		// Only this cache-only fixture enables resume and wraps the adapter's watcher.
-		opts = append(opts, kvwatch.WithResumeAge(kvwatch.NoMarkerPurge))
-		w := kvwatch.New(taskRelayName, old.KV(), taskCache{rig.tasks}, opts...)
-		rig.tasks.mu.Lock()
-		rig.tasks.watcher = w
-		rig.tasks.mu.Unlock()
-		w.Start()
-		f.value = func(string, []string) any { return map[string]uint64{"task": 5} }
-		f.checkJoined = func(key string, _ []string) bool {
-			rig.tasks.mu.Lock()
-			defer rig.tasks.mu.Unlock()
-			_, ok := rig.tasks.records[key]
-			return ok
-		}
 	default:
 		t.Fatalf("no real adapter fixture for %s", row.name)
 	}
@@ -443,13 +408,10 @@ func TestNoCacheSweepsOnAResumedRead(t *testing.T) {
 				markers = append(markers, readMarker(chunk))
 			}
 			f.put(t, "tail", false)
+			waitFor(t, "the initial deleted-key fences to drain", func() bool {
+				return f.probe.fences(t) == len(chunks)+2
+			})
 			baseline := f.probe.fences(t)
-			if row.name != taskRelayName {
-				waitFor(t, "the initial deleted-key fences to drain", func() bool {
-					return f.probe.fences(t) == len(chunks)+2
-				})
-				baseline = f.probe.fences(t)
-			}
 			for _, key := range append([]string{ghost}, chunks...) {
 				if err := js.PurgeStream("KV_"+row.bucket, &natsgo.StreamPurgeRequest{Subject: "$KV." + row.bucket + "." + key}); err != nil {
 					t.Fatal(err)
@@ -462,24 +424,21 @@ func TestNoCacheSweepsOnAResumedRead(t *testing.T) {
 				if !read.Resumed {
 					t.Errorf("%s began %+v, want a resumed read", row.name, read)
 				}
-				if row.name != taskRelayName {
-					for index, marker := range markers {
-						f.probe.Cache.Apply(marker, read)
-						if got := f.probe.fences(t); got != baseline+index+1 {
-							t.Errorf("after marker %s the real adapter holds %d fences, want %d: establish this copy's deferred fence", marker.Key, got, baseline+index+1)
-						}
+				for index, marker := range markers {
+					f.probe.Cache.Apply(marker, read)
+					if got := f.probe.fences(t); got != baseline+index+1 {
+						t.Errorf("after marker %s the real adapter holds %d fences, want %d: establish this copy's deferred fence", marker.Key, got, baseline+index+1)
 					}
 				}
 				f.probe.Cache.CleanupFences(f.probe.watcher)
-				if row.name != taskRelayName && f.probe.fences(t) != baseline+len(markers) {
+				if f.probe.fences(t) != baseline+len(markers) {
 					t.Error("cleanup removed a fence while its real setup was live")
 				}
 				close(injected)
 			}
 			f.probe.mu.Unlock()
 			f.probe.watcher.Disconnected()
-			// The caller inventory below drives production move paths. Here the task adapter is
-			// deliberately tested with Resumed even though its production watcher never resumes.
+			// The caller inventory below drives production move paths.
 			if err := f.probe.watcher.Rewatch(t.Context(), f.raw.Conn()); err != nil {
 				t.Fatal(err)
 			}
@@ -500,8 +459,7 @@ func TestNoCacheSweepsOnAResumedRead(t *testing.T) {
 			}
 			waitFor(t, "the full-read control to sweep the purged row and chunks", func() bool {
 				read, begun, _ := f.probe.last()
-				return begun > resumed && !read.Resumed && f.probe.watcher.Following() &&
-					(row.name == taskRelayName || f.probe.fences(t) == 1)
+				return begun > resumed && !read.Resumed && f.probe.watcher.Following() && f.probe.fences(t) == 1
 			})
 			if f.checkJoined(ghost, topics) {
 				t.Fatal("the full-read control kept the unsupported row")
@@ -510,17 +468,13 @@ func TestNoCacheSweepsOnAResumedRead(t *testing.T) {
 	}
 }
 
-// Every production move/repair route keeps its actual retention option: short outages resume
-// known-retention buckets, whereas the task relay reads in full because its external writer purges.
+// Every production move/repair route keeps its actual retention option: each watcher has a
+// positive resume age, so a short outage resumes it.
 func TestEachWatcherResumesOrReadsInFullAsItsBucketsPurgesAllow(t *testing.T) {
 	t.Parallel()
 	requireWatcherInventory(t)
 	for _, row := range cacheResumeRows {
 		t.Run(row.name, func(t *testing.T) {
-			if row.name == taskRelayName {
-				requireTaskWatcherReadsInFull(t)
-				return
-			}
 			f := openCacheResumeFixture(t, row)
 			f.put(t, "kept", false)
 			_, before, _ := f.probe.last()
@@ -536,49 +490,10 @@ func TestEachWatcherResumesOrReadsInFullAsItsBucketsPurgesAllow(t *testing.T) {
 				return begun > before && f.probe.watcher.Following()
 			})
 			read, _, _ := f.probe.last()
-			if read.Resumed != (row.age > 0) {
-				t.Fatalf("%s's move began %+v, want resumed=%v", row.name, read, row.age > 0)
+			if row.age <= 0 || !read.Resumed {
+				t.Fatalf("%s's move with resume age %s began %+v, want a positive age and a resumed read", row.name, row.age, read)
 			}
 		})
-	}
-}
-
-// The task policy row uses the watcher taskRelay.open constructed, with its scheduled whole reads
-// and no resume option. Its reconnect hook wakes the real repair loop; warm-up lines observe the
-// resulting reads without replacing or decorating that watcher.
-func requireTaskWatcherReadsInFull(t *testing.T) {
-	t.Helper()
-	rig := newTaskRig(t)
-	_, kv := createTaskBucket(t, rig.url)
-	awaitTaskRead(t, rig, 0)
-	const claim = "legion-acme-acme-41-1-planner"
-	revision := putTask(t, kv, claim, 5)
-	rig.tasks.mu.Lock()
-	watcher := rig.tasks.watcher
-	rig.tasks.mu.Unlock()
-	waitFor(t, "the production task watcher to apply the task", func() bool {
-		return watcher.Following() && watcher.ReadPoint().Through >= revision
-	})
-	before := len(rig.harness.logs.String())
-	rig.tasks.disconnected()
-	if err := rig.tasks.reconnect(t.Context(), rig.harness.client.Connection()); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "the production task reconnect to finish a whole read", func() (string, bool) {
-		logged := rig.harness.logs.String()[before:]
-		completed := logRecords(logged, taskRelayName+" cache warm-up", func(record map[string]any) bool {
-			if record["outcome"] != "completed" || record["entries"] != float64(1) || record["from_revision"] != nil {
-				t.Errorf("the production task reconnect logged %v, want one whole-read entry with no resume revision", record)
-			}
-			return true
-		})
-		return logged, completed > 0 && watcher.Following()
-	})
-	rig.tasks.mu.Lock()
-	record, held := rig.tasks.records[claim]
-	rig.tasks.mu.Unlock()
-	if !held || record.revision != revision {
-		t.Fatalf("after the production task reconnect the cached record is %+v (%v), want revision %d", record, held, revision)
 	}
 }
 
