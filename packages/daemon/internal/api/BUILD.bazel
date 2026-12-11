@@ -75,6 +75,7 @@ go_library(
         "contract_20261208050656_unread-merger-completion.go",
         "contract_20261209015059_step-run-waits.go",
         "contract_20261209150614_retired-merger-retries.go",
+        "contract_20261211010704_deployment-role-completion.go",
         "contracts.go",
         "controller.go",
         "credentials.go",

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Port the deployment-role completion rule: a deployment role completes its step with a pass
+    or fail verdict and the commit it read, without a phase handoff record. A failed step can
+    name returnTo under the existing return rule. The completion route judges a keyed claim
+    by the reported stored run's immutable role, not the current role of its grant.
+    Builtin roles other than tester still cannot report a verdict on a phase completion.
+    Daemon API entry 20261211010704 (deployment-role-completion) records these completion rules.
+    Upgrade the daemon before relying on this path. Before a downgrade, finish compatible
+    outstanding steps, or stop and replan them; there is no wire shape migration.
+time: 2026-12-11T01:07:04Z
