@@ -115,6 +115,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [first-message-unkept.sh](docs/first-message-unkept.md)
 
+## [first-message-failed-keep.sh](docs/first-message-failed-keep.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
