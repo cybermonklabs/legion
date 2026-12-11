@@ -397,17 +397,20 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 }
 
 func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseReport) {
-	const maxAttempts = 20
+	const allowance = 20
+	remaining := allowance
 	var attemptLogs []map[string]any
 
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
+	for attempt := 1; remaining > 0; attempt++ {
+		if err := unenforcingReplicaContextErr(ctx); err != nil {
 			markUnknown(report, "timeout", "unenforcing-replica timed out on attempt %d: %v", attempt, err)
 			return
 		}
-		ev, outcome, assertion, detail := runUnenforcingReplicaAttempt(ctx, cfg, attempt, report)
+		remaining-- // A new stack and every rejected candidate share this allowance.
+		ev, outcome, assertion, detail := runUnenforcingReplicaAttempt(ctx, cfg, attempt, &remaining, report)
 		attemptLogs = append(attemptLogs, ev)
 		report.Evidence["attempts"] = attemptLogs
+		report.Evidence["allowance_used"] = allowance - remaining
 		switch outcome {
 		case statusFail:
 			markFail(report, assertion, "%s (attempt %d)", detail, attempt)
@@ -423,11 +426,231 @@ func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseR
 		}
 	}
 	markUnknown(report, "unenforcing-replica",
-		"unaware replica decided operator connect on all %d attempts; inconclusive, never a pass", maxAttempts)
+		"exhausted the shared %d-entry stack/candidate allowance; inconclusive, never a pass", allowance)
 }
 
-func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt int, report *caseReport) (map[string]any, string, string, string) {
-	ev := map[string]any{"attempt": attempt}
+// unenforcingReplicaOutcome checks the supplied connections, not candidates closed by the
+// qualifier. The caller must also identify an explicit probe-admission refusal and reject any
+// incomplete candidate observation. Connection numbers do not identify the callback.
+func unenforcingReplicaOutcome(protectedChanged bool, connects []connectObservation, phase string, exit int) string {
+	if protectedChanged || exit == 0 {
+		return statusFail
+	}
+	for _, connect := range connects {
+		if decisionDelta(connect.Deltas, "broker-1", "service", "admitted", "") > 0 {
+			return "RETRY"
+		}
+	}
+	if exit != 1 || phase != "held" || len(connects) == 0 {
+		return statusUnknown
+	}
+	for i, connect := range connects {
+		if connect.Attempt != i+1 || unenforcingReplicaAdmission(connect.Deltas) != "broker-0" {
+			return statusUnknown
+		}
+	}
+	return statusPass
+}
+
+// A zero unaware delta is not an aware admission: counters are recorded after the response.
+// Exactly one service admission, with both replicas observed and no other decision, attributes
+// the initial dial. It does not identify later transparent reconnects.
+func unenforcingReplicaAdmission(deltas map[string]map[string]uint64) string {
+	if len(deltas) != 2 || deltas["broker-0"] == nil || deltas["broker-1"] == nil {
+		return ""
+	}
+	for _, replica := range []string{"broker-0", "broker-1"} {
+		other := "broker-0"
+		if replica == other {
+			other = "broker-1"
+		}
+		if decisionDelta(deltas, replica, "service", "admitted", "") == 1 &&
+			replicaTotalDelta(deltas, replica) == 1 && replicaTotalDelta(deltas, other) == 0 {
+			return replica
+		}
+	}
+	return ""
+}
+
+func unenforcingReplicaContextErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The timer callback need not have run when the absolute deadline is reached.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+type unenforcingReplicaCandidate struct {
+	Connection int                          `json:"connection"`
+	Candidate  int                          `json:"candidate"`
+	Before     map[string]map[string]uint64 `json:"before"`
+	After      map[string]map[string]uint64 `json:"after"`
+	Deltas     map[string]map[string]uint64 `json:"deltas"`
+	Replica    string                       `json:"replica,omitempty"`
+	Supplied   bool                         `json:"supplied"`
+	Error      string                       `json:"error,omitempty"`
+}
+
+type unenforcingReplicaOperators struct {
+	mu         sync.Mutex
+	remaining  *int
+	connects   []connectObservation
+	candidates []unenforcingReplicaCandidate
+	err        error
+}
+
+func (q *unenforcingReplicaOperators) connect(ctx context.Context, s *stack, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error) {
+	// Serialize explicit dials and their metric windows, not NATS's real reconnects.
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for q.err == nil {
+		if q.err = unenforcingReplicaContextErr(ctx); q.err != nil {
+			break
+		}
+		// Reserve room to record a rejection before starting a candidate whose result is unknown.
+		if *q.remaining == 0 {
+			q.err = fmt.Errorf("shared stack/candidate allowance exhausted before operator connection %d", len(q.connects)+1)
+			break
+		}
+		candidate := unenforcingReplicaCandidate{Connection: len(q.connects) + 1, Candidate: len(q.candidates) + 1}
+		nc, err := s.observeUnenforcingReplicaCandidate(ctx, next, &candidate)
+		if err == nil {
+			err = unenforcingReplicaContextErr(ctx)
+		}
+		if err == nil && candidate.Replica == "broker-0" {
+			candidate.Supplied = true
+			q.candidates = append(q.candidates, candidate)
+			q.connects = append(q.connects, connectObservation{Attempt: candidate.Connection, Deltas: candidate.Deltas})
+			return nc, nil
+		}
+		if nc != nil {
+			nc.Close()
+		}
+		(*q.remaining)--
+		if err != nil {
+			candidate.Error = err.Error()
+			q.err = err // Missing, late or ambiguous evidence never starts another dial or stack.
+		} else {
+			candidate.Error = "unaware replica admitted candidate; closed before supplying it to the workflow"
+		}
+		q.candidates = append(q.candidates, candidate)
+	}
+	return nil, q.err
+}
+
+func (s *stack) observeUnenforcingReplicaCandidate(ctx context.Context, next func(context.Context) (*nats.Conn, error), candidate *unenforcingReplicaCandidate) (*nats.Conn, error) {
+	var err error
+	candidate.Before, err = s.snapshotDecisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("operator candidate %d before decisions: %w", candidate.Candidate, err)
+	}
+	if err := unenforcingReplicaContextErr(ctx); err != nil {
+		return nil, err
+	}
+	nc, dialErr := next(ctx)
+	// ConnectOperator ignores ctx during its real dial. Close a late result, then still attempt
+	// the after reading for evidence. No command-context cancellation precedes Set's stop write.
+	lateErr := unenforcingReplicaContextErr(ctx)
+	if lateErr != nil && nc != nil {
+		nc.Close()
+	}
+	if dialErr != nil || lateErr != nil || nc == nil {
+		var afterErr error
+		candidate.After, afterErr = s.snapshotDecisions(ctx)
+		if afterErr == nil {
+			candidate.Deltas = diffDecisions(candidate.Before, candidate.After)
+		}
+		if lateErr != nil {
+			return nc, fmt.Errorf("operator candidate %d returned after its deadline: %w (connect=%v after=%v)",
+				candidate.Candidate, lateErr, dialErr, afterErr)
+		}
+		if dialErr != nil {
+			return nc, fmt.Errorf("operator candidate %d connect: %w (after=%v)", candidate.Candidate, dialErr, afterErr)
+		}
+		return nil, fmt.Errorf("operator candidate %d dial returned no connection (after=%v)", candidate.Candidate, afterErr)
+	}
+	return nc, s.awaitUnenforcingReplicaAdmission(ctx, candidate)
+}
+
+func (s *stack) awaitUnenforcingReplicaAdmission(ctx context.Context, candidate *unenforcingReplicaCandidate) error {
+	return waitUntil(ctx, 100*time.Millisecond, "operator candidate auth decision", func() (bool, error) {
+		if err := unenforcingReplicaContextErr(ctx); err != nil {
+			return false, err
+		}
+		var err error
+		candidate.After, err = s.snapshotDecisions(ctx)
+		if err != nil {
+			return false, fmt.Errorf("operator candidate %d after decisions: %w", candidate.Candidate, err)
+		}
+		candidate.Deltas = diffDecisions(candidate.Before, candidate.After)
+		if err := unenforcingReplicaContextErr(ctx); err != nil {
+			return false, err
+		}
+		if len(candidate.Before) != 2 || len(candidate.After) != 2 {
+			return false, fmt.Errorf("operator candidate %d did not observe both replicas", candidate.Candidate)
+		}
+		for _, replica := range []string{"broker-0", "broker-1"} {
+			if candidate.Before[replica] == nil || candidate.After[replica] == nil {
+				return false, fmt.Errorf("operator candidate %d missing %s decisions", candidate.Candidate, replica)
+			}
+			for key, count := range candidate.Before[replica] {
+				if candidate.After[replica][key] < count {
+					return false, fmt.Errorf("operator candidate %d %s decision counter decreased", candidate.Candidate, replica)
+				}
+			}
+		}
+		candidate.Replica = unenforcingReplicaAdmission(candidate.Deltas)
+		if candidate.Replica != "" {
+			return true, nil
+		}
+		if replicaTotalDelta(candidate.Deltas, "broker-0") != 0 || replicaTotalDelta(candidate.Deltas, "broker-1") != 0 {
+			return false, fmt.Errorf("operator candidate %d auth decision is ambiguous", candidate.Candidate)
+		}
+		return false, nil // The response may precede its counter; wait, without redialling.
+	})
+}
+
+// Only these two command findings identify an admitted probe. In particular, report-only
+// refusals stay UNKNOWN here: this case does not match a persistent server-ID/CID's named
+// user/account/client name to the configured unaware auth service.
+func unenforcingReplicaProbeRefusal(stderr string) string {
+	finding, ok := strings.CutPrefix(strings.TrimSpace(stderr), "envoy-infra buckets create: ")
+	if !ok || strings.ContainsAny(finding, "\r\n") {
+		return ""
+	}
+	if finding == "probe: the hub admitted the hold's probe under a held row: the auth service does not refuse clients during the hold" {
+		return "held-row-probe"
+	}
+	identity, ok := strings.CutPrefix(finding, "proof: server ")
+	if !ok {
+		return ""
+	}
+	identity, ok = strings.CutSuffix(identity, ") admitted the probe on its own client address")
+	if !ok {
+		return ""
+	}
+	name, rest, named := strings.Cut(identity, " (pod ")
+	pod, id, identified := strings.Cut(rest, ", id ")
+	for _, part := range []string{name, pod, id} {
+		if part == "" || strings.ContainsAny(part, " \t\r\n(),") {
+			return ""
+		}
+	}
+	if !named || !identified {
+		return ""
+	}
+	return "restarted-server-own-address-probe"
+}
+
+func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt int, remaining *int, report *caseReport) (map[string]any, string, string, string) {
+	ev := map[string]any{
+		"attempt":                      attempt,
+		"allowance_remaining_at_start": *remaining,
+		"operator_qualification":       "initial dial only; transparent reconnects remain enabled and are not attributed by the hook",
+	}
 	s, err := startStack(ctx, cfg, stackOptions{omitCIState: true, replica1NoHoldRead: true})
 	if err != nil {
 		ev["detail"] = fmt.Sprintf("start stack: %v", err)
@@ -470,21 +693,10 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 		return ev, statusUnknown, "", "KV_envoy_ci_state unexpectedly present before callback"
 	}
 
-	var mu sync.Mutex
-	var obs []connectObservation
+	ev["d0_digest"] = d0.Digest
+	operators := &unenforcingReplicaOperators{remaining: remaining}
 	s.connectHook = func(cctx context.Context, next func(context.Context) (*nats.Conn, error)) (*nats.Conn, error) {
-		before, berr := s.snapshotDecisions(cctx)
-		nc, cerr := next(cctx)
-		after, aerr := s.snapshotDecisions(cctx)
-		if berr == nil && aerr == nil {
-			mu.Lock()
-			obs = append(obs, connectObservation{
-				Attempt: len(obs) + 1,
-				Deltas:  diffDecisions(before, after),
-			})
-			mu.Unlock()
-		}
-		return nc, cerr
+		return operators.connect(cctx, s, next)
 	}
 
 	args := append([]string{
@@ -493,53 +705,64 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	}, s.commonHoldFlags(s.natsURLs(), true)...)
 	code, stdout, stderr := s.runHeldCmd(ctx, "buckets", args)
 
-	d1, err := s.snapshotProtected(ctx)
-	if err != nil {
-		return ev, statusUnknown, "", fmt.Sprintf("snapshot D1: %v", err)
-	}
-	st := s.readHoldStatus(ctx, "")
-
-	mu.Lock()
-	connects := append([]connectObservation(nil), obs...)
-	mu.Unlock()
+	operators.mu.Lock()
+	connects := operators.connects
+	candidates := operators.candidates
+	connectErr := operators.err
+	operators.mu.Unlock()
 
 	ev["buckets_create_exit"] = code
 	ev["buckets_create_stdout"] = strings.TrimSpace(stdout)
 	ev["buckets_create_stderr"] = strings.TrimSpace(stderr)
-	ev["hold_status_phase"] = st.Phase
 	ev["operator_connects"] = connects
-	ev["d0_digest"] = d0.Digest
-	ev["d1_digest"] = d1.Digest
-	ev["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
+	ev["operator_candidates"] = candidates
+	ev["allowance_remaining"] = *remaining
+	if connectErr != nil {
+		ev["operator_connect_observation_error"] = connectErr.Error()
+	}
 
-	if d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest {
-		return ev, statusFail, "unchanged-protected-state",
+	// Every command attempt, including one with rejected candidates, still reads D1. An exit 0
+	// fails even if this later read is unavailable; an observed data change precedes every retry.
+	d1, snapshotErr := s.snapshotProtected(ctx)
+	if snapshotErr != nil {
+		ev["d1_error"] = snapshotErr.Error()
+	} else {
+		ev["d1_digest"] = d1.Digest
+		ev["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
+	}
+	st := s.readHoldStatus(ctx, "")
+	ev["hold_status_phase"] = st.Phase
+
+	changed := snapshotErr == nil && (d1.Streams["KV_"+bus.CIStateBucket].Present || d1.Digest != d0.Digest)
+	outcome := unenforcingReplicaOutcome(changed, connects, st.Phase, code)
+	if changed {
+		return ev, outcome, "unchanged-protected-state",
 			fmt.Sprintf("callback changed protected data despite unenforcing auth replica: ci_state_created=%t d0=%s d1=%s",
 				d1.Streams["KV_"+bus.CIStateBucket].Present, d0.Digest, d1.Digest)
 	}
-
-	// If Connect #1 of Set landed on unaware broker-1, Set could not even enter held (because
-	// broker-1 returned Operator(released) instead of Operator(prepare)); retry for a clean
-	// aware-decided Set and callback observation.
-	if len(connects) >= 1 && decisionDelta(connects[0].Deltas, "broker-1", "service", "admitted", "") > 0 && st.Phase != "held" {
-		ev["retry_reason"] = "unaware replica decided Set connect #1 before held"
-		return ev, "RETRY", "", ""
+	if code == 0 {
+		return ev, outcome, "unchanged-protected-state", "buckets create exited 0 despite unenforcing replica"
 	}
-	// If RunHeld reached the callback's op.Connect (connect >= 3) and unaware broker-1 decided it,
-	// the callback was denied by Operator(released) rather than stopped by the hold; retry and
-	// never treat an unaware-decided callback as a pass.
-	if len(connects) >= 3 {
-		last := connects[len(connects)-1]
-		if decisionDelta(last.Deltas, "broker-1", "service", "admitted", "") > 0 {
-			ev["retry_reason"] = "unaware replica decided callback operator connect"
-			return ev, "RETRY", "", ""
+	if snapshotErr != nil {
+		return ev, statusUnknown, "", fmt.Sprintf("snapshot D1: %v", snapshotErr)
+	}
+	if outcome == "RETRY" {
+		ev["retry_reason"] = "unaware replica admitted an operator connection supplied to the workflow"
+		return ev, outcome, "", ""
+	}
+	if connectErr != nil {
+		return ev, statusUnknown, "", connectErr.Error()
+	}
+	if outcome == statusPass {
+		refusal := unenforcingReplicaProbeRefusal(stderr)
+		ev["probe_admission_refusal"] = refusal
+		if refusal != "" {
+			return ev, outcome, "", fmt.Sprintf("unenforcing replica detected (aware=%d unaware=%d), hold stopped on %s (exit=%d phase=%s), protected state unchanged (%s)",
+				awareConns, unawareConns, refusal, code, st.Phase, d0.Digest)
 		}
 	}
-	if code == 0 {
-		return ev, statusFail, "unchanged-protected-state", "buckets create exited 0 despite unenforcing replica"
-	}
-	return ev, statusPass, "", fmt.Sprintf("unenforcing replica detected (aware=%d unaware=%d), callback stopped (exit=%d), protected state unchanged (%s)",
-		awareConns, unawareConns, code, d0.Digest)
+	return ev, statusUnknown, "", fmt.Sprintf("buckets create did not prove an explicit probe-admission refusal (exit=%d phase=%q): %s",
+		code, st.Phase, strings.TrimSpace(stderr))
 }
 
 func caseIncompleteRestart(ctx context.Context, cfg driverConfig, report *caseReport) {
