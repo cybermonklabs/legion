@@ -75,6 +75,8 @@ type WebhookListenerArgs struct {
 	Memory           string `pulumi:"memory,optional"`
 	// The service's Fargate platform version, set only when given: unset, Fargate runs LATEST.
 	PlatformVersion string `pulumi:"platformVersion,optional"`
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
 
 	// The listener's remaining environment.
 	ListenHost     string  `pulumi:"listenHost,optional"`     // ENVOY_LISTEN_HOST; unset: 0.0.0.0
@@ -273,8 +275,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		}
 	}
 
-	// The task role the component makes only opens ECS Exec's channels: the listener calls no AWS
-	// API.
+	// The task role the component makes opens ECS Exec channels when requested.
 	var taskRole pulumi.StringOutput
 	if args.TaskRoleArn != nil {
 		taskRole = args.TaskRoleArn.ToStringOutput()
@@ -283,11 +284,14 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		if err != nil {
 			return nil, err
 		}
-		exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
-		if err != nil {
-			return nil, err
+		taskRole, policies = role.Arn, append(policies, waits...)
+		if args.EcsExec {
+			exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
+			if err != nil {
+				return nil, err
+			}
+			policies = append(policies, exec)
 		}
-		taskRole, policies = role.Arn, append(append(policies, waits...), exec)
 	}
 
 	region := resolveRegion(ctx, args.Region, invoke)
@@ -354,7 +358,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			Rollback: pulumi.Bool(true),
 		},
 		WaitForSteadyState:   pulumi.Bool(true),
-		EnableExecuteCommand: pulumi.Bool(true),
+		EnableExecuteCommand: pulumi.Bool(args.EcsExec),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets:        pulumi.StringArray(network.subnets),
 			SecurityGroups: pulumi.StringArray{taskGroup},

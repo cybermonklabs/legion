@@ -83,6 +83,9 @@ type DispatchArgs struct {
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
+
 	// Database: a server the operator runs, in which the bootstrap makes Dispatch's database and
 	// login; unset, the component makes an Aurora PostgreSQL Serverless v2 cluster.
 	ExistingDatabaseServer *DispatchDatabaseServerArgs `pulumi:"existingDatabaseServer,optional"`

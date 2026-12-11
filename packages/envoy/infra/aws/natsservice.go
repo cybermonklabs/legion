@@ -80,6 +80,8 @@ type NatsServiceArgs struct {
 	Cpu              string `pulumi:"cpu,optional"`
 	Memory           string `pulumi:"memory,optional"`
 	PlatformVersion  string `pulumi:"platformVersion,optional"`
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
 
 	BaseTags        map[string]string `pulumi:"baseTags,optional"`        // the component adds `service` per child
 	MetricNamespace string            `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
@@ -234,9 +236,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 
-	// The roles: the execution role pulls the images, writes the logs and reads the one secret the
-	// task injects, the tailnet client's; the task role writes the service's own two file systems
-	// and opens ECS Exec's channels. A task starts only once its roles may do what it does.
+	// The execution role pulls images and reads secrets; the task role writes the file systems.
 	var roleWaits []pulumi.Resource
 	var executionRole pulumi.StringOutput
 	if args.ExecutionRoleArn != nil {
@@ -268,11 +268,14 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		if err != nil {
 			return nil, err
 		}
-		exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
-		if err != nil {
-			return nil, err
+		taskRole, roleWaits = role.Arn, append(append(roleWaits, waits...), write)
+		if args.EcsExec {
+			exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
+			if err != nil {
+				return nil, err
+			}
+			roleWaits = append(roleWaits, exec)
 		}
-		taskRole, roleWaits = role.Arn, append(append(roleWaits, waits...), write, exec)
 	}
 
 	region := resolveRegion(ctx, args.Region, invoke)
@@ -347,7 +350,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		AvailabilityZoneRebalancing:     pulumi.String("DISABLED"),
 		DeploymentMaximumPercent:        pulumi.Int(100),
 		DeploymentMinimumHealthyPercent: pulumi.Int(0),
-		EnableExecuteCommand:            pulumi.Bool(true),
+		EnableExecuteCommand:            pulumi.Bool(args.EcsExec),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets:        pulumi.StringArray(network.subnets),
 			SecurityGroups: pulumi.StringArray{taskGroup},

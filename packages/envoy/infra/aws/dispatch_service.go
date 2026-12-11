@@ -75,9 +75,12 @@ func (b *dispatchBuild) newService() error {
 	if err != nil {
 		return err
 	}
-	exec, err := b.inlinePolicy("task-ecs-exec-session", b.roles.task, pulumi.String(ecsExecPolicy))
-	if err != nil {
-		return err
+	var exec pulumi.Resource
+	if args.EcsExec {
+		exec, err = b.inlinePolicy("task-ecs-exec-session", b.roles.task, pulumi.String(ecsExecPolicy))
+		if err != nil {
+			return err
+		}
 	}
 	assetRead, err := b.inlinePolicy("task-asset-read", b.roles.task, b.assets.Arn.ApplyT(func(arn string) string {
 		return policyDocument(allow("s3:ListBucket", arn), allow("s3:GetObject", arn+"/assets/*"))
@@ -115,7 +118,12 @@ func (b *dispatchBuild) newService() error {
 	if args.Broker != nil {
 		volumes = append(volumes, scratchVolumes(brokerCallerContainer)...)
 	}
-	waits := append([]pulumi.Resource{attachment, read, exec, assetRead, filesAccess, bedrock}, b.secretPolicies...)
+	waits := []pulumi.Resource{attachment, read}
+	if exec != nil {
+		waits = append(waits, exec)
+	}
+	waits = append(waits, assetRead, filesAccess, bedrock)
+	waits = append(waits, b.secretPolicies...)
 	var tailnetState *tailnetNodeState
 	if args.Tailnet != nil {
 		if tailnetState, err = newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
@@ -143,7 +151,7 @@ func (b *dispatchBuild) newService() error {
 		TaskDefinition:       task.Arn,
 		DesiredCount:         pulumi.Int(1),
 		LaunchType:           pulumi.String("FARGATE"),
-		EnableExecuteCommand: pulumi.Bool(true),
+		EnableExecuteCommand: pulumi.Bool(args.EcsExec),
 		WaitForSteadyState:   pulumi.Bool(true),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
