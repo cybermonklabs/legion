@@ -50,7 +50,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			}
 			if row == "clean stop" {
 				rr := httptest.NewRecorder()
-				deleteSessionHandler(&listenerDeps{sessions: harness.sessions, clock: clocktest.New(start)}, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+id, nil))
+				deleteSessionHandler(&listenerDeps{sessions: harness.sessions, clock: clocktest.New(start), delivery: &harness.config}, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+id, nil))
 				if rr.Code != http.StatusOK {
 					t.Fatalf("clean stop: %d %s", rr.Code, rr.Body.String())
 				}
