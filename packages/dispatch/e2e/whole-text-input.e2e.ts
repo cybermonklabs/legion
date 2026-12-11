@@ -6,19 +6,28 @@
  * text stays as it came. A line break in such a text is a hard break in a paragraph, a line feed in
  * a code block's text, the end of a heading with the words after it in a new paragraph, and a space
  * in a table cell, in every engine and while another person edits the document, and no input rule
- * runs on a text that holds one. Keys typed one by one run the input rules at each key, and a
- * paste of the words as plain text is read as Markdown. The editor's input rules read a text that
- * arrives in one piece whole through the patch of `@milkdown/prose`
- * (packages/proof-editor/docs/upstream.md), and packages/proof-editor/src/whole-text-input.ts puts
- * in a text that holds a line break.
+ * runs on a text that holds one. Where a line break does what Enter does, in a heading and at the
+ * end of a paragraph, it makes the blocks Enter makes there, and each character the words leave
+ * carries the typist's authorship mark, as each key typed leaves it. A composition that ends with
+ * no text, as one a person cancels, leaves none of its own words and no undo step; an Escape
+ * changes nothing where no composition is in progress, or where Chromium still holds one; and one
+ * undo after a composition takes back the composition alone, though another person typed during
+ * it. Keys typed one by one run the input rules at each key, and a paste of the words as plain
+ * text is read as Markdown. The editor's input rules read a text that arrives in one piece whole
+ * through the patch of `@milkdown/prose` (packages/proof-editor/docs/upstream.md), and
+ * packages/proof-editor/src/whole-text-input.ts puts in a text that holds a line break.
  *
  * Most rows put their word shapes into as many copies of one place in one document, each copy
  * after a paragraph `Case <n>.`, and read the Markdown the server saves for each copy. The rows of a
  * selection across blocks put the words in over a selection of a document of two paragraphs. The
- * last five open one document in two editors and compose in one while the other types, in another
- * paragraph or among the words the composition has not yet committed; words typed among those have
- * no settled place there, and may stand where the composition began, beside the composed words.
- * These rows read the document's blocks, as the server saves them and as each editor draws them.
+ * rows of a line break that does what Enter does also read who each character an editor draws is
+ * by, which the Markdown never holds (authored-input-rules.e2e.ts), and most of them compare the
+ * document with the one the same keys leave. The last six open one document in two editors and
+ * compose in one while the other types, in another paragraph or among the words the composition
+ * has not yet committed, which it then commits or, in the last row, cancels; words typed among
+ * those have no settled place there, and may stand where the composition began, beside the
+ * composed words. These rows read the document's blocks, as the server saves them and as each
+ * editor draws them.
  *
  * @stack real the words go into the live editor of a spec, and the Go server saves its Markdown
  */
@@ -29,7 +38,15 @@ import { gfmTable } from "micromark-extension-gfm-table";
 
 import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { createIssue, createProject, getArtifactText } from "./api";
-import { documentEditor, documentTexts, openSpec, paste, placeCaret, selectTextIn } from "./editor";
+import {
+  authorship,
+  documentEditor,
+  documentTexts,
+  openSpec,
+  paste,
+  placeCaret,
+  selectTextIn,
+} from "./editor";
 import { settledValue } from "./settled";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 
@@ -223,6 +240,40 @@ const BLOCKS: Record<BlockPlace, readonly string[]> = {
   middle: ["heading 0: AlphaZed", "heading 0: MoreBravo"],
 };
 
+/** The person the `page` fixture signs in as (./test.ts), as an authorship mark names the one who
+ *  types. */
+const TYPIST = "human:alice";
+
+/** A run of text and the person its authorship mark names, or null where no mark covers it, as
+ *  `authorship` in ./editor.ts reads a block. */
+type Run = [string, string | null];
+
+/** The paragraphs and headings an editor draws, in order, each as its runs (`drawnAuthorship`). */
+type Authorship = Run[][];
+
+/** A run of the words put in: it carries the typist's authorship mark, as each key typed does. */
+function typed(text: string): Run {
+  return [text, TYPIST];
+}
+
+/** A run no authorship mark covers, such as the words the spec was written with. */
+function unmarked(text: string): Run {
+  return [text, null];
+}
+
+/** Who each character of the paragraphs and headings an editor draws is by once `Zed\nMore` goes
+ *  in one piece in a heading of `BLOCK_PLACES`, where the line break does what Enter does: every
+ *  character of the words the typist's, and the words the spec was written with no one's. A table
+ *  cell and a code block take no Enter, so their rows read no authorship. */
+const BLOCK_AUTHORSHIP: Partial<Record<BlockPlace, Authorship>> = {
+  heading: [[unmarked("Case 1.")], [unmarked("Alpha"), typed("Zed")], [typed("More")]],
+  middle: [
+    [unmarked("Case 1.")],
+    [unmarked("Alpha"), typed("Zed")],
+    [typed("More"), unmarked("Bravo")],
+  ],
+};
+
 /** The Markdown the server saves for each copy, in the order of the copies: the text after each
  *  `Case <n>.` paragraph, without the blank lines around it. */
 function copies(markdown: string): string[] {
@@ -304,6 +355,34 @@ function drawnParagraphs(editor: Locator): Promise<string[]> {
       return `paragraph ${items}: ${words}`;
     })
   );
+}
+
+/** Who each character of the paragraphs and headings `page`'s editor draws is by, block by block
+ *  in order, each read as `authorship` in ./editor.ts reads a block: its text a caret can enter in
+ *  runs, each with the person its authorship mark names. No authorship mark reaches the Markdown
+ *  the server saves, so a row reads them from the editor. */
+async function drawnAuthorship(page: Page): Promise<Authorship> {
+  const blocks = await documentEditor(page).locator("p, h1, h2, h3, h4, h5, h6").all();
+  return Promise.all(blocks.map((block) => authorship(block)));
+}
+
+/** Waits until the paragraphs and headings `page`'s editor draws carry `expected`
+ *  (`drawnAuthorship`) once `label` went in, and attaches what they carried. */
+async function expectAuthorship(page: Page, expected: Authorship, label: string): Promise<void> {
+  let drawn: Authorship = [];
+  try {
+    await expect
+      .poll(async () => {
+        drawn = await drawnAuthorship(page);
+        return drawn;
+      }, `who each character is by once ${label} went in`)
+      .toEqual(expected);
+  } finally {
+    await test.info().attach(`authorship ${label}.json`, {
+      body: JSON.stringify({ drawn, expected }, null, 2),
+      contentType: "application/json",
+    });
+  }
 }
 
 /** Puts the caret in copy `index` of `place`, the way a click there does: the page's selection,
@@ -512,9 +591,13 @@ for (const place of SHAPE_PLACES) {
   });
 }
 
-// A build that put a hard break for every line break, in every kind of block, fails these rows.
+// A build that put a hard break for every line break, in every kind of block, fails these rows. In
+// a heading the line break does what Enter does, so the rows of a heading also read who each
+// character the editor draws is by (`BLOCK_AUTHORSHIP`), and a build that leaves a character of
+// the words without the typist's authorship mark fails them.
 for (const place of BLOCK_PLACES) {
   const { name } = PLACES[place];
+  const authored = BLOCK_AUTHORSHIP[place];
 
   // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
   // @webkit @firefox: the edit the engine makes for a text inserted in one piece that holds a line
@@ -525,6 +608,7 @@ for (const place of BLOCK_PLACES) {
     await expectSaved(page, place, ["Zed\nMore"], (words) => page.keyboard.insertText(words), [
       BLOCKS[place],
     ]);
+    if (authored !== undefined) await expectAuthorship(page, authored, "the words");
   });
 
   // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
@@ -533,6 +617,7 @@ for (const place of BLOCK_PLACES) {
   }) => {
     const cdp = await page.context().newCDPSession(page);
     await expectSaved(page, place, ["Zed\nMore"], composed(cdp), [BLOCKS[place]]);
+    if (authored !== undefined) await expectAuthorship(page, authored, "the words");
   });
 
   // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
@@ -541,6 +626,7 @@ for (const place of BLOCK_PLACES) {
   }) => {
     const cdp = await page.context().newCDPSession(page);
     await expectSaved(page, place, ["Zed\nMore"], composedInSteps(cdp), [BLOCKS[place]]);
+    if (authored !== undefined) await expectAuthorship(page, authored, "the words");
   });
 }
 
@@ -729,8 +815,9 @@ for (const { name, saved, select } of SELECTIONS) {
 
 /** Puts `words` in with `put` at the end of `Alpha`, in a spec of the paragraphs `Alpha` and
  *  `Other`, types `Zed` and Enter there in another such spec, and expects each editor to draw the
- *  paragraphs `AlphaZed`, an empty one and `Other`, and the server to save the same Markdown for
- *  both, with no backslash after `AlphaZed`. Attaches both. */
+ *  paragraphs `AlphaZed`, an empty one and `Other`, with `Zed` the typist's and the rest no one's,
+ *  and the server to save the same Markdown for both, with no backslash after `AlphaZed`. Attaches
+ *  both. */
 async function expectWhatEnterGives(
   page: Page,
   words: string,
@@ -738,12 +825,14 @@ async function expectWhatEnterGives(
 ): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const drawn = ["paragraph 0: AlphaZed", "paragraph 0: ", "paragraph 0: Other"];
+  const authored: Authorship = [[unmarked("Alpha"), typed("Zed")], [], [unmarked("Other")]];
   const saved = async (title: string, act: () => Promise<void>) => {
     const issue = await createIssue({ project: "CORE", spec: "Alpha\n\nOther\n", title });
     await openSpec(page, issue.key, "Other");
     await placeCaret(page, "after", "Alpha");
     await act();
     await expect.poll(() => drawnParagraphs(documentEditor(page))).toEqual(drawn);
+    await expectAuthorship(page, authored, title);
     return settledValue(
       `the Markdown saved for ${title}`,
       async () => (await getArtifactText(issue.primary_artifact_id)).markdown
@@ -789,21 +878,97 @@ for (const [how, put] of [
   });
 }
 
-/** Puts `words` in with `put` at the end of `Alpha` in a spec of `spec`, presses `keys` there in
- *  another such spec, and expects both editors to draw the same paragraphs and the server to save
- *  the same Markdown for both. Attaches both. */
+/** Puts `**Zed**` and a line break in with `put` at the end of `Alpha`, in a spec of the paragraphs
+ *  `Alpha` and `Other`, and expects the editor to draw `Alpha**Zed**`, its delimiters typed text,
+ *  then the empty paragraph Enter makes there (as in `expectWhatEnterGives`) and `Other`, with each
+ *  character of `**Zed**` the typist's and the rest no one's, and the server to save the paragraphs
+ *  `Alpha**Zed**` and `Other` with no hard break. Attaches the Markdown the server saved before and
+ *  after. */
+async function expectDelimitersBeforeEnter(
+  page: Page,
+  put: (words: string) => Promise<void>
+): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha\n\nOther\n",
+    title: "Delimiters before a line break",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const seed = ["paragraph 0: Alpha", "paragraph 0: Other"];
+  const drawn = ["paragraph 0: Alpha**Zed**", "paragraph 0: ", "paragraph 0: Other"];
+  const authored: Authorship = [[unmarked("Alpha"), typed("**Zed**")], [], [unmarked("Other")]];
+  const blocks = ["paragraph 0: Alpha**Zed**", "paragraph 0: Other"];
+  const before = await saved();
+  let after = before;
+  try {
+    expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
+    await openSpec(page, issue.key, "Other");
+    await placeCaret(page, "after", "Alpha");
+    await put("**Zed**\n");
+    await expect.poll(() => drawnParagraphs(documentEditor(page))).toEqual(drawn);
+    await expectAuthorship(page, authored, "the words");
+    await expect
+      .poll(async () => {
+        after = await saved();
+        return { blocks: blocksOf(after), hardBreaks: hardBreaksIn(after) };
+      })
+      .toEqual({ blocks, hardBreaks: 0 });
+  } finally {
+    await test.info().attach("markdown delimiters before a line break.json", {
+      body: JSON.stringify({ after, before }, null, 2),
+      contentType: "application/json",
+    });
+  }
+}
+
+// The line break at the end of `**Zed**` does what Enter does there, and still no input rule runs
+// on the text that holds it: `Alpha**Zed**` keeps its delimiters as typed text, each the typist's,
+// before the empty paragraph Enter makes. A build that runs the typed keys' input rules where a
+// line break does what Enter does makes `Zed` bold here, and one that leaves a character of the
+// words without the typist's authorship mark fails these rows too.
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads what the page draws and the server
+// saves.
+// @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in a line
+// break, which Chromium splits the paragraph for unless the editor puts the text in.
+test("**Zed** and a line break put in as one inserted text at the end of a paragraph keep the delimiters as typed text before the block Enter makes @firefox @webkit", async ({
+  page,
+}) => {
+  await expectDelimitersBeforeEnter(page, (words) => page.keyboard.insertText(words));
+});
+
+for (const [how, put] of [
+  ["", composed],
+  [" one character more at each step", composedInSteps],
+] as const) {
+  // SLOW(>=2s): Opens a real spec, composes the text, and reads what the page draws and the server
+  // saves.
+  test(`**Zed** and a line break an input method composes${how} at the end of a paragraph keep the delimiters as typed text before the block Enter makes`, async ({
+    page,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectDelimitersBeforeEnter(page, put(cdp));
+  });
+}
+
+/** Puts `words` in with `put` in a spec of `spec`, where `caret` puts the caret, by default at the
+ *  end of `Alpha`, presses `keys` there in another such spec, and expects both editors to draw the
+ *  same paragraphs, each character in them by the same person, and the server to save the same
+ *  Markdown for both. The keys leave the typist's authorship mark on each character they type and
+ *  on no other. Attaches both. */
 async function expectWhatTheKeysGive(
   page: Page,
   spec: string,
   words: string,
   put: (words: string) => Promise<void>,
-  keys: readonly string[]
+  keys: readonly string[],
+  caret: () => Promise<void> = () => placeCaret(page, "after", "Alpha")
 ): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const open = async (title: string) => {
     const issue = await createIssue({ project: "CORE", spec, title });
     await openSpec(page, issue.key, "Other");
-    await placeCaret(page, "after", "Alpha");
+    await caret();
     return async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
   };
   const keysSaved = await open("The keys");
@@ -814,21 +979,35 @@ async function expectWhatTheKeysGive(
   const drawn = await settledValue("the paragraphs the keys leave", () =>
     drawnParagraphs(documentEditor(page))
   );
+  const keysAuthorship = await settledValue("who each character the keys leave is by", () =>
+    drawnAuthorship(page)
+  );
   const enter = await settledValue("the Markdown saved for the keys", keysSaved);
   const wholeSaved = await open("Words put in whole");
   await put(words);
   let whole = "";
+  let wholeAuthorship: Authorship = [];
   try {
     await expect.poll(() => drawnParagraphs(documentEditor(page))).toEqual(drawn);
+    await expect
+      .poll(async () => {
+        wholeAuthorship = await drawnAuthorship(page);
+        return wholeAuthorship;
+      }, "who each character the words leave is by, as the keys leave it")
+      .toEqual(keysAuthorship);
     whole = await settledValue("the Markdown saved for the words put in whole", wholeSaved);
   } finally {
     if (!whole) whole = await wholeSaved();
     await test.info().attach("markdown keys and words.json", {
-      body: JSON.stringify({ drawn, enter, whole }, null, 2),
+      body: JSON.stringify({ drawn, enter, keysAuthorship, whole, wholeAuthorship }, null, 2),
       contentType: "application/json",
     });
   }
   expect(whole).toBe(enter);
+  expect(
+    keysAuthorship.flat().filter(([, by]) => by !== null),
+    "the authorship marks the keys leave: the typist's on the characters typed, and no other"
+  ).toEqual([typed(keys.filter((key) => key !== "Enter").join(""))]);
 }
 
 /** Blocks whose empty last line Enter ends: the list of a list item, or a quote. */
@@ -840,7 +1019,8 @@ const BLOCK_ENDS = [
 // Each line break with nothing of its paragraph after it does what Enter does there, the second one
 // too: on the empty line the first one leaves in a list item or a quote, Enter ends the list or the
 // quote. A build that splits the block for every such line break leaves an empty item or an empty
-// paragraph of the quote there, and in a list item one that holds a space.
+// paragraph of the quote there, and in a list item one that holds a space. Each character the
+// words leave is the typist's, as the keys leave it (`expectWhatTheKeysGive`).
 for (const { name, spec } of BLOCK_ENDS) {
   // SLOW(>=2s): Opens two real specs, puts the text in and types the keys, and reads what the
   // server saves for each.
@@ -864,8 +1044,67 @@ for (const { name, spec } of BLOCK_ENDS) {
     const cdp = await page.context().newCDPSession(page);
     await expectWhatTheKeysGive(page, spec, "Zed\n\n", composed(cdp), ["Zed", "Enter", "Enter"]);
   });
+
+  // SLOW(>=2s): Opens two real specs, composes the text and types the keys, and reads what the
+  // server saves for each.
+  test(`words that end in two line breaks an input method composes one character more at each step ${name} give what Zed, Enter and Enter give`, async ({
+    page,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectWhatTheKeysGive(page, spec, "Zed\n\n", composedInSteps(cdp), [
+      "Zed",
+      "Enter",
+      "Enter",
+    ]);
+  });
 }
 
+// A line break with nothing of its paragraph after it does what Enter does in the empty outer item
+// of `- - Bravo` too, though the inner item follows it there, and `Zed` is the typist's, as the
+// keys leave it. A build that puts a hard break there, or one that leaves a character of the words
+// without the typist's authorship mark, fails these rows.
+// SLOW(>=2s): Opens two real specs, puts the text in and types the keys, and reads what the server
+// saves for each.
+// @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in a line
+// break, which Chromium splits the block for unless the editor puts the text in.
+test(`words that end in a line break put in as one inserted text ${PLACES.outer.name} give what Zed and Enter give @firefox @webkit`, async ({
+  page,
+}) => {
+  await expectWhatTheKeysGive(
+    page,
+    "- - Bravo\n\nOther\n",
+    "Zed\n",
+    (words) => page.keyboard.insertText(words),
+    ["Zed", "Enter"],
+    () => caretIn(page, "outer", 0)
+  );
+});
+
+for (const [how, put] of [
+  ["", composed],
+  [" one character more at each step", composedInSteps],
+] as const) {
+  // SLOW(>=2s): Opens two real specs, composes the text and types the keys, and reads what the
+  // server saves for each.
+  test(`words that end in a line break an input method composes${how} ${PLACES.outer.name} give what Zed and Enter give`, async ({
+    page,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectWhatTheKeysGive(
+      page,
+      "- - Bravo\n\nOther\n",
+      "Zed\n",
+      put(cdp),
+      ["Zed", "Enter"],
+      () => caretIn(page, "outer", 0)
+    );
+  });
+}
+
+// One undo takes back a composition that holds a line break, and nothing else, whether the
+// composition was set once or one character more at each step. A build whose repair leaves the
+// composition's own reads as an undo step of their own brings back doubled words or a stray `M`
+// here.
 // SLOW(>=2s): Opens a real spec, composes the text, undoes it, and reads the Markdown the server
 // saves after each.
 test("one undo after a composition that holds a line break gives back the document from before it", async ({
@@ -880,11 +1119,312 @@ test("one undo after a composition that holds a line break gives back the docume
   await expect.poll(async () => copies(await saved())).toEqual([PLACES.paragraph.block]);
 });
 
+// SLOW(>=2s): Opens a real spec, composes the text, undoes it, and reads the Markdown the server
+// saves after each.
+test("one undo after a composition that holds a line break and grows one character more at each step gives back the document from before it", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  const lineBreak = SHAPES.indexOf("Zed\nMore");
+  const saved = await expectSaved(page, "paragraph", ["Zed\nMore"], composedInSteps(cdp), [
+    WHOLE.paragraph[lineBreak],
+  ]);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => copies(await saved())).toEqual([PLACES.paragraph.block]);
+});
+
+/** The steps of the composition the cancel rows set before they end it with no text: `Zed`, then
+ *  `Zed`, a line break and `M`. */
+const CANCELLED_STEPS = ["Zed", "Zed\nM"] as const;
+
+/** Each compositionstart, compositionupdate and compositionend a page dispatched, in order, as its
+ *  type and its data: the composed text for an update, and for an end the text it committed. */
+type CompositionLog = [type: string, data: string][];
+
+/** Records each compositionstart, compositionupdate and compositionend `page`'s document
+ *  dispatches from now on, and answers a read of them in order, so a row sees a CDP call or a key
+ *  start, change or end a composition rather than assume it did. The record goes with the document,
+ *  so it starts after the page opens its spec. */
+async function compositionEvents(page: Page): Promise<() => Promise<CompositionLog>> {
+  const events = await page.evaluateHandle(() => {
+    const seen: [string, string][] = [];
+    const record = (event: CompositionEvent) => {
+      seen.push([event.type, event.data]);
+    };
+    document.addEventListener("compositionstart", record, true);
+    document.addEventListener("compositionupdate", record, true);
+    document.addEventListener("compositionend", record, true);
+    return seen;
+  });
+  return () => events.jsonValue();
+}
+
+/** Ends the input method's composition in `page` with no text, as a person who cancels it does:
+ *  through `cdp`, the session that composed it, the composition set to no text and then committed
+ *  empty, and then the real Escape key. `events` (`compositionEvents`) must show the composition
+ *  live before the cancel, and then the one compositionend with no text a cancel ends in, so keys
+ *  and CDP calls that end no composition fail here rather than pass as a cancel. */
+async function cancelComposition(
+  page: Page,
+  cdp: CDPSession,
+  events: () => Promise<CompositionLog>
+): Promise<void> {
+  // Its starts and ends: an update changes the composed text, not whether a composition is live.
+  const bounds = async () => (await events()).filter(([type]) => type !== "compositionupdate");
+  const before = await bounds();
+  expect(before.at(-1)?.[0], "a composition is live before the cancel").toBe("compositionstart");
+  await compose(cdp, "");
+  await cdp.send("Input.insertText", { text: "" });
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await bounds()).slice(before.length), "the composition ends with no text")
+    .toEqual([["compositionend", ""]]);
+}
+
+// A composition that ends with no text, as one a person cancels, leaves none of its own words and
+// changes nothing else, though Chromium edited the page at each of its steps and the editor read
+// those edits into the document; nor does it leave an undo step, so one undo then takes back
+// `Kilo`, typed before it. A build without the editor's route for that Escape, or whose repair
+// drops a cancelled composition's recording, leaves `Alpha Zed` and a paragraph `MBravo` here, and
+// one whose cancel records an undo step of its own brings back `Zed` or `M` on the undo, or keeps
+// `Kilo`.
+// SLOW(>=2s): Opens a real spec, types a word, composes the text and cancels it, undoes once, and
+// reads what the server saves and the page draws after each.
+test("words with a line break an input method composes inside a paragraph and then cancels leave the paragraph as it was, and one undo takes back the word typed before them", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha Bravo\n",
+    title: "A composition cancelled",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const seed = ["paragraph 0: Alpha Bravo"];
+  // `Kilo`, typed key by key at the paragraph's end before the composition: the undo step the one
+  // undo after the cancel takes back.
+  const withKilo = ["paragraph 0: Alpha BravoKilo"];
+  const before = await saved();
+  let kept = before;
+  const uncommitted = { drawn: "", saved: before };
+  let after = before;
+  let drawn: string[] = [];
+  const undone = { drawn: [] as string[], markdown: "" };
+  let events: () => Promise<CompositionLog> = async () => [];
+  try {
+    expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
+    await openSpec(page, issue.key, "Bravo");
+    await expect.poll(() => drawnParagraphs(documentEditor(page))).toEqual(seed);
+    await placeCaret(page, "after", "Bravo");
+    await page.keyboard.type("Kilo");
+    await expect
+      .poll(async () => {
+        kept = await saved();
+        return blocksOf(kept);
+      }, "the server saves Kilo")
+      .toEqual(withKilo);
+    events = await compositionEvents(page);
+    const cdp = await page.context().newCDPSession(page);
+    await placeCaret(page, "before", "Bravo");
+    for (const step of CANCELLED_STEPS) await compose(cdp, step);
+    // The editor reads the composed words into the document and the server saves them, so the
+    // cancel has words of its own to take back.
+    await expect
+      .poll(async () => {
+        uncommitted.drawn = await editableText(page);
+        return uncommitted.drawn;
+      }, "the editor draws the composed words")
+      .toMatch(/Zed[\s\S]*M/);
+    await expect
+      .poll(async () => {
+        uncommitted.saved = await saved();
+        return uncommitted.saved;
+      }, "the server saves the composed words")
+      .toMatch(/Zed[\s\S]*M/);
+    await cancelComposition(page, cdp, events);
+    await expect
+      .poll(async () => {
+        after = await saved();
+        return after;
+      }, "the Markdown the server saves once the composition is cancelled")
+      .toBe(kept);
+    await expect
+      .poll(async () => {
+        drawn = await drawnParagraphs(documentEditor(page));
+        return drawn;
+      }, "what the editor draws once the composition is cancelled")
+      .toEqual(withKilo);
+    expect(await saved(), "the Markdown the server saves once the editor draws it").toBe(kept);
+    // One undo takes back `Kilo`, the last undo step, as the cancel left none of its own.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect
+      .poll(async () => {
+        undone.markdown = await saved();
+        return undone.markdown;
+      }, "the Markdown the server saves after one undo")
+      .toBe(before);
+    await expect
+      .poll(async () => {
+        undone.drawn = await drawnParagraphs(documentEditor(page));
+        return undone.drawn;
+      }, "what the editor draws after one undo")
+      .toEqual(seed);
+  } finally {
+    await test.info().attach("markdown a composition cancelled.json", {
+      body: JSON.stringify(
+        {
+          after,
+          before,
+          composition: { events: await events().catch(String), steps: CANCELLED_STEPS },
+          drawn,
+          kept,
+          uncommitted,
+          undone,
+        },
+        null,
+        2
+      ),
+      contentType: "application/json",
+    });
+  }
+});
+
+/** Where the caret stands in `page`'s document editor: the editor's text before the page's
+ *  selection, whether the selection is a caret, and whether the editor holds the focus. */
+function caretPlace(page: Page): Promise<{ before: string; caret: boolean; focused: boolean }> {
+  return documentEditor(page).evaluate((root) => {
+    const selection = window.getSelection();
+    const before = document.createRange();
+    before.setStart(root, 0);
+    if (selection?.focusNode) before.setEnd(selection.focusNode, selection.focusOffset);
+    return {
+      before: selection?.focusNode ? before.toString() : "",
+      caret: selection?.isCollapsed === true,
+      focused: root.contains(document.activeElement),
+    };
+  });
+}
+
+// An Escape with no composition in progress is left as `main` leaves it: ProseMirror takes the key
+// in the editor (prosemirror-view's `captureKeyDown`), so the page's keys pass over it
+// (`shell/keymap.ts`), and the document, the focus and the caret stay as they were. A build whose
+// route for the Escape that ends a cancelled composition also acts on an ordinary Escape fails
+// here.
+// SLOW(>=2s): Opens a real spec, presses Escape, and reads what the server saves and the page
+// draws.
+// @webkit @firefox: the keydown the engine dispatches for Escape in the editor with no composition
+// in progress, which the editor's route for a cancelled composition leaves alone.
+test("Escape with no composition in progress leaves the paragraph, the focus and the caret as they were @firefox @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Alpha Bravo\n",
+    title: "Escape with no composition",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const seed = ["paragraph 0: Alpha Bravo"];
+  // The caret `placeCaret` puts before `Bravo`, in the focused editor.
+  const placed = { before: "Alpha ", caret: true, focused: true };
+  const before = await saved();
+  expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
+  await openSpec(page, issue.key, "Bravo");
+  await placeCaret(page, "before", "Bravo");
+  expect(await caretPlace(page), "where the caret stands before Escape").toEqual(placed);
+  await page.keyboard.press("Escape");
+  const after = {
+    caret: await settledValue("where the caret stands after Escape", () => caretPlace(page)),
+    drawn: await settledValue("what the editor draws after Escape", () =>
+      drawnParagraphs(documentEditor(page))
+    ),
+    markdown: await settledValue("the Markdown the server saves after Escape", saved),
+  };
+  expect(after).toEqual({ caret: placed, drawn: seed, markdown: before });
+});
+
+// In a code block, which holds a line break as text, Chromium still holds the composition of
+// `Zed\nMore` as it composes: one more step fires one composition update, and its last letters
+// reach the page. An Escape before the commit is then the input method's, as at `main`:
+// ProseMirror passes over a key during a composition (prosemirror-view's `inOrNearComposition`),
+// and so do the page's keys (`inputMethodKey`, `shell/keymap.ts`), so the key leaves the
+// composition, the document, the focus and the caret as they were. A build whose Escape route
+// omits the guard for a composition the browser dropped, and so cancels this one, fails here.
+// SLOW(>=2s): Opens a real spec, composes in a code block, presses Escape, and reads what the
+// server saves and the page draws before and after the key.
+test("Escape during a composition of words with a line break that Chromium still holds in a code block leaves the composition, the document, the focus and the caret as they were", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "```\nAlpha\n```\n",
+    title: "Escape during a composition in a code block",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const seed = ["code: Alpha"];
+  const before = await saved();
+  const readings: Record<"after" | "before", unknown> = { after: null, before: null };
+  let events: () => Promise<CompositionLog> = async () => [];
+  // What the page and the server hold: the composition's events, the blocks the page draws, its
+  // caret, and the Markdown the server saves.
+  const read = async () => ({
+    caret: await caretPlace(page),
+    drawn: await drawnBlocks(page),
+    events: await events(),
+    markdown: await saved(),
+  });
+  try {
+    expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
+    await openSpec(page, issue.key, "Alpha");
+    await expect.poll(() => drawnBlocks(page)).toEqual(seed);
+    events = await compositionEvents(page);
+    const cdp = await page.context().newCDPSession(page);
+    await placeCaret(page, "after", "Alpha");
+    for (const step of ["Zed", "Zed\nMore"]) await compose(cdp, step);
+    // Chromium still holds the composition: one more step fires one composition update, and its
+    // last letters reach the code block the page draws. How the page draws the uncommitted words is
+    // the browser's own; the server saves the blocks as the page draws them.
+    const steps = (await events()).length;
+    await compose(cdp, "Zed\nMores");
+    await expect
+      .poll(async () => (await events()).slice(steps), "the composition takes one more step")
+      .toEqual([["compositionupdate", "Zed\nMores"]]);
+    await expect
+      .poll(() => drawnBlocks(page), "the composition's last step reaches the page")
+      .toEqual([expect.stringMatching(/^code: Alpha[\s\S]*Mores$/)]);
+    const composing = await settledValue("the blocks the page draws as it composes", () =>
+      drawnBlocks(page)
+    );
+    await expect
+      .poll(async () => blocksOf(await saved()), "the server saves the blocks the page draws")
+      .toEqual(composing);
+    readings.before = await settledValue("what the page and server hold before Escape", read);
+    await page.keyboard.press("Escape");
+    readings.after = await settledValue("what the page and server hold after Escape", read);
+    expect(readings.after).toEqual(readings.before);
+  } finally {
+    await test.info().attach("markdown escape during a composition in a code block.json", {
+      body: JSON.stringify({ before, readings }, null, 2),
+      contentType: "application/json",
+    });
+  }
+});
+
+/** What the server saves and each page draws at one point of a two-editor row below: the
+ *  Markdown, and the blocks each page draws, the composing editor's and the other editor's. */
+interface Reading {
+  drawn: Record<"composer" | "peer", string[]>;
+  markdown: string;
+}
+
 // A build whose repair skips a composition during which another editor's change arrived fails
 // here, and so does one that keeps the words but makes the line break a space or moves `More` out
-// of the outer item's paragraph.
-// SLOW(>=2s): Opens one spec in two pages, composes in one while the other types, and reads what
-// the server saves and each page draws.
+// of the outer item's paragraph. One undo in the composing editor then takes back the composition
+// alone, in both editors: a build whose undo also takes back the other editor's `Peer`, or leaves
+// a composed word, fails here too.
+// SLOW(>=2s): Opens one spec in two pages, composes in one while the other types, undoes the
+// composition, and reads what the server saves and each page draws after each.
 test("a composition that holds a line break keeps every word while another editor types", async ({
   context,
   page,
@@ -925,6 +1465,39 @@ test("a composition that holds a line break keeps every word while another edito
       expect.poll(() => drawnParagraphs(documentEditor(editor))).toEqual(expected)
     )
   );
+  // Without the composition, the outer item's paragraph is empty again, which its Markdown does not
+  // write, and `Peer` stays.
+  const restored = ["paragraph 2: Bravo", "paragraph 0: OtherPeer"];
+  const editors = { composer: page, peer };
+  const undone: Reading = { drawn: { composer: [], peer: [] }, markdown };
+  try {
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect
+      .poll(async () => {
+        undone.markdown = (await getArtifactText(issue.primary_artifact_id)).markdown;
+        return blocksOf(undone.markdown);
+      }, "the Markdown the server saves after one undo")
+      .toEqual(restored);
+    await Promise.all(
+      (["composer", "peer"] as const).map((editor) =>
+        expect
+          .poll(async () => {
+            undone.drawn[editor] = await drawnParagraphs(documentEditor(editors[editor]));
+            return undone.drawn[editor];
+          }, `what the ${editor}'s editor draws after one undo`)
+          .toEqual(["paragraph 1: ", ...restored])
+      )
+    );
+    expect(
+      blocksOf((await getArtifactText(issue.primary_artifact_id)).markdown),
+      "the Markdown the server saves once both editors draw it"
+    ).toEqual(restored);
+  } finally {
+    await test.info().attach("markdown two editors after one undo.json", {
+      body: JSON.stringify({ undone }, null, 2),
+      contentType: "application/json",
+    });
+  }
 });
 
 /** The text `page`'s document editor draws, without the chrome that is no text of the document,
@@ -957,10 +1530,13 @@ function hardBreaksIn(markdown: string): number {
   return breaks;
 }
 
+/** `text` as a pattern that matches it and nothing else, a line break as `\n`. */
+function literal(text: string): string {
+  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&").replace(/\n/g, "\\n");
+}
+
 /** A pattern that matches each of `texts` whole, and nothing else. */
 function oneOf(texts: readonly string[]): RegExp {
-  const literal = (text: string) =>
-    text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&").replace(/\n/g, "\\n");
   return new RegExp(`^(?:${texts.map(literal).join("|")})$`);
 }
 
@@ -979,17 +1555,21 @@ const AMONG = [
   { block: "```\nAlpha Bravo\n```", hardBreaks: 0, kind: "code", name: "inside a code block" },
 ] as const;
 
-/** Opens a spec of `block` in `page` and in `peer`, and composes `Zed\nMore` before `Bravo` in
- *  `page`, the composition set to each of `steps` in turn. Once the composed words reach `peer`, it
- *  types `Peer` right after the composed `Zed`, and once `Peer` reaches `page`, the composition
- *  ends. Expects the server to save the block with each word once, `Peer` in one of `PEER_PLACES`
- *  and `hardBreaks` hard breaks, and both pages to draw what the server saves. Attaches the
- *  Markdown the server saved before and after, what went in, and what each page drew. */
+/** Opens a spec of `block` in `page` and in `peer`, and composes before `Bravo` in `page`, the
+ *  composition set to each of `steps` in turn. Once its last step reaches `peer`, `peer` types
+ *  `Peer` right after the composed `Zed`, and once `Peer` reaches `page`, the composition ends as
+ *  `ending` says. Committed as `Zed\nMore`, the server saves the block with each word once, `Peer`
+ *  in one of `PEER_PLACES` and `hardBreaks` hard breaks, and both pages draw what it saves; then
+ *  one undo in `page` takes back the composition alone. Undone or cancelled, the block holds
+ *  `Alpha `, then `Peer`, where the composition began, and `Bravo`, in the Markdown the server
+ *  saves and on both pages. Attaches the Markdown the server saved before, once the composition
+ *  ended and after the undo, what went in, and what each page drew then. */
 async function expectPeerAmongComposed(
   page: Page,
   peer: Page,
   { block, hardBreaks, kind }: (typeof AMONG)[number],
-  steps: readonly string[]
+  steps: readonly string[],
+  ending: "cancelled" | "committed" = "committed"
 ): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -1000,11 +1580,46 @@ async function expectPeerAmongComposed(
   const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
   const seed = [`${kind}: Alpha Bravo`];
   const endings = oneOf(PEER_PLACES.map((words) => `${kind}: Alpha ${words}Bravo`));
+  // With none of the composed words left, `Peer` stands where the composition began.
+  const alone = { blocks: [`${kind}: Alpha PeerBravo`], hardBreaks: 0 };
+  const committed = ending === "committed" ? "Zed\nMore" : "";
+  // The composition's last step as the other editor reads it: each of its lines in order, whatever
+  // the page puts between them.
+  const lastStep = new RegExp((steps.at(-1) ?? "").split("\n").map(literal).join("[\\s\\S]*"));
   const before = await saved();
-  let after = before;
   const editors = { composer: page, peer };
   const uncommitted = { composer: "", peer: "" };
-  const drawn: Record<keyof typeof editors, string[]> = { composer: [], peer: [] };
+  const ended: Reading = { drawn: { composer: [], peer: [] }, markdown: before };
+  const undone: Reading = { drawn: { composer: [], peer: [] }, markdown: "" };
+  let events: () => Promise<CompositionLog> = async () => [];
+  // Waits until the server saves `expected`, the block as `blocksOf` reads it and its hard breaks,
+  // then until both pages draw what the server saves, and keeps what each read in `reading`.
+  const expectBothShow = async (
+    reading: Reading,
+    expected: { blocks: unknown[]; hardBreaks: number }
+  ): Promise<void> => {
+    await expect
+      .poll(async () => {
+        reading.markdown = await saved();
+        return { blocks: blocksOf(reading.markdown), hardBreaks: hardBreaksIn(reading.markdown) };
+      })
+      .toEqual(expected);
+    const blocks = blocksOf(reading.markdown);
+    await Promise.all(
+      (["composer", "peer"] as const).map((editor) =>
+        expect
+          .poll(async () => {
+            reading.drawn[editor] = await drawnBlocks(editors[editor]);
+            return reading.drawn[editor];
+          }, `what the ${editor}'s editor draws`)
+          .toEqual(blocks)
+      )
+    );
+    expect(
+      blocksOf(await saved()),
+      "the Markdown the server saves once both editors draw it"
+    ).toEqual(blocks);
+  };
   try {
     expect(blocksOf(before), "the Markdown the server saves for the seed").toEqual(seed);
     await Promise.all([openSpec(page, issue.key, "Bravo"), openSpec(peer, issue.key, "Bravo")]);
@@ -1012,6 +1627,7 @@ async function expectPeerAmongComposed(
     await Promise.all(
       [page, peer].map((editor) => expect.poll(() => drawnBlocks(editor)).toEqual(seed))
     );
+    events = await compositionEvents(page);
     const cdp = await page.context().newCDPSession(page);
     await placeCaret(page, "before", "Bravo");
     for (const step of steps) await compose(cdp, step);
@@ -1019,7 +1635,7 @@ async function expectPeerAmongComposed(
     // composed `Zed`, and `Peer` reaches the composing editor, all before the composition ends.
     await expect
       .poll(() => editableText(peer), "the composed words reach the other editor")
-      .toMatch(/Zed[\s\S]*More/);
+      .toMatch(lastStep);
     await placeCaret(peer, "after", "Zed");
     await peer.keyboard.type("Peer");
     await expect
@@ -1034,38 +1650,27 @@ async function expectPeerAmongComposed(
         return uncommitted.composer;
       }, "Peer reaches the composing editor before its composition ends")
       .toContain("Peer");
-    await cdp.send("Input.insertText", { text: "Zed\nMore" });
-    await expect
-      .poll(async () => {
-        after = await saved();
-        return { blocks: blocksOf(after), hardBreaks: hardBreaksIn(after) };
-      })
-      .toEqual({ blocks: [expect.stringMatching(endings)], hardBreaks });
-    const blocks = blocksOf(after);
-    await Promise.all(
-      (["composer", "peer"] as const).map((editor) =>
-        expect
-          .poll(async () => {
-            drawn[editor] = await drawnBlocks(editors[editor]);
-            return drawn[editor];
-          }, `what the ${editor}'s editor draws`)
-          .toEqual(blocks)
-      )
-    );
-    expect(
-      blocksOf(await saved()),
-      "the Markdown the server saves once both editors draw it"
-    ).toEqual(blocks);
+    if (ending === "cancelled") {
+      await cancelComposition(page, cdp, events);
+      await expectBothShow(ended, alone);
+    } else {
+      await cdp.send("Input.insertText", { text: committed });
+      await expectBothShow(ended, { blocks: [expect.stringMatching(endings)], hardBreaks });
+      // One undo in the composing editor takes back the composition alone, in both editors.
+      await page.keyboard.press("ControlOrMeta+z");
+      await expectBothShow(undone, alone);
+    }
   } finally {
     await test.info().attach("markdown two editors among the composed words.json", {
       body: JSON.stringify(
         {
-          after,
+          after: ended.markdown,
           before,
-          composition: { committed: "Zed\nMore", steps },
-          drawn,
+          composition: { committed, events: await events().catch(String), steps },
+          drawn: ended.drawn,
           peer: { after: "Zed", typed: "Peer" },
           uncommitted,
+          undone: ending === "committed" ? undone : undefined,
         },
         null,
         2
@@ -1081,7 +1686,10 @@ async function expectPeerAmongComposed(
 // may stand where the composition began rather than where it was typed (`PEER_PLACES`). A build
 // whose repair takes the composition back as one deletion that runs over the other person's words
 // loses `Peer`, in the code block at least, and fails these rows, and so does one that keeps the
-// words but doubles one, moves one out of its block or turns the line break into a space.
+// words but doubles one, moves one out of its block or turns the line break into a space. One undo
+// in the composing editor then takes back the composition alone, in both editors, and leaves
+// `Peer` where the composition began: a build whose undo also takes back `Peer`, or leaves a
+// composed word, fails these rows too.
 for (const among of AMONG) {
   for (const [how, steps] of [
     ["", ["Zed\nMore"]],
@@ -1091,7 +1699,8 @@ for (const among of AMONG) {
     ],
   ] as const) {
     // SLOW(>=2s): Opens one spec in two pages, composes in one while the other types among the
-    // composed words, and reads what the server saves and each page draws.
+    // composed words, undoes the composition, and reads what the server saves and each page draws
+    // after each.
     test(`words with a line break an input method composes${how} ${among.name} keep every word once while another editor types among them`, async ({
       context,
       page,
@@ -1100,3 +1709,22 @@ for (const among of AMONG) {
     });
   }
 }
+
+// The same composition, cancelled instead: set to no text, then committed empty. It leaves none of
+// its own words, and `Peer` stays once, where the composition began, with `Alpha ` and `Bravo` as
+// they were. A repair that puts back the range as it stood before the composition loses `Peer`
+// here, and one that drops a cancelled composition's recording leaves `Zed` and `M`.
+// SLOW(>=2s): Opens one spec in two pages, composes in one while the other types among the composed
+// words, cancels the composition, and reads what the server saves and each page draws.
+test("words with a line break an input method composes inside a paragraph and then cancels leave none of their own and keep the words another editor types among them", async ({
+  context,
+  page,
+}) => {
+  await expectPeerAmongComposed(
+    page,
+    await context.newPage(),
+    AMONG[0],
+    CANCELLED_STEPS,
+    "cancelled"
+  );
+});
