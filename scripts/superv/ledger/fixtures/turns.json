@@ -9,7 +9,7 @@
   "calls": [
     {"session_id":"session-1","call_id":"call-0","started_at":"2026-12-10 12:38:56.271","ended_at":"2026-12-10 12:39:15.828","exit_code":0,"is_error":false,"command":"cd /work && jj log -T 'commit_id'"},
     {"session_id":"session-1","call_id":"call-1","started_at":"2026-12-10 12:39:32.974","ended_at":"2026-12-10 12:39:51.386","exit_code":0,"is_error":false,"command":"echo read"},
-    {"session_id":"session-1","call_id":"call-2","started_at":"2026-12-10 12:40:05.369","ended_at":"2026-12-10 12:40:05.497","exit_code":0,"is_error":false,"command":"echo read"},
+    {"session_id":"session-1","call_id":"call-2","started_at":"2026-12-10 12:40:05.369","ended_at":"2026-12-10 12:40:05.497","exit_code":0,"is_error":false,"command":"cd /work && for c in a b; do git show \"$c\"; done"},
     {"session_id":"session-1","call_id":"call-3","started_at":"2026-12-10 12:40:19.598","ended_at":"2026-12-10 12:40:19.663","exit_code":0,"is_error":false,"command":"git show HEAD; echo 'commit message'"},
     {"session_id":"session-1","call_id":"call-4","started_at":"2026-12-10 12:40:37.762","ended_at":"2026-12-10 12:40:37.796","exit_code":0,"is_error":false,"command":"echo read"},
     {"session_id":"session-1","call_id":"call-5","started_at":"2026-12-10 12:40:54.780","ended_at":"2026-12-10 12:40:54.823","exit_code":0,"is_error":false,"command":"echo read"},
