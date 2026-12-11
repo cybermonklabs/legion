@@ -402,9 +402,8 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport) {
 	}()
 }
 
-// reportRoleWake reports that a message was published to role, no live session held it, and no
-// daemon took it. The role is the claim token a Legion role topic is named by, which is what the
-// daemon matches its own released claims on.
+// reportRoleWake reports a no-holder role send before its keep is decided. A daemon may use
+// it to wake an existing released claim; an absent claim needs reportKeptRoleWake instead.
 func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 	if d == nil || role == "" {
 		return

@@ -486,6 +486,12 @@ func (f *rigFront) unblockRole(role claim.Token) {
 	delete(f.blockedRoles, string(role))
 }
 
+func (f *rigFront) refusedRole(role claim.Token) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.refused, func(refusal rigFrontRefusal) bool { return refusal.role == string(role) })
+}
+
 // refusals is every request the front ended for session, oldest first.
 func (f *rigFront) refusals(session string) []rigFrontRefusal {
 	f.mu.Lock()

@@ -249,7 +249,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: rigRepoRoot(t), natsURL: r.nats.url, env: env})
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.url, env: env})
 	}
 
 	work := t.TempDir()

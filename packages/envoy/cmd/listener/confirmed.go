@@ -502,17 +502,9 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // A send that asks for a keep time can also be kept and wakes the role; its notice tells
 // Dispatch of its end by the send's dedupe key.
 //
-// It is also the one place a message to a Legion role of a released issue pod that no daemon
-// answers for is seen at all, so once nothing was handed off, and no keep was refused before it,
-// it raises the wake report beside the answer, before either answer and waiting for neither
-// (reportRoleWake). Both answers need it: a kept copy waits within its keep window
-// until a live session holds the role again, and a publish with keep: false keeps
-// nothing and is still answered 404, so only the wake brings the released pod back to claim the
-// role, drain what was kept for it (drainKeptRole) and take the sender's next attempt. The report
-// names the role and nothing else; which daemon owns it, and whether any claim of that role is
-// released, is for the daemons to decide, and a daemon acts on it only for a released claim of its
-// own, so for a role whose newest agent is not released the wake raised after the hand-off rather
-// than before it changes nothing.
+// Once nothing was handed off, the early role wake can bring back an existing released claim,
+// including for a keep:false send whose caller will retry. A successful keep also emits a wake
+// marked kept after the copy is stored. The daemon uses that report to start an absent role.
 func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.connectedOnly {
 		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
