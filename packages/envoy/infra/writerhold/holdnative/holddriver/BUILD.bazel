@@ -69,6 +69,7 @@ go_test(
     srcs = [
         "bootstrap_test.go",
         "exclusion_test.go",
+        "unenforcing_replica_test.go",
     ],
     data = [
         "testdata/nats-server-releases.json",
