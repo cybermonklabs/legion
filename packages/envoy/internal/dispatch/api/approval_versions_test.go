@@ -924,9 +924,10 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	// A further version of a request an earlier version already moved changes only the version it
 	// names, so it is recorded as a human's unnamed version is: on the issue's own topic with notify
 	// off, and on no follower's. The issue's own topic has two subjects, the key-only one and the
-	// project-keyed one, and the move reaches each exactly once. Only the first move since the
+	// project-keyed one, and each move reaches each exactly once. Only the first move since the
 	// request was opened or handed back wakes anyone, so once the agent hands it back the next
-	// version's move wakes again.
+	// version's move wakes again: those two moves, and no other, also reach the asking session's
+	// own topic, once each.
 	t.Run("a human typing settled versions one after another", func(t *testing.T) {
 		doc := open(t)
 		typist := connect(t, doc, humanPeer)
@@ -953,25 +954,28 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			contracts.LegacyDispatchIssueSubject(doc.issueKey, "ask.edited"):        1,
 			contracts.DispatchIssueSubject(doc.project, doc.issueKey, "ask.edited"): 1,
 		}
-		var wakes, routed []int
+		askerTopic := contracts.LegacyAgentSubject(asker.ID)
+		wakingMoves := []int{0, 3}
+		var wakes []int
 		for move, delivery := range deliveries {
 			if delivery.Notify {
 				wakes = append(wakes, move)
 			}
+			want := maps.Clone(issueTopics)
+			if slices.Contains(wakingMoves, move) {
+				want[askerTopic] = 1
+			}
 			reached := map[string]int{}
 			for _, topic := range delivery.Destinations {
-				if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-					routed = append(routed, move)
-				} else {
-					reached[topic]++
-				}
+				reached[topic]++
 			}
-			if !maps.Equal(reached, issueTopics) {
-				t.Fatalf("move %d reached %v, want the issue's own topic once in each of its two subjects, %v", move, delivery.Destinations, issueTopics)
+			if !maps.Equal(reached, want) {
+				t.Fatalf("move %d reached %v, want %v and nothing else: the issue's own topic once in each of its two subjects, "+
+					"and the asking session's own topic once on moves %v only", move, delivery.Destinations, want, wakingMoves)
 			}
 		}
-		if want := []int{0, 3}; !slices.Equal(wakes, want) || !slices.Equal(routed, want) {
-			t.Fatalf("moves that woke anyone = %v and reached a session's topic = %v, want %v for both: the first move and the first after the hand-back", wakes, routed, want)
+		if !slices.Equal(wakes, wakingMoves) {
+			t.Fatalf("moves that woke anyone = %v, want %v: the first move and the first after the hand-back", wakes, wakingMoves)
 		}
 	})
 }
