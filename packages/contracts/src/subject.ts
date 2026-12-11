@@ -53,7 +53,8 @@ export type LegionStateSubject<Token extends string = string> =
 /** The state lane of the Legion deployment whose project token is `token`
  * (`legionProjectToken`), beside its controller and wake lanes: the daemon publishes its state
  * events here, one message per committed transaction (`legionStateMessage` in `legion-api.ts`),
- * and Dispatch's durable reads every deployment's lane at once, on
+ * and the parts of its answers to snapshot requests (`legionStateSnapshot`,
+ * `legionStateRequestedSubject`), and Dispatch's durable reads every deployment's lane at once, on
  * `notifications.legion.*.state`. */
 export function legionStateSubject<Token extends string>(token: Token): LegionStateSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
@@ -110,6 +111,22 @@ export function dispatchDocumentSubject<
 >(project: Project, slug: Slug, type: Type): DispatchDocumentSubject<Project, Slug, Type>;
 export function dispatchDocumentSubject(project: string, slug: string, type: string) {
   return `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${project}.${slug}.${type}`;
+}
+
+export type LegionStateRequestedSubject<ProjectKey extends string = string> =
+  `${typeof DISPATCH_TOPIC_PREFIX}project.${ProjectKey}.legion_state.requested`;
+
+/** The subject Dispatch asks the daemon of the project whose Dispatch project key is `projectKey`
+ * for a snapshot of its whole observed state on (`legionStateRequest` in `legion-api.ts`):
+ * Dispatch's own lane, which no other NATS user publishes, under the project's family, as the
+ * event type `legion_state.requested`. The daemon reads it from a durable of its own, filtered on
+ * this subject alone, and answers on its state lane (`legionStateSubject`, `legionStateSnapshot`).
+ * Neither filter of the daemon's Dispatch durable covers it, so a daemon of a release that does not
+ * answer requests is never handed one. */
+export function legionStateRequestedSubject<ProjectKey extends string>(
+  projectKey: ProjectKey
+): LegionStateRequestedSubject<ProjectKey> {
+  return `${DISPATCH_TOPIC_PREFIX}project.${projectKey}.legion_state.requested`;
 }
 
 /** One session's messages, named under the project they belong to, `NO_PROJECT` for none:
@@ -501,6 +518,7 @@ export type Subject =
   | LegionNoticeSubject
   | LegionWakeSubject
   | LegionStateSubject
+  | LegionStateRequestedSubject
   | AgentSubject
   | LegacyAgentSubject
   | RoleSubject

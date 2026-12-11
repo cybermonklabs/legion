@@ -189,6 +189,12 @@ import {
   GOING_WORDS_MAX,
 } from "../src/going";
 import {
+  LEGION_STATE_REQUEST_MAX_AGE_MS,
+  LEGION_STATE_SNAPSHOT_ACCEPT_MS,
+  LEGION_STATE_SNAPSHOT_BUDGET,
+  LEGION_STATE_SNAPSHOT_BUSY,
+} from "../src/legion-api";
+import {
   controllerToken,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
@@ -202,6 +208,7 @@ import {
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
+  legionStateRequestedSubject,
   legionStateSubject,
   legionWakeSubject,
   MESSAGE_NOT_SENT_PREFIX,
@@ -361,6 +368,10 @@ const legionWakeSubjectText = goConcat(
 const legionStateSubjectText = goConcat(
   splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
   ["token"]
+);
+const legionStateRequestedSubjectText = goConcat(
+  splitAtSentinels(legionStateRequestedSubject(projectSentinel), projectSentinel),
+  ["projectKey"]
 );
 
 const keep = `func ValidateWire(raw []byte) error {
@@ -1236,14 +1247,43 @@ func LegionWakeSubject(token string) string {
 // deployment's state lane names them all with one pattern, LegionNoticeTopicPrefix + "*" +
 // LegionStateSuffix, as Dispatch's durable does. LegionStateSubject is the state lane of the
 // Legion deployment whose project token is token: the daemon publishes its state events there,
-// one message per committed transaction. Generated from LEGION_STATE_SUFFIX and
-// legionStateSubject in packages/contracts, so the daemon's publish and Dispatch's filter name
-// one lane.
+// one message per committed transaction, and the parts of its answers to snapshot requests
+// (LegionStateRequestedSubject). Generated from LEGION_STATE_SUFFIX and legionStateSubject in
+// packages/contracts, so the daemon's publish and Dispatch's filter name one lane.
 const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
 
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
 }
+
+// LegionStateRequestedSubject is the subject Dispatch asks the daemon of the project whose Dispatch
+// project key is projectKey for a snapshot of its whole observed state on: Dispatch's own lane,
+// under the project's family, as the event type legion_state.requested. The daemon reads it from a
+// durable of its own and answers on its state lane (LegionStateSubject). Generated from
+// legionStateRequestedSubject in packages/contracts, so Dispatch's publish and the daemon's filter
+// name one subject.
+func LegionStateRequestedSubject(projectKey string) string {
+	return ${legionStateRequestedSubjectText}
+}
+
+// LegionStateSnapshotAccept is how long Dispatch waits, from its publish of a snapshot request,
+// for the daemon's part 0: a daemon of a release that does not answer requests never publishes
+// one, and Dispatch then reads the project's address. LegionStateRequestMaxAge is the age past
+// which the daemon ignores a request when it reads it, the longest a Dispatch read waits for its
+// answer: the accept bound and then the transfer bound from part 0 to the last part. Generated
+// from LEGION_STATE_SNAPSHOT_ACCEPT_MS and LEGION_STATE_REQUEST_MAX_AGE_MS in packages/contracts,
+// which fixtures/legion-state-snapshot.json carries to the daemon's copy.
+const LegionStateSnapshotAccept = ${LEGION_STATE_SNAPSHOT_ACCEPT_MS} * time.Millisecond
+const LegionStateRequestMaxAge = ${LEGION_STATE_REQUEST_MAX_AGE_MS} * time.Millisecond
+
+// LegionStateSnapshotBusy is the error of a snapshot answer while another snapshot of the daemon is
+// in flight, and LegionStateSnapshotBudget the error of one whose body parts would pass the
+// daemon's stream budget, which the daemon alone counts: Dispatch keeps the read owed and reads no
+// address for it. Any other error of a snapshot answer is the reason the snapshot failed, in
+// words. Generated from LEGION_STATE_SNAPSHOT_BUSY and LEGION_STATE_SNAPSHOT_BUDGET in
+// packages/contracts, so the daemon's answer and Dispatch's reading of it are one word.
+const LegionStateSnapshotBusy = ${JSON.stringify(LEGION_STATE_SNAPSHOT_BUSY)}
+const LegionStateSnapshotBudget = ${JSON.stringify(LEGION_STATE_SNAPSHOT_BUDGET)}
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
 // segment: a name may hold a dot, which a NATS subject splits on. Mirrored on the TS side as
@@ -1574,6 +1614,22 @@ const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 `;
+}
+
+// The daemon is a Go module of its own, which cannot import envoy's internal contracts, so it keeps
+// its own copy of the state snapshot's bounds and error words, and a test of its holds that copy to
+// fixtures/legion-state-snapshot.json, as notify_test.go holds StateTopic to
+// fixtures/subject-project.json. The file is written from the same constants as Dispatch's Go.
+function renderLegionStateSnapshot() {
+  return `${JSON.stringify(
+    {
+      acceptMs: LEGION_STATE_SNAPSHOT_ACCEPT_MS,
+      requestMaxAgeMs: LEGION_STATE_REQUEST_MAX_AGE_MS,
+      errors: { busy: LEGION_STATE_SNAPSHOT_BUSY, budget: LEGION_STATE_SNAPSHOT_BUDGET },
+    },
+    null,
+    2
+  )}\n`;
 }
 
 // The api package's tests hold the Go types that write the issue tree at a stored version
@@ -1960,6 +2016,11 @@ const outputs = [
     path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
     rendered: renderDaemonKeyed(),
     language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../fixtures/legion-state-snapshot.json"),
+    rendered: renderLegionStateSnapshot(),
+    language: "json",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 

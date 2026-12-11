@@ -979,14 +979,43 @@ func LegionWakeSubject(token string) string {
 // deployment's state lane names them all with one pattern, LegionNoticeTopicPrefix + "*" +
 // LegionStateSuffix, as Dispatch's durable does. LegionStateSubject is the state lane of the
 // Legion deployment whose project token is token: the daemon publishes its state events there,
-// one message per committed transaction. Generated from LEGION_STATE_SUFFIX and
-// legionStateSubject in packages/contracts, so the daemon's publish and Dispatch's filter name
-// one lane.
+// one message per committed transaction, and the parts of its answers to snapshot requests
+// (LegionStateRequestedSubject). Generated from LEGION_STATE_SUFFIX and legionStateSubject in
+// packages/contracts, so the daemon's publish and Dispatch's filter name one lane.
 const LegionStateSuffix = ".state"
 
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
 }
+
+// LegionStateRequestedSubject is the subject Dispatch asks the daemon of the project whose Dispatch
+// project key is projectKey for a snapshot of its whole observed state on: Dispatch's own lane,
+// under the project's family, as the event type legion_state.requested. The daemon reads it from a
+// durable of its own and answers on its state lane (LegionStateSubject). Generated from
+// legionStateRequestedSubject in packages/contracts, so Dispatch's publish and the daemon's filter
+// name one subject.
+func LegionStateRequestedSubject(projectKey string) string {
+	return "notifications.dispatch.project." + projectKey + ".legion_state.requested"
+}
+
+// LegionStateSnapshotAccept is how long Dispatch waits, from its publish of a snapshot request,
+// for the daemon's part 0: a daemon of a release that does not answer requests never publishes
+// one, and Dispatch then reads the project's address. LegionStateRequestMaxAge is the age past
+// which the daemon ignores a request when it reads it, the longest a Dispatch read waits for its
+// answer: the accept bound and then the transfer bound from part 0 to the last part. Generated
+// from LEGION_STATE_SNAPSHOT_ACCEPT_MS and LEGION_STATE_REQUEST_MAX_AGE_MS in packages/contracts,
+// which fixtures/legion-state-snapshot.json carries to the daemon's copy.
+const LegionStateSnapshotAccept = 10000 * time.Millisecond
+const LegionStateRequestMaxAge = 70000 * time.Millisecond
+
+// LegionStateSnapshotBusy is the error of a snapshot answer while another snapshot of the daemon is
+// in flight, and LegionStateSnapshotBudget the error of one whose body parts would pass the
+// daemon's stream budget, which the daemon alone counts: Dispatch keeps the read owed and reads no
+// address for it. Any other error of a snapshot answer is the reason the snapshot failed, in
+// words. Generated from LEGION_STATE_SNAPSHOT_BUSY and LEGION_STATE_SNAPSHOT_BUDGET in
+// packages/contracts, so the daemon's answer and Dispatch's reading of it are one word.
+const LegionStateSnapshotBusy = "busy"
+const LegionStateSnapshotBudget = "budget"
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
 // segment: a name may hold a dot, which a NATS subject splits on. Mirrored on the TS side as

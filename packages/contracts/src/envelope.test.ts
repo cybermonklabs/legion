@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
 import dedupeKeys from "../fixtures/dedupe-keys.json";
+import envelopeDocument from "../schemas/envelope.schema.json";
 import { dedupeKeyNamesItsEvent, EnvelopeSchema } from "./envelope";
+import { legionStateRequest } from "./legion-api";
 import {
   dispatchDocumentSubject,
   GHOSTWISPR_TOPIC_PREFIX,
@@ -14,6 +17,7 @@ import {
   githubWorkflowSubject,
   isGithubDefaultBranchWorkflowSubject,
   legacyAgentSubject,
+  legionStateRequestedSubject,
   SUBJECT_MAX_BYTES,
   sanitizeSubjectSegment,
   slackSubject,
@@ -190,6 +194,43 @@ test("builds a project document Dispatch subject", () => {
   expect(dispatchDocumentSubject("CORE", "runbook-md", ">")).toBe(
     "notifications.dispatch.document.CORE.runbook-md.>"
   );
+});
+
+// A state snapshot request is a Dispatch event on Dispatch's own lane, so the listener hands it
+// to each session whose interest covers that lane (`notifications.dispatch.>`, or the project's
+// part of it) as it hands any Dispatch event: its envelope is an Envoy envelope by the JSON Schema
+// the listener's Go is generated from, and by the schema every plugin parses a delivery with. The
+// envelope's source is `dispatch`, its event id is the request's id, and its payload is the
+// request.
+test("a state snapshot request's envelope is an Envoy envelope", () => {
+  const envelopeSchema = z.fromJSONSchema(
+    envelopeDocument as unknown as z.core.JSONSchema.JSONSchema
+  );
+  const request = {
+    project: "INFRA",
+    requestId: "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f",
+    requestedAt: "2026-12-11T21:04:12Z",
+  };
+  const envelope = {
+    event_id: request.requestId,
+    source: "dispatch",
+    source_event_id: request.requestId,
+    topic: legionStateRequestedSubject(request.project),
+    dedupe_key: request.requestId,
+    issued_at: Date.parse(request.requestedAt),
+    payload_summary: "INFRA legion_state.requested",
+    payload: JSON.stringify(request),
+    trace_id: request.requestId,
+  };
+
+  expect(envelopeSchema.safeParse(envelope).error?.issues ?? []).toEqual([]);
+  expect(EnvelopeSchema.safeParse(envelope).error?.issues ?? []).toEqual([]);
+  expect<unknown>(legionStateRequest.parse(JSON.parse(envelope.payload))).toEqual(request);
+  // The JSON Schema is read rather than trusted: the request carried as an object in place of the
+  // payload's text, and the request beside the payload under a key the envelope does not name,
+  // are each refused.
+  expect(envelopeSchema.safeParse({ ...envelope, payload: request }).success).toBeFalse();
+  expect(envelopeSchema.safeParse({ ...envelope, request }).success).toBeFalse();
 });
 
 describe("githubResourceSubject", () => {

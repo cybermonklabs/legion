@@ -1,0 +1,8 @@
+{
+  "acceptMs": 10000,
+  "requestMaxAgeMs": 70000,
+  "errors": {
+    "busy": "busy",
+    "budget": "budget"
+  }
+}

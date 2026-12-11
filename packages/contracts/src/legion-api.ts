@@ -2268,6 +2268,112 @@ export const legionStateMessage = z
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
+/** How long Dispatch waits for a daemon to accept a snapshot request (`legionStateRequest`): from
+ * the request's publish to the daemon's part 0 (`legionStateSnapshot`). A daemon of a release that
+ * does not answer requests never publishes part 0, so this is how long each whole read of such a
+ * daemon waits before Dispatch reads the project's address instead. `scripts/gen-go.ts` emits it
+ * into Go as `contracts.LegionStateSnapshotAccept`, and into `fixtures/legion-state-snapshot.json`
+ * for the daemon's copy. */
+export const LEGION_STATE_SNAPSHOT_ACCEPT_MS = 10_000;
+
+/** The age past which the daemon ignores a snapshot request: one whose `requestedAt` is older than
+ * this when the daemon reads it is acknowledged and answered with nothing. It is the longest a
+ * Dispatch read waits for its answer, the accept bound and then Dispatch's transfer bound
+ * (`RequestTimeout`, 60 s from part 0 to the last part), so nobody waits for the answer to an older
+ * request, such as one published while the daemon restarted, which reaches the new process after
+ * its boot. `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateRequestMaxAge`, and into
+ * `fixtures/legion-state-snapshot.json` for the daemon's copy. */
+export const LEGION_STATE_REQUEST_MAX_AGE_MS = 70_000;
+
+/** The error of a snapshot answer while another snapshot of the same daemon is in flight: a daemon
+ * serves one snapshot at a time. `scripts/gen-go.ts` emits it into Go as
+ * `contracts.LegionStateSnapshotBusy`. */
+export const LEGION_STATE_SNAPSHOT_BUSY = "busy";
+
+/** The error of a snapshot answer whose body parts would take the bytes of the snapshot body parts
+ * the daemon published for its project in the last 72 hours past its stream budget, which the
+ * daemon alone holds and counts: it publishes no body part in place of that answer. Dispatch logs
+ * the project and the reason, keeps the read owed, and reads no address for it.
+ * `scripts/gen-go.ts` emits it into Go as `contracts.LegionStateSnapshotBudget`. */
+export const LEGION_STATE_SNAPSHOT_BUDGET = "budget";
+
+/** The id of one snapshot request: a UUID Dispatch makes for it, which is also the event id of the
+ * request's envelope and the stream's message id of its publish, and which every part of the
+ * answer names. */
+const legionStateRequestId = z.uuid();
+
+/** The snapshot request Dispatch publishes on `legionStateRequestedSubject(project)` to read a
+ * project's whole observed state over the bus, in an Envoy envelope whose source is `dispatch` and
+ * whose event id is `requestId`. `project` is the Dispatch project key, and `requestedAt` when
+ * Dispatch published the request: the daemon ignores a request older than
+ * `LEGION_STATE_REQUEST_MAX_AGE_MS` when it reads it. The daemon answers on its state lane
+ * (`legionStateSnapshot`). Like every request here, it refuses a key it does not name. */
+export const legionStateRequest = z.strictObject({
+  project: z.string().regex(PROJECT_KEY_PATTERN),
+  requestId: legionStateRequestId,
+  requestedAt: timestamp,
+});
+
+export type LegionStateRequest = z.output<typeof legionStateRequest>;
+
+/** Part 0 of an answer: the daemon accepts the request, before it reads its state, so the part
+ * carries no count and no body. */
+const legionStateSnapshotAccept = z.strictObject({
+  requestId: legionStateRequestId,
+  part: z.literal(0),
+});
+
+/** One of parts 1 to `parts` of an answer, which carry the body. The daemon takes the body the
+ * state route serves at `GET /legion/v1/state?view=observed` (`LegionObservedStateResponse`),
+ * gzips it, and cuts the gzip into `parts` consecutive pieces, in part order: `gzip` is one piece,
+ * written as standard base64 with its padding, so each part's `gzip` decodes on its own, and the
+ * decoded pieces joined in part order are the gzip of the body. A cut of the gzip's base64 text at
+ * a multiple of 4 characters writes those pieces. `bytes` is the length of the body before
+ * compression, which a reader can refuse before it collects a part, and `seq` the body's
+ * `daemon.stateSeq`: every state event at or below it is in the body, and every event above it
+ * follows on the state lane. Every body part carries the same `parts`, `bytes` and `seq`. */
+const legionStateSnapshotBody = z
+  .strictObject({
+    requestId: legionStateRequestId,
+    part: z.number().int().positive(),
+    parts: z.number().int().positive(),
+    bytes: z.number().int().positive(),
+    seq: legionStateSeq,
+    gzip: z.base64().min(1),
+  })
+  .refine((body) => body.part <= body.parts, {
+    path: ["part"],
+    message: "a body part is numbered from 1 to parts",
+  });
+
+/** The one message that answers a request the daemon does not serve, in place of every part:
+ * `error` is `LEGION_STATE_SNAPSHOT_BUSY` while another snapshot is in flight,
+ * `LEGION_STATE_SNAPSHOT_BUDGET` where the body parts would pass the daemon's stream budget, and
+ * otherwise the reason the snapshot failed, in words. */
+const legionStateSnapshotError = z.strictObject({
+  requestId: legionStateRequestId,
+  error: nonEmptyString,
+});
+
+/** One message of a state snapshot, the daemon's answer to a `legionStateRequest`, which it
+ * publishes on its own state lane (`legionStateSubject`) beside its state events
+ * (`legionStateMessage`). `project` is the Dispatch project key the daemon works for, `run` the id
+ * of the daemon run that answers, `stateId` the id of the store its sequences are counted in, as on
+ * a state message, and `at` when the daemon wrote the part. `snapshot` is part 0, one body part, or
+ * an error, each naming the request it answers. A part carries no `firstSeq`, `seq` or `events` at
+ * its top, so a Dispatch of a release before the snapshot refuses it at decode, and the schema
+ * refuses a key it does not name at every level, so no message is read as both a snapshot part and
+ * a state message. Each part is one message under the daemon's own message bound. */
+export const legionStateSnapshot = z.strictObject({
+  project: z.string().regex(PROJECT_KEY_PATTERN),
+  run: z.uuid(),
+  stateId: z.uuid(),
+  at: timestamp,
+  snapshot: z.union([legionStateSnapshotAccept, legionStateSnapshotBody, legionStateSnapshotError]),
+});
+
+export type LegionStateSnapshot = z.output<typeof legionStateSnapshot>;
+
 /** `api.Issue`, the body of `GET /legion/v1/issues/{key}/record` (contract 193).
  * An unclaimed record equals the whole-project body's `issues.<key>` value field for field.
  * A query naming a stored claim of this issue (`?claim=<token>`) can also carry completionPhase

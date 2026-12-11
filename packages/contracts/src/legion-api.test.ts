@@ -16,6 +16,8 @@ import {
   LEGION_HELD_REASONS,
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PHASES,
+  LEGION_STATE_SNAPSHOT_BUDGET,
+  LEGION_STATE_SNAPSHOT_BUSY,
   LEGION_WORKFLOW_PHASES,
   LegionActivityRequest,
   LegionAgentActionResponse,
@@ -85,6 +87,8 @@ import {
   LegionWaveReleaseRequest,
   LegionWaveReleaseResponse,
   legionStateMessage,
+  legionStateRequest,
+  legionStateSnapshot,
 } from "./legion-api";
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
@@ -1216,11 +1220,13 @@ function isSchema(value: unknown): value is z.ZodType {
 /** The module's exported schemas of one side of the wire, keyed by export name: the answer side
  * is every exported schema whose name ends in `Response`, the message side every one whose name
  * ends in `Message` (what the daemon publishes on the bus, `legionStateMessage`), and the request
- * side every other one. The roster is derived rather than listed so that a schema a later change
- * adds is held by the cases that walk it without anyone adding a row — a list somebody must
- * remember to extend is the very defect this issue is about, and a merge has already brought a
- * schema no list named. The exports that are no schema at all (`LEGION_PHASES` and the other
- * frozen lists) are left out by `isSchema`, so the suffix alone is not trusted. */
+ * side every other one, the state snapshot's request and answer among them (`legionStateRequest`,
+ * `legionStateSnapshot`), which refuse every key they do not name so that a snapshot part is
+ * never read as a state message. The roster is derived rather than listed so that a schema a
+ * later change adds is held by the cases that walk it without anyone adding a row — a list
+ * somebody must remember to extend is the very defect this issue is about, and a merge has
+ * already brought a schema no list named. The exports that are no schema at all (`LEGION_PHASES`
+ * and the other frozen lists) are left out by `isSchema`, so the suffix alone is not trusted. */
 function exportedSchemas(side: "answer" | "message" | "request"): Record<string, z.ZodType> {
   const roster: Record<string, z.ZodType> = {};
   for (const [name, value] of Object.entries(legionApi)) {
@@ -2474,12 +2480,12 @@ test("a backward move may name its issue", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, issue: "" }).success).toBeFalse();
 });
 
-// Check c4: every schema the module exports whose name does not end in `Response` is a body the
-// plugin sends or a part of one, and each refuses a body carrying a key it does not name — at its
-// own level and at every object below it. The roster is derived from the module's exports, so a
-// request shape a later change adds is held to this without anyone adding a row, and the walk
-// reaches each nested object, the capability report's `rows` among them, rather than a row of the
-// case below standing in for one.
+// Check c4: every schema the module exports whose name ends in neither `Response` nor `Message` is
+// a body the plugin sends or a part of one, or a message of the state snapshot exchange, and each
+// refuses a body carrying a key it does not name — at its own level and at every object below it.
+// The roster is derived from the module's exports, so a request shape a later change adds is held
+// to this without anyone adding a row, and the walk reaches each nested object, the capability
+// report's `rows` among them, rather than a row of the case below standing in for one.
 test("every request-side object refuses a key it does not name", () => {
   const roster = exportedSchemas("request");
   const found = objectCensus(roster);
@@ -5465,6 +5471,146 @@ test("a state message names its store's id", () => {
   expect(
     legionStateMessage.safeParse({ ...stateMessage(), stateId: "store-1" }).success
   ).toBeFalse();
+});
+
+/** The id of the snapshot request the cases below answer, a UUID as every request id is. */
+const SNAPSHOT_REQUEST_ID = "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f";
+
+/** A part of the state snapshot answering `SNAPSHOT_REQUEST_ID`, from the daemon, run and store of
+ * `stateMessage()`. */
+function snapshotMessage(snapshot: Record<string, unknown>) {
+  const { project, run, stateId, at } = stateMessage();
+  const named: Record<string, unknown> = { requestId: SNAPSHOT_REQUEST_ID, ...snapshot };
+  return { project, run, stateId, at, snapshot: named };
+}
+
+/** The observed body of `observed-state.json` as the daemon answers it in two body parts: the
+ * gzip of the body cut into two consecutive pieces, each written as base64 of its own. The cut is
+ * at a multiple of 3 bytes, as any cut of the base64 text at a multiple of 4 characters is. */
+function snapshotBody() {
+  const body = JSON.stringify(fixture("observed-state.json"));
+  const gzip = Bun.gzipSync(new TextEncoder().encode(body));
+  const cut = 3 * Math.floor(gzip.length / 6);
+  const pieces = [gzip.subarray(0, cut), gzip.subarray(cut)];
+  const bytes = new TextEncoder().encode(body).length;
+  const parts = pieces.map((piece, index) =>
+    snapshotMessage({
+      part: index + 1,
+      parts: pieces.length,
+      bytes,
+      seq: 43,
+      gzip: Buffer.from(piece).toString("base64"),
+    })
+  );
+  return { body, parts };
+}
+
+// Dispatch asks a project's daemon for its whole observed state with a request on Dispatch's own
+// lane: the project's key, the request's id and when Dispatch published it, which the daemon
+// measures the request's age from. Each of the three is required, and the request names nothing
+// else.
+test("a state snapshot request names its project, its id and when Dispatch published it", () => {
+  const request = {
+    project: "INFRA",
+    requestId: SNAPSHOT_REQUEST_ID,
+    requestedAt: "2026-12-11T21:04:12Z",
+  };
+  expect(legionStateRequest.safeParse(request).error?.issues ?? []).toEqual([]);
+  expect<unknown>(legionStateRequest.parse(request)).toEqual(request);
+  for (const key of Object.keys(request)) {
+    const without: Record<string, unknown> = { ...request };
+    delete without[key];
+    expect(legionStateRequest.safeParse(without).success, `a request without ${key}`).toBeFalse();
+  }
+  expect(legionStateRequest.safeParse({ ...request, project: "infra" }).success).toBeFalse();
+  expect(legionStateRequest.safeParse({ ...request, requestId: "request-1" }).success).toBeFalse();
+  expect(legionStateRequest.safeParse({ ...request, seq: 43 }).success).toBeFalse();
+});
+
+// The daemon answers on its state lane: part 0 accepts the request before the daemon reads its
+// state; parts 1 to `parts` carry the body; or one error answers the request, `busy` while
+// another snapshot runs, `budget` where the body parts would pass the daemon's stream budget, and
+// otherwise the reason the snapshot failed. Each body part's `gzip` decodes on its own, and the
+// pieces joined in part order are the gzip of a body of `bytes` bytes.
+test("a state snapshot is a part 0 that accepts, the body's parts, or an error", () => {
+  const { body, parts } = snapshotBody();
+  const answers = [
+    snapshotMessage({ part: 0 }),
+    ...parts,
+    snapshotMessage({ error: LEGION_STATE_SNAPSHOT_BUSY }),
+    snapshotMessage({ error: LEGION_STATE_SNAPSHOT_BUDGET }),
+    snapshotMessage({ error: "the state route answered 500: the store is unreachable" }),
+  ];
+  for (const answer of answers) {
+    const where = JSON.stringify(answer.snapshot).slice(0, 80);
+    expect(legionStateSnapshot.safeParse(answer).error?.issues ?? [], where).toEqual([]);
+    expect<unknown>(legionStateSnapshot.parse(answer), where).toEqual(answer);
+  }
+
+  const gzip = Buffer.concat(
+    parts.map(({ snapshot }) => Buffer.from(String(snapshot.gzip), "base64"))
+  );
+  const decoded = new TextDecoder().decode(Bun.gunzipSync(gzip));
+  expect(decoded).toBe(body);
+  expect(new TextEncoder().encode(decoded).length).toBe(Number(parts[0]?.snapshot.bytes));
+});
+
+// A Dispatch of an earlier release refuses a snapshot part at decode, because the part carries no
+// sequences of state events: so a part carries none of the event message's `firstSeq`, `seq` and
+// `events` at its top, and neither schema reads a message of the other.
+test("a snapshot part carrying firstSeq, seq or events is refused, and no state message is a snapshot", () => {
+  const events = stateMessage().events;
+  const answers = [
+    snapshotMessage({ part: 0 }),
+    snapshotBody().parts[0],
+    snapshotMessage({ error: LEGION_STATE_SNAPSHOT_BUSY }),
+  ];
+  for (const answer of answers) {
+    const where = JSON.stringify(answer?.snapshot).slice(0, 80);
+    for (const [key, value] of [
+      ["firstSeq", 41],
+      ["seq", 43],
+      ["events", events],
+    ] as const) {
+      expect(
+        legionStateSnapshot.safeParse({ ...answer, [key]: value }).success,
+        `${key} beside ${where}`
+      ).toBeFalse();
+    }
+    expect(legionStateMessage.safeParse(answer).success, `${where} as a state message`).toBeFalse();
+  }
+  expect(legionStateSnapshot.safeParse(stateMessage()).success).toBeFalse();
+});
+
+// Part 0 is published before the daemon reads its state, so it carries no count and no body; a
+// body part carries every count, under a part number from 1 to `parts`, and a piece that is
+// base64 of its own; an error carries its reason alone. Each part names the request by its id.
+test("part 0 carries no body, a body part each of its counts, and an error its reason alone", () => {
+  const [first] = snapshotBody().parts;
+  if (first === undefined) {
+    throw new Error("the observed body made no body part");
+  }
+  const piece = first.snapshot;
+  const refused: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+    ["part 0 with a piece", { part: 0, gzip: piece.gzip }],
+    ["part 0 with the counts", { part: 0, parts: 2, bytes: piece.bytes, seq: 43 }],
+    ["a body numbered 0", { ...piece, part: 0 }],
+    ["a body past its parts", { ...piece, part: 3 }],
+    ["a body without bytes", { ...piece, bytes: undefined }],
+    ["a body without its sequence", { ...piece, seq: undefined }],
+    ["a body without its piece", { ...piece, gzip: undefined }],
+    ["an empty piece", { ...piece, gzip: "" }],
+    ["a piece that is no base64", { ...piece, gzip: "H4sI*AAA" }],
+    ["an empty error", { error: "" }],
+    ["an error beside part 0", { part: 0, error: LEGION_STATE_SNAPSHOT_BUSY }],
+    ["a request id that is no UUID", { requestId: "request-1", part: 0 }],
+  ];
+  for (const [name, snapshot] of refused) {
+    const answer = snapshotMessage(JSON.parse(JSON.stringify(snapshot)));
+    expect(legionStateSnapshot.safeParse(answer).success, name).toBeFalse();
+  }
+  const { stateId: _stateId, ...withoutStore } = snapshotMessage({ part: 0 });
+  expect(legionStateSnapshot.safeParse(withoutStore).success).toBeFalse();
 });
 
 // Contract entry 20261125170509: a registration names the session it replaces, the claim's session the daemon
