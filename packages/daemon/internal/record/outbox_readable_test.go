@@ -132,6 +132,26 @@ func TestTheReadablePredicateAdmitsEveryRowTheDecoderReads(t *testing.T) {
 				}
 			}
 		}
+		nullAccepted := 0
+		for kind := range OnePayloadOfEachKind("LEGION-208", at) {
+			candidate := OutboxRow{Kind: kind, Issue: exampleRowIssue(kind), Payload: json.RawMessage(`null`)}
+			if _, unreadable := DecodeOutboxPayload(candidate); unreadable == nil {
+				nullAccepted++
+				if !sqlReadable(t, tx, candidate) {
+					t.Errorf("%s: the predicate refused a decoder-readable top-level null", kind)
+				}
+			}
+		}
+		if nullAccepted == 0 {
+			t.Fatal("the null control saw no decoder-readable kind")
+		}
+		bound := OutboxRow{Kind: OutboxKindCheckBound, Issue: "LEGION-208", Payload: json.RawMessage(`null`)}
+		if _, unreadable := DecodeOutboxPayload(bound); unreadable != nil {
+			t.Fatalf("check_bound top-level null should decode: %v", unreadable)
+		}
+		if !sqlReadable(t, tx, bound) {
+			t.Error("the predicate refused a readable check_bound top-level null")
+		}
 		release := OutboxRow{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"release"}`)}
 		if _, unreadable := DecodeOutboxPayload(release); unreadable != nil {
 			t.Fatalf("supervise release with no tree or role should decode: %v", unreadable)
