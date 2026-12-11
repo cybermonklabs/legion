@@ -213,6 +213,36 @@ exports_files(
     ],
 )
 
+# The apt resolver and image installer share the request/lock parser and source handling.
+# Consumers bind the whole group, including the library beside the entry points.
+filegroup(
+    name = "apt_locked",
+    srcs = [
+        "apt-install-locked.sh",
+        "apt-lock-lib.sh",
+        "apt-lock.sh",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "apt-install-locked.sh",
+        "apt-lock-lib.sh",
+        "apt-lock.sh",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
