@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";
@@ -99,26 +100,32 @@ function Page({ held }: { readonly held: Held }): ReactNode {
 
 /**
  * The stage at `/messages/<id>` at 1440 px, the outline read from `conversation`, every read of
- * Threads answered, and R12's lookups answered: the message route with the thread between agents,
- * the other two with their `404`.
+ * Threads answered, and R12's lookups answered: the message route with that message's thread
+ * from `conversation`, the other two with their `404`.
  */
 function drawMessage(
   id: string,
-  conversation: readonly MessageRead[] = CONVERSATION
+  conversation: readonly MessageRead[] | Promise<readonly MessageRead[]> = CONVERSATION
 ): DrawnMessage {
   const window = stubWindow(1440);
   const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
-  (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockResolvedValue([
-    ...conversation,
+  (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockImplementation(async () => [
+    ...(await conversation),
   ]);
   answerThreads();
   const agents = messagesNoneBody as unknown as MessageThreadPage;
   answerRequests(
     http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
     http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 })),
-    http.get("/api/v1/messages/:id", () =>
-      Response.json({ message: BETWEEN_AGENTS.message, replies: BETWEEN_AGENTS.replies })
-    ),
+    http.get("/api/v1/messages/:id", async ({ params }) => {
+      const id = String(params.id);
+      const thread = (await conversation).find(
+        ({ message, replies }) => message.id === id || replies?.some((reply) => reply.id === id)
+      );
+      return thread === undefined
+        ? Response.json({ code: "NOT_FOUND", error: "No such message" }, { status: 404 })
+        : Response.json(thread);
+    }),
     http.get("/api/v1/issues/:key/messages", ({ request }) =>
       new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
     )
@@ -207,6 +214,37 @@ describe("a message no view draws opens in Threads, its record open and the mess
     );
   });
 });
+
+for (const removed of [false, true]) {
+  test(`a message address keeps its reader acts across the late Threads redirect with their control ${removed ? "removed by a live update" : "still focused"}`, async () => {
+    const messages = Promise.withResolvers<readonly MessageRead[]>();
+    drawn = drawMessage(NOTE.message.id, messages.promise);
+    await waitFor(() => expect(api.listIssueMessages).toHaveBeenCalled());
+    expect(threadsView()).toBeUndefined();
+    const control = document.createElement("button");
+    document.body.append(control);
+    try {
+      act(() => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+        control.focus();
+      });
+      expect(control).toHaveFocus();
+      if (removed) act(() => control.remove());
+      await act(async () => messages.resolve(CONVERSATION));
+      await waitFor(() =>
+        expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
+          "data-thread-record",
+          NOTE.message.id
+        )
+      );
+      expect(document.querySelector(`[data-thread-entry="${NOTE.message.id}"]`)).not.toBeNull();
+      await act(nextFrame);
+      expect(document.activeElement).toBe(removed ? document.body : control);
+    } finally {
+      control.remove();
+    }
+  });
+}
 
 describe("every other message opens as on main", () => {
   test("a message of a thread the reader wrote in lands on its row in the outline", async () => {

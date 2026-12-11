@@ -29,7 +29,8 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
  * Where an item deep link lands.
  *
  * - `redirect` — the item lives beside a document (an anchored comment or ask, or an ask block),
- *   so its link opens that document with the thread in view.
+ *   so its link opens that document with the thread in view; or it belongs to another issue
+ *   (`owner`, that issue's key), so its link opens that issue's address of the item.
  * - `rewrite` — the address wrote the id short and it named one item: the page replaces the
  *   address with the whole id, and reads the item under that (`useItemLanding`).
  * - `ambiguous` — the address wrote the id short and it names several items, which the server
@@ -41,7 +42,7 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
  */
 export type ItemLanding =
   | { kind: "pending" }
-  | { kind: "redirect"; to: string }
+  | { kind: "redirect"; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
@@ -170,7 +171,11 @@ export function useItemLanding(
     // under an issue route at all.
     return item.issue_key === null
       ? { kind: "missing" }
-      : { kind: "redirect", to: buildIssuePath({ ...route, key: item.issue_key }) };
+      : {
+          kind: "redirect",
+          owner: item.issue_key,
+          to: buildIssuePath({ ...route, key: item.issue_key }),
+        };
   }
   if (route.kind === "message") {
     return { kind: "turn" };

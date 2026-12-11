@@ -47,6 +47,7 @@ import * as issueTree from "../issue-tree";
 import { TWO_THREADS } from "../outline-fixtures";
 import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
 import type { Filter } from "../presets";
+import { FollowingReaderActsProvider } from "../reader-acts";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { briefIssue, sentTreeReads, spyTreeReads } from "../view-reads-fixtures";
 import { FootSlot } from "./foot";
@@ -939,7 +940,9 @@ test("a pressed view stops being busy when its first read fails, keeps unknown s
     <MemoryRouter initialEntries={[presetPath(KEY, "plan")]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <Page />
+          <FollowingReaderActsProvider>
+            <Page />
+          </FollowingReaderActsProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -1004,7 +1007,9 @@ test("t c from Dashboard at 390 px leaves the pending outline's opening on its w
     <MemoryRouter initialEntries={[presetPath(KEY, "dashboard")]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <Page />
+          <FollowingReaderActsProvider>
+            <Page />
+          </FollowingReaderActsProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

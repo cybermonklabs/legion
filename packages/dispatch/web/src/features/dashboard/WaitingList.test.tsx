@@ -19,6 +19,7 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { treeContext } from "../issue-page/target-naming";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
@@ -51,10 +52,11 @@ function FocusedProbe(): ReactNode {
 
 /** The names the page publishes for what the list cites, none of them read: one object, as
  *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
+const NAMES_CONTEXT = treeContext({ issue: ISSUE });
 const NAMES: DashboardNames = {
-  excerptOf: () => "",
+  excerptOf: NAMES_CONTEXT.excerptOf,
   published: NOTHING_PUBLISHED,
-  treeOf: () => undefined,
+  treeOf: NAMES_CONTEXT.treeOf,
 };
 
 /** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
@@ -224,6 +226,53 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
     if (answer === null) throw new Error("the question's item draws no answer box");
     act(() => answer.focus());
     expect(screen.getByTestId("focused-probe").textContent).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+// Another session withdraws the question the reader is answering on today's Dashboard: its item
+// leaves the list, and its answer form with it. The form's nearest focusable ancestor is the
+// shell's main content (`<main tabIndex={-1}>`, as `app.tsx` draws it), which holds more than the
+// ask's own item, so the focus stays on the page's body (`handOffPlace`); the module doc of
+// `components/focus-place.ts` states the rule.
+test("on today's page an ask withdrawn elsewhere while its answer box holds the focus leaves the focus on the body, not on main", () => {
+  const ask = {
+    ...(asksOpenBody[0] as unknown as IssueAskRow),
+    issue_key: ISSUE.key,
+  } satisfies IssueAskRow;
+  const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = (items: readonly WaitingItem[]) => (
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <main id="main-content" tabIndex={-1}>
+            <WaitingList
+              drawn={5}
+              issue={ISSUE}
+              items={items}
+              names={NAMES}
+              onMore={() => {}}
+              page="today"
+              viewer="alice"
+            />
+          </main>
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  const view = render(page([item]));
+  try {
+    const answer = screen
+      .getByTestId(`dashboard-item-question-${ask.id}`)
+      .querySelector<HTMLElement>("[data-ask-answer]");
+    if (answer === null) throw new Error("the question's item draws no answer box");
+    act(() => answer.focus());
+    expect(answer).toHaveFocus();
+    view.rerender(page([]));
+    expect(answer.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
   } finally {
     view.unmount();
   }

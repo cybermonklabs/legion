@@ -1177,7 +1177,12 @@ test("opening the new page's spec margin draws linked person and agent words fro
           QueryClientProvider,
           { client },
           createElement(MarginSlotProvider, {
-            drawer: { open: true, setOpen: () => {}, setPage: () => {} },
+            drawer: {
+              closedByReader: () => false,
+              open: true,
+              setOpen: () => {},
+              setPage: () => {},
+            },
             children,
           })
         ),

@@ -1,11 +1,12 @@
 import { QueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue } from "../margin/margin-fixture";
 import { useDrawerPage } from "./drawer-page";
-import { type MarginDrawer, type MarginDrawerPage, MarginSlotProvider } from "./margin-slot";
+import { MarginSlotProvider, useFillMarginSlot, useMarginDrawerState } from "./margin-slot";
 import { briefIssue } from "./view-reads-fixtures";
 
 // What `details-drawer-focus.test.tsx` and `details-focus-keeper.test.tsx` both draw the new
@@ -47,9 +48,7 @@ export function DetailsDrawerShell({
   children: ReactNode;
   marginDrawn?: boolean;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const drawer = useMemo<MarginDrawer>(() => ({ open, page, setOpen, setPage }), [open, page]);
+  const drawer = useMarginDrawerState(issue.key);
   return (
     <MarginProvider>
       <MarginSlotProvider drawer={drawer} drawsSlot>
@@ -59,4 +58,23 @@ export function DetailsDrawerShell({
       </MarginSlotProvider>
     </MarginProvider>
   );
+}
+
+/** Draws a case's pane through the actual drawer host, retaining its React context as the
+ *  production Details slot does. The host detaches the pane when it leaves. */
+export function DetailsDrawerPane({ children }: { children: ReactNode }): ReactNode {
+  const [stage] = useState(() => document.createElement("div"));
+  const attach = useCallback(
+    (host: HTMLDivElement | null) => {
+      if (host === null) return;
+      host.append(stage);
+      return () => {
+        if (stage.parentElement === host) stage.remove();
+      };
+    },
+    [stage]
+  );
+  const fill = useCallback(() => <div ref={attach} />, [attach]);
+  useFillMarginSlot(fill);
+  return createPortal(children, stage);
 }

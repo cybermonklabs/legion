@@ -16,6 +16,7 @@ import type { EventFeedMark, MessageThreadHeadsPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
+import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../../__tests__/fake-clock";
 import { FIRST_LOAD_ISSUE, firstLoadRecord } from "../../../__tests__/first-load-fixtures";
 import { dwellOn, installIntersectionObserver } from "../../../__tests__/intersection-observer";
@@ -94,9 +95,11 @@ async function markSeq(client: QueryClient): Promise<number> {
     })
   );
   const view = render(
-    <AppProviders client={client}>
-      <IssueReadMark issueKey={ISSUE.key} />
-    </AppProviders>
+    <MemoryRouter initialEntries={[buildIssuePath({ key: ISSUE.key, kind: "conversation" })]}>
+      <AppProviders client={client}>
+        <IssueReadMark issueKey={ISSUE.key} />
+      </AppProviders>
+    </MemoryRouter>
   );
   try {
     const end = view.container.querySelector("[data-outline-end]");
@@ -123,9 +126,11 @@ async function markSeq(client: QueryClient): Promise<number> {
  *  mark would write. */
 async function headSeq(client: QueryClient): Promise<number> {
   const view = render(
-    <AppProviders client={client}>
-      <IssueReadMark issueKey={ISSUE.key} />
-    </AppProviders>
+    <MemoryRouter initialEntries={[buildIssuePath({ key: ISSUE.key, kind: "conversation" })]}>
+      <AppProviders client={client}>
+        <IssueReadMark issueKey={ISSUE.key} />
+      </AppProviders>
+    </MemoryRouter>
   );
   try {
     const head = issueHeadMarkQuery(ISSUE.key).queryKey;

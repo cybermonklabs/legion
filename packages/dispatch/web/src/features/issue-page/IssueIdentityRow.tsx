@@ -102,7 +102,7 @@ export function IssueIdentityRow({
               onOpenDetails?.();
               details.page?.leaveFocusOnNextOpen();
             }
-            details.setOpen(opening);
+            details.setOpen(opening, "reader");
           }}
           onMouseDown={(event) => event.preventDefault()}
           type="button"

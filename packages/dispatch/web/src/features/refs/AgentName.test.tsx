@@ -566,7 +566,12 @@ test("returning from the new issue page makes the header follow whole-list title
   const client = newClient();
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
-  const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
   client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")], { updatedAt: 1 });
   client.setQueryData(["agents"], [listed(LISTED_ID, "Whole planner")], { updatedAt: 2 });
   const page = (newPage: boolean) => (
@@ -622,7 +627,14 @@ test("the new issue page spells cached named titles live without fetching", () =
     return <p data-testid="title">{useAgentText().sessionText(LISTED_ID, "Stored")}</p>;
   }
   const { view } = renderWith(
-    <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+    <MarginSlotProvider
+      drawer={{
+        closedByReader: () => false,
+        open: false,
+        setOpen: () => {},
+        setPage: () => {},
+      }}
+    >
       <Title />
     </MarginSlotProvider>,
     client
@@ -659,7 +671,12 @@ test.each([
     const client = newClient();
     const agents = spyOn(api, "listAgents").mockResolvedValue([]);
     const namedKey = namedAgentsQuery([LISTED_ID], []).queryKey;
-    const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+    const drawer: MarginDrawer = {
+      closedByReader: () => false,
+      open: false,
+      setOpen: () => {},
+      setPage: () => {},
+    };
     client.setQueryData(["agents"], [listed(LISTED_ID, "Whole planner")]);
     client.setQueryData(namedKey, [listed(LISTED_ID, "Named planner")]);
     function Title(): ReactNode {
@@ -1053,7 +1070,12 @@ test("on the new issue page a session name reads the named sessions' rows, and a
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([
     listed(LISTED_ID, "Planner", seen),
   ]);
-  const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
   const { view } = renderWith(
     <MarginSlotProvider drawer={drawer}>
       <AgentName sessionId={LISTED_ID} storedTitle={undefined} />
@@ -1097,7 +1119,14 @@ test("a successful named session omission removes a cached whole-list row, but a
   }
   const view = render(
     <QueryClientProvider client={client}>
-      <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+      <MarginSlotProvider
+        drawer={{
+          closedByReader: () => false,
+          open: false,
+          setOpen: () => {},
+          setPage: () => {},
+        }}
+      >
         <Reading />
       </MarginSlotProvider>
     </QueryClientProvider>
@@ -1136,7 +1165,14 @@ test.each([
     }
     const page = (later: boolean) => (
       <QueryClientProvider client={client}>
-        <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: false,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
           <Reading name="first" />
           {later && <Reading name="later" />}
         </MarginSlotProvider>
@@ -1177,7 +1213,14 @@ test("on the new issue page a title reader names a session from the page's named
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: false,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
           <AgentName sessionId={LISTED_ID} storedTitle={undefined} />
           <Title />
         </MarginSlotProvider>
@@ -1215,7 +1258,12 @@ test("a settled session stays not-running during another batch and live titles s
     return Promise.resolve([]);
   });
   const client = newClient();
-  const drawer: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
   function TitleReader(): ReactNode {
     const text = useAgentText();
     return <p data-testid="live-title">{text.sessionText(thirdLive, undefined)}</p>;

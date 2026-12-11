@@ -31,6 +31,7 @@ import { readComment, waitInAct } from "./outline-fixtures";
 import { useOutlineReads } from "./outline-reads";
 import { useAskOutline, useFocusBranch } from "./outline-request";
 import { PRESET_NAMES, type Preset } from "./page-words";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders } from "./slots/stage-fixtures";
@@ -221,7 +222,9 @@ for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
         <MemoryRouter initialEntries={[presetPath(issue.key, "conversation")]}>
           <QueryClientProvider client={client}>
             <KeymapProvider>
-              <Page />
+              <FollowingReaderActsProvider>
+                <Page />
+              </FollowingReaderActsProvider>
             </KeymapProvider>
           </QueryClientProvider>
         </MemoryRouter>

@@ -1596,7 +1596,7 @@ func TestOneUnservedCommitFailsOnlyItsQuestion(t *testing.T) {
 
 func count(t *testing.T, dir, pattern string) int {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	matches, err := fs.Glob(os.DirFS(dir), filepath.ToSlash(pattern))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1606,7 +1606,7 @@ func count(t *testing.T, dir, pattern string) int {
 // looseObjects answers the names of the loose objects in the object directory objects, sorted.
 func looseObjects(t *testing.T, objects string) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(objects, "[0-9a-f][0-9a-f]", "*"))
+	paths, err := fs.Glob(os.DirFS(objects), "[0-9a-f][0-9a-f]/*")
 	if err != nil {
 		t.Fatal(err)
 	}

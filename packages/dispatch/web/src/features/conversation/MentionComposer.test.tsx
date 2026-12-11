@@ -5601,7 +5601,14 @@ test.each(["session", "role"] as const)(
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <MarginSlotProvider drawer={{ open: false, setOpen: () => {}, setPage: () => {} }}>
+          <MarginSlotProvider
+            drawer={{
+              closedByReader: () => false,
+              open: false,
+              setOpen: () => {},
+              setPage: () => {},
+            }}
+          >
             <AgentName sessionId={recipient.session_id} storedTitle={recipient.title} />
             <MentionComposer
               box="issue-page-composer"

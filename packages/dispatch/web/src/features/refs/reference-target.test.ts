@@ -1132,7 +1132,13 @@ test.each(["doc", "image", "file"] as const)(
     // What the brief read answers of it: a document's newest version alone, a file's or a
     // picture's newest version number alone.
     const held = briefIssue(whole);
-    const drawer = { open: false, page: undefined, setOpen: () => {}, setPage: () => {} };
+    const drawer = {
+      closedByReader: () => false,
+      open: false,
+      page: undefined,
+      setOpen: () => {},
+      setPage: () => {},
+    };
     const briefClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     briefClient.setQueryData(issueBriefQuery("CORE-1").queryKey, held);
     const onNewPage = ({ children }: { children: ReactNode }) =>
@@ -1192,7 +1198,13 @@ test("on the new issue page a role reference reads its holder from the page's re
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([reviewer]);
   restore = () => listAgents.mockRestore();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const drawer = { open: false, page: undefined, setOpen: () => {}, setPage: () => {} };
+  const drawer = {
+    closedByReader: () => false,
+    open: false,
+    page: undefined,
+    setOpen: () => {},
+    setPage: () => {},
+  };
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(
       QueryClientProvider,
@@ -1231,7 +1243,12 @@ test.each(["session", "role"] as const)(
       people: [],
     } as never);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const drawer = { open: false, setOpen: () => {}, setPage: () => {} };
+    const drawer = {
+      closedByReader: () => false,
+      open: false,
+      setOpen: () => {},
+      setPage: () => {},
+    };
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(
         QueryClientProvider,
@@ -1326,7 +1343,12 @@ test("the current new page's refreshed brief facts outrank an inactive whole iss
     status: "in_progress",
     title: "Fresh other issue",
   }));
-  const drawer = { open: false, setOpen: () => {}, setPage: () => {} };
+  const drawer = {
+    closedByReader: () => false,
+    open: false,
+    setOpen: () => {},
+    setPage: () => {},
+  };
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(
       MemoryRouter,
@@ -1387,7 +1409,12 @@ test("a successful role-only omission removes an old whole-list holder instead o
       QueryClientProvider,
       { client },
       createElement(MarginSlotProvider, {
-        drawer: { open: false, setOpen: () => {}, setPage: () => {} },
+        drawer: {
+          closedByReader: () => false,
+          open: false,
+          setOpen: () => {},
+          setPage: () => {},
+        },
         children: createElement(RecordIssue.Provider, { value: "CORE-1" }, children),
       })
     );

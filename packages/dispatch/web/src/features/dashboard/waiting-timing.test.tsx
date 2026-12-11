@@ -72,7 +72,12 @@ interface Store {
 type Reads = "brief" | "whole";
 
 /** The shell's Details drawer identifies the new page for shared cards' reads. */
-const NEW_PAGE_DRAWER: MarginDrawer = { open: false, setOpen: () => {}, setPage: () => {} };
+const NEW_PAGE_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
+  open: false,
+  setOpen: () => {},
+  setPage: () => {},
+};
 
 function fixtures(): Store {
   return structuredClone({
@@ -495,12 +500,16 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
     return <PhaseTrack handoffs={[]} issueKey={KEY} legion={legion} />;
   }
+  // Under the router every page is drawn in, which the issue page's watch of its following
+  // reads (`AppProviders`).
   const view = render(
-    <AppProviders client={client}>
-      <NoTooltips>
-        <Track />
-      </NoTooltips>
-    </AppProviders>
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <Track />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
   );
   try {
     expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Planning");

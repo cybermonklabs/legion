@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Scan broker machine-file temporary files, merge-window Git objects and model-replay
+  traces under literal directory paths. Brackets and backslashes in a directory name
+  no longer cause pattern errors or select files in another directory.
+time: 2026-12-10T18:04:33Z
+custom:
+    Issue: pr8700
