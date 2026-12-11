@@ -307,7 +307,7 @@ func (s *server) enrollCIHeads(ctx context.Context, records map[delivery.CIHead]
 	}
 	now := s.clock().Now()
 	detached := store.ForConcurrentWorker(detachedFrom(ctx))
-	s.detached.goDetached(func() {
+	s.detached.Go(func() {
 		enrolling, cancel := context.WithTimeout(detached, githubapp.LimitRecordTimeout)
 		defer cancel()
 		if err := delivery.EnrollCIHeads(enrolling, s.deps.Store.Pool, enroll, now); err != nil {

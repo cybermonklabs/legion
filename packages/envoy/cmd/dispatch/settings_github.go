@@ -4,7 +4,9 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 80,
 	Settings: []setting{
 		{Name: "DISPATCH_APP_CLIENT_ID", Required: "no",
-			Description: "GitHub App client ID, which names the App in the JWT its private key signs. Set, the App comes from the `DISPATCH_APP_*` variables instead of `~/.local/share/dispatch/app.json`."},
+			Description: "GitHub App client ID, which names the App in the JWT its private key signs. Set, the App comes from the `DISPATCH_APP_*` variables instead of `~/.local/share/dispatch/app.json`." +
+				" The configured App handles GitHub activity for architecture sources, the delivery reconcile and " +
+				"the web app."},
 		{Name: "DISPATCH_APP_PEM_B64", Required: "no",
 			Description: "GitHub App private key, as a PEM or the base64 of a PEM, which signs every App call: the web app's GitHub reads, the architecture import and the delivery reconcile, its CI-results repair among them, are off without one."},
 		{Name: "DISPATCH_APP_ID", Required: "no",

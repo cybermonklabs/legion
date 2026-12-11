@@ -450,7 +450,7 @@ func newWindowTestReconcile(t *testing.T, ci *windowTestCI, repos ...string) (*W
 
 // callPastPageRetries runs call, a Pass or a Refresh of r, on a goroutine of its own, and moves
 // r's fake clock (newWindowTestReconcile) past each wait a page read of the call makes before it
-// asks GitHub again (waitBeforeRetry), in order: spans are those waits, each githubPageRetryWait
+// asks GitHub again (githubPageBackoff), in order: spans are those waits, each githubPageRetryWait
 // times the try it follows. It moves the fake past a wait only once the read has armed it, and
 // returns what call returned; with no spans it only waits for call. A read that arms no such wait,
 // or a call that never returns, fails the row at the shared wait's give-up, naming what it waited
@@ -465,7 +465,7 @@ func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, sp
 	go func() { done <- call() }()
 	for i, span := range spans {
 		at := waits.Now().Add(span)
-		waits.AwaitArmedAt(t, fmt.Sprintf("the page read's wait %d of %d, %s, before it asks GitHub again (waitBeforeRetry)", i+1, len(spans), span), at)
+		waits.AwaitArmedAt(t, fmt.Sprintf("the page read's wait %d of %d, %s, before it asks GitHub again", i+1, len(spans), span), at)
 		waits.Set(at)
 	}
 	return testwait.Receive(t, "the call past its page reads' waits", done)
@@ -1056,7 +1056,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	for i, want := range want {
 		before := fake.requests.Load()
 		// The first pass reads #11's head over REST, which GitHub answers 502 once (restRetry), so
-		// the read asks again githubPageRetryWait later on the reconcile's clock (waitBeforeRetry).
+		// the read asks again githubPageRetryWait later on the reconcile's clock.
 		var retries []time.Duration
 		if i == 0 {
 			retries = []time.Duration{githubPageRetryWait}

@@ -26,6 +26,7 @@ go_library(
         "nats.go",
         "nkeys.go",
         "ordered_loss.go",
+        "process.go",
         "procnet.go",
         "proxy.go",
         "relay.go",

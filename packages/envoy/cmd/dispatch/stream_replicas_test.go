@@ -13,8 +13,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,7 +29,7 @@ import (
 type dispatchStart struct {
 	boot      bootConfig
 	client    *bus.Client
-	logged    *cmdtest.LockedBuffer
+	logged    *logtest.Buffer
 	overrides map[string]string
 }
 
@@ -51,7 +51,7 @@ func connectDispatchStream(t *testing.T, urls []string, overrides map[string]str
 	if err != nil {
 		t.Fatalf("resolveBootConfig(%v): %v", overrides, err)
 	}
-	logged := &cmdtest.LockedBuffer{}
+	logged := &logtest.Buffer{}
 	options := append(dispatchStreamOptions(boot, env), extra...)
 	options = append(options, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
 	client, err := bus.ConnectOwningStream(urls, serverClient(options...)...)
