@@ -5,6 +5,16 @@
   "type": "module",
   "private": true,
   "exports": {
+    "./components/Select": {
+      "types": "./src/components/Select.tsx",
+      "bun": "./src/components/Select.tsx",
+      "default": "./src/components/Select.tsx"
+    },
+    "./components/Combobox": {
+      "types": "./src/components/Combobox.tsx",
+      "bun": "./src/components/Combobox.tsx",
+      "default": "./src/components/Combobox.tsx"
+    },
     "./components/overlay-layer": {
       "types": "./src/components/overlay-layer.tsx",
       "bun": "./src/components/overlay-layer.tsx",

@@ -1,0 +1,446 @@
+diff --git a/combobox/root/AriaCombobox.mjs b/combobox/root/AriaCombobox.mjs
+--- a/combobox/root/AriaCombobox.mjs
++++ b/combobox/root/AriaCombobox.mjs
+@@ -64,6 +64,7 @@
+     readOnly = false,
+     required = false,
+     inputRef: inputRefProp,
++    externalInputElement,
+     grid = false,
+     items: itemsProp,
+     filteredItems: filteredItemsProp,
+@@ -191,6 +192,8 @@
+   const selectionEventRef = React.useRef(null);
+   const lastHighlightRef = React.useRef(INITIAL_LAST_HIGHLIGHT);
+   const pendingQueryHighlightRef = React.useRef(null);
++  const prevQueryForIdentityRef = React.useRef(null);
++  const wasOpenForIdentityRef = React.useRef(false);
+ 
+   /**
+    * Contains the currently visible list of item values post-filtering.
+@@ -438,6 +441,18 @@
+   const listElement = store.useState('listElement');
+   const triggerElement = store.useState('triggerElement');
+   const inputElement = store.useState('inputElement');
++  useIsoLayoutEffect(() => {
++    if (!externalInputElement) {
++      return;
++    }
++    const previousInputElement = store.state.inputElement;
++    store.set('inputElement', externalInputElement);
++    return () => {
++      if (store.state.inputElement === externalInputElement) {
++        store.set('inputElement', previousInputElement);
++      }
++    };
++  }, [externalInputElement, store]);
+   const inputGroupElement = store.useState('inputGroupElement');
+   const inline = store.useState('inline');
+   const inputInsidePopup = store.useState('inputInsidePopup');
+@@ -778,10 +793,50 @@
+     setPreventUnmountOnClose,
+     onUnmount: handleUnmountCleanup
+   });
++  const dispatchExternalKeyDown = useStableCallback(event => {
++    if (!(store.state.open || store.state.inline) || disabled || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
++      return false;
++    }
++    const key = event.key;
++    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End' && key !== 'Enter' && key !== 'Escape') {
++      return false;
++    }
++    const candidateItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++    const currentIndex = store.state.activeIndex;
++    if (key !== 'Escape' && (candidateItems.length === 0 || key === 'Enter' && (readOnly || currentIndex == null || currentIndex >= candidateItems.length))) {
++      return false;
++    }
++    const nativeEvent = event instanceof KeyboardEvent ? event : new KeyboardEvent('keydown', { key });
++    if (key === 'Escape') {
++      setOpen(false, createChangeEventDetails(REASONS.escapeKey, nativeEvent));
++    } else if (key === 'Enter') {
++      handleSelection(nativeEvent, candidateItems[currentIndex]);
++    } else {
++      const lastIndex = candidateItems.length - 1;
++      let nextIndex;
++      if (key === 'Home') {
++        nextIndex = 0;
++      } else if (key === 'End') {
++        nextIndex = lastIndex;
++      } else {
++        nextIndex = currentIndex == null ? key === 'ArrowDown' ? 0 : lastIndex : currentIndex + (key === 'ArrowDown' ? 1 : -1);
++        nextIndex = loopFocus ? (nextIndex + candidateItems.length) % candidateItems.length : Math.max(0, Math.min(lastIndex, nextIndex));
++      }
++      setIndices({
++        activeIndex: nextIndex,
++        type: REASONS.keyboard,
++        event: nativeEvent
++      });
++    }
++    event.preventDefault?.();
++    event.stopPropagation?.();
++    return true;
++  });
+   React.useImperativeHandle(props.actionsRef, () => ({
+     unmount: handleUnmount,
+-    close: () => setOpen(false, createChangeEventDetails(REASONS.imperativeAction))
+-  }), [handleUnmount, setOpen]);
++    close: () => setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
++    dispatchExternalKeyDown
++  }), [handleUnmount, setOpen, dispatchExternalKeyDown]);
+   useIsoLayoutEffect(function syncSelectedIndex() {
+     const closeQueryReleased = previousCloseQueryRef.current !== null && closeQuery === null;
+     previousCloseQueryRef.current = closeQuery;
+@@ -826,6 +881,16 @@
+     }
+   }, [open]);
+   useIsoLayoutEffect(() => {
++    const sameIdentityScope = wasOpenForIdentityRef.current && prevQueryForIdentityRef.current === query;
++    if (externalInputElement && wasOpenForIdentityRef.current && !sameIdentityScope && (open || inline)) {
++      const nextItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++      store.set('activeIndex', nextItems.length > 0 ? 0 : null);
++    }
++    wasOpenForIdentityRef.current = open || inline;
++    prevQueryForIdentityRef.current = query;
++    if (!open && !inline || !sameIdentityScope) {
++      lastHighlightRef.current = INITIAL_LAST_HIGHLIGHT;
++    }
+     // A kept-mounted dialog hides its inline list on close. Discard query-clear restoration
+     // before it can overwrite the cleared highlight or report an item from the unfiltered list.
+     if (!open && inline && resolvedPopupRef.current) {
+@@ -899,6 +964,24 @@
+       return;
+     }
+     const storeActiveIndex = store.state.activeIndex;
++    if (sameIdentityScope && lastHighlightRef.current.value !== NO_ACTIVE_VALUE && storeActiveIndex === lastHighlightRef.current.index) {
++      const movedIndex = findItemIndex(candidateItems, lastHighlightRef.current.value, store.state.isItemEqualToValue);
++      if (movedIndex !== -1 && movedIndex !== storeActiveIndex) {
++        store.set('activeIndex', movedIndex);
++        emitHighlight(candidateItems[movedIndex], movedIndex, REASONS.none);
++        return;
++      }
++      if (movedIndex === -1) {
++        if (candidateItems.length > 0) {
++          store.set('activeIndex', 0);
++          emitHighlight(candidateItems[0], 0, REASONS.none);
++        } else {
++          store.set('activeIndex', null);
++          emitHighlight(undefined, -1, REASONS.none);
++        }
++        return;
++      }
++    }
+     if (storeActiveIndex == null) {
+       if (autoHighlightMode === 'always' && candidateItems.length > 0) {
+         store.set('activeIndex', 0);
+@@ -921,7 +1004,7 @@
+   }, [activeIndex, autoHighlightMode, emitHighlight, hasFilteredItemsProp, hasItems, flatFilteredValues, inline, open, resolvedPopupRef, store,
+   // Reruns the effect when the query changes without affecting the deps above, such as
+   // clearing the input when no items are filtered out (individually rendered items).
+-  inputValue]);
++  inputValue, query, externalInputElement]);
+   useIsoLayoutEffect(() => {
+     if (selectionMode === 'none') {
+       setFilled(String(inputValue) !== '');
+@@ -1007,6 +1090,34 @@
+   // combobox is permanently expanded even while the internal open state is `false`.
+   const expanded = open || inline;
+   const ariaExpanded = expanded ? 'true' : 'false';
++  useIsoLayoutEffect(() => {
++    if (!externalInputElement || !expanded) {
++      return;
++    }
++    const attributes = {
++      role: 'combobox',
++      'aria-expanded': 'true',
++      'aria-controls': listElement?.id,
++      'aria-activedescendant': activeIndex == null ? undefined : `${id}-${activeIndex}`
++    };
++    const previousAttributes = Object.keys(attributes).map(name => [name, externalInputElement.getAttribute(name)]);
++    Object.entries(attributes).forEach(([name, value]) => {
++      if (value == null) {
++        externalInputElement.removeAttribute(name);
++      } else {
++        externalInputElement.setAttribute(name, value);
++      }
++    });
++    return () => {
++      previousAttributes.forEach(([name, value]) => {
++        if (value == null) {
++          externalInputElement.removeAttribute(name);
++        } else {
++          externalInputElement.setAttribute(name, value);
++        }
++      });
++    };
++  }, [externalInputElement, expanded, listElement?.id, id, activeIndex]);
+   const role = React.useMemo(() => {
+     const isPlainInput = inputElement?.tagName === 'INPUT';
+     // During SSR and initial hydration, the input ref is not available yet.
+diff --git a/combobox/root/AriaCombobox.js b/combobox/root/AriaCombobox.js
+--- a/combobox/root/AriaCombobox.js
++++ b/combobox/root/AriaCombobox.js
+@@ -71,6 +71,7 @@
+     readOnly = false,
+     required = false,
+     inputRef: inputRefProp,
++    externalInputElement,
+     grid = false,
+     items: itemsProp,
+     filteredItems: filteredItemsProp,
+@@ -198,6 +199,8 @@
+   const selectionEventRef = React.useRef(null);
+   const lastHighlightRef = React.useRef(_constants.INITIAL_LAST_HIGHLIGHT);
+   const pendingQueryHighlightRef = React.useRef(null);
++  const prevQueryForIdentityRef = React.useRef(null);
++  const wasOpenForIdentityRef = React.useRef(false);
+ 
+   /**
+    * Contains the currently visible list of item values post-filtering.
+@@ -445,6 +448,18 @@
+   const listElement = store.useState('listElement');
+   const triggerElement = store.useState('triggerElement');
+   const inputElement = store.useState('inputElement');
++  (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
++    if (!externalInputElement) {
++      return;
++    }
++    const previousInputElement = store.state.inputElement;
++    store.set('inputElement', externalInputElement);
++    return () => {
++      if (store.state.inputElement === externalInputElement) {
++        store.set('inputElement', previousInputElement);
++      }
++    };
++  }, [externalInputElement, store]);
+   const inputGroupElement = store.useState('inputGroupElement');
+   const inline = store.useState('inline');
+   const inputInsidePopup = store.useState('inputInsidePopup');
+@@ -785,10 +800,50 @@
+     setPreventUnmountOnClose,
+     onUnmount: handleUnmountCleanup
+   });
++  const dispatchExternalKeyDown = (0, _useStableCallback.useStableCallback)(event => {
++    if (!(store.state.open || store.state.inline) || disabled || event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
++      return false;
++    }
++    const key = event.key;
++    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End' && key !== 'Enter' && key !== 'Escape') {
++      return false;
++    }
++    const candidateItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++    const currentIndex = store.state.activeIndex;
++    if (key !== 'Escape' && (candidateItems.length === 0 || key === 'Enter' && (readOnly || currentIndex == null || currentIndex >= candidateItems.length))) {
++      return false;
++    }
++    const nativeEvent = event instanceof KeyboardEvent ? event : new KeyboardEvent('keydown', { key });
++    if (key === 'Escape') {
++      setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.escapeKey, nativeEvent));
++    } else if (key === 'Enter') {
++      handleSelection(nativeEvent, candidateItems[currentIndex]);
++    } else {
++      const lastIndex = candidateItems.length - 1;
++      let nextIndex;
++      if (key === 'Home') {
++        nextIndex = 0;
++      } else if (key === 'End') {
++        nextIndex = lastIndex;
++      } else {
++        nextIndex = currentIndex == null ? key === 'ArrowDown' ? 0 : lastIndex : currentIndex + (key === 'ArrowDown' ? 1 : -1);
++        nextIndex = loopFocus ? (nextIndex + candidateItems.length) % candidateItems.length : Math.max(0, Math.min(lastIndex, nextIndex));
++      }
++      setIndices({
++        activeIndex: nextIndex,
++        type: _reasons.REASONS.keyboard,
++        event: nativeEvent
++      });
++    }
++    event.preventDefault?.();
++    event.stopPropagation?.();
++    return true;
++  });
+   React.useImperativeHandle(props.actionsRef, () => ({
+     unmount: handleUnmount,
+-    close: () => setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.imperativeAction))
+-  }), [handleUnmount, setOpen]);
++    close: () => setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.imperativeAction)),
++    dispatchExternalKeyDown
++  }), [handleUnmount, setOpen, dispatchExternalKeyDown]);
+   (0, _useIsoLayoutEffect.useIsoLayoutEffect)(function syncSelectedIndex() {
+     const closeQueryReleased = previousCloseQueryRef.current !== null && closeQuery === null;
+     previousCloseQueryRef.current = closeQuery;
+@@ -833,6 +888,16 @@
+     }
+   }, [open]);
+   (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
++    const sameIdentityScope = wasOpenForIdentityRef.current && prevQueryForIdentityRef.current === query;
++    if (externalInputElement && wasOpenForIdentityRef.current && !sameIdentityScope && (open || inline)) {
++      const nextItems = hasItems || hasFilteredItemsProp ? flatFilteredValues : valuesRef.current;
++      store.set('activeIndex', nextItems.length > 0 ? 0 : null);
++    }
++    wasOpenForIdentityRef.current = open || inline;
++    prevQueryForIdentityRef.current = query;
++    if (!open && !inline || !sameIdentityScope) {
++      lastHighlightRef.current = _constants.INITIAL_LAST_HIGHLIGHT;
++    }
+     // A kept-mounted dialog hides its inline list on close. Discard query-clear restoration
+     // before it can overwrite the cleared highlight or report an item from the unfiltered list.
+     if (!open && inline && resolvedPopupRef.current) {
+@@ -906,6 +971,24 @@
+       return;
+     }
+     const storeActiveIndex = store.state.activeIndex;
++    if (sameIdentityScope && lastHighlightRef.current.value !== _constants.NO_ACTIVE_VALUE && storeActiveIndex === lastHighlightRef.current.index) {
++      const movedIndex = (0, _itemEquality.findItemIndex)(candidateItems, lastHighlightRef.current.value, store.state.isItemEqualToValue);
++      if (movedIndex !== -1 && movedIndex !== storeActiveIndex) {
++        store.set('activeIndex', movedIndex);
++        emitHighlight(candidateItems[movedIndex], movedIndex, _reasons.REASONS.none);
++        return;
++      }
++      if (movedIndex === -1) {
++        if (candidateItems.length > 0) {
++          store.set('activeIndex', 0);
++          emitHighlight(candidateItems[0], 0, _reasons.REASONS.none);
++        } else {
++          store.set('activeIndex', null);
++          emitHighlight(undefined, -1, _reasons.REASONS.none);
++        }
++        return;
++      }
++    }
+     if (storeActiveIndex == null) {
+       if (autoHighlightMode === 'always' && candidateItems.length > 0) {
+         store.set('activeIndex', 0);
+@@ -928,7 +1011,7 @@
+   }, [activeIndex, autoHighlightMode, emitHighlight, hasFilteredItemsProp, hasItems, flatFilteredValues, inline, open, resolvedPopupRef, store,
+   // Reruns the effect when the query changes without affecting the deps above, such as
+   // clearing the input when no items are filtered out (individually rendered items).
+-  inputValue]);
++  inputValue, query, externalInputElement]);
+   (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
+     if (selectionMode === 'none') {
+       setFilled(String(inputValue) !== '');
+@@ -1014,6 +1097,34 @@
+   // combobox is permanently expanded even while the internal open state is `false`.
+   const expanded = open || inline;
+   const ariaExpanded = expanded ? 'true' : 'false';
++  (0, _useIsoLayoutEffect.useIsoLayoutEffect)(() => {
++    if (!externalInputElement || !expanded) {
++      return;
++    }
++    const attributes = {
++      role: 'combobox',
++      'aria-expanded': 'true',
++      'aria-controls': listElement?.id,
++      'aria-activedescendant': activeIndex == null ? undefined : `${id}-${activeIndex}`
++    };
++    const previousAttributes = Object.keys(attributes).map(name => [name, externalInputElement.getAttribute(name)]);
++    Object.entries(attributes).forEach(([name, value]) => {
++      if (value == null) {
++        externalInputElement.removeAttribute(name);
++      } else {
++        externalInputElement.setAttribute(name, value);
++      }
++    });
++    return () => {
++      previousAttributes.forEach(([name, value]) => {
++        if (value == null) {
++          externalInputElement.removeAttribute(name);
++        } else {
++          externalInputElement.setAttribute(name, value);
++        }
++      });
++    };
++  }, [externalInputElement, expanded, listElement?.id, id, activeIndex]);
+   const role = React.useMemo(() => {
+     const isPlainInput = inputElement?.tagName === 'INPUT';
+     // During SSR and initial hydration, the input ref is not available yet.
+diff --git a/combobox/root/AriaCombobox.d.mts b/combobox/root/AriaCombobox.d.mts
+--- a/combobox/root/AriaCombobox.d.mts
++++ b/combobox/root/AriaCombobox.d.mts
+@@ -128,6 +128,8 @@
+    * A ref to the hidden input element.
+    */
+   inputRef?: React.Ref<HTMLInputElement> | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Whether list items are presented in a grid layout.
+    * When enabled, arrow keys navigate across rows and columns inferred from DOM rows.
+@@ -263,9 +265,20 @@
+ export declare namespace AriaCombobox {
+   type Props<Value, Mode extends SelectionMode = 'none', Item = Value> = AriaComboboxProps<Value, Mode, Item>;
+   type State = AriaComboboxState;
++  interface ExternalKeyDownEvent {
++    key: string;
++    shiftKey?: boolean;
++    ctrlKey?: boolean;
++    metaKey?: boolean;
++    altKey?: boolean;
++    isComposing?: boolean;
++    preventDefault?: () => void;
++    stopPropagation?: () => void;
++  }
+   interface Actions {
+     unmount: () => void;
+     close: () => void;
++    dispatchExternalKeyDown?: ((event: ExternalKeyDownEvent) => boolean) | undefined;
+   }
+   type HighlightEventReason = typeof REASONS.keyboard | typeof REASONS.pointer | typeof REASONS.none;
+   type HighlightEventDetails = BaseUIHighlightEventDetails<HighlightEventReason, {
+diff --git a/combobox/root/ComboboxRoot.d.mts b/combobox/root/ComboboxRoot.d.mts
+--- a/combobox/root/ComboboxRoot.d.mts
++++ b/combobox/root/ComboboxRoot.d.mts
+@@ -17,6 +17,8 @@
+    * @default false
+    */
+   multiple?: Multiple | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Provides a hint to the browser for autofill.
+    * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete
+diff --git a/combobox/root/AriaCombobox.d.ts b/combobox/root/AriaCombobox.d.ts
+--- a/combobox/root/AriaCombobox.d.ts
++++ b/combobox/root/AriaCombobox.d.ts
+@@ -128,6 +128,8 @@
+    * A ref to the hidden input element.
+    */
+   inputRef?: React.Ref<HTMLInputElement> | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Whether list items are presented in a grid layout.
+    * When enabled, arrow keys navigate across rows and columns inferred from DOM rows.
+@@ -263,9 +265,20 @@
+ export declare namespace AriaCombobox {
+   type Props<Value, Mode extends SelectionMode = 'none', Item = Value> = AriaComboboxProps<Value, Mode, Item>;
+   type State = AriaComboboxState;
++  interface ExternalKeyDownEvent {
++    key: string;
++    shiftKey?: boolean;
++    ctrlKey?: boolean;
++    metaKey?: boolean;
++    altKey?: boolean;
++    isComposing?: boolean;
++    preventDefault?: () => void;
++    stopPropagation?: () => void;
++  }
+   interface Actions {
+     unmount: () => void;
+     close: () => void;
++    dispatchExternalKeyDown?: ((event: ExternalKeyDownEvent) => boolean) | undefined;
+   }
+   type HighlightEventReason = typeof REASONS.keyboard | typeof REASONS.pointer | typeof REASONS.none;
+   type HighlightEventDetails = BaseUIHighlightEventDetails<HighlightEventReason, {
+diff --git a/combobox/root/ComboboxRoot.d.ts b/combobox/root/ComboboxRoot.d.ts
+--- a/combobox/root/ComboboxRoot.d.ts
++++ b/combobox/root/ComboboxRoot.d.ts
+@@ -17,6 +17,8 @@
+    * @default false
+    */
+   multiple?: Multiple | undefined;
++  /** The real external contenteditable; its text is owned by the host editor. */
++  externalInputElement?: HTMLElement | null | undefined;
+   /**
+    * Provides a hint to the browser for autofill.
+    * @see https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/autocomplete
