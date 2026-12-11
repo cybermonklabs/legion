@@ -11,9 +11,10 @@ import {
 } from "./textarea-list-move";
 import {
   afterTaskBox,
+  atBareMarker,
   type Block,
   caretLineItem,
-  continuedItem,
+  continuedLine,
   continuesParagraph,
   endingParagraph,
   fits,
@@ -24,8 +25,9 @@ import {
   type List,
   type ListMarker,
   lineStart,
+  markerBefore,
   markerLine,
-  nestedByTab,
+  ownLineItem,
   type Probe,
   paragraphBeforeList,
   probeAfter,
@@ -49,11 +51,17 @@ import {
  *  marker line stands in that item, and `map` puts it where the Proof editor's caret stands, which
  *  has no place before the words: at their start (`itemPlace`), past the opening delimiters of the
  *  marks they open with (`afterOpeners`), whether the key moves the item or is taken with no
- *  change. Any other caret `map` keeps where the person put it, moved only with the text the key
- *  changes. A line of an item's words after their first that only looks like a marker is those
- *  words (`continuedItem`), so a caret there moves that item (`continuedTabEdit`), but for the
- *  bare marker Tab writes there for an empty item (`nestedByTab`), which moves as that item.
- *  `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
+ *  change. Where that place is the one place of an empty item whose marker has nothing after it,
+ *  the key writes the space after the marker, and the caret goes past it, where the newline key
+ *  leaves it, so the words typed there are the item's (`spaceAfterMarker`). Any other caret `map`
+ *  keeps where the person put it, moved only with the text the key changes. A caret on a line of
+ *  an item's words after their first, lazy or indented, and one that only looks like a marker
+ *  alike, stands in those words (`continuedLine`), as the editor's caret stands in the item whose
+ *  words it holds: the key moves that item as a caret in its words on its marker line does
+ *  (`ownLineItem`), an inner item where markers share that line, and keeps the caret where the
+ *  person put it, its line's quotes and indent included, which the move only shifts. The bare
+ *  marker Tab writes there for an empty item is that item's own line, and moves it. `tree` is
+ *  `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -62,53 +70,70 @@ export function listTabEdit(
 ): ListTabEdit | undefined {
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
-  if (candidate === undefined) return undefined;
+  if (candidate === undefined && !markerBefore(text, start)) return undefined;
   const blocks = tree ?? fromMarkdown(text, ITEM_WORDS).children;
-  const holder = continuedItem(blocks, text.slice(0, start).split("\n").length);
-  if (holder !== undefined && !(candidate.empty && nestedByTab(text, holder, candidate))) {
-    return continuedTabEdit(text, holder, outdent, blocks);
+  const continued = continuedLine(text, start, candidate, blocks);
+  if (continued !== undefined) {
+    const own = ownLineItem(text, continued.item, blocks);
+    return own === undefined ? undefined : itemTabEdit(text, own.start, own, outdent);
   }
+  if (candidate === undefined) return undefined;
   const item = caretLineItem(text, start, caret, candidate, blocks);
   if (item === undefined) return undefined;
-  const edit = itemTabEdit(text, start, item, outdent);
-  if (edit === undefined) return undefined;
+  const itemEdit = itemTabEdit(text, start, item, outdent);
+  if (itemEdit === undefined) return undefined;
   const words = itemPlace(text, item.head, caret);
+  const edit = atBareMarker(text, item.head, words)
+    ? spaceAfterMarker(text, itemEdit, words)
+    : itemEdit;
   if (words === caret) return edit;
   const place = afterOpeners(text, item.nodes, words);
   return { ...edit, map: (position) => edit.map(position === caret ? place : position) };
 }
 
-/** Tab, or Shift+Tab where `outdent`, with the caret on a line of `holder`'s words after their
- *  first (`continuedItem`): it moves `holder` as a caret in its words on its own line does, an
- *  inner item where markers share that line, as the Proof editor moves the item whose words its
- *  caret stands in. The caret stays in the words, moved only with the text the key changes.
- *  `tree` is `text`'s own. */
-function continuedTabEdit(
+/** `edit`, a list key's edit of `text`, with a space put after the marker that ends at `at`, the
+ *  bare marker of an empty item, which has nothing after it (`atBareMarker`), and `map` taking
+ *  `at`, that item's one place, past the space: the newline key writes such a marker so, and words
+ *  typed right after the bare marker would join it and make it no marker, as `*Zed` is. Any other
+ *  offset `map` takes where `edit` does, past the space where it stands after it. */
+function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabEdit {
+  const moved = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  const place = edit.map(at);
+  const spaced = `${moved.slice(0, place)} ${moved.slice(place)}`;
+  const start = Math.min(edit.start, at);
+  const end = Math.max(edit.end, at);
+  return {
+    end,
+    map: (position) => {
+      if (position === at) return place + 1;
+      const mapped = edit.map(position);
+      return mapped > place ? mapped + 1 : mapped;
+    },
+    replacement: spaced.slice(start, end + spaced.length - text.length),
+    start,
+  };
+}
+
+/** The marker of the line that holds `offset`, where `items` holds that line as one an item starts
+ *  on (`itemLines`); undefined on any other line, as one that only looks like a marker, such as
+ *  more of a paragraph. */
+function itemLineHead(
   text: string,
-  holder: Item,
-  outdent: boolean,
-  tree: readonly Block[]
-): ListTabEdit | undefined {
-  const at = holder.position?.start.offset;
-  const head = at === undefined ? undefined : markerLine(text, at, 0);
-  if (at === undefined || head === undefined) return undefined;
-  const start = lineStart(text, at);
-  const candidate = markerLine(text, start);
-  if (candidate === undefined) return undefined;
-  // The start of `holder`'s words stands in `holder`, past any markers before it on its line.
-  const words = head.at + head.token.length + head.padding.length;
-  const item = caretLineItem(text, start, words, candidate, tree);
-  return item === undefined ? undefined : itemTabEdit(text, start, item, outdent);
+  offset: number,
+  items: ReadonlyMap<number, boolean>
+): ListMarker | undefined {
+  const start = lineStart(text, offset);
+  const head = markerLine(text, start);
+  return head !== undefined && items.has(text.slice(0, start).split("\n").length)
+    ? head
+    : undefined;
 }
 
 /** Maps a selection end before an item's words on its marker line to their start (`itemPlace`).
- *  `items` holds the lines an item starts on (`itemLines`), so an end on a line that only looks
- *  like a marker, such as more of a paragraph, stays where it is. */
+ *  An end on a line no item starts on (`itemLineHead`) stays where it is. */
 function toItemWords(text: string, offset: number, items: ReadonlyMap<number, boolean>): number {
-  const start = lineStart(text, offset);
-  const head = markerLine(text, start);
-  if (head === undefined || !items.has(text.slice(0, start).split("\n").length)) return offset;
-  return itemPlace(text, head, offset);
+  const head = itemLineHead(text, offset, items);
+  return head === undefined ? offset : itemPlace(text, head, offset);
 }
 
 /** Whether the selection, after its ends map to item words, holds part of the words of one of
@@ -150,7 +175,7 @@ function touchesItem(
  *  the selection that is no item is probed as `caretLineItem` probes it, and kept where the probe
  *  makes it an item in another item, but on a line of an item's words after their first it is
  *  those words, as for a caret (`listTabEdit`), unless it is the marker Tab writes there for an
- *  empty item (`nestedByTab`). One parse with every probe reads them all; where it keeps only
+ *  empty item (`continuedLine`). One parse with every probe reads them all; where it keeps only
  *  some, a last parse holds those alone. `tree` is `text`'s own, with no probe. */
 function selectionTree(text: string, from: number, to: number, tree: readonly Block[]) {
   const candidates: { readonly line: number; readonly probe: Probe }[] = [];
@@ -160,8 +185,7 @@ function selectionTree(text: string, from: number, to: number, tree: readonly Bl
     const candidate = markerLine(text, start);
     if (candidate?.empty) {
       items ??= itemLines(tree);
-      const holder = continuedItem(tree, line);
-      const words = holder !== undefined && !nestedByTab(text, holder, candidate);
+      const words = continuedLine(text, start, candidate, tree) !== undefined;
       if (!items.has(line) && !words) candidates.push({ line, probe: probeAfter(candidate) });
     }
     const newline = text.indexOf("\n", start);
@@ -273,7 +297,9 @@ export function listSelectionTabEdit(
  *  a single insertText and Undo. `map` puts an end that stood before its item's words on their
  *  line where the Proof editor's caret stands, which has no place there: at their start, past the
  *  opening delimiters of the marks they open with (`afterOpeners`), so typing over the selection
- *  keeps the marker; any other end it keeps. `plain` is the tree of `text`. */
+ *  keeps the marker; any other end it keeps. An end at the one place of an empty item whose
+ *  marker has nothing after it gets the space after that marker and goes past it, as a caret
+ *  there does (`spaceAfterMarker`). `plain` is the tree of `text`. */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -288,14 +314,24 @@ function selectionTabEdit(
   const items = itemLines(tree);
   const from = toItemWords(text, givenFrom, items);
   const to = toItemWords(text, givenTo, items);
+  // Where the ends meet, `listTabEdit` writes the space for the caret they become.
+  const spacedEnds =
+    from === to
+      ? []
+      : [from, to].filter((end) => {
+          const head = itemLineHead(text, end, items);
+          return head !== undefined && atBareMarker(text, head, end);
+        });
   const placed = (edit: ListTabEdit | undefined): ListTabEdit | undefined => {
-    if (edit === undefined || (from === givenFrom && to === givenTo)) return edit;
+    if (edit === undefined) return undefined;
+    const spaced = spacedEnds.reduce((moved, at) => spaceAfterMarker(text, moved, at), edit);
+    if (from === givenFrom && to === givenTo) return spaced;
     const fromPlace = from === givenFrom ? from : afterOpeners(text, wordsAt(plain, from), from);
     const toPlace = to === givenTo ? to : afterOpeners(text, wordsAt(plain, to), to);
     return {
-      ...edit,
+      ...spaced,
       map: (position) =>
-        edit.map(position === givenFrom ? fromPlace : position === givenTo ? toPlace : position),
+        spaced.map(position === givenFrom ? fromPlace : position === givenTo ? toPlace : position),
     };
   };
   if (from === to) return placed(listTabEdit(text, from, outdent, plain));

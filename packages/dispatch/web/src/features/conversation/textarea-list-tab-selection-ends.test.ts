@@ -1,14 +1,15 @@
 /**
  * Where each end of a selection stands for Tab and Shift+Tab, as the Proof editor reads it:
  * inside a picture, a character reference or a mark's delimiters, in a marker or a task's box, on
- * a line that only looks like a marker, at an item's line start or the end of its words; so which
- * items the selection touches, and where its ends go after the key.
+ * a line that only looks like a marker or another later line of an item's words, at an item's line
+ * start or the end of its words; so which items the selection touches, and where its ends go after
+ * the key.
  */
 
 import { expect, test } from "bun:test";
 
-import { type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
-import { applyEdit } from "./textarea-list-fixture";
+import { gfmItems, type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
+import { applyEdit, expectMarked, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 
 // The editor has no place inside a picture, so an end of a selection inside one stands at its
@@ -592,6 +593,80 @@ test("a selection starting on a line that only looks like a marker keeps its sta
   ]);
   expect(edit.map(from)).toBe(moved.indexOf("\n    2.") + 1);
 });
+
+// A later line of an item's words, lazy or indented, holds those words, as the editor's paragraph
+// holds them with its line break as a space: a selection that starts or ends there touches that
+// item, and Tab and Shift+Tab move it with every other item the selection touches, as the editor
+// moves them. A selection whose ends both stand inside a character reference on such a line, the
+// first one in the editor, stands at its nearer edge, before it, for the moves: a caret there,
+// which moves that item too. The ends stay where the person put them. `|` marks the ends, before
+// and after the key.
+for (const [key, before, after, items] of [
+  [
+    "Tab",
+    "- Zero\n- Al|pha\n- Bravo\n  mo|re\n- Charlie",
+    "- Zero\n  - Al|pha\n  - Bravo\n    mo|re\n- Charlie",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", "Zero", 2, null],
+      ["Bravo\nmore", "Zero", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n  mo|re\n- Bra|vo\n- Charlie",
+    "- Zero\n  - Alpha\n    mo|re\n  - Bra|vo\n- Charlie",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", "Zero", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Alpha\n    mo|re\n  - Bra|vo\n- Charlie",
+    "- Zero\n- Alpha\n  mo|re\n- Bra|vo\n- Charlie",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Bravo", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n  mo|re|\n- Bravo",
+    "- Zero\n  - Alpha\n    mo|re|\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n  a&|a|mp;b\n- Bravo",
+    "- Zero\n  - Alpha\n    a&|a|mp;b\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\na&b", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} over a selection with an end on a later line of an item's words moves the items it touches: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+  });
+}
 
 /** A box's text whose lines are `rows`, each after `prefix`, the quotes its list stands in. */
 function quotedLines(prefix: string, ...rows: string[]): string {

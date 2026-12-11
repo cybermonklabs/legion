@@ -541,12 +541,14 @@ for (const [before, after, items] of [
 
 // A bare marker nested on the line after its parent's words is no list item to CommonMark, but a
 // selection over it moves it as the caret does (`listTabEdit`), and keeps the same text selected.
+// Its end at the empty item's one place, past the bare marker, gets the space after the marker,
+// as a caret there does, and goes past it.
 test("a selection moves a bare nested marker as the caret does", () => {
   const flat = "- Parent\n-";
   const nested = "- Parent\n  -";
   for (const [before, outdent, after] of [
-    [flat, false, nested],
-    [nested, true, flat],
+    [flat, false, `${nested} `],
+    [nested, true, `${flat} `],
   ] as const) {
     const edit = listSelectionTabEdit(before, before.indexOf("Parent"), before.length, outdent);
     if (edit === undefined) throw new Error("The key was not taken");

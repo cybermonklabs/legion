@@ -6,9 +6,11 @@ import {
   type Block,
   caretLineItem,
   contentIndent,
+  continuedLine,
   followsParagraph,
   holdsWords,
   type Inline,
+  ITEM_WORDS,
   type Item,
   indentation,
   interruptsParagraph,
@@ -20,21 +22,24 @@ import {
   lineParagraph,
   lineStart,
   marker,
+  markerBefore,
   markerLine,
   markerWidth,
   type NewlineEdit,
   nextMarker,
+  ownLineItem,
   quotedBlankLine,
   quotePrefixLength,
   type SourceEdit,
 } from "./textarea-list-source";
 
 /**
- * Newline planning: the edit the newline key makes on a list item's own line, which splits the
- * item, or moves out or ends an empty one, and where the caret then stands (`listNewlineEdit`,
- * `emptyItemEdit`). The item moves it shares with Tab are in `textarea-list-move.ts`, the reading
- * of the source and the edit's shape (`NewlineEdit`) in `textarea-list-source.ts` and the marks
- * it splits in `textarea-list-inline.ts`. Making the edit in the box is `textarea-list-keys.ts`'s.
+ * Newline planning: the edit the newline key makes on a list item's line, its own or a later line
+ * of its words, which splits the item, or moves out or ends an empty one, and where the caret then
+ * stands (`listNewlineEdit`, `emptyItemEdit`). The item moves it shares with Tab are in
+ * `textarea-list-move.ts`, the reading of the source and the edit's shape (`NewlineEdit`) in
+ * `textarea-list-source.ts` and the marks it splits in `textarea-list-inline.ts`. Making the edit
+ * in the box is `textarea-list-keys.ts`'s.
  */
 
 /** Moves each later line, up to `end`, of the item whose marker `head` reads inside `quotes`
@@ -161,6 +166,33 @@ function loneBackslashEnds(
   let backslashes = 0;
   while (cut - backslashes > wordsStart && text[cut - 1 - backslashes] === "\\") backslashes++;
   return backslashes % 2 === 1 && unitEdge(text, nodes, cut - 1) === cut - 1;
+}
+
+/** Where the words from `wordsStart` to `to` among the inline `nodes`, on a line that ends at
+ *  `lineEnd`, end where the newline key ends an item's words or closes the marks it splits after
+ *  them. Where `flanking`, as for strong, emphasis and strikethrough, which close after no
+ *  Unicode whitespace, they end before what of it ends them; else before the spaces and tabs
+ *  CommonMark drops at a line's end, as a link keeps the rest (`cut`). A backslash that ends them
+ *  right before the line's end is a hard break, whose line break the new marker line's takes the
+ *  place of: it goes, with the whitespace before it, and the words end where it was (`end`,
+ *  `hardBreak`), as the editor's new item starts with the break. Any other backslash that ends
+ *  the words left before closing delimiters is a backslash of the words, which keeps a second one
+ *  before them (`backslash`, `loneBackslashEnds`). */
+function closingPlace(
+  text: string,
+  nodes: readonly Inline[],
+  wordsStart: number,
+  to: number,
+  lineEnd: number,
+  flanking: boolean
+) {
+  const trim = (words: string) => (flanking ? words.trimEnd() : words.replace(/[ \t]+$/, ""));
+  const cut = wordsStart + trim(text.slice(wordsStart, to)).length;
+  const lone = loneBackslashEnds(text, nodes, wordsStart, cut);
+  const hardBreak = lone && cut === lineEnd;
+  const end = hardBreak ? wordsStart + trim(text.slice(wordsStart, cut - 1)).length : cut;
+  const kept = hardBreak ? loneBackslashEnds(text, nodes, wordsStart, end) : lone;
+  return { backslash: kept ? "\\" : "", cut, end, hardBreak };
 }
 
 /** The newline key at the end of a link's words on the marker line, where a hard break ends the
@@ -455,25 +487,76 @@ function continuationEscape(
   return undefined;
 }
 
-/** What the newline key does with the caret on a list item's own line, as the Proof editor's
- *  Enter does at the same place, where the editor has no place before the item's words
- *  (`itemPlace`) and none in the blanks after them, and where a caret inside a construct the list
- *  keys keep whole stands at its nearer edge, or before it where it goes on past the marker line
- *  (`unitEdge`). The item is the one whose words the caret stands in, an inner item where markers
- *  share the line (`caretLineItem`). It splits the item: the next item of its list, with the item's
- *  indent and kind of marker, takes what follows the caret and every later line the item held. A
- *  numbered item counts on. After a task's words, or inside them, the new item gets an empty
- *  box. Inside marked words, each mark the caret stands in closes before the new line and opens
- *  again after the new marker (`splitMarks`); outside a code span, which keeps its blanks, the
- *  marks close before GFM's Unicode whitespace before the caret and open again after it after
- *  the caret. That whitespace starts the new item's words, after a task's new box, and the caret
- *  ends before it. Only leading spaces and tabs after the marker widen its padding; where padding
- *  reaches five columns, which CommonMark reads as one, those spaces and tabs go. Where no
- *  whitespace comes first, the caret ends past the opening delimiters of the new item's marks
- *  (`afterOpeners`), so the words typed there take those marks, as in the editor, but before a
- *  code span's, which the editor does not extend to words typed before it. At the start of the
- *  words, the new item takes all of them, a task's box with them, and the item left before the
- *  caret gets the empty box; where the line that item leaves opens right after a paragraph
+/** The item the newline key acts on with the caret at `caret`, as `caretLineItem` reads it, with
+ *  where its marker line starts (`start`), the block of its words that holds the caret's line
+ *  (`paragraph`) and that block's words (`nodes`), and where the caret stands in them (`offset`).
+ *  On the item's own line, a caret before its words stands at their start (`itemPlace`). On a
+ *  later line of one of its paragraphs, lazy or indented, a line that only looks like a marker
+ *  included, and on the first line of its first paragraph where its marker line holds nothing
+ *  after the marker (`continuedLine`), the caret stands in that paragraph's words, as the Proof
+ *  editor's does: the editor holds the line break, with the quotes and indent after it, as one
+ *  space of the words, so a caret in those quotes and indent stands at the start of the line's
+ *  words. A marker line that holds nothing after the marker reads as a marker and one space, the
+ *  new item's padding and content column (`head`): its blanks, which CommonMark drops, would
+ *  widen the new marker's padding, and five or more would make the new item's words code.
+ *  Undefined on any other line and on a line of a heading's words. Only a line after a marker line
+ *  can go on with an item's words, so on a line with no marker the text's tree is read only where
+ *  one comes before it (`markerBefore`). */
+function newlineItem(text: string, caret: number) {
+  const caretLine = lineStart(text, caret);
+  const candidate = markerLine(text, caretLine);
+  if (candidate === undefined && !markerBefore(text, caretLine)) return undefined;
+  const tree = fromMarkdown(text, ITEM_WORDS).children;
+  const continued = continuedLine(text, caretLine, candidate, tree, true);
+  if (continued !== undefined) {
+    const own = ownLineItem(text, continued.item, tree);
+    const { words } = continued;
+    if (own === undefined || words.type !== "paragraph") return undefined;
+    const line = text.slice(caretLine, lineEndAt(text, caretLine));
+    const offset = Math.max(caret, caretLine + indentation(line, own.found.quotes).indentEnd);
+    const { head } = own;
+    const blankStart = head.at + head.token.length + head.padding.length === head.end;
+    const padding = head.padding === "" ? "" : " ";
+    const width = head.token.length + 1;
+    return {
+      ...own,
+      head: blankStart ? { ...head, padding, width } : head,
+      nodes: words.children,
+      offset,
+      paragraph: words,
+    };
+  }
+  if (candidate === undefined || caret > candidate.end) return undefined;
+  const located = caretLineItem(text, caretLine, caret, candidate, tree);
+  if (located === undefined) return undefined;
+  const offset = itemPlace(text, located.head, caret);
+  return { ...located, offset, paragraph: located.found.item.children[0], start: caretLine };
+}
+
+/** What the newline key does with the caret on a list item's line, its own or a later line of one
+ *  of its paragraphs, lazy or indented (`newlineItem`), as the Proof editor's Enter does at the
+ *  same place, where the editor has no place before the item's words (`itemPlace`), nor in a later
+ *  line's quotes and indent, and none in the blanks after them, and where a caret inside a
+ *  construct the list keys keep whole stands at its nearer edge, or before it where it goes on past
+ *  the caret's line (`unitEdge`). The item is the one whose words the caret stands in, an inner
+ *  item where markers share its marker line (`caretLineItem`). It splits the item: the next item of
+ *  its list, with the item's indent and kind of marker, takes what follows the caret and every
+ *  later line the item held. A numbered item counts on. After a task's words, or inside them, the
+ *  new item gets an empty box. Inside marked words, each mark the caret stands in closes before
+ *  the new line and opens again after the new marker (`splitMarks`); outside a code span, which
+ *  keeps its blanks, the marks close before GFM's Unicode whitespace before the caret and open
+ *  again after it after the caret. That whitespace starts the new item's words, after a task's new
+ *  box, and the caret ends before it. Only leading spaces and tabs after the marker widen its
+ *  padding; where padding reaches five columns, which CommonMark reads as one, those spaces and
+ *  tabs go. Where no whitespace comes first, the caret ends past the opening delimiters of the new
+ *  item's marks (`afterOpeners`), so the words typed there take those marks, as in the editor, but
+ *  before a code span's, which the editor does not extend to words typed before it. On a later
+ *  line, a caret at the start of its words stands after the line break the editor holds as a
+ *  space, and the split takes the place of that line break, the whitespace before it and a hard
+ *  break there, where the words before it end, as at the end of their line (`closingPlace`), so no
+ *  line of nothing but blanks stays in the item. At the start of the marker line's words, the new
+ *  item takes all of them, a task's box with them, and the item left before the caret gets the
+ *  empty box; where the line that item leaves opens right after a paragraph
  *  (`lineParagraph`), which an item with nothing after its marker cannot interrupt, nor a line of
  *  markers that ends with one, as where markers share the line, a blank line goes before it
  *  (`followsParagraph`); where the line it leaves ends with three or more markers of one
@@ -541,12 +624,9 @@ function continuationEscape(
  *  on one side: there the newline is the browser's own, whose line break leaves no blank line in
  *  the mark. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
-  const start = lineStart(text, caret);
-  const candidate = markerLine(text, start);
-  if (candidate === undefined || caret > candidate.end) return undefined;
-  const located = caretLineItem(text, start, caret, candidate);
+  const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
-  const { found, head, lead, nodes, original } = located;
+  const { found, head, lead, nodes, offset, original, paragraph, start } = located;
   const itemEnd = found.item.position?.end.offset;
   if (itemEnd === undefined) return undefined;
   const end = original(itemEnd);
@@ -556,28 +636,33 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   if (nextToken === undefined) return undefined;
   let token = nextToken;
   const words = head.at + head.token.length + head.padding.length;
-  // A task with words gives a new item an empty box.
-  const box = head.empty ? null : /^\[[ xX]\]([ \t]+)/.exec(text.slice(words, head.end));
-  const emptyBox = box === null ? "" : `[ ]${box[1]}`;
-  // Where the item's words start, after a task's box.
-  const boxEnd = words + (box?.[0].length ?? 0);
   // A bare marker gets the space after it that typing into the new item needs.
   const padding = head.padding === "" ? " " : head.padding;
   const { marks, place } = splitMarks(
     text,
     nodes,
-    unitEdge(text, nodes, itemPlace(text, head, caret), head.end)
+    unitEdge(text, nodes, offset, lineEndAt(text, caret))
   );
+  // The caret stands on a marker line that holds nothing after the marker but maybe a task's box,
+  // of an item that holds more. Where such an item's words start on a later line, and the caret
+  // stands there, the split is in those words, as anywhere else in an item's words.
+  const blankMarkerLine = head.empty && place <= head.end;
+  // A task with words gives a new item an empty box, one whose words start on a later line too.
+  const box = blankMarkerLine
+    ? null
+    : (head.empty ? /^\[[ xX]\]([ \t]*)/ : /^\[[ xX]\]([ \t]+)/).exec(text.slice(words, head.end));
+  const emptyBox = box === null ? "" : `[ ]${box[1] || " "}`;
+  // Where the item's words start, after a task's box.
+  const boxEnd = words + (box?.[0].length ?? 0);
   const inner = marks.at(-1);
   const closers = marks
     .map((mark) => mark.close)
     .reverse()
     .join("");
   const openers = marks.map((mark) => mark.open).join("");
-  // The split stands on the line that holds its place: the marker line, or, for a caret in the
-  // closing delimiter of a mark that goes on past the marker line, as a link's title or
-  // destination on the next line, the line where the mark ends, so the mark stays whole in the
-  // item.
+  // The split stands on the line that holds its place: the caret's line, or, for a caret in the
+  // closing delimiter of a mark that goes on past that line, as a link's title or destination on
+  // the next line, the line where the mark ends, so the mark stays whole in the item.
   const lineEnd = lineEndAt(text, place);
   const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
   // A split at the start of the words leaves the marker line with no words, which can read as a
@@ -604,25 +689,12 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   if (atEnd) {
     let closed = 0;
     if (inner !== undefined) {
-      // Strong, emphasis and strikethrough close after no Unicode whitespace, so they close before
-      // what of it ends their words on the line. A link keeps it, but for the spaces and tabs
-      // CommonMark drops at the line's end.
-      const trimWords = (words: string) =>
-        inner.flanking ? words.trimEnd() : words.replace(/[ \t]+$/, "");
-      const cut = inner.wordsStart + trimWords(text.slice(inner.wordsStart, place)).length;
-      // A backslash that ends those words right before the line's end is a hard break, whose line
-      // break the new marker line's takes the place of: it goes, with the whitespace before it,
-      // which the mark's words end without, and the delimiters stand where it was, as the editor's
-      // new item starts with the break. Any other backslash that ends the words left before the
-      // delimiters is a backslash of the words (`loneBackslashEnds`).
-      const lone = loneBackslashEnds(text, nodes, inner.wordsStart, cut);
-      const hardBreak = lone && cut === lineEnd;
-      const start = hardBreak
-        ? inner.wordsStart + trimWords(text.slice(inner.wordsStart, cut - 1)).length
-        : cut;
-      const backslash = (hardBreak ? loneBackslashEnds(text, nodes, inner.wordsStart, start) : lone)
-        ? "\\"
-        : "";
+      const {
+        backslash,
+        cut,
+        end: start,
+        hardBreak,
+      } = closingPlace(text, nodes, inner.wordsStart, place, lineEnd, inner.flanking);
       // With no words of the mark before the caret but a hard break, the editor's caret stands
       // before the mark.
       if (start === inner.wordsStart) return listNewlineEdit(text, inner.start);
@@ -656,7 +728,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       closed = backslash.length + closers.length - (cut - start);
     }
     // A blank marker line's own box, if any, goes on to the new item's line, after its marker.
-    const { place: split, sublist } = head.empty
+    const { place: split, sublist } = blankMarkerLine
       ? { place: words, sublist: undefined }
       : newItemPlace(text, head, end, found.quotes, lineEnd);
     // Before a sublist whose first item cannot interrupt a paragraph (`newItemPlace`), and which
@@ -706,17 +778,16 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       edits.push({ end: split, start: split, text: line });
       // The caret ends at the end of the new marker line, after the box a blank marker line
       // passes on.
-      lineCaret = (head.empty ? head.end : split) + closed + line.length;
+      lineCaret = (blankMarkerLine ? head.end : split) + closed + line.length;
       // Where the paragraph the key splits goes on past the split's line, the line after it opens
       // the new item's content (`continuationEscape`): not after a task's new box, which the
       // paragraph goes on after, nor where a split mark opens again before its words.
-      const paragraph = found.item.children[0];
       const paragraphEnd =
         paragraph?.type === "paragraph" ? paragraph.position?.end.offset : undefined;
       if (
         reopen === undefined &&
         box === null &&
-        !head.empty &&
+        !blankMarkerLine &&
         paragraphEnd !== undefined &&
         original(paragraphEnd) > lineEnd
       ) {
@@ -754,7 +825,8 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // padding (`markerWidth`), so later lines move right as far. Padding that reaches five columns
     // is one column to CommonMark, and the rest code, so there only those spaces and tabs go;
     // Unicode whitespace after them stays as words before the reopened marks. Each slice read
-    // here lies on the split's line, so none holds a line break.
+    // here but the words before a line break the split takes the place of (`breakAt`) lies on
+    // the split's line, so none holds a line break.
     let cut = place;
     // A backslash that ends the marks' words before the caret, which mid-line is one of the words
     // and no hard break, keeps a second one before the closing delimiters (`loneBackslashEnds`).
@@ -763,7 +835,38 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       ? ""
       : ((inner === undefined ? /^[ \t]*/ : /^\s*/).exec(text.slice(place, lineEnd))?.[0] ?? "");
     const resume = place + blanks.length;
-    if (inner !== undefined && !inner.code) {
+    // At the start of the words of a later line of the paragraph, the editor's caret stands after
+    // the line break, which it holds as a space of the words, and the split leaves that space at
+    // the end of the item's words. So the split stands where that line break is (`breakAt`): the
+    // new marker line takes its place, with the quotes and indent after it and the whitespace
+    // before it, and the words before it end, and their marks close, as at the end of their line,
+    // where a hard break before it goes too (`closingPlace`). No line of nothing but blanks stays
+    // in the item, which would part its paragraph. A code span keeps its blanks, its line break
+    // among them.
+    const lineFrom = lineStart(text, place);
+    const breakAt =
+      !inner?.code &&
+      lineFrom > start &&
+      place === lineFrom + indentation(text.slice(lineFrom, lineEnd), found.quotes).indentEnd
+        ? lineEndAt(text, lineFrom - 1)
+        : undefined;
+    if (breakAt !== undefined) {
+      const closing = closingPlace(
+        text,
+        nodes,
+        inner?.wordsStart ?? boxEnd,
+        breakAt,
+        breakAt,
+        inner?.flanking ?? false
+      );
+      // With no words of the mark before the caret but a hard break, the editor's caret stands
+      // before the mark.
+      if (inner !== undefined && closing.end === inner.wordsStart) {
+        return listNewlineEdit(text, inner.start);
+      }
+      cut = closing.end;
+      if (inner !== undefined) backslash = closing.backslash;
+    } else if (inner !== undefined && !inner.code) {
       const before = text.slice(inner.wordsStart, place);
       cut = inner.wordsStart + before.trimEnd().length;
       if (cut === inner.wordsStart || resume === inner.wordsEnd) return undefined;
@@ -775,7 +878,8 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       box === null && markerWidth(token, widened, column) > markerWidth(token, padding, column);
     if (widens) newPadding = widened;
     const kept = box !== null || widens ? blanks : blanks.slice(paddingEnd);
-    const line = `${backslash}${closers}${text.slice(cut, place)}${newMarker}${emptyBox}`;
+    const left = breakAt === undefined ? text.slice(cut, place) : "";
+    const line = `${backslash}${closers}${left}${newMarker}${emptyBox}`;
     // A non-code mark cannot open immediately before the remaining whitespace's line break: it
     // opens again at its next words, after each line's quotes and indent and whitespace
     // (`wordsAfterLine`). Where nothing but blanks stands between there and the end of the mark's

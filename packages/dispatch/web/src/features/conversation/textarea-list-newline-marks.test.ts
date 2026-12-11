@@ -919,3 +919,274 @@ for (const [before, at, after, caret, items, typed] of [
     expect(itemRuns(typeZed(after, caret))).toEqual(typed);
   });
 }
+
+// On a later line of an item's words the newline key splits marked words as on the marker line,
+// also in words that start on the line after an empty marker line:
+// each mark the caret stands in, of strong, a link whose words go on past their first line and a
+// code span, closes before the new line and opens again after the new marker, and the caret ends
+// past the opening delimiters of strong and the link, and before the code span's backtick. A
+// caret at the start of a line's words stands after the line break the editor holds as a space of
+// the marked words: the marks close at the end of the line before, where a hard break goes, as
+// the editor's split leaves the space at the end of the item's words, and a code span keeps its
+// line break, as it keeps its blanks. GFM reads the editor's items and marks, with its line
+// breaks written as spaces, after the key (`runs`) and after `Zed` typed at the caret (`typed`).
+// `|` marks the caret, before the key and after it.
+for (const [before, after, runs, typed] of [
+  [
+    "- Zero\n- **Alpha\n  mo|re** x\n- Bravo",
+    "- Zero\n- **Alpha\n  mo**\n- **|re** x\n- Bravo",
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Alpha\nmo", "strong"]]],
+      [
+        null,
+        [
+          ["re", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Alpha\nmo", "strong"]]],
+      [
+        null,
+        [
+          ["Zedre", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Zero\n- **Alpha\n  |more** x\n- Bravo",
+    "- Zero\n- **Alpha**\n- **|more** x\n- Bravo",
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Alpha", "strong"]]],
+      [
+        null,
+        [
+          ["more", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Alpha", "strong"]]],
+      [
+        null,
+        [
+          ["Zedmore", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Zero\n- **Alpha\\\n  |more** x\n- Bravo",
+    "- Zero\n- **Alpha**\n- **|more** x\n- Bravo",
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Alpha", "strong"]]],
+      [
+        null,
+        [
+          ["more", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Alpha", "strong"]]],
+      [
+        null,
+        [
+          ["Zedmore", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Zero\n- [Bold\n  te|xt](https://x.y) z\n- Bravo",
+    "- Zero\n- [Bold\n  te](https://x.y)\n- [|xt](https://x.y) z\n- Bravo",
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Bold\nte", "link https://x.y"]]],
+      [
+        null,
+        [
+          ["xt", "link https://x.y"],
+          [" z", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Bold\nte", "link https://x.y"]]],
+      [
+        null,
+        [
+          ["Zedxt", "link https://x.y"],
+          [" z", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Zero\n- [Bold\n  |text](https://x.y) z\n- Bravo",
+    "- Zero\n- [Bold](https://x.y)\n- [|text](https://x.y) z\n- Bravo",
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Bold", "link https://x.y"]]],
+      [
+        null,
+        [
+          ["text", "link https://x.y"],
+          [" z", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["Zero", ""]]],
+      [null, [["Bold", "link https://x.y"]]],
+      [
+        null,
+        [
+          ["Zedtext", "link https://x.y"],
+          [" z", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Zero\n- `co\n  d|e` x\n- Bravo",
+    "- Zero\n- `co\n  d`\n- |`e` x\n- Bravo",
+    [
+      [null, [["Zero", ""]]],
+      [null, [["co\nd", "inlineCode"]]],
+      [
+        null,
+        [
+          ["e", "inlineCode"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["Zero", ""]]],
+      [null, [["co\nd", "inlineCode"]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["e", "inlineCode"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Zero\n- `co\n  |de` x\n- Bravo",
+    "- Zero\n- `co\n  `\n- |`de` x\n- Bravo",
+    [
+      [null, [["Zero", ""]]],
+      [null, [["co\n", "inlineCode"]]],
+      [
+        null,
+        [
+          ["de", "inlineCode"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["Zero", ""]]],
+      [null, [["co\n", "inlineCode"]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["de", "inlineCode"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- \n  **mo|re** x\n- Bravo",
+    "- \n  **mo**\n- **|re** x\n- Bravo",
+    [
+      [null, [["mo", "strong"]]],
+      [
+        null,
+        [
+          ["re", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [null, [["mo", "strong"]]],
+      [
+        null,
+        [
+          ["Zedre", "strong"],
+          [" x", ""],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key splits marked words on a later line of the item's words: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// At the end of a later line inside strong that goes on past it, the key closes the mark at the
+// end of the words there and opens it again where the new item's words start, on the next line,
+// as on the marker line, and GFM reads the editor's items and marks.
+test("the newline key at the end of a later line inside strong opens it again on the next line", () => {
+  const before = "- Zero\n- **Alpha\n  more|\n  even** x\n- Bravo";
+  const after = "- Zero\n- **Alpha\n  more**\n- |\n  **even** x\n- Bravo";
+  const text = after.replace("|", "");
+  expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({
+    caret: after.indexOf("|"),
+    text,
+  });
+  expect(itemRuns(text)).toEqual([
+    [null, [["Zero", ""]]],
+    [null, [["Alpha\nmore", "strong"]]],
+    [
+      null,
+      [
+        ["even", "strong"],
+        [" x", ""],
+      ],
+    ],
+    [null, [["Bravo", ""]]],
+  ]);
+});

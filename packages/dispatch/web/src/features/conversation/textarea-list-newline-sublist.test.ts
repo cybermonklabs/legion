@@ -275,6 +275,24 @@ for (const [before, after, caret, items] of [
   });
 }
 
+// So it does at the end of the last line of the item's paragraph, a later line of its words: the
+// new item's marker line goes after the blank lines, right before the later paragraph, which the
+// new item holds.
+test("the newline key at the end of a paragraph's later line puts the new marker line after the blank lines", () => {
+  const before = "- Zero\n- Alpha\n  more\n  even\n\n  Para\n- Bravo";
+  const after = "- Zero\n- Alpha\n  more\n  even\n\n- \n  Para\n- Bravo";
+  expect(pressNewline(before, before.indexOf("even") + "even".length)).toEqual({
+    caret: after.indexOf("- \n") + 2,
+    text: after,
+  });
+  expect(gfmItems(after)).toEqual([
+    ["Zero", null, 1, null],
+    ["Alpha\nmore\neven", null, 1, null],
+    ["Para", null, 1, null],
+    ["Bravo", null, 1, null],
+  ]);
+});
+
 // Where the content an item goes on with after blank lines is a sublist whose first item cannot
 // interrupt a paragraph, an empty item or one numbered other than 1, a new marker line with no
 // words before the blank lines ends at them, as an empty item that a blank line follows does, and

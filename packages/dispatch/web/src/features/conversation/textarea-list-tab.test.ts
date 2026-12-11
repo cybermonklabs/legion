@@ -12,7 +12,7 @@ import {
   standInExecCommand,
 } from "./textarea-list-fixture";
 import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
-import { listTabEdit } from "./textarea-list-tab";
+import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
   ["- Parent\n  - Child\n- Target", "- Parent\n  - Child\n  - Target", false],
@@ -177,20 +177,157 @@ for (const [parent, marker] of [
 
 // A bare marker, with no space after it, nested on the line after its parent's words is no list
 // item to CommonMark: `-` underlines the parent's words as a heading, and `*` or `1.` is more of
-// them. Shift+Tab still finds the item, so the focus stays in the box, and outdents it. An outdent
-// keeps the item's number, as it does for a marker with a space, and `1.` after `1.` is the next
-// item of the same list.
+// them. Tab nests a bare marker, and Shift+Tab still finds a nested one, so the focus stays in the
+// box, and outdents it. Either key writes the space after the bare marker that words typed into
+// the item need, as the newline key does. An outdent keeps the item's number, as it does for a
+// marker with a space, and `1.` after `1.` is the next item of the same list.
 for (const [before, nested, outdented] of [
-  ["- Parent\n-", "- Parent\n  -", "- Parent\n-"],
-  ["* Parent\n*", "* Parent\n  *", "* Parent\n*"],
-  ["1. Parent\n2.", "1. Parent\n   1.", "1. Parent\n1."],
+  ["- Parent\n-", "- Parent\n  -", "- Parent\n- "],
+  ["* Parent\n*", "* Parent\n  *", "* Parent\n* "],
+  ["1. Parent\n2.", "1. Parent\n   1.", "1. Parent\n1. "],
 ] as const) {
   test(`Tab nests a bare marker and Shift+Tab outdents it: ${JSON.stringify(before)}`, () => {
-    expect(applyListKey(before, before.length, false)).toBe(nested);
+    expect(applyListKey(before, before.length, false)).toBe(`${nested} `);
     const after = applyListKey(nested, nested.length, true);
     expect(after).toBe(outdented);
     expect(itemDepth(after ?? "", "Parent")).toBe(1);
     expect(itemDepth(after ?? "", "")).toBe(1);
+  });
+}
+
+// Where Tab or Shift+Tab leaves the caret, or an end of a selection, at the one place of an empty
+// item whose marker has nothing after it, past the bare marker, it writes the space after that
+// marker, and the caret goes past it, where the newline key leaves it, so `Zed` typed there is the
+// item's words, an item, where after the bare marker it would make `*Zed`, no marker. The box
+// reads the parent's own marker alone under its words as the empty item Tab writes there, where
+// CommonMark and the editor read it as more of those words: the key moves that item, or is taken
+// with no change where it is the first of its list, and writes the space either way, in a bullet,
+// a `+` and a numbered list alike, and for a caret at the line's start, one after the bare marker,
+// and the end of a selection there. `|` marks the caret, or the selection's ends, before and after
+// the key; `typed` is GFM's reading with `Zed` put in at the caret, or at the selection's end.
+for (const [key, before, after, typed] of [
+  [
+    "Tab",
+    "* Alpha\n|  *\n* Charlie",
+    "* Alpha\n  * |\n* Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "* Alpha\n  *|\n* Charlie",
+    "* Alpha\n  * |\n* Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "* Alpha\n|  *\n* Charlie",
+    "* Alpha\n* |\n* Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "+ Alpha\n|  +\n+ Charlie",
+    "+ Alpha\n  + |\n+ Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "+ Alpha\n|  +\n+ Charlie",
+    "+ Alpha\n+ |\n+ Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "1. Alpha\n|   1.\n2. Charlie",
+    "1. Alpha\n   1. |\n2. Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", "Alpha", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. Alpha\n|   1.\n2. Charlie",
+    "1. Alpha\n1. |\n2. Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "* Al|pha\n|  *\n* Charlie",
+    "* Al|pha\n* |\n* Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "* Zero\n* Al|pha\n|  *\n* Charlie",
+    "* Zero\n  * Al|pha\n    * |\n* Charlie",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", "Zero", 2, null],
+      ["Zed", "Alpha", 3, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "+ Al|pha\n|  +\n+ Charlie",
+    "+ Al|pha\n+ |\n+ Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. Al|pha\n|   1.\n2. Charlie",
+    "1. Al|pha\n1. |\n2. Charlie",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} writes the space after a bare marker it leaves the caret past: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    const end = field.selectionEnd;
+    expect(gfmItems(`${field.value.slice(0, end)}Zed${field.value.slice(end)}`)).toEqual(typed);
   });
 }
 
@@ -339,6 +476,203 @@ for (const [key, before, after, items] of [
   ],
 ] as const) {
   test(`${key} with the caret on a line of an item's words that looks like a marker moves that item: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const caret = field.selectionStart;
+    const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(caret), edit.map(caret));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+  });
+}
+
+// A caret on any line of an item's words after their first stands in those words, as the editor's
+// caret does, whether the line is indented under the item or lazy at column 0: Tab and Shift+Tab
+// move that item as a caret on its marker line does, with its later lines, its later paragraph
+// and its sublist, in a numbered list, which opens its sublist at 1, a task list, a quote, a
+// sublist and inside markers that share a line, where the item is the inner one: the first of its
+// list, which Tab leaves where it is and Shift+Tab lifts. The caret stays where the person put
+// it, moved only with the text the key changes. The editor stores the first row as `* Zero\n  *
+// Alpha more\n* Bravo`: GFM reads the box's item with the line break the editor holds as a space.
+// `|` marks the caret, before and after the key.
+for (const [key, before, after, items] of [
+  [
+    "Tab",
+    "- Zero\n- Alpha\n  mo|re\n- Bravo",
+    "- Zero\n  - Alpha\n    mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n  more|\n- Bravo",
+    "- Zero\n  - Alpha\n    more|\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\nmo|re\n- Bravo",
+    "- Zero\n  - Alpha\n  mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n|more\n- Bravo",
+    "- Zero\n  - Alpha\n  |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Alpha\n    mo|re\n- Bravo",
+    "- Zero\n- Alpha\n  mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Alpha\n    more|\n  - Kid\n- Bravo",
+    "- Zero\n- Alpha\n  more|\n  - Kid\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Kid", "Alpha\nmore", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Alpha\nmo|re\n- Bravo",
+    "- Zero\n- Alpha\nmo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "1. Zero\n2. Alpha\n   mo|re\n3. Bravo",
+    "1. Zero\n   1. Alpha\n      mo|re\n3. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. Zero\n   1. Alpha\n      mo|re\n2. Bravo",
+    "1. Zero\n1. Alpha\n   mo|re\n2. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- [ ] Zero\n- [ ] Alpha\n  mo|re\n- [ ] Bravo",
+    "- [ ] Zero\n  - [ ] Alpha\n    mo|re\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["Alpha\nmore", "Zero", 2, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Tab",
+    "> - Zero\n> - Alpha\n>   mo|re\n> - Bravo",
+    "> - Zero\n>   - Alpha\n>     mo|re\n> - Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "> - Zero\n> - Alpha\nmo|re\n> - Bravo",
+    "> - Zero\n>   - Alpha\n  mo|re\n> - Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n  - One\n  - Alpha\n    mo|re\n- Bravo",
+    "- Zero\n  - One\n    - Alpha\n      mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["One", "Zero", 2, null],
+      ["Alpha\nmore", "One", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- - Alpha\n    mo|re\n- Bravo",
+    "- Zero\n- - Alpha\n    mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", null, 1, null],
+      ["Alpha\nmore", "", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n- - Alpha\n    mo|re\n- Bravo",
+    "- Zero\n-\n- Alpha\n  mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n  mo|re\n\n  Para\n- Bravo",
+    "- Zero\n  - Alpha\n    mo|re\n\n    Para\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- Alpha\n\n  Para\n  mo|re\n- Bravo",
+    "- Zero\n  - Alpha\n\n    Para\n    mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} with the caret on a later line of an item's words moves that item: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
     const caret = field.selectionStart;
     const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
@@ -741,8 +1075,12 @@ test("Tab at the nesting limit moves a caret at the line start to the item's wor
 // takes away, at the start of the words before a mark's delimiters, inside an autolink or a
 // picture alike. The newline key at those places still puts its caret where the editor's stands:
 // past the opening delimiters of the new item's words, before an autolink the split leaves whole,
-// and at the start of the new item's words. `|` marks the caret, or the selection's ends, before
-// and after the key.
+// and at the start of the new item's words. A caret on a later line of an item's words, in them or
+// in the line's indent, stays where the person put it after Tab and Shift+Tab, which move that
+// item or are taken with no change, and the newline key, which splits the item there, ends it at
+// the start of the new item's words. At an empty item's bare marker, the space the key writes
+// after it is one command, also where the key moves nothing else. `|` marks the caret, or the
+// selection's ends, before and after the key.
 for (const [key, before, after, made] of [
   ["Tab", "- Alpha\n|- Bravo", "- Alpha\n  - |Bravo", 1],
   ["Tab", "|- Alpha\n- Bravo", "- |Alpha\n- Bravo", 0],
@@ -772,6 +1110,12 @@ for (const [key, before, after, made] of [
     1,
   ],
   ["Tab", "- |One\n-| Two", "- |One\n- |Two", 0],
+  ["Tab", "- Zero\n- Alpha\n  mo|re", "- Zero\n  - Alpha\n    mo|re", 1],
+  ["Shift+Tab", "- Zero\n  - Alpha\nmo|re", "- Zero\n- Alpha\nmo|re", 1],
+  ["Tab", "- Alpha\n | more", "- Alpha\n | more", 0],
+  ["Enter", "- Zero\n- Alpha\n | more", "- Zero\n- Alpha\n- |more", 1],
+  ["Tab", "* Alpha\n|  *\n* Charlie", "* Alpha\n  * |\n* Charlie", 1],
+  ["Shift+Tab", "* Alpha\n|  *\n* Charlie", "* Alpha\n* |\n* Charlie", 1],
 ] as const) {
   test(`${key} puts the caret where the editor's caret stands: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
