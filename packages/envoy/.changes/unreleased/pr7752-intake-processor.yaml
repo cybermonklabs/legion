@@ -65,5 +65,13 @@ body: |-
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
   Its native image checker rejects unexpected binaries and checks the file inventory,
   entrypoint, sole processor binary and usage line before export.
+  A refresh scan reads a key again when another key's accepted absence or a local write moved
+  its shard's epoch during the read, so a live held record is never left unscheduled until the
+  next scan.
+  A verify request held only by a GitHub Actions suite that stays in progress is answered once a
+  filtered workflow lookup, the identified run and every jobs page of its current attempt show
+  every check and job concluded, two minutes after the newest provider change, and a fresh whole
+  read of the head finds nothing added or changed. Every failed Actions read holds the request,
+  and Repair C's fenced retirement still decides an obsolete one.
 custom:
   Issue: pr7752
