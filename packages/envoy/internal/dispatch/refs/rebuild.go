@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // Pool is the part of the Dispatch connection pool a rebuild uses. BeginHolding is
@@ -1026,18 +1027,18 @@ func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body str
 
 // HoldsQuestionCandidate reports whether body writes a `#id` the whole grammar would resolve
 // against the question map of the document its text belongs to. The grammar itself answers it:
-// text.Mentions asks a resolver for that map only when the body holds such a candidate, so a
+// mentions.Mentions asks a resolver for that map only when the body holds such a candidate, so a
 // resolver that answers nothing and records the question tells which bodies are worth a re-index
 // when a document's question blocks move, and no second reading of the grammar can drift from it.
 func HoldsQuestionCandidate(body string, origins text.Origins) bool {
 	probe := &questionProbe{}
-	// A probe that resolves nothing fails nothing: text.Mentions returns an error only from the
+	// A probe that resolves nothing fails nothing: mentions.Mentions returns an error only from the
 	// resolver, and this one answers every call.
-	_, _ = text.Mentions(body, origins, probe)
+	_, _ = mentions.Mentions(body, origins, probe)
 	return probe.asked
 }
 
-// questionProbe is the text.Resolver HoldsQuestionCandidate reads a body with: it resolves no
+// questionProbe is the mentions.Resolver HoldsQuestionCandidate reads a body with: it resolves no
 // key, no `#id` and no short id, and records that the grammar asked for the question map.
 type questionProbe struct {
 	asked bool
@@ -1050,4 +1051,4 @@ func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 	return nil, nil
 }
 
-func (p *questionProbe) Items(prefixes []text.Prefix) (map[int]string, error) { return nil, nil }
+func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }
