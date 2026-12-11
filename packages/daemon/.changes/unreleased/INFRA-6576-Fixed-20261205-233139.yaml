@@ -31,10 +31,13 @@ body: |-
     hold does, so no update round reads or replaces it. The daemon logs each such stop once.
     A person's confirmation that the workspace of a pod no path can read may go does not let the
     idle release, an update round or a launch take a pod a pause stop covers; only the close of
-    the pod, once its issue has left the workflow, uses it. The workspace-no-reader notices of such
-    a pod say so and ask no person while the issue is in the workflow, and a launch's keep over a
-    read of every head that found no reader records the pod's no-reader decline, which no timer
-    reads again. An idle release that a confirmation lets go on, over a pod no stop covers, records
+    the pod, once its issue has left the workflow, uses it. Both confirmation routes refuse such a
+    pod while its issue is still in the workflow, with 409 `POD_PAUSE_STOPPED` (daemon API contract
+    entry `20261211012043`, `pause-stopped-pod-confirmation`). The workspace-no-reader notices of a
+    pod a stop covers when they go out say so and ask no person while the issue is in the workflow,
+    and a launch's keep over a read of every head that found no reader records the pod's no-reader
+    decline, which no timer reads again. An idle release that a confirmation lets go on, over a pod
+    no stop covers, records
     `readConfirmed` on its teardown row, whose fence counts only a clean read of every head as
     clean, so a stop after the release's check still cancels the teardown, and its line says that
     the read failed and the confirmation let it through. While a claim's machine is in a decision,

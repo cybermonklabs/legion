@@ -173,6 +173,11 @@ const (
 	// podInTurn is a request while a role of the issue is in a turn, whose work can write to the
 	// disk after the person's word (store.ErrPodReleaseInTurn).
 	podInTurn = "POD_IN_TURN"
+	// podPauseStopped is a pod in which a project's pause stopped a role, whose recorded stop covers
+	// it while its issue is still in the workflow (store.ErrPodReleasePauseStopped): only a clean
+	// read of every head lets the idle release, an update round or a launch take it, and only the
+	// close of the pod once its issue has left the workflow uses a confirmation of it.
+	podPauseStopped = "POD_PAUSE_STOPPED"
 	// podUnread is a request the runtime cannot answer which pod the issue has now.
 	podUnread = "POD_UNREAD"
 	// podReleaseUnavailable is a daemon given no store of these records (Options.PodReleases).
@@ -206,7 +211,7 @@ func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.confirmPodRelease(w, r, AnswerPodReleaseRecords, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason, OutOfWorkflow: record.OutOfWorkflow})
 }
 
 // operatorIssuePodReleaseConfirmation is `legion issue confirm-pod-release <issue> --pod-uid <uid>
@@ -222,7 +227,8 @@ func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *h
 		return
 	}
 	s.confirmPodRelease(w, r, answerUnparsed, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason,
+		OutOfWorkflow: record.OutOfWorkflow})
 }
 
 // podReleaseFields refuses the first blank field 400 MISSING_FIELD (requireFailureFields), and
@@ -248,10 +254,12 @@ func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue,
 // issue's records, in one transaction, and answer the records as answer. The store refuses a pod no
 // read found unreadable, one whose decline on record is a read that found work or an ordinary
 // failed read, and one whose decline keeps the work an earlier read of the same pod found (409
-// POD_NOT_NO_READER), a pod other than the one that decline names (409 POD_UID_MISMATCH), a
-// request while a role of the issue is in a turn (409 POD_IN_TURN), and a request that lacks what
-// consent needs (400 MISSING_FIELD). The same request for the same pod and fence answers the record
-// on file, its first person and moment kept. It stops no role and ends no turn.
+// POD_NOT_NO_READER), a pod other than the one that decline names (409 POD_UID_MISMATCH), a pod a
+// recorded stop of a project's pause covers while its issue is still in the workflow (409
+// POD_PAUSE_STOPPED), a request while a role of the issue is in a turn (409 POD_IN_TURN), and a
+// request that lacks what consent needs (400 MISSING_FIELD). The same request for the same pod and
+// fence answers the record on file, its first person and moment kept. It stops no role and ends no
+// turn.
 func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest) {
 	refuse := func(status int, code, message string, args ...any) {
 		s.log.Info("api: refused a confirmation of the release of an issue pod", append([]any{"issue", request.Issue,
@@ -322,6 +330,14 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		refuse(http.StatusConflict, podInTurn, fmt.Sprintf(
 			"The confirmation of the pod %s of %s is refused because a role of %s is in a turn, and the work of that turn can write to the disk. Confirm once the pod is idle.",
 			request.PodUID, request.Issue, request.Issue), "error", err)
+	case errors.Is(err, store.ErrPodReleasePauseStopped):
+		refuse(http.StatusConflict, podPauseStopped, fmt.Sprintf(
+			"A project's pause stopped a role in the pod %s of %s, and %s is still in the workflow. "+
+				"Only a read of every head of its disk that finds nothing that origin lacks lets the idle release, an update round or a launch take that pod, "+
+				"so none of them uses a person's confirmation of it. "+
+				"Only the close of the pod, once %s has left the workflow, uses one: confirm then. "+
+				"To keep the work on the disk, carry it out of the pod by hand.",
+			request.PodUID, request.Issue, request.Issue, request.Issue), "error", err)
 	case err != nil:
 		s.logRequestFailure(r, err, "api: record a confirmation of the release of an issue pod", "issue", request.Issue,
 			"pod", request.PodUID, "caller", string(request.By.Kind), "caller_session", request.By.Session)

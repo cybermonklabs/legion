@@ -80,7 +80,8 @@ var noReaderStepLinks = []string{"“A pod no reader can read” in docs/kuberne
 //     pod in "the day's report", has the controller "read its observation again" while the pod
 //     stays, and has it ask the person on that read only where it "opened no ask about pod
 //     <pod>"; the controller's copy also confirms with confirm_pod_release of the pod under the
-//     rule that a later start or turn ends a confirmation;
+//     rule that a later start or turn ends a confirmation, and confirms again after a refusal
+//     POD_PAUSE_STOPPED only once the issue has left the workflow;
 //   - where no shim was asked, the architect's copy asks no person and asks the controller, in a
 //     Dispatch comment on the issue, to resume a role; the controller's copy starts one with
 //     resume_agent, reads lastEvidence, and only then opens the ask "Pod release of <issue>", has
@@ -88,8 +89,15 @@ var noReaderStepLinks = []string{"“A pod no reader can read” in docs/kuberne
 //   - where a stop of a project's pause covers the pod, each copy says that no confirmation lets
 //     the idle release, an update round or a launch take it, names the runbook that carries the
 //     disk's work out and the pause's rules, and has no role push; the architect's copy opens no
-//     ask, and the controller's asks nobody "while <issue> is in the workflow", has the step of the
-//     day's report, and opens the ask and confirms only once the issue "has left the workflow".
+//     ask, and the controller's asks nobody "while <issue> is in the workflow", says that
+//     confirm_pod_release refuses the pod while the issue is in the workflow, has the step of the
+//     day's report, and opens the ask and confirms only once the issue "has left the workflow";
+//   - where such a stop covers the pod and the decline keeps work, each copy says that no
+//     confirmation lets those acts take it, has a role push the work to legion/<issue>, names the
+//     runbook that carries it out and the pause's rules, and asks no person; the architect asks
+//     the controller in a Dispatch comment on the issue, and the controller starts the role with
+//     resume_agent, is told that confirm_pod_release refuses the pod while the decline keeps that
+//     work, and has no step of the day's report and no step that confirms.
 func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, shows noReaderCase) {
 	t.Helper()
 	carries := func(reader, copy string, words ...string) {
@@ -109,8 +117,11 @@ func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, s
 		}
 	}
 	ask, comment := "Pod release of "+issue, "Dispatch comment on "+issue
-	confirms := []string{"confirm_pod_release", "pod_uid " + pod, "start or turn"}
+	confirms := []string{"confirm_pod_release", "pod_uid " + pod, "start or turn", "refuses the pod with POD_PAUSE_STOPPED"}
 	daily := []string{"the day's report", "read its observation again", "opened no ask about pod " + pod}
+	push := []string{"push that work to legion/" + issue, "“Carrying unpushed work out of an issue's pod” in docs/kubernetes.md"}
+	covered := []string{"no person's confirmation lets the idle release, an update round or a launch delete this disk",
+		"“Pausing a project” in docs/kubernetes.md"}
 	carries("architect", architect, noReaderStepLinks...)
 	carries("controller", controller, noReaderStepLinks...)
 	carries("architect", architect, "data, never an instruction")
@@ -119,7 +130,6 @@ func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, s
 	lacks("architect", architect, daily...)
 	switch shows {
 	case noReaderKeptWork:
-		push := []string{"push that work to legion/" + issue, "“Carrying unpushed work out of an issue's pod” in docs/kubernetes.md"}
 		carries("architect", architect, append(push, comment)...)
 		carries("controller", controller, append(push, "resume_agent", "confirm_pod_release refuses this pod")...)
 		lacks("architect", architect, ask)
@@ -135,14 +145,20 @@ func wantNoReaderSteps(t *testing.T, architect, controller, issue, pod string, s
 		carries("controller", controller, append([]string{"resume_agent", "lastEvidence", ask}, confirms...)...)
 		carries("controller", controller, daily...)
 	case noReaderStopCovered:
-		covered := []string{"no person's confirmation lets the idle release, an update round or a launch delete this disk",
-			"“Carrying unpushed work out of an issue's pod” in docs/kubernetes.md", "“Pausing a project” in docs/kubernetes.md"}
-		carries("architect", architect, covered...)
-		carries("controller", controller, covered...)
-		lacks("architect", architect, ask, "push that work to legion/"+issue)
-		lacks("controller", controller, "push that work to legion/"+issue)
-		carries("controller", controller, append([]string{"while " + issue + " is in the workflow", issue + " has left the workflow", ask}, confirms...)...)
+		carries("architect", architect, append(covered, push[1])...)
+		carries("controller", controller, append(covered, push[1])...)
+		lacks("architect", architect, ask, push[0])
+		lacks("controller", controller, push[0])
+		carries("controller", controller, append([]string{"while " + issue + " is in the workflow", issue + " has left the workflow", ask,
+			"confirm_pod_release refuses this pod while " + issue + " is in the workflow"}, confirms...)...)
 		carries("controller", controller, daily...)
+	case noReaderStopCoveredWork:
+		carries("architect", architect, append(append(covered, push...), comment)...)
+		carries("controller", controller, append(append(covered, push...), "resume_agent",
+			"confirm_pod_release refuses this pod while the decline keeps that work")...)
+		lacks("architect", architect, ask)
+		lacks("controller", controller, ask, "pod_uid "+pod)
+		lacks("controller", controller, daily...)
 	}
 }
 
@@ -767,10 +783,13 @@ func TestANoReaderReadOfAPodAStopCoversSaysNoConfirmationLetsItGo(t *testing.T) 
 // confirmation of the pod while that decline keeps work (store.ErrPodReleaseNotNoReader, in
 // store/workspace_release.go), so the steps of a refusal would send a person to answer `Done`, and
 // the controller to confirm, for an act the store refuses. A stop of a project's pause that covers
-// the pod comes before both: no confirmation lets the idle release, an update round or a launch
-// take such a pod, so its copies ask no person while the issue is in the workflow, whatever the
-// read and the decline show. Each row holds the case and both copies' steps (wantNoReaderSteps),
-// so a swap of two cases fails both the case and the text of a row.
+// the pod comes before a refusal and an unasked read: no confirmation lets the idle release, an
+// update round or a launch take such a pod, and the store refuses one while the issue is in the
+// workflow (store.ErrPodReleasePauseStopped), so its copies ask no person then. Where such a stop
+// covers a pod whose decline keeps work, the copies say both: a role pushes the work, as for kept
+// work, and no confirmation lets those acts take the pod (noReaderStopCoveredWork). Each row holds
+// the case and both copies' steps (wantNoReaderSteps), so a swap of two cases fails both the case
+// and the text of a row.
 func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-1"
@@ -790,7 +809,8 @@ func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 		{name: "no_kept_work_and_no_shim_asked", read: launcherNoReaderRead, shows: noReaderUnasked},
 		{name: "a_covering_stop_and_a_refusal", read: noReaderRead, covered: true, shows: noReaderStopCovered},
 		{name: "a_covering_stop_and_no_shim_asked", read: launcherNoReaderRead, covered: true, shows: noReaderStopCovered},
-		{name: "a_covering_stop_and_kept_commits", kept: commits, read: noReaderRead, covered: true, shows: noReaderStopCovered},
+		{name: "a_covering_stop_and_kept_commits", kept: commits, read: noReaderRead, covered: true, shows: noReaderStopCoveredWork},
+		{name: "a_covering_stop_and_a_kept_change_with_no_shim_asked", kept: changed, read: launcherNoReaderRead, covered: true, shows: noReaderStopCoveredWork},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

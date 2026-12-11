@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -233,6 +235,90 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	}
 	if state := machine.Claim().State; state != stateBefore {
 		t.Errorf("the architect's claim is %s after the confirmations, want %s: a confirmation stops no role", state, stateBefore)
+	}
+}
+
+// stopRoleInPod records a pause of the harness's Dispatch project that stopped issue's
+// implementer in pod at at, as the stop transaction writes the row (store.RecordPauseStoppedTx),
+// and ends the pause a minute later, as a resume that found a role of the pod live leaves it.
+func stopRoleInPod(t *testing.T, h *harness, issue, pod string, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	var pause int64
+	if err := h.store.Pool().QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+		values ($1, $2, 'operator', 'the model provider is down') returning id`, testDispatchProject, at).Scan(&pause); err != nil {
+		t.Fatalf("pause %s: %v", testDispatchProject, err)
+	}
+	token, err := claim.NewToken(testProject, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := store.RecordPauseStoppedTx(ctx, tx, store.Pause{ID: pause, Project: testDispatchProject},
+			store.PauseStopClaim{Claim: token, Issue: issue, Role: claim.RoleImplementer}, pod, at, false)
+		return err
+	}); err != nil {
+		t.Fatalf("record the pause's stop of %s in pod %s: %v", token, pod, err)
+	}
+	if _, err := h.store.Pool().Exec(ctx, `update project_pauses set ended_at = $2, ended_by_kind = 'operator', ended_by_session = ''
+		where id = $1`, pause, at.Add(time.Minute)); err != nil {
+		t.Fatalf("end pause %d: %v", pause, err)
+	}
+}
+
+// A pod in which a project's pause stopped a role, whose recorded stop covers it, is refused 409
+// POD_PAUSE_STOPPED by the controller's route and by the operator's while its issue is in the
+// workflow, and neither records anything: the refusal names the pod and says that only the close
+// of the pod, once the issue has left the workflow, uses a confirmation. Once the issue's status
+// takes it out of the workflow, the operator's confirmation of the same pod is recorded: the
+// routes pass the workflow's rule for such a status (record.OutOfWorkflow), so the store reads the
+// issue's standing and not the stop alone.
+func TestPodReleaseConfirmationOfAPodAPauseStoppedARoleInWaitsForItsIssueToLeaveTheWorkflow(t *testing.T) {
+	t.Parallel()
+	h := newPodReleaseHarness(t)
+	const issue = "LEGION-208"
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	seedTree(t, h, issue)
+	h.runtime.ScriptIssuePod(issue, "pod-a")
+	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
+	stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
+	confirmations := func() int {
+		t.Helper()
+		records, err := h.store.WorkspaceReleaseRecords(context.Background(), testProject, issue)
+		if err != nil {
+			t.Fatalf("read the records of %s: %v", issue, err)
+		}
+		return len(records.Confirmations)
+	}
+	operatorRequest := OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: "pod-a", Reason: "The operator lets the workspace go."}
+
+	for name, recorder := range map[string]*httptest.ResponseRecorder{
+		"the controller's": h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+			GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a",
+			Reason: "The person answered the ask and lets the workspace go.", ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
+		}, nil),
+		"the operator's": h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute, operatorRequest),
+	} {
+		text := refused(t, recorder, http.StatusConflict, podPauseStopped)
+		for _, want := range []string{"pod-a", issue, "is still in the workflow", "Only the close of the pod, once " + issue + " has left the workflow, uses one"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s refusal says %q, want it to say %q", name, text, want)
+			}
+		}
+	}
+	if got := confirmations(); got != 0 {
+		t.Fatalf("the confirmations after the refusals = %d, want none", got)
+	}
+	if lines := h.serverLog.lines("refused a confirmation", "code="+podPauseStopped, "pod=pod-a"); len(lines) != 2 {
+		t.Errorf("the log lines of the refusals = %q, want one for each route naming the code and the pod", lines)
+	}
+
+	if _, err := h.store.Pool().Exec(context.Background(), `update issues set status = 'backlog' where key = $1`, issue); err != nil {
+		t.Fatalf("take %s out of the workflow: %v", issue, err)
+	}
+	view := confirmed(t, h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute, operatorRequest))
+	if len(view.Confirmations) != 1 || view.Confirmations[0].PodUID != "pod-a" {
+		t.Fatalf("the operator's confirmation once %s left the workflow answered %+v, want the one confirmation of pod-a", issue, view.Confirmations)
 	}
 }
 

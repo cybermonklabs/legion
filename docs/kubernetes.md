@@ -9560,7 +9560,7 @@ While a committed release has not finished, the whole workflow of its issue wait
 
 So a Kubernetes step that keeps failing after the commit, such as the delete of a role Secret or of the Sandbox, stops the issue.
 Fix the cluster first.
-When the runtime's step succeeds, the next attempt of the teardown finishes the release, the daemon logs `outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake`, and every row the release held runs.
+When the runtime's step succeeds, the next attempt of the teardown finishes the release, the daemon logs `outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake`, or, for a release that a person's confirmation of a pod no path could read let through, `outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake`, and every row the release held runs.
 A record of the release that the database keeps refusing stops the issue until the teardown's first attempt at or past 15 minutes after the mark, with no step by hand: that attempt gives up on the record, finishes, and then logs the ERROR line that the steps of a release above name.
 
 If the step cannot succeed, end the release by hand.
@@ -9751,7 +9751,8 @@ The controller's copy says when the controller resumes a role with `resume_agent
 Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
 Where a stop of a project's pause covers the pod, outside the close of a left pod, both copies say that no confirmation lets the idle release, an update round or a launch take it, and neither asks a person while the issue is in the workflow.
 They point to [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) and to [Pausing a project](#pausing-a-project).
-The controller's copy keeps the step for each day, and asks the person and confirms only for the close of the pod, once the issue has left the workflow, since the notices of a pod go out once.
+The controller's copy says that `confirm_pod_release` refuses the pod while the issue is in the workflow, keeps the step for each day, and asks the person and confirms only for the close of the pod, once the issue has left the workflow, since the notices of a pod go out once.
+Where such a pod's decline also keeps work, both copies have a role push that work, as for any pod whose decline keeps work, and neither asks a person.
 The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
 So a later `not delivered` outcome of the architect's copy, or a later refusal in `lastEvidence`, reaches the controller with no new notice.
 On a daily read, the controller asks the person only where it has opened no ask about the pod yet.
@@ -9861,6 +9862,8 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
 - The no-reader decline keeps work that an earlier read of the same pod found.
   A role must push that work, and a read must find it gone.
 
+A confirmation of a pod in which a project's pause stopped a role, whose recorded stop covers it, is refused with 409 `POD_PAUSE_STOPPED` while its issue is still in the workflow.
+No act but the close of that pod, once its issue has left the workflow, uses such a confirmation; confirm it then.
 A confirmation while a role in the pod is in a turn is refused with 409 `POD_IN_TURN`.
 That turn's work can write to the disk.
 Confirm once the pod is idle.
@@ -9908,9 +9911,11 @@ A round over a drift that breaks the pod keeps its own rule (`roundKeeps`, [The 
 The disk of an unused pod that a pause held keeps its all-heads read after the resume ([Pausing a project](#pausing-a-project)): no ordinary read lets it go, and a pause still stops every deletion.
 Where that unused pod has no reader, a confirmation can authorize removal after its all-heads read.
 Where a pause stopped a role in the pod, however, a confirmation never replaces the clean read of every head that the stop requires.
-`confirm_pod_release` records such a confirmation, but the idle release, an update round and a launch do not use it; only the close of the pod, once its issue has left the workflow, does.
+Both confirmation routes refuse such a pod while its issue is still in the workflow, with 409 `POD_PAUSE_STOPPED` (below): the idle release, an update round and a launch do not use a confirmation of it, and only the close of the pod, once its issue has left the workflow, does.
+A stop that is only owed, or that is recorded after the confirmation, is not read at the call: each act's own fences read the stops again, and a confirmation recorded before a stop is used by no act but that close.
 That confirmation does not end the pod's no-reader decline, so no timer reads it again.
-The notices of such a pod say so, ask no person while the issue is in the workflow, and point to [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) and to the acts that still take the pod ([Pausing a project](#pausing-a-project)).
+The notices of a pod that a stop covers when they go out say so, ask no person while the issue is in the workflow, and point to [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) and to the acts that still take the pod ([Pausing a project](#pausing-a-project)).
+The notices of a pod go out once, so a pod first noticed before a stop covers it keeps the steps of its first notices, and the controller's confirmation of it meets the refusal, which says why.
 The round's keep line says that the pause stopped a role in the pod, so no person's confirmation lets it go.
 An idle-release check that proceeds by confirmation records `readConfirmed` on that release's teardown, separately from its read scope.
 So a stop that is recorded or becomes owed after that check still cancels the teardown, including after a daemon restart.
@@ -9918,12 +9923,14 @@ While the machine of a claim of the issue is in a decision at that check, which 
 
 Each issue of `GET /legion/v1/state`, and so of the controller's `read_state` and of `GET /legion/v1/issues/{key}/record`, carries `podReleaseRecords` where the daemon holds a record of a pod of the issue that had no reader, and omits it where the daemon holds none.
 It holds each such read, with its pod, its act, its evidence, its time and the end of each notice for its recipient: delivered, or why not, and while the row waits, its attempts and its last error.
+The act is `idle_release`, `left_pod_close` or `update_round`, and `update_round` is the act of a replacement: an update round's, or a launch's keep of a pod a pause stop covers, whose notices name the launch and say that no update round made the read.
 It also holds each confirmation, newest first, with what the daemon recorded for it and the act it let through.
 The daemon deletes none of these records, and keeps them after the pod and the decline are gone.
 `GET /legion/v1/issues/pod-release-records?issue=<KEY>` answers the same records under the read policy of `GET /legion/v1/state`.
 Its operator twin, `GET /legion/v1/operator/issues/pod-release-records?issue=<KEY>`, takes the operator's bearer, and `legion issue pod-release-records <KEY>` prints its answer from an operator's shell.
 The daemon API contract entry `20261207043452_workspace-release-confirmation` adds the routes and the key.
 An older client never calls the routes, an older daemon answers each of them 404, and a caller whose plugin declares a contract before that entry's is served every issue without the key.
+The entry `20261211012043_pause-stopped-pod-confirmation` adds the refusal `POD_PAUSE_STOPPED`: a daemon older than it records a confirmation of a pod a pause stop covers and answers 200, and no act but the close of that pod uses it.
 
 #### Rolling back idle release
 
@@ -10199,7 +10206,7 @@ The lines of these acts name the read before them in the words of an update roun
 `runtime.ReadAttrs` in `internal/runtime/runtime.go` writes them, for `workspaceRead.attrs` in `internal/daemon/podupdate.go` and `launchRead.attrs` in `internal/runtime/sandbox/relaunch.go`.
 A round's replacement keeps the scope in its record (`heldRead.AllHeads`, `internal/daemon/podreplace.go`), so its finish after a daemon restart names it too, and a record written before this release reads as the ordinary read.
 A release's teardown keeps the scope on its row (`record.IssueRelease.ReadScope`), and its line names the pod the read was made over: the pod the pass read the runtime holding, whoever made the read, and none where the runtime could not name it.
-A release whose check found no reader and went on by a person's confirmation names `workspaceRead` `failed`, with `workspaceReadError` and `workspaceReadConfirmed` `true`, and its line says that the confirmation let it go, never that the read found nothing ([A pod no reader can read](#a-pod-no-reader-can-read)).
+A release whose check found no reader and went on by a person's confirmation names `workspaceRead` `failed`, with `workspaceReadError` and `workspaceReadConfirmed` `true`, and logs `outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake`, never that the read found nothing ([A pod no reader can read](#a-pod-no-reader-can-read)).
 Where no check read the disk, the line names `workspaceRead` `none`, and a teardown row that the release before wrote names the scope `ordinary` for an idle release and `unrecorded` for a release of a pod no claim owns that read the disk (`teardownRead`, `internal/daemon/outbox.go`).
 
 **Wakes and messages while the project is paused.**

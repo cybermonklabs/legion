@@ -2780,9 +2780,12 @@ export const LegionPodUpdateResponse = z.object({
  * a runtime that cannot say which pod the issue has (`POD_UNREAD`), a pod it does not keep
  * because no path can read it (`POD_NOT_NO_READER`): a read that found work, or an ordinary failed
  * read, keeps its pod whatever a person says, and so does work that an earlier read of the same pod
- * found, until a role pushes it; and a request while a role of the issue is in a turn, whose work
- * can write to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the entry
- * answers the route 404 `no route`. The confirmation stops no role and ends no turn. */
+ * found, until a role pushes it; a pod in which a project's pause stopped a role, whose recorded
+ * stop covers it, while its issue is still in the workflow (`POD_PAUSE_STOPPED`, the
+ * pause-stopped-pod-confirmation entry): no act but the close of that pod uses a confirmation of
+ * it; and a request while a role of the issue is in a turn, whose work can write to the disk
+ * (`POD_IN_TURN`). Each refusal records nothing. A daemon before the entry answers the route 404
+ * `no route`. The confirmation stops no role and ends no turn. */
 export const LegionPodReleaseConfirmationRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

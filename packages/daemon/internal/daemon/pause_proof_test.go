@@ -71,7 +71,10 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 // A confirmation authorizes an unread pod, not a clean read of every head. Both replacement
 // last words must keep a pod covered by a recorded or owed pause stop without using that
 // confirmation. A clean all-head read still replaces it, and an unused hold alone still permits
-// replacement by confirmation.
+// replacement by confirmation. The store refuses a confirmation while a recorded stop covers the
+// pod and the issue is in the workflow (store.ErrPodReleasePauseStopped), so a recorded stop's row
+// lands after the confirmation, as the row of a stop its machine owed lands once a later decision
+// repairs the write, and a confirmation after that row is refused.
 func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"through_a_process", "by_issue"} {
@@ -101,9 +104,7 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 					rig.settleAll()
 				} else {
 					rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
-					if tc.stop == "recorded" {
-						rig.stoppedInPod(claim.RoleArchitect, podUpdatePod)
-					} else {
+					if tc.stop == "" {
 						pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
 						holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
 						endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
@@ -119,6 +120,10 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 					t.Fatalf("record the unread pod before the person's confirmation: %v", err)
 				}
 				confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+				if tc.stop == "recorded" {
+					rig.stoppedInPod(claim.RoleArchitect, podUpdatePod)
+					wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
+				}
 				read := workspaceRead{at: rig.clock.Now(), pod: podUpdatePod, allHeads: true}
 				if !tc.clean {
 					held := heldConfirmationOf(confirmed)
@@ -157,7 +162,9 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 
 // A no-reader keep already told the controller about a held pod whose launch waits on it.
 // Once a recorded pause stop covers that pod, confirmation must not reopen the round on each
-// sweep: its unread disk still cannot satisfy the stop's clean-all-head requirement.
+// sweep: its unread disk still cannot satisfy the stop's clean-all-head requirement. The store
+// refuses a confirmation once that stop's row is recorded while the issue is in the workflow
+// (store.ErrPodReleasePauseStopped), so the person confirms first and the row lands after it.
 func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 	t.Parallel()
 	rig := heldWaitingLaunchRig(t, readsNoReader)
@@ -166,8 +173,9 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 		func(c supervise.Claim) bool {
 			return len(rig.rt.CallsOf("PodWorkspaceWork")) == 1 && c.UpdateRound == ""
 		})
-	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
 	confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	wantPauseStoppedRefusal(t, rig.st, podUpdateIssue, podUpdatePod)
 	for range 3 {
 		rig.tick()
 		rig.settleAll()

@@ -691,6 +691,93 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 	}
 }
 
+// A confirmation of a pod in which a project's pause stopped a role is refused while its issue is
+// in the workflow (ErrPodReleasePauseStopped), and the refusal records nothing: only a clean read of
+// every head lets the idle release, an update round or a launch take such a pod, so none of them
+// would use it. The stop is a recorded one, read by the project token (issuePauseStopPodsTx), and
+// the issue's standing is read as a cancel reads it (resumeStanding):
+//
+//   - a_stop_names_the_pod and a_stop_names_no_pod: a stop row naming pod-a, and one written with no
+//     pod known, which covers whatever pod the issue has, each refuse it;
+//   - a_request_that_names_no_rule: a request with no rule for a status that takes an issue out of
+//     the workflow reads the issue as in it, whatever its status, and is refused;
+//   - the_issue_left_the_workflow: once the issue's status takes it out of the workflow, the close of
+//     its pod is the act that uses a confirmation, and the confirmation is recorded;
+//   - control:_a_stop_names_another_pod and control:_no_stop: no stop covers pod-a, and the
+//     confirmation is recorded;
+//   - the_decline_keeps_work: a decline that keeps the work an earlier read of pod-a found refuses
+//     first (ErrPodReleaseNotNoReader), whatever stop covers the pod.
+func TestAConfirmationOfAPodAPauseStopCoversWaitsForItsIssueToLeaveTheWorkflow(t *testing.T) {
+	t.Parallel()
+	const commitC = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b"
+	naming := func(pod string) *string { return &pod }
+	for _, tc := range []struct {
+		name string
+		// stop is the pod the recorded stop names, "" for a row written with no pod known, and nil
+		// for no stop.
+		stop   *string
+		noRule bool
+		left   bool
+		kept   bool
+		want   error
+	}{
+		{name: "a_stop_names_the_pod", stop: naming("pod-a"), want: ErrPodReleasePauseStopped},
+		{name: "a_stop_names_no_pod", stop: naming(""), want: ErrPodReleasePauseStopped},
+		{name: "a_request_that_names_no_rule", stop: naming("pod-a"), noRule: true, left: true, want: ErrPodReleasePauseStopped},
+		{name: "the_issue_left_the_workflow", stop: naming("pod-a"), left: true},
+		{name: "control:_a_stop_names_another_pod", stop: naming("pod-b")},
+		{name: "control:_no_stop"},
+		{name: "the_decline_keeps_work", stop: naming("pod-a"), kept: true, want: ErrPodReleaseNotNoReader},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			if tc.kept {
+				if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at.Add(-time.Minute), Role: claim.RoleImplementer,
+					Reason: pods.DeclineUnpushedWork, Head: commitC, Commits: 1, PodUID: "pod-a"}); err != nil {
+					t.Fatalf("the shim's read that found C: %v", err)
+				}
+			}
+			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+				t.Fatalf("the read of pod-a that found no reader: %v", err)
+			}
+			if tc.stop != nil {
+				stoppedAt := at.Add(-time.Hour)
+				pause, _ := pauseLegion(t, st, stoppedAt)
+				recordStopIn(t, st, pause, PauseStopClaim{Claim: "legion-legion-legion-208-implementer", Tree: rootIssue, Issue: rootIssue,
+					Role: claim.RoleImplementer}, *tc.stop, stoppedAt)
+				endPause(t, st, pause.ID, stoppedAt.Add(time.Minute))
+			}
+			if tc.left {
+				if _, err := st.Pool().Exec(ctx, `update issues set status = 'done' where key = $1`, rootIssue); err != nil {
+					t.Fatalf("take %s out of the workflow: %v", rootIssue, err)
+				}
+			}
+			request := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a", By: PauseActor{Kind: PauseByOperator},
+				Reason: "The person read the reader evidence and lets the workspace go.", OutOfWorkflow: record.OutOfWorkflow}
+			if tc.noRule {
+				request.OutOfWorkflow = nil
+			}
+			confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", request)
+			if tc.want == nil {
+				if err != nil || !recorded || confirmed.PodUID != "pod-a" {
+					t.Fatalf("the confirmation of pod-a = %+v, recorded %t, %v; want it recorded", confirmed, recorded, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("the confirmation of pod-a = %+v, %v; want it refused with %v", confirmed, err, tc.want)
+			}
+			if got := releaseRecordsOf(t, st).Confirmations; len(got) != 0 {
+				t.Fatalf("the confirmations after the refusal = %+v, want none", got)
+			}
+		})
+	}
+}
+
 // A turn that starts while a confirmation is taken, committed between the confirmation's read of
 // the issue's claims and its record (afterConfirmationClaims), on a connection of its own as a
 // claim's turn start is written, with no serializer, is a turn after the confirmation's fence. The

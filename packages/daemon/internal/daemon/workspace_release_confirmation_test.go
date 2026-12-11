@@ -31,17 +31,48 @@ const (
 	confirmedSource = "dispatch://LEGION-1/ask/7"
 )
 
+// confirmationRequest is the request the operator's route makes for a person's confirmation that
+// the workspace of issue's pod pod may go, under the workflow's rule for a status that takes an
+// issue out of it (record.OutOfWorkflow), as both routes pass it.
+func confirmationRequest(issue, pod string) store.PodReleaseRequest {
+	return store.PodReleaseRequest{Issue: issue, PodUID: pod, By: store.PauseActor{Kind: store.PauseByOperator},
+		ConfirmedBy: confirmedBy, Source: confirmedSource, Reason: "The person read the pod and lets its workspace go.",
+		OutOfWorkflow: record.OutOfWorkflow}
+}
+
 // confirmRelease records, as the operator's route does, that a person confirmed that the
 // workspace of issue's pod may go.
 func confirmRelease(t *testing.T, st *store.Store, issue, pod string) store.PodReleaseConfirmation {
 	t.Helper()
-	confirmed, _, err := st.ConfirmPodRelease(context.Background(), "legion", store.PodReleaseRequest{Issue: issue, PodUID: pod,
-		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: confirmedBy, Source: confirmedSource,
-		Reason: "The person read the pod and lets its workspace go."})
+	confirmed, _, err := st.ConfirmPodRelease(context.Background(), "legion", confirmationRequest(issue, pod))
 	if err != nil {
 		t.Fatalf("confirm the release of %s's pod %s: %v", issue, pod, err)
 	}
 	return confirmed
+}
+
+// wantPauseStoppedRefusal holds the operator's confirmation of issue's pod pod, made now, to the
+// store's refusal of a pod a recorded stop of a project's pause covers while the issue is in the
+// workflow (store.ErrPodReleasePauseStopped, which the routes answer 409 POD_PAUSE_STOPPED), and
+// to a refusal that records nothing.
+func wantPauseStoppedRefusal(t *testing.T, st *store.Store, issue, pod string) {
+	t.Helper()
+	ctx := context.Background()
+	before, err := st.WorkspaceReleaseRecords(ctx, "legion", issue)
+	if err != nil {
+		t.Fatalf("read the records of %s: %v", issue, err)
+	}
+	if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", confirmationRequest(issue, pod)); !errors.Is(err, store.ErrPodReleasePauseStopped) {
+		t.Fatalf("the confirmation of %s's pod %s once a recorded stop covers it = %+v, %v; want it refused with %v",
+			issue, pod, confirmed, err, store.ErrPodReleasePauseStopped)
+	}
+	after, err := st.WorkspaceReleaseRecords(ctx, "legion", issue)
+	if err != nil {
+		t.Fatalf("read the records of %s: %v", issue, err)
+	}
+	if len(after.Confirmations) != len(before.Confirmations) {
+		t.Fatalf("the confirmations of %s after the refusal = %+v, want the %d before it alone", issue, after.Confirmations, len(before.Confirmations))
+	}
 }
 
 // confirmationNow is the confirmation id of issue as the store's records hold it now.
@@ -313,6 +344,16 @@ func TestNoReaderConfirmationOfAnAlreadyPauseStoppedReleaseStaysUnused(t *testin
 
 // Once an unread decline covers a pause-stopped pod, confirmation cannot end that decline's
 // hold in either release pass. Repeated passes keep the pod without asking its disk again.
+//
+// owed: the stop the tester's machine owes covers P from the first release on, whose check is
+// the launcher's read of every head, and the store, which reads no owed stop, records the
+// confirmation that follows.
+//
+// recorded: the store refuses a confirmation while a recorded stop covers the pod and the issue
+// is in the workflow (store.ErrPodReleasePauseStopped), so the confirmation comes first, after a
+// first release that no stop covered, and the stop's row lands after it, as the row of a stop its
+// machine owed lands once a later decision repairs the write. A confirmation after that row is
+// refused and records nothing.
 func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []string{"idle", "unowned"} {
@@ -331,29 +372,39 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 				}
 				if stop == "owed" {
 					owedStopDuringCheck(t, rig)()
-				} else {
-					rig.stopRowIn(t, stoppedReleasePod)
 				}
 				if queued := rig.queuedBy(t, func() { release(ctx) }); !slices.Equal(queued, wantRows) {
 					t.Fatalf("the first release queued %v, want %v", queued, wantRows)
 				}
-				rig.wantEveryHeadMarked(t)
+				if stop == "owed" {
+					rig.wantEveryHeadMarked(t)
+				}
 				rig.drain(t)
 				if out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, rig.rtSuspended() != 0); out.acted || out.reason != pods.DeclineWorkspaceNoReader {
-					t.Fatalf("the stop-covered unread release = %+v, want the pod kept for its unread workspace", out)
+					t.Fatalf("the unread release = %+v, want the pod kept for its unread workspace", out)
 				}
 				confirmed := confirmRelease(t, rig.st, rig.issue.Key, stoppedReleasePod)
+				if stop == "recorded" {
+					rig.stopRowIn(t, stoppedReleasePod)
+					wantPauseStoppedRefusal(t, rig.st, rig.issue.Key, stoppedReleasePod)
+				}
+				reads := len(rig.rt.CallsOf("PodWorkspaceWork")) + len(rig.rt.CallsOf("WorkspaceWork"))
 				for range 3 {
 					if queued := rig.queuedBy(t, func() { release(ctx) }); len(queued) != 0 {
 						t.Errorf("a later %s pass queued %v, want no retry of the stop-covered unread pod", pass, queued)
 					}
 					rig.drain(t)
 				}
-				if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || !reads[0].AllHeads {
-					t.Errorf("the launcher's reads after confirmation and three more passes = %+v, want only the first all-head read", reads)
+				if got := len(rig.rt.CallsOf("PodWorkspaceWork")) + len(rig.rt.CallsOf("WorkspaceWork")); got != reads {
+					t.Errorf("the passes after the confirmation read the pause-stopped disk %d more times, want none", got-reads)
 				}
-				if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 0 {
-					t.Errorf("role workspace reads = %+v, want none of the pause-stopped disk", reads)
+				if stop == "owed" {
+					if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || !reads[0].AllHeads {
+						t.Errorf("the launcher's reads after confirmation and three more passes = %+v, want only the first all-head read", reads)
+					}
+					if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 0 {
+						t.Errorf("role workspace reads = %+v, want none of the pause-stopped disk", reads)
+					}
 				}
 				if asked := rig.rt.teardownsAsked(); len(asked) != 0 || rig.rtSuspended() != 0 || watch.commits.Load() != 0 {
 					t.Errorf("teardowns asked = %v, pods taken = %d and commits = %d, want the confirmed stop-covered pod kept",
@@ -370,7 +421,11 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 
 // A left-pod close is outside the pause-stop clean-all-head rule. The stop must not make its
 // no-reader decline ignore a valid confirmation: the close still stops the planner and takes
-// the pod once.
+// the pod once. The parked child has left the workflow (backlog), so the store records the
+// confirmation over the recorded stop that covers the pod; the control is the same request with no
+// rule for a status that takes an issue out of the workflow, which reads the child as in it and
+// is refused (store.ErrPodReleasePauseStopped), so the stop is read and the child's standing alone
+// lets the confirmation through.
 func TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsNoReader)
@@ -379,6 +434,12 @@ func TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod(t *testing.T) {
 	}
 	parked := suspendedPods(rig)
 	rig.stopRowIn(t, readerPod)
+	noRule := confirmationRequest(rig.issue.Key, readerPod)
+	noRule.OutOfWorkflow = nil
+	if refused, _, err := rig.st.ConfirmPodRelease(context.Background(), "legion", noRule); !errors.Is(err, store.ErrPodReleasePauseStopped) {
+		t.Fatalf("control: the confirmation that names no rule = %+v, %v; want it refused with %v: it reads the child as in the workflow",
+			refused, err, store.ErrPodReleasePauseStopped)
+	}
 	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 	idlePasses(rig)
 	rig.drain(t)

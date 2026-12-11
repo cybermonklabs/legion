@@ -190,9 +190,11 @@ func (s *supervision) podDeclineStands(ctx context.Context, view pods.IdleView, 
 // of a pod no path can read instead (noReaderDecline), as a round's keep records one
 // (recordPodKept): reason pods.DeclineWorkspaceNoReader, so no timer reads the pod again
 // (pods.IdleDecline.RetryDue), with the record of the read and its two notices, queued once for
-// the pod, which say that the stop covers it. The store keeps no act of a launch's own, so the
-// record names the update round's (store.PodReleaseUpdateRound), and a fact of the notices names
-// the launch. The launch's next reading of the stops reads that decline
+// the pod, which say that the stop covers it. The store keeps three acts and none of a launch's
+// own, so the record names the act of a replacement (store.PodReleaseUpdateRound), whose words name
+// a replacement by an update round or by a launch (podReleaseActWords), and a fact of the notices
+// names the launch that made the read and says that no update round made it. The launch's next
+// reading of the stops reads that decline
 // (podDeclineStands, pauseStopCovers) and keeps the pod with no read while it stands, as a launch
 // reads it (launchDeclineView), so a launch that waits for the pod's update round reads the disk
 // again only once the decline no longer stands. A silent decline tells the controller nothing,
@@ -227,7 +229,7 @@ func (s *supervision) pauseStopKeptDecline(ctx context.Context, kept runtime.Kep
 		return store.IdleReleaseDecline{}, err
 	}
 	return noReaderDecline(kept.Issue, claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReader, work, true,
-		fmt.Sprintf("The launch of %s made this read of every head of the disk before it would replace the pod. The launch kept the pod and its disk.", kept.Claim))
+		fmt.Sprintf("The launch of %s made this read of every head of the disk before it would replace the pod, and no update round made it. The launch kept the pod and its disk.", kept.Claim))
 }
 
 // declineView is the view of issue's pod the decline rule reads (pods.IdleDecline.Stands): the pod,
