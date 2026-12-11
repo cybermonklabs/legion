@@ -1,8 +1,10 @@
 kind: Fixed
 body: |-
-    `TestReapExitedReapsOrphans` waits for its spawned orphan to reach Linux zombie state in
-    `/proc/<pid>/stat` before running `reapExited`, rather than sleeping a fixed 1 s before its
-    pass.
+    `TestReapExitedReapsOrphans` holds its orphan alive until the outer shell exits and
+    the test's subreaper process adopts it. It then releases the orphan, observes Linux zombie
+    state `Z` in `/proc/<pid>/stat` and makes exactly one production `reapExited` pass.
+    Holding the child until adoption keeps the outer shell from reaping it first.
+    A fixed one-second wait could run that pass before a delayed orphan exited.
 time: 2026-12-08T18:40:23Z
 custom:
     Issue: pr8176
