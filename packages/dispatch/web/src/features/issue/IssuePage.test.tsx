@@ -11,7 +11,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
   type FakeDocumentRuntime,
@@ -222,6 +222,7 @@ function stubIssuePage(
   const originalListIssueAsks = api.listIssueAsks;
   const originalListIssueAskThreads = api.listIssueAskThreads;
   const originalListComments = api.listComments;
+  const originalListCommentThreads = api.listCommentThreads;
   const originalListIssueMessages = api.listIssueMessages;
   const originalListHandoffs = api.listHandoffs;
   const originalGetInbox = api.getInbox;
@@ -235,10 +236,12 @@ function stubIssuePage(
   api.getMyState = async () => ({ "CORE-1": state });
   api.getIssueEvents = async () => [];
   // The Conversation builds its list from the issue's own asks, comments, messages and handoffs;
-  // it asks the ask list for each thread, where the margin reads the same route without one.
+  // it asks the ask list for each thread, where the margin reads the same route without one, and
+  // reads the comments a page of threads at a time, where the margin reads them in one list.
   api.listIssueAsks = async () => [];
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
@@ -253,6 +256,7 @@ function stubIssuePage(
     api.listIssueAsks = originalListIssueAsks;
     api.listIssueAskThreads = originalListIssueAskThreads;
     api.listComments = originalListComments;
+    api.listCommentThreads = originalListCommentThreads;
     api.listIssueMessages = originalListIssueMessages;
     api.listHandoffs = originalListHandoffs;
     api.listAgents = originalListAgents;
@@ -3284,7 +3288,7 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
   });
@@ -3346,7 +3350,7 @@ const unwrittenSteps: ApprovalGateLine[] = [
 test("IssuePage draws a gated root issue's steps where the header's one chip sat", async () => {
   const spec = {
     ...issue.artifacts[0],
-    approval: { latest_version: 1, state: "awaiting" },
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
   };
   const restore = stubIssuePage({
     ...issue,
@@ -3428,7 +3432,7 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
   });
@@ -3516,7 +3520,7 @@ test("IssuePage keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });

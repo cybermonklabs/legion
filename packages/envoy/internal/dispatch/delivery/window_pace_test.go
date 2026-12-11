@@ -118,7 +118,7 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 			for i, n := range windowAliasNumbers(body.Variables) {
 				pull := windowTestPull(n, "main")
 				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
-				repository[fmt.Sprintf("p%d", i)] = pull
+				repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil, "")
 			}
 			data["repository"] = repository
 		}

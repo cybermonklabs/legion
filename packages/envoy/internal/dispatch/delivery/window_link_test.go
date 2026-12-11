@@ -803,14 +803,15 @@ func setIssuePriority(t *testing.T, ctx context.Context, pool *store.Pool, key s
 
 // seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
 // head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a clean settlement of its checks there.
+// a writers-only read returns one, and a settlement of its checks there in which each check the
+// window's repository requires passed (recordGreenSettlement).
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
+	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
 // windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
@@ -828,13 +829,28 @@ func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time
 }
 
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (LoadWindowSnapshot) at the database's clock (windowSnapshotNow), with every
-// conflict question answered a conflict: its conclusion and its title.
+// the evaluator loads (Attributor.LoadWindowSnapshot) through the Attributor of a process with no
+// rename pairs, at the database's clock (windowSnapshotNow), with every conflict question answered
+// a conflict: its conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
-	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
+	return windowVerdictsBy(t, ctx, pool, windowAttributor())
+}
+
+// windowVerdictsBy is windowVerdicts from the snapshot a loads.
+func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor) map[string]string {
+	t.Helper()
+	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
+	}
+	// These attribution fixtures have no Git graph. Supply their independent head proofs
+	// explicitly; the evaluator/real-worker approval tests establish those proofs in production.
+	for i := range s.PullRequests {
+		for j := range s.PullRequests[i].Approvals {
+			approval := &s.PullRequests[i].Approvals[j]
+			approval.Proof = mergewindow.Readiness{Ready: approval.Commit == s.PullRequests[i].Head}
+		}
 	}
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {

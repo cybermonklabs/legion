@@ -632,7 +632,7 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, err := parseTypedAttributeValue(name, definition, raw)
+		value, err := parseTypedAttributeValue(directive.Name, name, definition, raw)
 		if err != nil {
 			return Attrs{}, false
 		}
@@ -766,7 +766,7 @@ func displayRefusals(root ast.Node, source []byte) error {
 // that does not close, leave the line no directive, as they do there: that tokenizer puts the
 // `{` or the `[` back and then finds the line does not end.
 func parseDisplayDirectiveOpen(line string) (string, BlockValues, bool) {
-	colons := colonRun([]byte(line))
+	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}

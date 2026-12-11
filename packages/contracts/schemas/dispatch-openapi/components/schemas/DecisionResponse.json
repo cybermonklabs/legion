@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "credential_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "approved"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "credential_id",
+    "state"
+  ],
+  "type": "object"
+}

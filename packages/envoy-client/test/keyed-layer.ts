@@ -5,7 +5,7 @@
 // names the key back itself, and a row whose answer names no key or another request's key on
 // purpose is about such an answer. The other packages' tests take it as
 // `@legion/envoy-client/test/keyed-layer`.
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
 
 /** How a stand-in's answers pass Dispatch's keyed layer (`keyedLayer`). */
 export interface KeyedLayerOptions {
@@ -68,4 +68,22 @@ export function keyedLayer<Args extends [Request | string | URL, ...unknown[]]>(
       headers,
     });
   };
+}
+
+/** Dispatch's keyed layer's answer to a repeat while the key's first run still lives:
+ *  `409 KEY_IN_FLIGHT`, asking again after a second. */
+export function keyInFlight(): Response {
+  return Response.json(
+    { code: IDEMPOTENCY_KEY_IN_FLIGHT, error: "an earlier request with this key is still running" },
+    { status: 409, headers: { "Retry-After": "1" } }
+  );
+}
+
+/** An answer that never comes: the request fails with its signal's reason once that aborts, as
+ *  fetch does, and at once where it already has. */
+export function hang<T = Response>(signal: AbortSignal | null | undefined): Promise<T> {
+  const { promise, reject } = Promise.withResolvers<T>();
+  if (signal?.aborted) reject(signal.reason);
+  else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  return promise;
 }

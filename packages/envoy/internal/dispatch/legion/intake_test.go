@@ -1,7 +1,5 @@
 package legion
 
-//ci:reads packages/contracts/fixtures/daemon-api/state-events.json readStateEventsGolden os.ReadFile (`packages/envoy/internal/dispatch/legion/golden_state_test.go#daemonAPIFixture`, ../../../../contracts/fixtures/daemon-api): the daemon's golden of its state lane, which packages/daemon/internal/daemon/state_events_golden_test.go writes and TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites applies
-
 import (
 	"context"
 	"encoding/json"
@@ -58,6 +56,9 @@ type intakeRig struct {
 	clock  *intakeClock
 	logs   *logtest.Buffer
 	logger *slog.Logger
+	// changes is the broadcast of each change of the rig's own state that its waits read
+	// (rigChanges): waitFor and runUntil ask again at each one rather than at their poll alone.
+	changes *rigChanges
 	// stateOptions are the options each intake the rig starts calls its daemons with
 	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
 	stateOptions []Option
@@ -84,12 +85,14 @@ type intakeRig struct {
 	// wakesHandled, the wakes the rig's intakes have handled (Intake.wakeHandled); the hand-backs
 	// the rig holds parked (backs) and how many it has parked, every intake's counted from 1
 	// (handBacks); each test's request to withhold a hand-back the rig has not parked yet, in the
-	// order made (withholds); and each intakeRun's stopping.
+	// order made (withholds); each intakeRun's stopping; and stored, the highest stream sequence
+	// the stream acknowledged a message of the rig's at (publishEnvelope).
 	mu                      sync.Mutex
 	wakesSent, wakesHandled int
 	backs                   map[*parkedHandBack]struct{}
 	handBacks               int
 	withholds               []*withheldHandBack
+	stored                  uint64
 
 	// intake is the intake running now, stop stops it, subject is the deliver subject its
 	// take-over bound the durable to, client is its NATS client, whose connection a test closes
@@ -122,19 +125,22 @@ type intakeRun struct {
 // is the wall clock plus the moves made on it: the test's (advance, runUntil) and, once the test
 // sets a jump, one at each reading the intake makes (jumps). A timer armed on it fires only at a
 // move, never by itself, and a deadline can come due by wall time: the next move of any size then
-// fires it. It counts the calls the intakes defer on it (deferrals).
+// fires it. It counts the calls the intakes defer on it (deferrals), and signals each call deferred
+// and each call made on the rig's changes.
 type intakeClock struct {
 	*clocktest.Fake
-	mu   sync.Mutex
-	jump time.Duration
+	mu      sync.Mutex
+	jump    time.Duration
+	changes *rigChanges
 	// deferred counts the calls the intakes deferred (AfterFunc), every intake of the test's
 	// included, and made those of them whose call has returned.
 	deferred, made int
 }
 
-// newIntakeClock is a fake clock at the wall clock's moment, with nothing armed on it.
-func newIntakeClock() *intakeClock {
-	return &intakeClock{Fake: clocktest.Held()}
+// newIntakeClock is a fake clock at the wall clock's moment, with nothing armed on it, that
+// signals its deferrals on changes.
+func newIntakeClock(changes *rigChanges) *intakeClock {
+	return &intakeClock{Fake: clocktest.Held(), changes: changes}
 }
 
 // Now is the intake's reading of the clock (Intake.clock): the fake's moment, after the clock has
@@ -152,17 +158,22 @@ func (c *intakeClock) Now() time.Time {
 // AfterFunc is the intake's deferred call (Intake.clock, Intake.startLater): f armed on the fake d
 // from its moment, counted as deferred, and as made once f has returned (deferrals). The move that
 // fires it waits for f to return, so the call is counted made when that move returns, and the
-// starting point f queues is on its project's runner by then.
+// starting point f queues is on its project's runner by then. It signals the deferral once the call
+// is armed, and the call made once it is counted, so a wait that reads either count, or what is
+// armed on the clock, asks again then.
 func (c *intakeClock) AfterFunc(d time.Duration, f func()) clock.Timer {
 	c.mu.Lock()
 	c.deferred++
 	c.mu.Unlock()
-	return c.Fake.AfterFunc(d, func() {
+	timer := c.Fake.AfterFunc(d, func() {
 		f()
 		c.mu.Lock()
-		defer c.mu.Unlock()
 		c.made++
+		c.mu.Unlock()
+		c.changes.signal()
 	})
+	c.changes.signal()
+	return timer
 }
 
 // advance moves the clock by, firing every call deferred and every hand-back parked that is due by
@@ -240,8 +251,10 @@ type parkedHandBack struct {
 // once. Once the rig has begun to stop run (stopping), it arms nothing and answers false, logging
 // nothing, as delivery's own hand-back refuses once a stop has begun (handBackOwn). A test's request
 // to withhold a hand-back (withhold) that m is arms nothing until the test lets it go (release).
+// It signals the rig's changes as it returns (rigChanges).
 func (r *intakeRig) park(run *intakeRun, m delivery.HeldMessage, back time.Duration) bool {
 	seq, _ := deliveryOf(m.Msg)
+	defer r.changes.signal()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if run.stopping {
@@ -266,8 +279,9 @@ func (r *intakeRig) park(run *intakeRun, m delivery.HeldMessage, back time.Durat
 
 // handBack hands parked's message back with no delay (delivery.HeldMessage.HandBackAfter), so NATS
 // redelivers it at once: the function of its timer on the rig's clock. It hands nothing back once a
-// stop has dropped parked (stopping).
+// stop has dropped parked (stopping). It signals the rig's changes once the message is back.
 func (r *intakeRig) handBack(parked *parkedHandBack) {
+	defer r.changes.signal()
 	r.mu.Lock()
 	_, still := r.backs[parked]
 	delete(r.backs, parked)
@@ -279,8 +293,10 @@ func (r *intakeRig) handBack(parked *parkedHandBack) {
 
 // stopping marks run as an intake the rig has begun to stop, so its hand-backs are refused from here
 // on (park), and drops each hand-back it parked, withheld ones included, stopping its timer: the next
-// take-over redelivers their messages from the durable's ack floor.
+// take-over redelivers their messages from the durable's ack floor. It signals the rig's changes as
+// it returns.
 func (r *intakeRig) stopping(run *intakeRun) {
+	defer r.changes.signal()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	run.stopping = true
@@ -367,9 +383,11 @@ func (w *withheldHandBack) await() (seq uint64, due time.Time) {
 // has reached that time already, release hands the message back itself with no delay, as handBack
 // does, on the caller's goroutine before it returns, so the rig never holds it parked with nothing
 // armed. A hand-back a stop dropped is not armed: the take-over has delivered its message again. A
-// request whose hand-back the rig has not parked yet is withdrawn.
+// request whose hand-back the rig has not parked yet is withdrawn. It signals the rig's changes as
+// it returns.
 func (w *withheldHandBack) release() {
 	r := w.rig
+	defer r.changes.signal()
 	due := func() *parkedHandBack {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -398,11 +416,13 @@ func (w *withheldHandBack) release() {
 }
 
 // newIntakeRig opens the test's database and NATS account, and sends the lines of every intake it
-// starts to a buffer the test reads. It starts no intake (start).
+// starts to a buffer the test reads, signalling the rig's changes at each line (signalledLog). It
+// starts no intake (start).
 func newIntakeRig(t *testing.T) *intakeRig {
 	t.Helper()
+	changes := &rigChanges{}
 	logs := &logtest.Buffer{}
-	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
 	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
@@ -419,7 +439,8 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	}
 	return &intakeRig{
 		t: t, database: database, publisher: publisher, leases: leases, wake: make(chan struct{}, 1),
-		clock: newIntakeClock(), logs: logs, logger: logger, run: rigRun, backs: map[*parkedHandBack]struct{}{},
+		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, run: rigRun,
+		backs: map[*parkedHandBack]struct{}{},
 	}
 }
 
@@ -590,8 +611,10 @@ func (r *intakeRig) awaitTakeOver() {
 // (SettingsChannel, pglisten.Hub), and counts it: the intake's Run hears it on its wake loop, reads
 // the settings (SettingsChanged) and tells the rig (Intake.wakeHandled), so quiet and awaitWakes
 // wait for it to be handled. As the listener's, a wake that finds one still waiting to be heard
-// adds none: the one waiting reads the settings after both.
+// adds none: the one waiting reads the settings after both. It signals the rig's changes as it
+// returns.
 func (r *intakeRig) wakeUp() {
+	defer r.changes.signal()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	select {
@@ -601,8 +624,10 @@ func (r *intakeRig) wakeUp() {
 	}
 }
 
-// handledWake is each intake's Intake.wakeHandled: it counts a wake the intake has handled.
+// handledWake is each intake's Intake.wakeHandled: it counts a wake the intake has handled, and
+// signals the rig's changes once it has.
 func (r *intakeRig) handledWake() {
+	defer r.changes.signal()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.wakesHandled++
@@ -731,15 +756,20 @@ func (r *intakeRig) holdRunner(key string) (release func()) {
 
 // rigState is what quiet reads of the rig before and after its barriers: the durable's counts of
 // the messages not yet delivered (pending) and of those delivered and not acknowledged
-// (ackPending), and its delivered and acknowledged consumer sequences, which each delivery and
-// each acknowledgement moves; whether the running intake has a message waiting on a runner, a call
-// queued for an owed read or a whole read in flight (busy); the hand-backs the rig holds parked and
-// how many it has parked; the deadlines armed on the rig's clock; the calls deferred and made; the
-// wakes sent, handled and waiting to be heard; and the log's length.
+// (ackPending), its delivered and acknowledged consumer sequences, which each delivery and each
+// acknowledgement moves, and the stream sequences of the newest message it delivered
+// (deliveredStream) and of its ack floor (acknowledgedStream); the highest stream sequence the
+// stream acknowledged a message of the rig's at (stored, publishEnvelope); whether the running
+// intake has a message waiting on a runner, a call queued for an owed read or a whole read in
+// flight (busy); the hand-backs the rig holds parked and how many it has parked; the deadlines
+// armed on the rig's clock; the calls deferred and made; the wakes sent, handled and waiting to
+// be heard; and the log's length.
 type rigState struct {
 	pending                               uint64
 	ackPending                            int
 	delivered, acknowledged               uint64
+	deliveredStream, acknowledgedStream   uint64
+	stored                                uint64
 	busy                                  bool
 	parked, handBacks, armed              int
 	deferred, made                        int
@@ -748,10 +778,26 @@ type rigState struct {
 }
 
 // idle reports whether s is a state quiet answers true for, once it holds across the barriers:
-// every message delivered, the only messages not acknowledged the hand-backs the rig holds parked,
-// nothing in hand, and every wake sent handled.
+// every message delivered, the durable past every message of the rig's the stream acknowledged
+// (received), the only messages not acknowledged the hand-backs the rig holds parked, nothing in
+// hand, and every wake sent handled.
 func (s rigState) idle() bool {
-	return s.pending == 0 && s.ackPending == s.parked && !s.busy && s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
+	return s.pending == 0 && s.received() && s.ackPending == s.parked && !s.busy && s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
+}
+
+// received reports whether the durable has taken every message the stream acknowledged to the
+// rig (stored): its ack floor is at stored or past it, or, where the rig holds a hand-back parked,
+// so that the floor stays below the parked message, it has delivered through stored. The
+// durable's count of messages not delivered (pending) does not say so:
+// nats-server acknowledges a publish before it signals the stream's consumers of the message, from
+// a goroutine of the stream's own (server/stream.go, processJetStreamMsg and
+// signalConsumersLoop), and a consumer counts the message as pending only at that signal
+// (server/consumer.go, processStreamSignal; its info recounts only a count above 0,
+// checkNumPending). Between the two the durable answers nothing pending, nothing waiting for its
+// ack and nothing delivered past the message before, while the intake has nothing in hand
+// (TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted).
+func (s rigState) received() bool {
+	return s.acknowledgedStream >= s.stored || (s.parked > 0 && s.deliveredStream >= s.stored)
 }
 
 // state reads the rig's state (rigState) as it stands. It fails the test where the rig's intakes
@@ -761,7 +807,8 @@ func (r *intakeRig) state() rigState {
 	r.t.Helper()
 	info := r.consumerInfo()
 	s := rigState{pending: info.NumPending, ackPending: info.NumAckPending, delivered: info.Delivered.Consumer,
-		acknowledged: info.AckFloor.Consumer, armed: len(r.clock.Armed()), logged: r.logs.Len()}
+		acknowledged: info.AckFloor.Consumer, deliveredStream: info.Delivered.Stream, acknowledgedStream: info.AckFloor.Stream,
+		armed: len(r.clock.Armed()), logged: r.logs.Len()}
 	s.deferred, s.made = r.clock.deferrals()
 	in := r.intake
 	in.mu.Lock()
@@ -771,7 +818,7 @@ func (r *intakeRig) state() rigState {
 	}
 	in.mu.Unlock()
 	r.mu.Lock()
-	s.parked, s.handBacks = len(r.backs), r.handBacks
+	s.parked, s.handBacks, s.stored = len(r.backs), r.handBacks, r.stored
 	s.wakesSent, s.wakesHandled, s.wakesWaiting = r.wakesSent, r.wakesHandled, len(r.wake)
 	r.mu.Unlock()
 	if s.wakesHandled > s.wakesSent {
@@ -781,15 +828,17 @@ func (r *intakeRig) state() rigState {
 	return s
 }
 
-// quiet reports whether the rig is quiet: every message of the stream delivered, the only messages
-// not acknowledged the hand-backs the rig holds parked, withheld ones included, no message waiting
-// on a runner, no call queued for an owed read and no whole read in flight, every wake wakeUp sent
-// handled, and no work queued on a runner that has not run yet. The work a settings read, a
-// take-over, a deferred call or callRead queues shows in none of those counts until it starts, so
-// where the counts say quiet, quiet queues a barrier on settingsKey that queues one on each
-// configured project's runner (drainedAll), waits for the last of them to run, until the binary's
-// deadline, and answers true only where the counts are still those it read before the barriers. It
-// answers the state it read last too, for a wait's failure to print.
+// quiet reports whether the rig is quiet: every message of the stream delivered, the durable
+// acknowledged through the newest message of the rig's the stream acknowledged, or delivered
+// through it where a hand-back is parked (rigState.received), the only messages not acknowledged
+// the hand-backs the rig holds parked, withheld ones included, no message waiting on a runner, no
+// call queued for an owed read and no whole read in flight, every wake wakeUp sent handled, and no
+// work queued on a runner that has not run yet. The work a settings read, a take-over, a deferred
+// call or callRead queues shows in none of those counts until it starts, so where the counts say
+// quiet, quiet queues a barrier on settingsKey that queues one on each configured project's runner
+// (drainedAll), waits for the last of them to run, until the binary's deadline, and answers true
+// only where the counts are still those it read before the barriers. It answers the state it read
+// last too, for a wait's failure to print.
 func (r *intakeRig) quiet() (rigState, bool) {
 	r.t.Helper()
 	return r.quietBy(time.Time{})
@@ -826,9 +875,11 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
 // redelivery arms would then fall a minute past the clock. It answers false where the rig is quiet
 // with no deadline armed within what is left of jumps. deadline is the wall-clock deadline of the
 // wait, clamped to the binary's deadline (testwait.Bounded), which it hands to the shared wait's
-// bounded form (testwait.Holds) and to quiet's wait for its barriers (quietBy), which answers that
-// the rig is not quiet once that deadline has passed: so runUntil answers false once that deadline
-// passes, a barrier still waiting to run then included.
+// bounded form for a source that signals its changes (testwait.HoldsOnChange) and to quiet's wait
+// for its barriers (quietBy), which answers that the rig is not quiet once that deadline has
+// passed: so runUntil answers false once that deadline passes, a barrier still waiting to run then
+// included. The shared wait asks again at each change the rig signals (rigChanges), and at its
+// pace (testwait.Poll) where none comes.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
 	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
@@ -859,16 +910,70 @@ func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bo
 		jumped += by
 		return false
 	}
-	testwait.Holds(bound, testwait.Poll, step)
+	testwait.HoldsOnChange(bound, testwait.Poll, step, r.changes.next)
 	return held
 }
 
-// waitFor polls done until it holds, and fails the test with failure's message when within passes.
+// waitFor asks done through testwait.HoldsOnChange until it holds, again at each change the rig
+// signals (rigChanges) and every 25 ms where none comes, and fails the test with failure's message
+// when within passes.
 func (r *intakeRig) waitFor(within time.Duration, done func() bool, failure func() string) {
 	r.t.Helper()
-	if !testwait.Holds(within, 25*time.Millisecond, done) {
+	if !testwait.HoldsOnChange(within, 25*time.Millisecond, done, r.changes.next) {
 		r.t.Fatal(failure())
 	}
+}
+
+// rigChanges is the rig's broadcast of each change of its own state that its waits read: the log
+// its intakes write (signalledLog), the calls they defer on its clock and those made
+// (intakeClock.AfterFunc), the hand-backs it parks, hands back, lets go or drops (park, handBack,
+// release, stopping), the wakes it sends and those handled (wakeUp, handledWake), and the stream
+// sequence it records for a publish (publishEnvelope). next answers the channel the next change
+// closes, and the shared wait takes it before each question (testwait.HoldsOnChange), so a change
+// that lands while a condition reads the rig, or after, wakes the wait at once rather than at its
+// pace. Each change is signalled once it is in place, after the rig's lock is let go where the
+// change takes it, so the question it wakes reads it; a signal that finds nothing changed costs
+// the wait one more question. What the rig does not own signals nothing here, the durable's counts
+// in NATS, the rows in Postgres, the intake's own state and the fake daemons' reads among them,
+// and a wait reads those at its pace.
+type rigChanges struct {
+	mu sync.Mutex
+	// changed is the channel the next change closes: nil until a wait asks for it (next), so a
+	// change no wait waits for makes no channel.
+	changed chan struct{}
+}
+
+// next is the channel the rig's next change closes.
+func (c *rigChanges) next() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed == nil {
+		c.changed = make(chan struct{})
+	}
+	return c.changed
+}
+
+// signal closes the channel next answered, which wakes every wait that took it.
+func (c *rigChanges) signal() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.changed != nil {
+		close(c.changed)
+		c.changed = nil
+	}
+}
+
+// signalledLog is the writer of the rig's logger: it writes each line to the rig's log (logs) and
+// then signals the rig's changes, so a wait for a line asks again once the line is there.
+type signalledLog struct {
+	logs    *logtest.Buffer
+	changes *rigChanges
+}
+
+func (l signalledLog) Write(p []byte) (int, error) {
+	n, err := l.logs.Write(p)
+	l.changes.signal()
+	return n, err
 }
 
 // settled waits for the intake to have acknowledged every message the stream holds: it
@@ -920,34 +1025,42 @@ func (r *intakeRig) waitingOn(project string) int {
 	return in.waiting.projects[project]
 }
 
-// judgedOrWaiting reports whether every message the stream holds has been delivered, and each one
-// the durable has not acknowledged waits on project's runner (waitingOn) or is parked to come back
-// on the rig's clock (park), and answers what it read, for a wait's failure to print. A message
-// keyed beside the runner, to project's crowded key, has then been judged there (judgeCrowded): a
-// message judged there is acknowledged or handed back, and one not judged yet is neither and waits
-// on no runner's count. A message delivered and not keyed yet waits on no runner's count either, so
-// it is keyed by then. It reads the durable first, so a message that moves from the runner's count
-// to its acknowledgement meanwhile counts on the durable's side. The durable's counts are every
+// judgedOrWaiting reports whether the durable has delivered every message the rig stored (its
+// delivered stream sequence at or past stored, publishEnvelope), and each one the durable has not
+// acknowledged waits on project's runner (waitingOn) or is parked to come back on the rig's clock
+// (park), and answers what it read, for a wait's failure to print. The durable's count of messages
+// not delivered does not say every message was delivered: the server answers a publish before it
+// counts the message among the durable's pending ones (nats-server v2.15.1, stream.go:
+// processJetStreamMsg sends the PubAck, then queues the signal that signalConsumersLoop applies
+// through consumer.go's processStreamSignal), so between the two the durable counts none
+// (rigState.received). A message keyed beside the runner, to project's crowded key, has then been
+// judged there (judgeCrowded): a message judged there is acknowledged or handed back, and one not
+// judged yet is neither and waits on no runner's count. A message delivered and not keyed yet waits
+// on no runner's count either, so it is keyed by then. It reads the durable first, so a message
+// that moves from the runner's count to its acknowledgement meanwhile counts on the durable's side,
+// and a message stored meanwhile counts as not delivered. The durable's counts are every
 // project's, so it is for a test whose messages are all project's.
-//
-// Whether every message has been delivered is read from the durable's delivered sequence, against
-// the stream's last sequence read before it, as settledHolding reads it, and not from its pending
-// count alone: the server answers a publish before it counts the message among the durable's
-// pending ones (nats-server v2.15.1, stream.go: processJetStreamMsg sends the PubAck, then queues
-// the signal that signalConsumersLoop applies through consumer.go's processStreamSignal), so a
-// reading taken in that window finds nothing pending, nothing waiting for an ack and nothing
-// waiting on the runner, for a message the durable has not delivered yet.
 func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 	r.t.Helper()
-	last := r.lastStreamSeq()
 	info := r.consumerInfo()
 	waiting := r.waitingOn(project)
 	r.mu.Lock()
-	parked := len(r.backs)
+	parked, stored := len(r.backs), r.stored
 	r.mu.Unlock()
-	return fmt.Sprintf("delivered through stream sequence %d of %d, %d messages not delivered, %d not acknowledged, %d waiting on %s's runner, %d parked",
-			info.Delivered.Stream, last, info.NumPending, info.NumAckPending, waiting, project, parked),
-		info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == waiting+parked
+	read := fmt.Sprintf("%d messages not delivered, delivered through stream sequence %d of %d stored, %d not acknowledged, %d waiting on %s's runner, %d parked",
+		info.NumPending, info.Delivered.Stream, stored, info.NumAckPending, waiting, project, parked)
+	return read, info.NumPending == 0 && info.Delivered.Stream >= stored && info.NumAckPending == waiting+parked
+}
+
+// storedSeq is the highest stream sequence the stream acknowledged a message of the rig's at
+// (stored, publishEnvelope). A wait that needs every such message delivered reads the durable's
+// delivered stream sequence against it, since the durable's count of messages not delivered can be
+// 0 before it counts the newest (rigState.received says why). A wait reads the durable first and
+// this after, so a message stored meanwhile counts as not delivered.
+func (r *intakeRig) storedSeq() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stored
 }
 
 // lastStreamSeq is the stream sequence of the message published last.
@@ -1046,7 +1159,8 @@ func (r *intakeRig) publishIn(project, run, stateID string, at time.Time, more b
 }
 
 // publishMessage publishes message, a state message's payload as given, on project's state lane
-// through the listener's publish route, each with an id and a dedupe key of its own.
+// through the listener's publish route, each with an id and a dedupe key of its own
+// (publishEnvelope).
 func (r *intakeRig) publishMessage(project string, message map[string]any) {
 	r.t.Helper()
 	payload, err := json.Marshal(message)
@@ -1055,7 +1169,7 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 	}
 	r.published++
 	id := fmt.Sprintf("%s-%d-%d", r.t.Name(), r.published, time.Now().UnixNano())
-	if err := r.publisher.Publish(contracts.Envelope{
+	if err := r.publishEnvelope(contracts.Envelope{
 		EventID: id, Source: "agent", SourceEventID: id,
 		Topic:          contracts.LegionStateSubject(strings.ToLower(project)),
 		DedupeKey:      "legion-outbox:" + id,
@@ -1066,6 +1180,27 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 	}); err != nil {
 		r.t.Fatalf("publish the state message: %v", err)
 	}
+}
+
+// publishEnvelope publishes envelope on its topic as the listener's publish route does, through
+// the call bus.Client.Publish makes (PublishAckWithin, bounded by the client's publish bound), and
+// records the stream sequence the stream acknowledged it at (stored), so quiet waits for the
+// durable to take it (rigState.received), and signals the rig's changes once it has. An
+// acknowledgement with no sequence, a publish over core NATS, is an error: quiet could not wait for
+// that message.
+func (r *intakeRig) publishEnvelope(envelope contracts.Envelope) error {
+	ack, err := r.publisher.PublishAckWithin(r.t.Context(), envelope)
+	if err != nil {
+		return err
+	}
+	if ack.Sequence == 0 {
+		return fmt.Errorf("the stream acknowledged no sequence for the message on %s: it went over core NATS", envelope.Topic)
+	}
+	r.mu.Lock()
+	r.stored = max(r.stored, ack.Sequence)
+	r.mu.Unlock()
+	r.changes.signal()
+	return nil
 }
 
 // change is a change event of issue naming each change.
@@ -2478,7 +2613,7 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 		name := fmt.Sprintf("step %d (%s)", index+1, step.name)
 		clock.Store(&step.at)
 		daemon.serves(string(step.state))
-		if err := rig.publisher.Publish(step.envelope); err != nil {
+		if err := rig.publishEnvelope(step.envelope); err != nil {
 			t.Fatalf("%s: publish its message: %v", name, err)
 		}
 		rig.settled()

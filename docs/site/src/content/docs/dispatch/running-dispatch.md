@@ -404,9 +404,10 @@ Sign in, then open **Settings**:
 
 - **Projects**: create your first project, with a key such as `CORE` and a name.
 - **Projects → Default assignee**: name the person each project's unowned work lands on, in the
-  projects table's own column. An issue created with no assignee, by an agent on the shared token
-  and under no parent that names one, goes to that person, and so does every question on an issue
-  nobody holds. Every project names one, so the page moves a default from one person to another
+  projects table's own column. An issue created without `unassigned: true` or an assignee, by an
+  agent on the shared token and under no parent that names one, goes to that person. A question
+  without an explicit recipient on an unassigned issue also reaches that person. Every project
+  names one, so the page moves a default from one person to another
   and clears none. A person moves it here, and an agent names a project's first one in the call
   that creates the project.
 - **Projects → Default repository**: name the repository each project's work is done in, in the
@@ -432,6 +433,30 @@ Sign in, then open **Settings**:
   the deploy a pull request is credited to.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
+
+## Rewrite and Define
+
+Rewrite lets a person have an open question rewritten for them, and Define has the words they select defined ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite), [Define](/legion/dispatch/inbox-and-asks/#define)).
+Both are off until you set their model group, and on whenever it is set.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `DISPATCH_REVIEWER_RULES`: the rule sets a rewrite and a definition apply | a comma list of `noslop`, `phrases`, `reader_words` and `ask_parts` | `noslop,phrases,reader_words,ask_parts` |
+
+Their model group is `DISPATCH_REWRITE_DEFINE_MODEL_*`.
+It takes `_KIND` (`azure` or `anthropic`), `_ENDPOINT`, `_DEPLOYMENT` and `_TOKENS_PER_MINUTE`, and `_API_VERSION` and `_SCOPE` for `azure` or `_KEY_FILE` for `anthropic`.
+An `azure` group signs in with the same keyless Azure settings as the embedder.
+An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluster (localhost, a loopback address, or a Service name ending `.svc` or `.cluster.local`), since each call carries the group's key.
+The group is unset by default.
+A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
+
+Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
+Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent.
+Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
+So set well more: the group makes at most about ceiling / (bound + prompt) calls a minute.
+Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
+
+The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
 
 ## Health check
 
@@ -695,6 +720,46 @@ the webhook redelivery sweep's, is charged to no installation and is in no count
 call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
 does not charge. A read of a repository that is named `rate_limit` is counted.
 
+### Native cost receipts
+
+Dispatch also emits `github-native-cost-receipt/v1` JSON records to stderr from its one shared
+GitHub counter. The stream starts before its installation-sending clients, keeps one immutable
+execution ID across the interval, checkpoints every minute even without requests, and closes at
+orderly shutdown. Keep each participant's full stream from its opening receipt through its close
+or its first checkpoint after the approved interval, including requests that span a boundary. A
+restart is a new participant, even on the same host.
+
+The legacy own-call fields above remain counts. Native receipts keep HTTP-attempt counts,
+answered REST request units and received GraphQL primary points separate, by caller and
+installation. REST request units include answered 304 and `/rate_limit` requests; they do not
+claim charged REST points. A GraphQL price, including zero, is retained before pacing or an
+early error return and is not discarded by a reset change.
+
+Use the shared reader, built from its pinned checkout root, with an approved
+`github-native-cost-manifest/v1` manifest:
+
+```sh
+BIN=/absolute/owned/scratch/github-native-cost
+MANIFEST=/absolute/path/manifest.json
+go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+"$BIN" --manifest "$MANIFEST"
+```
+
+Run the binary directly, not with `go run`, to preserve `PASS`/exit 0, `FAIL`/exit 3 and
+`UNKNOWN`/exit 4. The manifest fixes the prospective half-open interval, deployed revision, App,
+caller, repositories, sending installations and separate native budgets before outcomes. Supply
+independent deployment/process membership for every eligible execution, including quiet senders,
+joins and leaves; do not derive that population from cost logs. The reader checks the supplied
+population against stream sequences, attempt pairing and start/closing coverage, but cannot
+authenticate the census or its approval. Missing membership or receipts, unknown installations,
+unfinished or unpriced judged-caller attempts and unbounded timeout penalties leave the result
+`UNKNOWN`, without a passing budget verdict. Boundary uncertainty is reported as lower/upper
+amounts: PASS requires every upper amount within budget; FAIL requires a lower amount above
+budget with complete evidence. Sampled installation usage is never a caller charge or budget,
+and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
+publishes the complete schemas, membership rules, JSON result fields and reusable
+PASS/FAIL/UNKNOWN fixtures.
+
 ## Behind a proxy
 
 A page's live updates ride one WebSocket per tab, `GET /ws/live`. A browser keeps WebSockets apart
@@ -744,12 +809,13 @@ one. Three things have to be true first; Dispatch checks the first for you.
   servers that are running in the database, with a fingerprint of each key that reveals nothing of
   it, and a server whose keys a running server does not share refuses to start: it logs why,
   naming the other server and the steps of [changing the session key](#changing-the-session-key),
-  and exits before it serves anything. Before it exits it waits up to 15 seconds and one more
-  report (5 seconds) for the other server to stop reporting in, so a server started right after
-  another was killed, which never removed itself from the database, starts once the killed
-  server's record lapses; a server that is running keeps reporting in and keeps it refused. A
-  rolling update to a changed key stalls the same way on the first new server while the old ones
-  keep serving. A server that stopped reporting in for longer than 15 seconds (frozen, or cut off
+  and exits before it serves anything.
+  Before it exits it waits up to the [registry's live window](/legion/dispatch/reference/limits/) and one more
+  [heartbeat interval](/legion/dispatch/reference/limits/) for the other server to stop reporting in,
+  so a server started right after another was killed, which never removed itself from the database, starts once the killed server's record lapses.
+  A server that is running keeps reporting in and keeps it refused.
+  A rolling update to a changed key stalls the same way on the first new server while the old ones keep serving.
+  A server that stopped reporting in for longer than the [registry's live window](/legion/dispatch/reference/limits/) (frozen, or cut off
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
@@ -762,25 +828,22 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 33 for the work it runs once across the servers, the
-intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
-up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 124
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
+A second server also costs connections, and Postgres counts them per server.
+Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
+for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for saving what people type in documents, for loading documents, for compacting documents,
+for the background fill of documents' display trees, for the health check, for publishing notifications,
+for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
 What a reader sees while two servers are serving:
@@ -864,9 +927,10 @@ earlier version again.
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
+Dispatch applies its database migrations every time it starts, before it serves anything.
+Servers starting together take turns, so a migration runs once.
+Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
@@ -900,21 +964,18 @@ ran, as the auto-deployer does, which goes back to the image that was running. A
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run, as you run its census. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), both run in a one-off pod of that image under the
+out, where the server would run. On the Kubernetes component
+(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
-Before you roll a new version out, you can see what its migrations will touch:
-
-```sh
-DATABASE_URL='<your database URL>' envoy-dispatch census
-```
-
-It reads the database without changing it, and reports each pending migration's tables, their
-sizes, and any long-running transactions in the way. Run before a deploy, it is a gate: a census
-that refuses, such as one counting rows a migration would rewrite, should fail the deploy before
-any server moves. Dispatch repairs rows it already holds in code, at start, for that reason.
+Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
+lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
+Dispatch applies each migration at start under a lock timeout, with retries.
+Each transactional migration also runs under a five-minute statement timeout, which it can change
+with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
+timeout. A migration that exceeds its timeout fails that start.
+Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
@@ -930,7 +991,7 @@ never happening: the one that adds each issue's repository (migration `0113`) ho
 until you clear the parent of an ancestor that still loads. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
-The release that moves live updates onto one WebSocket per tab and keys every write (INFRA-258)
+The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
@@ -952,23 +1013,24 @@ writes that table, so every broadcast send fails while the rest of that version 
 before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
-From that release on, every page write that could otherwise happen twice carries an
-`Idempotency-Key`, and Dispatch keeps each key's answer for 24 hours, so a change tried again after
-a lost answer, a timeout or an outage is made once. `PUT`, `DELETE`, and the sign-out
-(`POST /auth/logout`) carry no key; the first two are already idempotent and sign-out cannot create
-content twice. The `dispatch` command keys every `POST` and `PATCH` it makes. A page that has not
-heard back keeps trying and says so, and a script that calls the API itself can send a key of its
-own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
+From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
+Dispatch keeps each key's answer for 24 hours, so a change tried again after a lost answer, a timeout or an outage is made once.
+`PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
+The first two are already idempotent and sign-out cannot create content twice.
+The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
+Its delivery-rank read uses an unkeyed `POST`.
+A page that has not heard back keeps trying and says so.
+A script that calls the API itself can send a key of its own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
 
 The release that lets a project import its components from several repositories (migration
 `0117`) is deployed the same way: stop every server of the earlier version, or scale it to zero,
 before the new version starts, and never start a version older than it again. An older server
 cannot work with the new database: saving an architecture source fails with a server error, an
 import that changes a project's components fails, and an import of an empty architecture folder
-deletes the components of every source of the project. Its census refuses while any component
-belongs to a project with no architecture source, which only a change made directly in the
-database leaves behind; delete those rows on the version still running, then take the census
-again:
+deletes the components of every source of the project. That release's migration refuses while
+any component belongs to a project with no architecture source, which only a change made
+directly in the database leaves behind; delete those rows on the version still running, then
+start the new version again:
 
 ```sql
 delete from components c

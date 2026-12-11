@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -260,9 +262,10 @@ type SendInput struct {
 	// The listener stores it on the envelope (contracts.Envelope.Role), so that a different session
 	// that takes the role receives what the holder did not read, and keeps the message for the
 	// role's next holder when the role's claim names another session than the target when the
-	// send arrives (its 202). It takes the mark from Dispatch's own identity alone, so such a send
-	// is made on that identity only (WithAccountTokenFile or WithGoogleIdentity, Send); a client
-	// that presents no identity refuses it (ErrNoListenerIdentity) and logs it at Error.
+	// send arrives (its 202). It takes the mark from Dispatch's own identity alone, as it takes every
+	// send's source dispatch, so a send is made on that identity only (WithAccountTokenFile or
+	// WithGoogleIdentity, Send); a client that presents no identity refuses every send, this one
+	// among them (ErrNoListenerIdentity), and logs it at Error.
 	Role string
 }
 
@@ -409,9 +412,10 @@ func WithHTTPClient(httpClient *http.Client) Option {
 // by its own exp before presenting it, so a token the kubelet did not rewrite in time is never
 // sent to earn a 401 (accountTokenFromFile). A call whose token could not be read, or that the
 // listener answered 401, reads the file again and is made once more (do). It is presented in
-// WithToken's bearer's place, which is then presented only on a call that carries no role mark
-// and whose account token the listener did not take on two tries, and it is what lets a send
-// carry its role mark (SendInput.Role).
+// WithToken's bearer's place, which is then presented only on a call that is no send (a read, an
+// unsubscribe) and whose account token the listener did not take on two tries, and it is what
+// lets a send carry the source dispatch and its role mark (SendInput.Role): a client with neither
+// it nor WithGoogleIdentity makes no send (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
 	return func(c *Client) { c.identity = tokenFile(path) }
 }
@@ -546,16 +550,25 @@ func (b windowedBody) Close() error {
 // the call on its identity token. A try whose token could not be presented, or that the listener
 // answered 401, is made once more on a fresh token: the token file read again, where the kubelet
 // rewrites a projected token in place, or a Google token minted again, the refused one dropped
-// (listenerIdentity.forget). A call that still has no token the listener takes is made on the
-// shared token (WithToken), with a WARN line, when the client holds one and the call carries no
-// role mark (marked unset): a listener that does not verify Dispatch's identity yet - one of the
-// release before, still serving while a deploy rolls - takes the shared token, and nothing of such
-// a call needs Dispatch's identity. A marked call - a send for a role (Send) - is never made on the
-// shared token, since the listener takes the role mark from Dispatch's identity alone and a send
-// without it is not copied when the role moves: it ends with the second try's answer, logged at
-// Error, and the delivery records that failure. A 401 is answered before the listener's route runs
-// (cmd/listener, apiAuth), so a try it answered did nothing and the next is no repeat.
-func (c *Client) do(route string, marked bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+// (listenerIdentity.forget). A call that still has no token the listener takes ends with the
+// second try's answer, logged at Error, when it is made on Dispatch's identity alone
+// (identityAlone set) or the client holds no shared token. A send (Send) is made on that identity
+// alone: it carries the source dispatch, and a send for a role its role mark, which the listener
+// takes from Dispatch's identity alone, so it is never made on another credential, and the
+// delivery records its failure. Any other call - a read, an unsubscribe - is made on the shared
+// token (WithToken), with a WARN line, where the client holds one: a listener that does not verify
+// Dispatch's identity yet - one of the release before, still serving while a deploy rolls - takes
+// the shared token, and nothing of such a call needs Dispatch's identity. A 401 is answered before
+// the listener's route runs (cmd/listener, apiAuth), so a try it answered did nothing and the next
+// is no repeat.
+//
+// A try the listener answered 503 with listenerwire.CodeIdentityUnchecked, which says it could not
+// check the identity token, is made again on Dispatch's identity after that answer's Retry-After,
+// while the client's window (CallWindow, WithTimeout), counted from the call's start, holds the
+// wait (identityUnchecked). That 503 is given before any route runs too, so the next try is no
+// repeat, and it is no refusal of the token, so it never sends the call to the shared token.
+func (c *Client) do(ctx context.Context, route string, identityAlone bool, build func() (*http.Request, error), transport func(error) error) (*http.Response, error) {
+	began := c.clock.Now()
 	try := func(shared bool) (*http.Response, error) {
 		request, err := build()
 		if err != nil {
@@ -570,18 +583,37 @@ func (c *Client) do(route string, marked bool, build func() (*http.Request, erro
 		}
 		return response, nil
 	}
-	response, err := try(false)
+	// tryIdentity makes the call once, and, for a client that presents Dispatch's identity, again
+	// while the listener answers that it could not check the token and the call's window holds
+	// the wait it names.
+	tryIdentity := func() (*http.Response, error) {
+		for {
+			response, err := try(false)
+			if !c.presentsIdentity() {
+				return response, err
+			}
+			wait, unchecked := identityUnchecked(response, err)
+			if !unchecked || wait >= c.window-c.clock.Now().Sub(began) {
+				return response, err
+			}
+			if c.clock.Sleep(ctx, wait) != nil {
+				return response, err
+			}
+			closeBody(response)
+		}
+	}
+	response, err := tryIdentity()
 	if !c.presentsIdentity() || !identityNotTaken(response, err) {
 		return response, err
 	}
 	closeBody(response)
 	c.identity.forget()
-	if response, err = try(false); !identityNotTaken(response, err) {
+	if response, err = tryIdentity(); !identityNotTaken(response, err) {
 		return response, err
 	}
-	if marked || c.apiToken == "" {
+	if identityAlone || c.apiToken == "" {
 		c.logger.Error("dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential",
-			"route", route, "role_mark", marked, "refusal", identityRefusal(response, err))
+			"route", route, "identity_alone", identityAlone, "refusal", identityRefusal(response, err))
 		return response, err
 	}
 	closeBody(response)
@@ -589,6 +621,46 @@ func (c *Client) do(route string, marked bool, build func() (*http.Request, erro
 		"route", route, "refusal", identityRefusal(response, err))
 	return try(true)
 }
+
+// identityUncheckedBodyLimit bounds what identityUnchecked reads of a 503's body: the listener's
+// answer is one short JSON object (listenerwire.APIError).
+const identityUncheckedBodyLimit = 64 << 10
+
+// identityUnchecked reports whether a try was answered 503 with listenerwire.CodeIdentityUnchecked
+// and a Retry-After that strconv.Atoi reads as one second or more, and that wait, capped at the
+// longest time.Duration so it cannot wrap round to a short one. It reads the body of a 503 with
+// such a Retry-After, up to identityUncheckedBodyLimit, and puts back what it read; when that read
+// fails it reports false, and the body put back ends in the read's error, as the one it replaced did.
+func identityUnchecked(response *http.Response, err error) (time.Duration, bool) {
+	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
+		return 0, false
+	}
+	seconds, parseErr := strconv.Atoi(response.Header.Get("Retry-After"))
+	if parseErr != nil || seconds < 1 {
+		return 0, false
+	}
+	read, readErr := io.ReadAll(io.LimitReader(response.Body, identityUncheckedBodyLimit))
+	_ = response.Body.Close()
+	if readErr != nil {
+		response.Body = io.NopCloser(io.MultiReader(bytes.NewReader(read), failedRead{err: readErr}))
+		return 0, false
+	}
+	response.Body = io.NopCloser(bytes.NewReader(read))
+	var body listenerwire.APIError
+	if json.Unmarshal(read, &body) != nil || body.Code != listenerwire.CodeIdentityUnchecked {
+		return 0, false
+	}
+	if int64(seconds) > math.MaxInt64/int64(time.Second) {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
+// failedRead is a reader whose every read fails with err: identityUnchecked puts it back after
+// the bytes of a body whose read failed.
+type failedRead struct{ err error }
+
+func (r failedRead) Read([]byte) (int, error) { return 0, r.err }
 
 // transportCause is err, a call's failure roundTrip answered, as do hands it to transport:
 // redact.Cause of it over the base URL, and where the client's window ended the call
@@ -727,7 +799,7 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 		return nil, fmt.Errorf("encode POST /v1/interests/unsubscribe body: %w", err)
 	}
 	const route = "POST /v1/interests/unsubscribe"
-	response, err := c.do(route, false, func() (*http.Request, error) {
+	response, err := c.do(ctx, route, false, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(
 			ctx, http.MethodPost, c.baseURL+"/v1/interests/unsubscribe", bytes.NewReader(body),
 		)
@@ -955,7 +1027,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 // reads alike however it was asked. A transport failure is ErrUnavailable and ErrUnreachable
 // both: no listener answered it (unreachable).
 func (c *Client) get(ctx context.Context, route, query string) (*http.Response, error) {
-	return c.do("GET "+route, false, func() (*http.Request, error) {
+	return c.do(ctx, "GET "+route, false, func() (*http.Request, error) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+route+query, nil)
 		if err != nil {
 			return nil, fmt.Errorf("%w: build GET %s request: %v", ErrUnavailable, route, err)
@@ -1007,13 +1079,14 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // reason alone (listenerResponseError). A send for a role (SendInput.Role) that the listener kept
 // for the role's next holder is its 202, which names the kept copy (keptSend).
 //
-// A send for a role carries its role mark, which the listener takes from Dispatch's own identity
-// alone, so it is made on that identity and never on the shared token (do, marked): a send the
-// listener's authentication refused on two tries fails here, naming the role, and the delivery
-// records it. A client that presents no identity (neither WithAccountTokenFile nor
-// WithGoogleIdentity) cannot mark the send, so it refuses it (ErrNoListenerIdentity, logged at Error)
-// rather than make it unmarked: the session that takes the role from the target would not
-// receive an unmarked one.
+// Every send carries the source dispatch (sendSource), and a send for a role its role mark, which
+// the listener takes from Dispatch's own identity alone, so every send is made on that identity
+// and never on the shared token (do, identityAlone): a send the listener's authentication refused
+// on two tries fails here, naming the send, and the delivery records it. A client that presents no
+// identity (neither WithAccountTokenFile nor WithGoogleIdentity) refuses every send before any
+// listener call (ErrNoListenerIdentity, logged at Error): the listener refuses the source dispatch
+// from every other credential, and a send for a role made unmarked would not reach the session
+// that takes the role from the target.
 func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) {
 	message := input.EnvelopeMessage()
 	send := listenerwire.SendRequest{
@@ -1036,11 +1109,10 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		}
 		send.ExpectsReply = expectsReply
 	}
-	marked := input.Role != ""
-	if marked && !c.presentsIdentity() {
-		err := fmt.Errorf("%w (a send for role %s to %s)", ErrNoListenerIdentity, input.Role, input.TargetSession)
-		c.logger.Error("dispatch: a send for a role is refused: this Dispatch presents no identity to the Envoy listener",
-			"role", input.Role, "target_session", input.TargetSession, "error", err.Error())
+	if !c.presentsIdentity() {
+		err := fmt.Errorf("%w (%s)", ErrNoListenerIdentity, input.described())
+		c.logger.Error("dispatch: a send is refused: this Dispatch presents no identity to the Envoy listener",
+			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
 	send.Role = input.Role
@@ -1051,13 +1123,14 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	// written records that this client finished putting the request on the wire, which is what
 	// separates a listener that went quiet (the envelope may be published) from a connection
 	// that never came up (nothing was). Both surface as the same client-timeout error. It is
-	// cleared as each request is built, so a second try after a 401 is judged by its own write:
-	// the 401 came from the listener's authentication, before any route ran.
+	// cleared as each request is built, so a try after a 401 or after an identity_unchecked 503 is
+	// judged by its own write: either answer came from the listener's authentication, before any
+	// route ran.
 	var written atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
 	})
-	response, err := c.do("POST /v1/messages/send", marked, func() (*http.Request, error) {
+	response, err := c.do(ctx, "POST /v1/messages/send", true, func() (*http.Request, error) {
 		written.Store(false)
 		request, err := http.NewRequestWithContext(
 			ctx, http.MethodPost, c.baseURL+"/v1/messages/send", bytes.NewReader(encoded),
@@ -1080,9 +1153,9 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	switch {
 	case response.StatusCode == http.StatusAccepted:
 		return keptSend(response)
-	case marked && response.StatusCode == http.StatusUnauthorized:
-		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send for role %s: the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and a send for a role is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-			ErrUnavailable, input.Role, listenerResponseError(response))
+	case response.StatusCode == http.StatusUnauthorized:
+		return SendResult{}, fmt.Errorf("%w: POST /v1/messages/send (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and every send is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
+			ErrUnavailable, input.described(), listenerResponseError(response))
 	case response.StatusCode != http.StatusOK:
 		return SendResult{}, listenerResponseError(response)
 	}
@@ -1094,6 +1167,14 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
 		State: answer.State,
 	}, nil
+}
+
+// described names a send in the errors Send reports: its target, and its role where it has one.
+func (input SendInput) described() string {
+	if input.Role == "" {
+		return "a send to " + input.TargetSession
+	}
+	return "a send for role " + input.Role + " to " + input.TargetSession
 }
 
 // keptSend reads the send route's 202, a send for a role the listener kept for the role's next

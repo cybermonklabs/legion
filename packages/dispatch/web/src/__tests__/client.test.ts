@@ -1,16 +1,19 @@
 import { expect, jest, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
+import { isText } from "../api/artifact-version";
 import {
   AnswerNotKeptError,
   ApiError,
   apiErrorMessage,
+  commentBodyRequest,
   createApiClient,
   type FetchImplementation,
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
   isDocumentSchemaError,
+  isPreconditionFailed,
   isReferencesTimeout,
   isRetryableQueryError,
   isSearchTimeout,
@@ -539,19 +542,38 @@ test("a caller's signal still aborts", async () => {
 });
 
 // A version's bytes can be a large file on a slow line: its download is the one GET with no
-// deadline.
-test("a version download carries no deadline", async () => {
+// deadline. A stored file's version is its bytes whatever their type: Dispatch names them an
+// attachment (`serveFileVersion`) and a document version's JSON never, so a file saved as JSON,
+// which can spell a document version holding "", stays the bytes it holds, and a document
+// version's own JSON holding "" is its text.
+test("a version download carries no deadline, and a file saved as JSON stays its bytes", async () => {
+  const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
   await onFakeClock(async () => {
     const stub = heldFetch();
     const api = createApiClient(stub.fetch);
 
-    const download = api.getArtifactVersion("artifact-1", 3);
+    const download = api.getArtifactVersion("artifact-1", 1);
     jest.advanceTimersByTime(10 * 60_000);
     expect(stub.requests[0]?.init?.signal).toBeUndefined();
-    stub.answer(new Response(new Blob(["bytes"]), { headers: { "Content-Type": "image/png" } }));
+    stub.answer(
+      new Response(storedFile, {
+        headers: {
+          "Content-Disposition": `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`,
+          "Content-Type": "application/json",
+        },
+      })
+    );
 
-    expect(await download).toMatchObject({ mime: "image/png", version: 3 });
+    const file = await download;
+    if (isText(file)) throw new Error(`a file saved as JSON read as text: ${JSON.stringify(file)}`);
+    expect(file).toMatchObject({ mime: "application/json", version: 1 });
+    expect(await file.blob.text()).toBe(storedFile);
   });
+
+  const texts = createApiClient(stubFetch(() => Response.json({ markdown: "", number: 2 })).fetch);
+  const empty = await texts.getArtifactVersion("artifact-1", 2);
+  expect(isText(empty)).toBe(true);
+  expect(empty).toMatchObject({ markdown: "", number: 2 });
 });
 
 test("API client does not invoke its default fetch as a client method", async () => {
@@ -642,23 +664,89 @@ test("API client sends the documented method and JSON body for mutations", async
   });
 });
 
-test("API client sends comment edits to their endpoint, and the reopen with no body at all", async () => {
+// A save of a comment's edit is a `PUT` of its body held to the ETag the editor read, which it
+// sends as `If-Match`; a `PUT` sends no key, so the request names none even where its bounds do.
+test("API client saves a comment's body held to its ETag, and sends the reopen with no body at all", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
 
-  await api.editComment("comment-1", { body: "Revised comment" }, keyed("write-1"));
+  await api.saveCommentBody(
+    commentBodyRequest(
+      "comment-1",
+      { blocks: [{ from: 0, id: "b1" }], body: "Revised comment" },
+      '"7"'
+    ),
+    keyed("write-1")
+  );
   await api.reopenComment("comment-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["PATCH", "/api/v1/comments/comment-1"],
+    ["PUT", "/api/v2/comments/comment-1/body"],
     ["POST", "/api/v1/comments/comment-1/reopen"],
   ]);
-  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({ body: "Revised comment" });
+  const saved = new Headers(stub.requests[0]?.init?.headers);
+  expect({
+    body: JSON.parse(stub.requests[0]?.body as string),
+    ifMatch: saved.get("If-Match"),
+    key: saved.get("Idempotency-Key"),
+  }).toEqual({
+    body: { blocks: [{ from: 0, id: "b1" }], body: "Revised comment" },
+    ifMatch: '"7"',
+    key: null,
+  });
   // `POST /api/v1/comments/{id}/reopen` takes no request body: the route reads the person from
   // the caller's own credential (`comment_actions.go`), so the document declares none for it and
   // the client sends none, which leaves the request without a body and without a Content-Type.
   expect(stub.requests[1]?.body).toBeUndefined();
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
+});
+
+// The revision of a comment's body travels only as the read's strong ETag, so the read answers
+// that header beside the body, and a read with no strong ETag names nothing a save could be held
+// to, so it rejects rather than answering a body.
+test("API client reads a comment's body with the ETag it was answered under, and refuses one with none or a weak one", async () => {
+  const body = {
+    blocks: [{ from: 0, id: "b1", text: "Alpha.", to: 6 }],
+    body: "Alpha.",
+    id: "comment-1",
+    indexed: true,
+  };
+  const answered = (etag: string | undefined) =>
+    stubFetch(() => Response.json(body, etag === undefined ? {} : { headers: { ETag: etag } }));
+  const strong = answered('"7"');
+  expect(await createApiClient(strong.fetch).getCommentBody("comment-1")).toEqual({
+    answer: body,
+    etag: '"7"',
+  });
+  expect(strong.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/comments/comment-1/body"],
+  ]);
+  for (const etag of [undefined, 'W/"7"']) {
+    const read = createApiClient(answered(etag).fetch).getCommentBody("comment-1");
+    const refused = await outcome(read);
+    expect(refused).toBeInstanceOf(Error);
+  }
+});
+
+// A save of a comment's body whose If-Match is no longer the body's ETag is refused, and the
+// client names that refusal so the editor can read the comment again rather than offer a Retry.
+test("API client names a stale If-Match refusal of a comment body save", async () => {
+  const stub = stubFetch(() =>
+    Response.json(
+      { code: "PRECONDITION_FAILED", error: "If-Match names no ETag of this comment's body" },
+      { status: 409 }
+    )
+  );
+  const refused = await outcome(
+    createApiClient(stub.fetch).saveCommentBody(
+      commentBodyRequest("comment-1", { body: "Revised comment" }, '"6"'),
+      keyed("write-1")
+    )
+  );
+  expect({
+    named: isPreconditionFailed(refused),
+    other: isPreconditionFailed(new ApiError(409, { code: "POST_DELETED", error: "gone" })),
+  }).toEqual({ named: true, other: false });
 });
 
 test("API client sends project default repository requests to their route", async () => {
@@ -1191,6 +1279,15 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listIssueAskThreads("CORE-1");
   await api.getAsk("ask-1");
   await api.listMyAnswers({ limit: 50, offset: 100 });
+  await api.listMyAnswers({
+    project: ["CORE", "OPS"],
+    root: "CORE-1",
+    through_token: "reviewer",
+    since: "2026-01-01T00:00:00Z",
+    until: "2026-02-01T00:00:00Z",
+    limit: 10,
+    offset: 20,
+  });
   await api.listMyReplies({ limit: 50 });
   await api.listMyReplies({ issue: "CORE-1", limit: 200 });
   await api.listMyReplies({ artifact: "artifact-1", limit: 200 });
@@ -1264,6 +1361,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
     ["GET", "/api/v1/me/answers?limit=50&offset=100"],
+    [
+      "GET",
+      "/api/v1/me/answers?project=CORE&project=OPS&root=CORE-1&through_token=reviewer&since=2026-01-01T00%3A00%3A00Z&until=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
+    ],
     ["GET", "/api/v1/me/replies?limit=50"],
     ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
     ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],
@@ -1390,6 +1491,14 @@ const CLIENT_PLUMBING = new Set([
  *  writing anything a reload should resume, and sits outside the layer. */
 const UNKEYED_POSTS = new Set(["/auth/logout"]);
 
+/** The writes that make a request their press prepared and kept, so a Retry and a reload send it
+ *  as it went (`commentBodyRequest`), with the request each is called with in the census: no
+ *  stand-in argument names a route, so each is given one of its own route, and is judged as every
+ *  other write is. A `Map`, since the census looks up names it reads off the client. */
+const PREPARED_REQUESTS = new Map<string, unknown>([
+  ["saveCommentBody", commentBodyRequest("c-1", { body: "Census." }, '"1"')],
+]);
+
 /**
  * The one keyed write path, over every method the client has, found from the client itself rather
  * than from a list, so a write method added later is in the census without anyone naming it. Each
@@ -1427,11 +1536,14 @@ test("every write method of the client goes through the one keyed path", async (
   for (const name of methods) {
     const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
     const before = stub.requests.length;
+    const prepared = PREPARED_REQUESTS.get(name);
     try {
       const args =
-        name === "getAgentStreamHistory"
-          ? [anything, anything, new AbortController().signal]
-          : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+        prepared !== undefined
+          ? [prepared, anything]
+          : name === "getAgentStreamHistory"
+            ? [anything, anything, new AbortController().signal]
+            : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.

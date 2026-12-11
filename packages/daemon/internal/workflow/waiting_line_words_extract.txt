@@ -1,9 +1,9 @@
 # What the shipped texts outside packages/daemon say about where the waiting line puts an issue
 # whose work came back (record.WaitingLineBand), quoted verbatim.
 #
-# The check is in two halves, because a test that reads a shipped text puts that text in its
-# job's filter - a declared read applies to every compiled source file of a run - and an edit of
-# a docs or skill page would then start the whole daemon Go lane. The product half is
+# The check is in two halves, because a test that reads a shipped text needs that text in its
+# Bazel target's data, and an edit of a docs or skill page would then rerun every test of that
+# target. The product half is
 # packages/daemon/internal/workflow's TestTheShippedWordsNameTheWaitingLineBand, which reads the
 # files of packages/daemon itself and these sections beside them, and holds each to the constant
 # its list is about, so a renamed constant fails there whatever these texts say;

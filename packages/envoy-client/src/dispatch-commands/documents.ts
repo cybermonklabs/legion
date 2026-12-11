@@ -37,7 +37,7 @@ import {
   refuseOpenDecisionBlocks,
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
-import { approvalLine, documentPlaysPlan, liveBlocks } from "./document-targets";
+import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
@@ -58,7 +58,7 @@ import {
 } from "./stored-text";
 import { liveTextAsks, settledAskLines } from "./text-asks";
 import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
-import { readUploadedFile } from "./uploaded-file";
+import { newestVersion, readUploadedFile } from "./uploaded-file";
 
 /** How many characters of a block's text `dispatch doc-read --blocks` shows: enough to tell blocks
  *  apart without printing the document twice. */
@@ -340,6 +340,7 @@ export async function docReadCommand(
       ? ownerArguments.ref.id
       : undefined);
   const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
   if (optionalBoolean(args, "blocks") === true) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
@@ -353,6 +354,7 @@ export async function docReadCommand(
     const trailer = [
       ...(listed.token === undefined ? [] : [`Document token: ${listed.token}`]),
       `Document version: ${listed.version === null ? "none yet" : listed.version}`,
+      ...retired,
     ];
     return {
       text: `${listed.text}\n\n${trailer.join("\n")}`,
@@ -365,15 +367,24 @@ export async function docReadCommand(
           : { issue: resolved.issue?.key },
     };
   }
-  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name,
-  // INFRA-4071 R15) keeps the file's versions, and Dispatch serves each of them as its bytes, as
-  // it serves a file's. Only a version stored as bytes carries sha256 in the artifact's list of
-  // versions (the contract model.Version.SHA256 states in packages/envoy), so such a version is
-  // read as a file is; every other version of a document is read as its text.
-  const storedAsBytes =
-    version !== undefined &&
-    resolved.artifact.versions?.find((entry) => entry.number === version)?.sha256 !== undefined;
-  if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image" || storedAsBytes) {
+  // A document made from a file (a plan first sent as a .txt, then as Markdown under its name)
+  // keeps the file's versions, and Dispatch serves each of them as its bytes, as it serves a
+  // file's. Only a version stored as bytes carries sha256 in the artifact's list of versions (the
+  // contract model.Version.SHA256 states in packages/envoy), so such a version is read as a file
+  // is; every other version of a document is read as its text. At a cut Dispatch leaves out the
+  // kind of a document whose kind no record then gives (`Dispatch-As-Of-Absent`); where its newest
+  // version at the cut, the one of the highest number, stores bytes, it held them then, and its
+  // text route refuses it, so a read that names no version reads that newest version as a file too.
+  const kind: Artifact["kind"] | undefined = resolved.artifact.kind;
+  const versions = resolved.artifact.versions ?? [];
+  const probed =
+    version !== undefined
+      ? versions.find((entry) => entry.number === version)
+      : kind === undefined
+        ? newestVersion(versions)
+        : undefined;
+  const storedAsBytes = probed?.sha256 !== undefined;
+  if (kind === "file" || kind === "image" || storedAsBytes) {
     const { artifact } = resolved;
     return readUploadedFile(
       client,
@@ -387,7 +398,8 @@ export async function docReadCommand(
       version,
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
       shown,
-      cut
+      cut,
+      retired
     );
   }
   const documentPromise = client.docRead(resolved.artifact.id, version, cut);
@@ -402,7 +414,11 @@ export async function docReadCommand(
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
-  const approval = approvalLine(resolved.artifact, typeof resolved.issue?.closed_at === "string");
+  const approval = approvalLine(
+    resolved.artifact,
+    typeof resolved.issue?.closed_at === "string",
+    resolved.retired === true
+  );
   // A live read's markdown holds no ask's state or answer: each answered ask is named beside the
   // token, and each resolved one, from the text's asks (liveTextAsks). A version read prints the
   // stored bytes, which are the record a person approved, and names none.
@@ -415,6 +431,7 @@ export async function docReadCommand(
     ...("sha256" in document && document.sha256 !== undefined
       ? [`Content: sha256:${document.sha256}`]
       : []),
+    ...retired,
     ...(approval === undefined ? [] : [approval]),
   ];
   return {

@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/testdata/audit-mutants/*.patch TestEveryRequiredAuditControlIsDeclared compares the literal complete inventory with every actual patch header
-
 import (
 	"bufio"
 	"os"

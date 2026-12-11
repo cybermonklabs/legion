@@ -193,11 +193,12 @@ type loadedDaemonModule struct {
 var sharedDaemonModule loadedDaemonModule
 
 // loadDaemonModule loads the daemon's non-test packages with full type info and its declared top-level
-// test names once per test binary, shared by every typed reader inventory in this package.
+// test names once per test binary, shared by every typed reader inventory in this package. It loads
+// them from the checkout (moduleDir): go:embed refuses the links of a runfiles tree.
 func loadDaemonModule(t *testing.T) ([]*packages.Package, string, map[string]bool) {
 	t.Helper()
 	sharedDaemonModule.once.Do(func() {
-		root := filepath.Join("..", "..")
+		root := moduleDir(t)
 		loaded, err := packages.Load(&packages.Config{
 			Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 			Dir:  root,

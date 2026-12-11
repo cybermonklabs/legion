@@ -42,11 +42,14 @@ type Store struct {
 	Pool *pgxpool.Pool
 
 	// locking is the lock discipline migrate applies the broker's migrations under
-	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, and the clock its
-	// pause between attempts and its lock watch run on. Its zero value is production's,
-	// pgmigrate.LockTimeout on clock.Real(), and Open leaves it zero. A test of this package sets
-	// it on the Store it opened: a shorter Timeout, which Postgres counts as it counts
-	// production's, and a fake clock it moves past each pause.
+	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, the budget its
+	// timed-out attempts at its step on the version table and the pauses between them may spend,
+	// and the clock its pause between attempts, that budget and its lock watch run on. Its zero
+	// value is production's, pgmigrate.LockTimeout retried within pgmigrate.LockTimeoutRetryBudget
+	// on clock.Real(), and Open leaves it zero. A test of this package sets it on the Store it
+	// opened: a shorter Timeout, which Postgres counts as it counts production's, a shorter
+	// RetryBudget, so a holder that stays fails the boot within the test, and a fake clock it moves
+	// past each pause.
 	locking pgmigrate.Locking
 	// mu guards the lazily opened listener and work pools, and closed.
 	mu     sync.Mutex
@@ -183,7 +186,7 @@ func (s *Store) listenerPool() (*pgxpool.Pool, error) {
 	return opened, nil
 }
 
-// WorkPool returns the Store's one pool for exports and other background work.
+// WorkPool returns the Store's one pool for ReadGrantLog, the read behind GET /v1/grant-log.
 // Its four connections never borrow request capacity. Copying the request pool's
 // configuration keeps its connection hooks, sign-in and session defaults.
 func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
@@ -268,9 +271,11 @@ const versionTable = "broker_schema_migrations"
 
 // lockAndPin takes the explicit runner's transaction-level migration lock before
 // pinning tx (locking.Pin): lock_timeout at locking's Timeout (pgmigrate.LockTimeout in
-// production), the text settings, and session_authorization, role and search_path at the values
-// that RESET gives them, so every later statement of tx is bounded by that Timeout and resolves
-// broker_schema_migrations under those values, whatever session the pooled connection brings.
+// production), statement_timeout at pgmigrate.MigrationStatementTimeout, the text settings, and
+// session_authorization, role and search_path at the values that RESET gives them, so every later
+// statement of tx waits for a lock at most that Timeout, runs at most MigrationStatementTimeout,
+// and resolves broker_schema_migrations under those values, whatever session the pooled
+// connection brings.
 // Exec pins the transaction again after each migration's statements, so each later insert runs
 // pinned too. The pin comes after the advisory lock and not before it, because lock_timeout bounds
 // the wait for an advisory lock too: a pin before the lock would make a second migrate command
@@ -313,9 +318,10 @@ func (s *Store) checkVersions(ctx context.Context, migrations []pgmigrate.Migrat
 // the reset. A migration's own text can run a SET without LOCAL, and its stored code can call
 // set_config(…, false). Either one stays on the session past the commit, so without the reset the
 // pool's next caller would meet it. The reset runs DISCARD ALL, which also releases the session's
-// advisory locks. The runner acknowledges its session-class unlock before calling
-// this reset; an uncertain unlock instead discards the backend.
-// Connection options such as the database URL's search_path are reset too.
+// advisory locks. The explicit runner acknowledges its session-class unlock before
+// calling this reset; an uncertain unlock instead discards the backend.
+// The reset sets each setting back to its session default, and the store's connection options,
+// such as a search_path in the database URL, are those defaults, so the connection keeps them.
 //
 // The reset and the close run on a context that a cancelled ctx does not cancel, bounded by
 // pgmigrate.LockTimeout on the wall clock whatever the Store's Locking holds. Neither is a lock

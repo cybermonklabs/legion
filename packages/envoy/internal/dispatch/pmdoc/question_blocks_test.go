@@ -1,7 +1,5 @@
 package pmdoc
 
-//ci:reads packages/envoy/internal/dispatch/pmdoc/testdata/ask-block-scanner.json `packages/envoy/internal/dispatch/pmdoc/question_blocks_test.go#TestQuestionBlocksReadTheAskBlocksPmdocReads` reads it at testdata/ask-block-scanner.json: the corpus of the two block scanners, which `packages/contracts/src/dispatch-block-ref.test.ts` reads as well
-
 import (
 	"encoding/json"
 	"os"

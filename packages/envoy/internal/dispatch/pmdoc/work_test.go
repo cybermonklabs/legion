@@ -38,6 +38,7 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 
 	a, b, c, d, e := paragraph("one"), paragraph("two"), paragraph("three"), paragraph("four"), paragraph("five")
 	heading := &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0)}}, Children: b.Children}
+	heading2 := &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: d.Children}
 	longA, longB, longC := paragraph(strings.Repeat("a", 32)), paragraph(strings.Repeat("b", 32)), paragraph(strings.Repeat("c", 32))
 	edited := paragraph(strings.Repeat("b", 16) + "x" + strings.Repeat("b", 15))
 
@@ -89,14 +90,14 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 		},
 		{
 			// The live list has 2 children. The two equal paragraphs list 1 text each.
-			// The inserts build 3 paragraphs and 3 texts, and walk to index 2 (each text goes at 0).
-			name: "U1 append", run: update(document(a, b), document(a, b, c, d, e)), want: 2 + (1 + 1) + (3 + 3) + 2,
+			// The inserts build 3 paragraphs and 3 texts. ygo's search for index 2 is not counted.
+			name: "U1 append", run: update(document(a, b), document(a, b, c, d, e)), want: 2 + (1 + 1) + (3 + 3),
 		},
 		{
 			// The live list has 3 children. The kept ends list 1 text each. Deleting the middle
-			// run walks to index 1 and deletes 1 child. The inserts build 1 heading and 1 text,
-			// and walk to index 1 for the heading (its text goes at 0).
-			name: "U2 replace", run: update(document(a, b, c), document(a, heading, c)), want: 3 + (1 + 1) + (1 + 1) + (1 + 1) + 1,
+			// run deletes 1 child. The inserts build 1 heading and 1 text. ygo's searches for
+			// index 1 are not counted.
+			name: "U2 replace", run: update(document(a, b, c), document(a, heading, c)), want: 3 + (1 + 1) + 1 + (1 + 1),
 		},
 		{
 			// The live lists have 1 paragraph and 1 text. Neither end of the outer equality
@@ -106,16 +107,25 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 		},
 		{
 			// The live list has 5 children. The kept prefix lists 1 text per paragraph.
-			// Deleting the tail walks to index 2 and deletes 3 children.
-			name: "U4 delete tail", run: update(document(a, b, c, d, e), document(a, b)), want: 5 + (1 + 1) + (2 + 3),
+			// Deleting the tail deletes 3 children; ygo's search for index 2 is not counted.
+			name: "U4 delete tail", run: update(document(a, b, c, d, e), document(a, b)), want: 5 + (1 + 1) + 3,
 		},
 		{
 			// The live lists have 3 paragraphs and 1 text. Each outer end lists 1 text from
 			// its kept paragraph and 1 from the mismatching middle. Both ends of the remaining
 			// run are paragraphs, so the two equality factors list 1 text each. The text delete
-			// and insert each walk to index 16 and remove or insert 1 unit there.
+			// and insert each remove or insert 1 unit; ygo's searches for index 16 are not counted.
 			name: "U5 edit text", run: update(document(longA, longB, longC), document(longA, edited, longC)),
-			want: (3 + 1) + (1 + 1 + 1 + 1) + (1 + 1) + (16 + 1) + (16 + 1),
+			want: (3 + 1) + (1 + 1 + 1 + 1) + (1 + 1) + 1 + 1,
+		},
+		{
+			// Every other block changes type, as in TestUpdateIsLinearInTheBlockCount's replacing
+			// every other block, which counts 3 items a block. The live list has 4 children. The
+			// kept paragraph at the right end lists its 1 text, and so does the kept paragraph
+			// between the two runs. Each heading is a run of its own: it is deleted, and a
+			// paragraph and its text are inserted in its place.
+			name: "U6 replace every other block", run: update(document(heading, a, heading2, b), document(c, a, d, b)),
+			want: 4 + 1 + 1 + (1 + 1 + 1) + (1 + 1 + 1),
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

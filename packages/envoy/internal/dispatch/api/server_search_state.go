@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -90,18 +91,31 @@ type serverSearchState struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
-	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout of a
-	// search of the present runs under (searchFallbackAllowance); zero, which every server the
-	// deployment builds leaves it, means searchTimeoutFallbackBudget. A search at a cut keeps its
-	// own share of the bound (searchBoundsAtACut). Only a test sets it, so a row whose verdict
-	// needs the fallback to run is not a race against one second of wall clock.
+	// searchFallbackBudget overrides the keyword fallback's allowance for a search of the present.
+	// Zero, which every server the deployment builds leaves it, keeps searchTimeoutFallbackBudget
+	// after a meaning timeout with no hedge (searchFallbackAllowance), or the remaining time until
+	// the hedged search's original statement deadline (runHedgedMeaningSearch). A nonzero value
+	// sets that hedged deadline relative to the search's start, without changing the meaning bound.
+	// Only a test sets it, so a row that needs the fallback to finish need not race the wall clock.
+	// A search at a cut keeps its own share of the bound instead (searchBoundsAtACut), which
+	// searchCutKeywordBudget overrides.
 	searchFallbackBudget time.Duration
+	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
+	// statement and keyword fallback (searchBoundsAtACut); zero keeps searchStatementBound.
+	// Only a test sets it.
+	cutStatementBound time.Duration
+	// searchCutKeywordBudget overrides the part of that bound a search at a cut keeps for the
+	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
+	// server the deployment builds leaves it, keeps searchKeywordBudgetAtACut. Only a test sets it,
+	// so a row that needs the fallback to finish need not race the wall clock. A test that wrote
+	// searchKeywordBudgetAtACut instead would change the budget under every test beside it.
+	searchCutKeywordBudget time.Duration
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
 	termStats singleflight.Group
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
-	readWorkers *backgroundWork
+	readWorkers *duty.Work
 	// relatedRecordRetrying is how many records being retried in the background (retryRecord:
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.

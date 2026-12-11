@@ -21,6 +21,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -33,29 +35,35 @@ const (
 // Commit answers the full id of the commit BASELINE_SHA names (commitOf).
 func Commit(t testing.TB) string {
 	t.Helper()
-	return commitOf(t, Variable, "name the commit this build is compared with, such as "+
-		Variable+"=$(git merge-base origin/main HEAD) for a branch that lands on main, or the "+
-		"parent branch's head for a child stacked on it")
+	return commitOf(t, Variable, "name the commit this build is compared with. "+
+		"For an ordinary main-targeted comparison, use "+Variable+"=$(git merge-base origin/main HEAD). "+
+		"For a child stacked on another branch, use that branch's head. "+
+		"For a historical comparison, use the fixed commit named by the calling test's run command")
 }
 
 // MainCommit answers the full id of the commit MAIN_BASELINE_SHA names (commitOf).
 func MainCommit(t testing.TB) string {
 	t.Helper()
-	return commitOf(t, MainVariable, "name the commit of main's build, such as "+
-		MainVariable+"=$(git merge-base origin/main HEAD), the newest commit of main this branch holds")
+	return commitOf(t, MainVariable, "name the commit of main's build that the run command in the "+
+		"calling test's file sets "+MainVariable+" to")
 }
 
 // commitOf answers the full id of the commit the environment variable variable names. It fails
 // the test at once when the variable is unset or empty, naming the variable and telling the run
 // what advice says to name, and when git cannot read the commit, as in a shallow clone that does
-// not hold it. It runs git in the test's own working directory, which is inside the checkout.
+// not hold it. It runs git in the checkout's directory of the running test's package
+// (testcheckout.Dir): under go test that is the test's working directory, and under Bazel the
+// checkout the runfiles' .bazelrc links to, since the runfiles tree the test runs in is in no
+// repository.
 func commitOf(t testing.TB, variable, advice string) string {
 	t.Helper()
 	named := strings.TrimSpace(os.Getenv(variable))
 	if named == "" {
 		t.Fatalf("%s is unset: %s", variable, advice)
 	}
-	out, err := exec.Command("git", "rev-parse", "--verify", "--quiet", named+"^{commit}").Output()
+	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", named+"^{commit}")
+	cmd.Dir = testcheckout.Dir(t)
+	out, err := cmd.Output()
 	commit := strings.TrimSpace(string(out))
 	if err != nil || commit == "" {
 		t.Fatalf("%s=%s names no commit this checkout holds (git rev-parse --verify: %v)", variable, named, err)

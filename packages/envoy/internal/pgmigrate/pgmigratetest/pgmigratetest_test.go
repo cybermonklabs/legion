@@ -118,28 +118,7 @@ func TestCheckEmbedsEveryFileNamesWhyAnEntryIsMissing(t *testing.T) {
 	}
 }
 
-// The rule starts at its number: a migration below it needs no census, and the first one at it
-// without one is named with the file to add.
-func TestCheckCensusDeclaredFromNamesTheFirstMigrationFromItsNumberWithoutOne(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_a.up.sql": {Data: []byte("create table a (id integer)")},
-		"migrations/0002_b.up.sql": {Data: []byte("alter table a add column b integer")},
-	}
-	if err := CheckCensusDeclaredFrom(set, "migrations", 3); err != nil {
-		t.Errorf("CheckCensusDeclaredFrom from 3 = %v, want nil: no migration is numbered 3 or more", err)
-	}
-	err := CheckCensusDeclaredFrom(set, "migrations", 2)
-	if err == nil || !strings.Contains(err.Error(), "migration 0002_b.up.sql declares no census: add 0002_b.census.sql") {
-		t.Fatalf("CheckCensusDeclaredFrom from 2 = %v, want it to name 0002_b.up.sql and the file to add", err)
-	}
-	set["migrations/0002_b.census.sql"] = &fstest.MapFile{Data: []byte("-- a new nullable column: no row can violate it\nselect 0")}
-	if err := CheckCensusDeclaredFrom(set, "migrations", 2); err != nil {
-		t.Errorf("CheckCensusDeclaredFrom with the census = %v, want nil", err)
-	}
-}
-
-// A table the census's extractor finds that no migration up to it creates is named: either the
+// A table the extractor finds that no migration up to it creates is named: either the
 // migration names a table that does not exist or the extractor misread a statement. A rename
 // makes the new name known.
 func TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates(t *testing.T) {

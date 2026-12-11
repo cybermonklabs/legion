@@ -9,11 +9,16 @@ import {
   linkText,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { SendStoppedError } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { CHANGED_EDIT_LEAD, OFFER_LABELS } from "./composer-words";
+import {
+  CHANGED_EDIT_LEAD,
+  KEPT_EDIT_WORDS,
+  KEPT_REPLY_NOTE,
+  OFFER_LABELS,
+} from "./composer-words";
 import { useHeldSend, useHeldSends } from "./held-sends";
 import { GoneReply, type GoneReplyWords } from "./KeptReply";
 import type { SentDraft } from "./send-request";
@@ -101,15 +106,63 @@ export function DraftOffer({
 }
 
 /**
- * The reply the reader kept for a thread whose root its author deleted, where the host draws no
- * reply composer: the post keeps its place, but Dispatch takes no reply to it (`409
- * POST_DELETED`), so no Reply or Send goes on with the reply. Its own words are drawn instead,
- * from where the thread's reply composer kept them under `mutationKey` - typed and never sent
+ * The reply the reader kept for a thread that takes no reply, where the host draws no reply
+ * composer: its own words are drawn after the host's words for why (`lead`), from where the
+ * thread's reply composer kept them under `mutationKey` - typed and never sent
  * (`unsent-drafts.ts`, an inline reply's or a standing box's), or a send Dispatch refused or the
- * reader stopped (`held-sends.ts`) - saying the post was deleted and giving no word of it, with
- * Discard my draft, which drops them where they are kept. Nothing is sent. The margin's thread
- * card draws it under a deleted root (`ThreadCard`), and so does the Inbox's thread
- * (`ThreadBody`).
+ * reader stopped (`held-sends.ts`) - with Discard my draft, which drops them where they are kept.
+ * A send that ended without Dispatch's verdict says what became of it (`KEPT_REPLY_NOTE`): one a
+ * reload interrupted before any request of it went out was not sent, and any other may have been
+ * posted. Nothing is sent. It stands under a root its author deleted (`KeptReplyToDeleted`), and
+ * under a suggestion accepted or rejected, where no send of the reply is held (`ThreadCard`'s
+ * `KeptReplyToDecided`).
+ */
+export function KeptReplyOffer({
+  lead,
+  mutationKey,
+}: {
+  readonly lead: ReactNode;
+  readonly mutationKey: MutationKey;
+}): ReactNode {
+  const store = useHeldSends();
+  const unsent = useUnsentDrafts();
+  const name = composerNameOf(mutationKey);
+  const held = useHeldSend(mutationKey);
+  const typed = unsent.useUnsent(name);
+  const refused = held?.status === "refused" ? held : undefined;
+  const draft = refused?.draft.draft ?? typed;
+  if (draft === undefined) return null;
+  return (
+    <div className="mt-2">
+      <DraftOffer
+        body={draft.body}
+        drop={{
+          label: OFFER_LABELS.dropDraft,
+          press: () => {
+            if (refused !== undefined) store.discard(mutationKey);
+            else unsent.write(name, undefined);
+          },
+        }}
+        lead={lead}
+        note={
+          refused?.refusal instanceof SendInterruptedError
+            ? KEPT_REPLY_NOTE.interrupted
+            : refused?.refusal instanceof SendStoppedError
+              ? KEPT_REPLY_NOTE.unconfirmed
+              : undefined
+        }
+        replacement={draft.replacement}
+      />
+    </div>
+  );
+}
+
+/**
+ * The reply the reader kept for a thread whose root its author deleted (`KeptReplyOffer`): the
+ * post keeps its place, but Dispatch takes no reply to it (`409 POST_DELETED`), so no Reply or
+ * Send goes on with the reply. Its words say the post was deleted and give no word of it. The
+ * margin's thread card draws it under a deleted root (`ThreadCard`), and so does the Inbox's
+ * thread (`ThreadBody`).
  */
 export function KeptReplyToDeleted({
   actor,
@@ -125,57 +178,11 @@ export function KeptReplyToDeleted({
   readonly mutationKey: MutationKey;
   readonly parentKind: ReplyTarget["parentKind"];
 }): ReactNode {
-  const store = useHeldSends();
-  const unsent = useUnsentDrafts();
-  const name = composerNameOf(mutationKey);
-  const held = useHeldSend(mutationKey);
-  const typed = unsent.useUnsent(name);
-  const refused = held?.status === "refused" ? held : undefined;
-  const draft = refused?.draft.draft ?? typed;
-  if (draft === undefined) return null;
-  if (agentNames === "cache") {
-    return (
-      <div className="mt-2">
-        <DraftOffer
-          body={draft.body}
-          drop={{
-            label: "Discard my draft",
-            press: () => {
-              if (refused !== undefined) store.discard(mutationKey);
-              else unsent.write(name, undefined);
-            },
-          }}
-          lead={<GoneReply actor={actor} agentNames="cache" deleted parentKind={parentKind} />}
-          note={
-            refused?.refusal instanceof SendStoppedError
-              ? "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread."
-              : undefined
-          }
-          replacement={draft.replacement}
-        />
-      </div>
-    );
-  }
   return (
-    <div className="mt-2">
-      <DraftOffer
-        body={draft.body}
-        drop={{
-          label: "Discard my draft",
-          press: () => {
-            if (refused !== undefined) store.discard(mutationKey);
-            else unsent.write(name, undefined);
-          },
-        }}
-        lead={<GoneReply actor={actor} deleted parentKind={parentKind} />}
-        note={
-          refused?.refusal instanceof SendStoppedError
-            ? "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread."
-            : undefined
-        }
-        replacement={draft.replacement}
-      />
-    </div>
+    <KeptReplyOffer
+      lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
+      mutationKey={mutationKey}
+    />
   );
 }
 
@@ -192,6 +199,7 @@ export function KeptDraftOffers({
   changed,
   gone,
   goneTakes,
+  keptEdit,
   kind,
   offered,
   onDiscardChanged,
@@ -206,6 +214,10 @@ export function KeptDraftOffers({
   readonly gone: readonly GoneReplyDraft[];
   /** Where Use it here can put a draft of `gone` (`KeptDrafts.awayTakes`). */
   readonly goneTakes: KeptDrafts["awayTakes"];
+  /** Where the edit waiting beside the comment (`changed`) is one an older build kept: one the
+   *  comment does not hold (`notHeld`), or one whose read failed or was stopped (`unchecked`).
+   *  Its words say so (`KEPT_EDIT_WORDS`), never that the comment changed. */
+  readonly keptEdit?: "notHeld" | "unchecked";
   /** The kind the composer writes now, which an offered draft names its own beside. */
   readonly kind: ComposerKind;
   readonly offered: OfferedDraft | undefined;
@@ -214,7 +226,10 @@ export function KeptDraftOffers({
   /** Discard my draft for a draft of `gone`. */
   readonly onDropGone: (away: GoneReplyDraft) => void;
   readonly onDropOffered: () => void;
-  readonly onTakeChanged: () => void;
+  /** Use my edit, which a composer leaves out while it has not yet read the comment as it reads
+   *  now (a refused save's read still out, or failed, or an older build's edit not yet checked),
+   *  so the edit waits with Discard alone. */
+  readonly onTakeChanged: (() => void) | undefined;
   /** Use it here for a draft of `gone`, drawn while `goneTakes` says `"here"`. */
   readonly onTakeGone: (away: GoneReplyDraft) => void;
   /** Use my draft, which a compose that could not send the draft - a kind its closed issue
@@ -228,13 +243,22 @@ export function KeptDraftOffers({
     <>
       {/* An edit written over a body the comment no longer holds: the field shows the comment as
           it reads now, and the edit waits beside it with the words that say why, until the reader
-          takes it back into the field or drops it. Nothing is saved meanwhile. */}
+          takes it back into the field or drops it. Nothing is saved meanwhile. An edit an older
+          build kept waits the same way, in words of its own. */}
       {changed === undefined ? null : (
         <DraftOffer
           body={changed.body}
           drop={{ label: OFFER_LABELS.dropEdit, press: onDiscardChanged }}
-          lead={words?.changedLead ?? CHANGED_EDIT_LEAD}
-          take={{ label: OFFER_LABELS.takeEdit, press: onTakeChanged }}
+          lead={
+            keptEdit === undefined
+              ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
+              : KEPT_EDIT_WORDS[keptEdit]
+          }
+          take={
+            onTakeChanged === undefined
+              ? undefined
+              : { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
+          }
         />
       )}
       {/* A draft the margin's compose kept for other words of the document: a newer compose there

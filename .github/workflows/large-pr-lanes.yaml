@@ -1,7 +1,7 @@
 name: Large PR lanes
 
-# A large pull request runs, once, at the head a reviewer approves, every slow suite its paths
-# select, beside every fast job, before it can enter the merge queue
+# A large pull request runs, once, at the head a reviewer approves, every slow suite Bazel's
+# selection picks for its change, and the fast jobs it picks, before it can enter the merge queue
 # (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 #
 # The approval is the trigger: a review is made with the reviewer's own token (an App's or a
@@ -43,7 +43,7 @@ name: Large PR lanes
 # this head (large-pr-lanes.sh lead), so two approvals never test one head at once, unless GitHub
 # refuses `lead`'s read of the runs at the head (that script's header says what follows). `approval`
 # calls ci.yaml when it runs them. A called workflow runs under its caller's event, and on
-# pull_request_review each `changes` output a pull request holds back takes its paths filter's
+# pull_request_review each `changes` output a pull request holds back takes Bazel's selection
 # verdict, as on a merge group; ci.yaml's own ci-ok judges the run as `approval / ci-ok`, which no
 # ruleset reads, and GitHub creates it only once every job it needs has ended. The job named ci-ok
 # here is the one the ruleset reads: it has no needs, so GitHub creates its check run, queued,

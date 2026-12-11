@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/ArtifactV2"
+    },
+    "version": {
+      "$ref": "#/components/schemas/Version"
+    }
+  },
+  "required": [
+    "artifact",
+    "version"
+  ],
+  "type": "object"
+}

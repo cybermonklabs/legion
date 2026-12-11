@@ -21,8 +21,6 @@
 // The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json TestEveryIssueRowShapeCarriesTheResolvedPriority and TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows read each committed document (committedOpenAPIDocuments)
-
 import (
 	"cmp"
 	"context"

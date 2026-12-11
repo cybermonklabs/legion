@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -59,6 +60,7 @@ type startupState struct {
 	renamesErr     error
 	renames        refs.Renames
 	mergeWindow    []string
+	approvalCheck  mergewindow.ApprovalCheck
 	attributor     *delivery.Attributor
 	webDistDir     string
 	dashboardBuild dashboard.Published
@@ -99,9 +101,12 @@ type startupState struct {
 	reconciler       *cireconcile.Reconciler
 	reconcile        *delivery.Reconcile
 
-	waitIntakes      func()
-	waitFill         func()
-	waitCounts       func()
+	waitIntakes func()
+	waitFill    func()
+	waitCounts  func()
+	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
+	// cancelled ctx stops it.
+	waitCancel       func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
@@ -147,6 +152,7 @@ type startupWakes struct {
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
+	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 }

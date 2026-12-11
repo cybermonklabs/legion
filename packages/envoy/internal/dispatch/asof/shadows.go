@@ -59,6 +59,12 @@ func ShadowedTables() []string {
 // change here. These writers change such a row after its insert, and the row as it stands is
 // right at the cut too:
 //   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
+//   - artifact_reviews.carries_version: the back-fill 20261130181734 writes it, with no event, into
+//     a review written before migration 20261130181700, which left it null. Every later review
+//     holds it from its insert, which names it (docs.QueueReview) or, an insert of the release
+//     before, which names none, takes it from that migration's insert trigger. Each writes the
+//     version the review's carry followed, or nothing, and a carry was a carry from its insert,
+//     so the row as it stands is right at every cut.
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
 //     accept of a suggestion (api/comment_actions.go).
 //   - artifact_versions.summary and renamed_by_delete: the delete of a comment renames the version
@@ -331,12 +337,17 @@ func equalFoldASCII(word, name string) bool {
 var MachineryTables = map[string]string{
 	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
 		"That progress selects the statement of a meaning search, at the present and at a cut " +
-		"(api/search.go, meaningStatementFor and meaningStatementAtACut). " +
+		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
+		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
 		"It holds no Dispatch content.",
 	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
 		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
+	"session_projects_filled": "It records that the fill of session_projects finished, which decides whether the session rule " +
+		"(access.SessionClause) reads a session's project pairs. A search's owner rule for a comment or an ask of no project " +
+		"binds that rule, at the present and at a cut (api/search.go, searchOwnedReadable), and reads who may see what as " +
+		"it stands now. It holds no Dispatch content.",
 }
 
 // CutReadTables are the tables that a past-time read reads with no shadow, under a predicate of

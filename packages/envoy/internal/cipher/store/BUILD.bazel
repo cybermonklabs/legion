@@ -1,0 +1,130 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "store",
+    srcs = [
+        "browser_sessions.go",
+        "chainverifier.go",
+        "grantlog.go",
+        "migrate.go",
+        "pending_requests.go",
+        "person_signin.go",
+        "person_signin_approve.go",
+        "person_standing.go",
+        "person_subject.go",
+        "project_standing.go",
+        "roles.go",
+        "roles_authority.go",
+        "roles_bootstrap.go",
+        "roles_catalog.go",
+        "serving_gate.go",
+        "session_lock.go",
+        "signin_status.go",
+        "store.go",
+        "token_issuer.go",
+    ],
+    # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
+    # directory), so a new migration needs no line here, and the rights policy and its migration
+    # template, which roles.go embeds. `# keep`: Gazelle leaves the list as it is.
+    embedsrcs = [
+        "roles_migration.sql",
+        "roles_policy.json",
+    ] + glob(["migrations/**"]),  # keep
+    importpath = "github.com/sjawhar/envoy/internal/cipher/store",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store/advisory",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "store_test",
+    timeout = "long",  # keep
+    srcs = [
+        "account_writes_test.go",
+        "audit_append_only_test.go",
+        "browser_sessions_test.go",
+        "dispatch_scopes_writes_test.go",
+        "dsn_refusal_test.go",
+        "grantlog_test.go",
+        "guards_search_path_test.go",
+        "iam_test.go",
+        "identity_test.go",
+        "migrate_guard_test.go",
+        "migrate_maintenance_test.go",
+        "migrate_runner_relay_test.go",
+        "migrate_runner_test.go",
+        "person_signin_fold_test.go",
+        "person_signin_test.go",
+        "person_standing_test.go",
+        "person_subject_test.go",
+        "project_standing_test.go",
+        "roles_authority_test.go",
+        "roles_bootstrap_test.go",
+        "roles_operations_test.go",
+        "roles_test.go",
+        "serving_gate_test.go",
+        "signin_status_test.go",
+        "store_test.go",
+        "token_issuer_test.go",
+        "workpool_test.go",
+    ],
+    # Its roles tests build the broker (cmdtest.BuildCommand) and run the preparation fixture
+    # script, which reads this package's roles_generate.py, in the checkout with the runner's
+    # module cache, so they hold the module's tree.
+    data = ["//packages/envoy:tree"],  # keep
+    embed = [":store"],
+    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = [
+        "external",
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    visibility = ["//.github/ci/jobs:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/ciphertest/pgrelay",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/store/advisory",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/pgmigrate/pgmigratetest",
+        "//packages/envoy/internal/testpg/pgcluster",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/migrationid",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_migrations_any",
+    srcs = glob(["migrations/*"]),
+    visibility = [
+        "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/internal/cipher/enroll:__pkg__",
+        "//packages/envoy/internal/cipher/store/storetest:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
+    ],
+)

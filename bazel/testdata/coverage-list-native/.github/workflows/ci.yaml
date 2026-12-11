@@ -1,0 +1,44 @@
+name: Native inventory fixture
+env:
+  CI_OK_EXEMPT: '[]'
+jobs:
+  changes:
+    outputs:
+      plain: ${{ github.event_name == 'merge_group' }}
+      race: ${{ github.event_name == 'merge_group' }}
+      browser: ${{ !steps.select.outputs.full_browser }}
+      graph: ${{ steps.select.outputs.graph }}
+  plain:
+    if: needs.changes.outputs.plain == 'true'
+    strategy:
+      matrix:
+        leg: [1, 2]
+    steps:
+      - name: Native plain legs
+        working-directory: mod
+        run: python3 ../.github/scripts/go_legs.py mod plain ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --count-table
+      - name: Native Bun tests
+        working-directory: lib
+        run: bun run test --path-ignore-patterns=skip.test.ts
+      - name: Native Python tests
+        run: python3 -m unittest -v kept_test
+      - name: Native harness
+        run: scripts/own.test.sh
+  race:
+    if: needs.changes.outputs.race == 'true'
+    strategy:
+      matrix:
+        leg: [1, 2]
+    steps:
+      - name: Native race groups
+        working-directory: mod
+        run: python3 ../.github/scripts/go_legs.py mod race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 ../.github/scripts/race_memory.py go test -json -race -count=1
+  browser:
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.browser == 'true'
+    uses: ./.github/workflows/browser.yaml
+    with:
+      lane: pull-request
+  graph:
+    if: needs.changes.outputs.graph == 'true'
+    steps:
+      - run: scripts/modelled.test.sh

@@ -2,9 +2,12 @@
 
 // The basebuild tag, and how a test of it is run: store_census_test.go. This file's test builds two
 // earlier builds with baseBuildOf, main's, the commit MAIN_BASELINE_SHA names, and the one
-// BASELINE_SHA names, and is run as
+// BASELINE_SHA names. The command sets BASELINE_SHA to staleLensBaseCommit, a commit of main whose
+// migrations hold 20261109013400 (graph_store), and MAIN_BASELINE_SHA to staleLensMainCommit, a
+// commit of main whose migrations lack it. The checkout must hold both commit objects, whatever its
+// branch. The test is run as
 //
-//	BASELINE_SHA=<the commit of cybermonklabs/legion#4173 this branch holds> MAIN_BASELINE_SHA=$(git merge-base origin/main HEAD) go test -tags basebuild -timeout 30m ./cmd/dispatch/ -run '^TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress$' -count=1 -v
+//	BASELINE_SHA=e8ab76189899d08e6d13a4fd101911f7ae814638 MAIN_BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild -timeout 30m ./cmd/dispatch/ -run '^TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress$' -count=1 -v
 
 package main
 
@@ -46,6 +49,12 @@ const (
 	staleLensSecond = "bob"
 	// staleLensKind is the lens_kind every lens of the run is of.
 	staleLensKind = "trade-off"
+	// staleLensBaseCommit is the commit the run command sets BASELINE_SHA to: the merge commit of
+	// cybermonklabs/legion#4173 on main, whose migrations hold predicateCostStoreMigration.
+	staleLensBaseCommit = "e8ab76189899d08e6d13a4fd101911f7ae814638"
+	// staleLensMainCommit is the commit the run command sets MAIN_BASELINE_SHA to: a commit of main
+	// whose migrations lack predicateCostStoreMigration.
+	staleLensMainCommit = "62110c253b58ea2c852b60b85a7cd371f4951eac"
 )
 
 // A lens is stale once another row stands at its document's address, whatever build removed the
@@ -243,11 +252,11 @@ func requireTheStoreMigration(t *testing.T, variable, commit string, holds bool)
 	held := holdsTheStore(commit)
 	switch {
 	case holds && !held:
-		t.Fatalf("%s names %s, whose migrations lack 20261109013400 (graph_store, %s), so it is no build of cybermonklabs/legion#4173, whose create writes the document's node and whose removal states it gone: set %s to the merge base of HEAD and that pull request's branch, as this file's run command sets it, or once that pull request has merged to `git merge-base origin/main HEAD`",
-			variable, commit, predicateCostStoreMigration, variable)
+		t.Fatalf("%s names %s, whose migrations lack 20261109013400 (graph_store, %s), so it is no build of cybermonklabs/legion#4173, whose create writes the document's node and whose removal states it gone: set %s to %s, the merge commit of cybermonklabs/legion#4173 on main, as this file's run command sets it",
+			variable, commit, predicateCostStoreMigration, variable, staleLensBaseCommit)
 	case !holds && held:
-		t.Fatalf("%s names %s, whose migrations hold 20261109013400 (graph_store, %s), so it is no build of main that writes no node: set %s to `git merge-base origin/main HEAD` while cybermonklabs/legion#4173 is unmerged, or once it has merged to the first parent of its merge commit on main",
-			variable, commit, predicateCostStoreMigration, variable)
+		t.Fatalf("%s names %s, whose migrations hold 20261109013400 (graph_store, %s), so it is no build of main that writes no node: set %s to %s, the commit of main before cybermonklabs/legion#3178 added the graph store, as this file's run command sets it",
+			variable, commit, predicateCostStoreMigration, variable, staleLensMainCommit)
 	}
 	t.Logf("%s names %s, which holds the migration that made the store: %t", variable, commit, held)
 }

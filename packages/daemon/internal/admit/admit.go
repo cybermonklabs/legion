@@ -1372,7 +1372,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		// entry was accepted on its step's row. The rules read no store, so the pull request that
 		// says so is read here, and only for a worker a rule has already named, never for every
 		// issue of the project.
-		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, tx, held.issue, held.row)
+		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.row)
 		if err != nil {
 			return nil, err
 		}
@@ -1710,13 +1710,15 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	// The record's repository follows the one Dispatch resolves the issue to, as it does for a
 	// live event (the engine's ApplyRepositoryChange). A recorded issue reaches this from the boot
-	// listing alone: the recovery listing takes no recorded issue (the daemon's recoveredOn). The
-	// boot listing's preparation reads no GitHub for a change and asks for the daemon's follow
-	// pass instead (followListing), which calls the engine itself once the boot is over, so the
-	// fact here carries no read and corrects nothing (Resolution.Unread). It carries the
-	// repository the record held at that preparation (intake.DispatchIssue.PreparedAgainst), so a
-	// summary whose record a correction moved since, a held one's among them, writes nothing and
-	// owes the issue a follow.
+	// listing, and from the retry after the boot of an issue the boot's listing left out (the
+	// daemon's retryListedWritesOnce): the recovery listing takes no recorded issue (the daemon's
+	// recoveredOn). The boot listing's preparation reads no GitHub for a change and asks for the
+	// daemon's follow pass instead (followListing), which calls the engine itself once the boot is
+	// over, so the fact here carries no read and corrects nothing (Resolution.Unread); the retry's
+	// preparation reads GitHub as an event's does, and its fact carries what it read. Either fact
+	// carries the repository the record held at that preparation
+	// (intake.DispatchIssue.PreparedAgainst), so a summary whose record a correction moved since, a
+	// held one's among them, writes nothing and owes the issue a follow.
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
@@ -4430,7 +4432,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// owners are decided, rather than beside the start below, so the member's other roles come
 		// back as they do for any phase with no owner.
 		if len(owners) > 0 {
-			finished, err := workflow.PhaseFinished(ctx, a.store, tx, member)
+			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
 			if err != nil {
 				return err
 			}
@@ -4765,7 +4767,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
 ) ([]owedEntryRole, slotReading, error) {
-	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts)
+	read, err := a.readSlotHolders(ctx, tx, issues, slots, facts, "")
 	if err != nil {
 		return nil, slotReading{}, err
 	}
@@ -4828,8 +4830,12 @@ type slotReading struct {
 // for the whole pass: every root's architect of the domain is weighed beside its phase's workers on
 // every pass of the project, and a statement a candidate is hundreds of round trips a pass for a
 // project running hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
+//
+// architectOf, where it is not "", cuts the reading to that one issue's root architect: its phases
+// rows and plan and the run of its architect's token alone (ArchitectStallArmsOf), so one root's
+// record reads no claim of another slot holder. "" reads every candidate.
 func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
-	facts record.LineFacts,
+	facts record.LineFacts, architectOf string,
 ) (slotReading, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
@@ -4884,6 +4890,9 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		seen[issue.Key] = struct{}{}
 		candidates = append(candidates, candidate{issue: issue, architectOnly: true})
 	}
+	if architectOf != "" {
+		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.issue.Key != architectOf })
+	}
 	weighed := make([]record.Issue, 0, len(candidates))
 	for _, c := range candidates {
 		weighed = append(weighed, c.issue)
@@ -4898,7 +4907,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
-		if !c.architectOnly {
+		if !c.architectOnly && architectOf == "" {
 			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
 				for _, worker := range a.phaseWorkersOf(c.issue, root, steps.rows[c.issue.Key], steps.plans[c.issue.Key]) {
 					hold(worker, c.admittedAt)

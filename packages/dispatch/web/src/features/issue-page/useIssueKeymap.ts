@@ -1,11 +1,14 @@
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
+import { FAILED_READ_RETRY } from "./tree-focus";
 
 /**
  * The parts of the page a chord brings the reader to, by the mark the page draws each one
@@ -55,10 +58,16 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
  * element is not drawn yet either, and a hidden control takes no focus. A page that draws no
  * such part leaves the focus where it was.
  */
-function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
+function reachPart(
+  part: keyof typeof PARTS,
+  landing: AbortController,
+  left = DRAWING_FRAMES
+): void {
+  if (landing.signal.aborted) return;
   const found = document.querySelector<HTMLElement>(PARTS[part]);
   if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1));
+    if (left > 0) requestAnimationFrame(() => reachPart(part, landing, left - 1));
+    else landing.abort();
     return;
   }
   const inside = TAKES_FOCUS[part];
@@ -66,6 +75,7 @@ function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES): void {
   // The focus is taken without scrolling to it, and what the chord opens is then shown from its
   // own top. A part taller than the screen cannot be shown whole, so there the chord shows the
   // control it leaves the reader on instead, in the middle of the screen.
+  landing.abort();
   takes.focus({ preventScroll: true });
   showPart(found, takes);
   keepPartOnScreen(found, takes, SETTLING_FRAMES);
@@ -169,13 +179,25 @@ export const CHORDS: readonly {
 ];
 
 /**
- * The `issue` scope of the new issue page, and the chords of its view row in it.
+ * The `issue` scope of the new issue page, the chords of its view row in it, and the selection
+ * bar's `q` and `d` (`threads/quote-reply.ts`).
  *
  * The scope is the issue page: the page's other keys bind into this same scope as the parts that
  * draw what they act on land, and none pushes a scope of its own.
+ *
+ * The bar shows over the words of a text a reader may quote - an entry of a thread's opened
+ * record, a thread's card or an ask's card in Details, which is no dialog beside the page from
+ * the phone's width up, so its keys are this scope's (`MarginSheet`'s `drawer`) - and its two
+ * keys act wherever it shows them, the focus on the page or in Details: `q` quotes the words in
+ * a reply, and `d` defines an ask's words. The tree's own `q` stands down while they are
+ * selected (`useTreeKeymap.ts`'s `tree-question`), as the Inbox's list keys stand down while a
+ * card's apply, so no press fires two bindings. An ask card holding the focus takes both first,
+ * in its own scope (`ask-card-keys.ts`); the phone's Details is a dialog, which registers the two
+ * in its own scope (`useDialog`).
  */
 export function useIssueKeymap(issueKey: string): void {
   const navigate = useNavigate();
+  const watch = useDelayedFocus();
   const { hash, pathname, search } = useLocation();
   // The view the address has on, which a view's chord toggles from: the issue's own address is
   // Dashboard's unless it names a node or words, so the whole address is read.
@@ -183,6 +205,7 @@ export function useIssueKeymap(issueKey: string): void {
   const active =
     route === undefined ? "conversation" : issueAddress(route, search, hash, undefined).preset;
   useKeymapScope("issue");
+  useSelectionBarKeys("issue");
   useKeymap(
     "issue",
     CHORDS.map(({ keys, label, part, path, tab }) => ({
@@ -192,11 +215,22 @@ export function useIssueKeymap(issueKey: string): void {
       keys,
       label,
       run: () => {
+        const landing =
+          part === undefined
+            ? undefined
+            : watch(
+                (into) =>
+                  into instanceof Element &&
+                  (into.matches("main") ||
+                    into.closest(PARTS[part]) !== null ||
+                    into.matches(FAILED_READ_RETRY))
+              );
         navigate(path(issueKey, active));
         // The part is looked for once the address has drawn: the outline is the same element
         // under every view, and a row of the view being left would take the focus and then be
         // unmounted with it - a view draws its rows at another depth than the outline does.
-        if (part !== undefined) requestAnimationFrame(() => reachPart(part));
+        if (part !== undefined && landing !== undefined)
+          requestAnimationFrame(() => reachPart(part, landing));
       },
     }))
   );

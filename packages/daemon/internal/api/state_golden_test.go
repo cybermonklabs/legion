@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/daemon-api/* golden and stateGolden (testgolden.Check, path from apifixture.Path)
-
 import (
 	"bytes"
 	"context"
@@ -50,9 +48,9 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
 // `plugins.pi_envoy`'s tarball URL, which the settings mask and drop while `pi_legion` pins the
 // version form). Every path the settings emit
-// (`state_dir`, `instructions`, `private_name_rules_file`, the hook's `prompt_file`) is a fixed
-// absolute literal, so the fixtures do not churn with the temporary directory the file is written
-// under.
+// (`state_dir`, `instructions`, `plan_guidance`, `private_name_rules_file`, the hook's
+// `prompt_file`) is a fixed absolute literal, so the fixtures do not churn with the temporary
+// directory the file is written under.
 // Hosts are placeholders.
 const settingsFixtureFile = `project: LEGION
 port: 13370
@@ -66,6 +64,7 @@ daemon_url: http://legion-daemon.internal.example:13370
 worker_stream_port: 13371
 provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
 instructions: /etc/legion/deployment-instructions.md
+plan_guidance: /etc/legion/plan-guidance.md
 private_name_rules_file: /etc/legion/private-names.toml
 worker_boot_timeout_seconds: 180
 worker_boot_registration_deadline_intervals: 2
@@ -847,6 +846,24 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			LeakCheckCause: "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s",
 		},
 	}})
+}
+
+// One page of the operator's list (contract entry 20261205113131 operator-claims-page): the
+// claims of the page in token order, the sweep's record, and `next`, the token of the page's last
+// claim, after which more claims follow. packages/contracts/src/legion-api.test.ts parses it and
+// holds its reader to `next`.
+func TestOperatorClaimsPageGolden(t *testing.T) {
+	golden(t, "operator-claims-page.json", OperatorClaims{Claims: []OperatorClaim{
+		{
+			Token:      "legion-legion-legion-208-architect",
+			Tree:       "LEGION-208",
+			Issue:      "LEGION-208",
+			Role:       claim.RoleArchitect,
+			Generation: 0,
+			State:      "queued",
+		},
+		operatorClaim(),
+	}, Next: string(operatorClaim().Token)})
 }
 
 // An issue the daemon has admitted but not yet given a worker still has to answer the plugin's

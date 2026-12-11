@@ -176,6 +176,7 @@ var (
 	AssigneeNotAllowed             = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
 	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
 	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
+	BlockIndexOwed                 = both("BLOCK_INDEX_OWED", http.StatusConflict)
 	BlockedByInput                 = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
 	BroadcastEmpty                 = both("BROADCAST_EMPTY", http.StatusBadRequest)
 	BroadcastInput                 = both("BROADCAST_INPUT", http.StatusBadRequest)
@@ -353,6 +354,7 @@ var (
 	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput      = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
@@ -361,6 +363,13 @@ var (
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
+	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
+	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
+	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
+	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
+	// the event that carries its UUID, so the two spellings change together: no mechanism shares a
+	// value between the two Go modules.
+	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict)
 	// PriorityChanged refuses a patch whose expected title or description is not the one the
 	// priority stores now: somebody else wrote it after the writer's edit began, and the patch
 	// would write over that change unseen (the api package's priorityChangedRefusal).
@@ -403,7 +412,7 @@ var (
 	ResultInput                    = both("RESULT_INPUT", http.StatusBadRequest)
 	ResultNotFound                 = both("RESULT_NOT_FOUND", http.StatusNotFound)
 	ResultRetracted                = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that does not state ResultsScope (refuseLimitedToken)
+	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
 	RetractionForbidden            = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
 	RetractionInput                = both("RETRACTION_INPUT", http.StatusBadRequest)
 	ReviewVersionMoved             = both("REVIEW_VERSION_MOVED", http.StatusConflict)
@@ -455,11 +464,12 @@ var (
 	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
 	UnknownCheck       = both("UNKNOWN_CHECK", http.StatusBadRequest)
 	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
-	// that names one (dispatch://INFRA-4071/spec R7), and, since #4179 on main, of the form of The
-	// Spec's read of a version in either version (spec_form.go), which /api/v1 answers under the
-	// same name.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
+	// which /api/v1 answers under the same name, and of the version a Define body names
+	// (definitions.go) in both.
+	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
+	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
+	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
@@ -505,13 +515,13 @@ var (
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
-	// ReadOnlyToken is a read-only token's call of a route outside the read class
-	// (refuseLimitedToken).
+	// ReadOnlyToken is a read-only token's call of a route outside the read class and
+	// caller-introspection routes (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
-	// ApproveOnlyToken is an approve-only token's call of a route the approve list does not name
-	// (refuseLimitedToken), its send of a state of a route that takes several by state that the
-	// list does not give it (gateApproveOnlyStates), or its answer of an ask that is no approval
-	// request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
+	// ApproveOnlyToken is an approve-only token's call outside the approve list and
+	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
+	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
+	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
 	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
@@ -556,6 +566,31 @@ var (
 	// request from a trusted proxy (DISPATCH_TRUSTED_PROXY_RANGES) whose X-Forwarded-For that proxy
 	// could not have written (routes' resolveClientAddress).
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
+)
+
+// The codes of a person's Rewrite and Define (the api package's ask_rewrite.go, definitions.go and
+// reader_words.go) and of the test model hook (test_model.go). Each of their routes is a row served
+// at /api/v1 and /api/v2 by one declaration, so each code answers alike in both versions.
+var (
+	// RewriteNoModel and DefineNoModel answer a Rewrite and a Define on a deployment that sets no
+	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
+	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
+	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
+	// long selections, neither or both of an ask and a document, a document with no words, or a
+	// version with an ask that is no decision block's.
+	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
+	// DefinitionNotFound is a definition's {id} that names none of the caller's own definitions:
+	// another person's answers it too, so an id tells nobody whose it is.
+	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound)
+	// DefinitionAnswerLate is the asking session's answer to a definition's side question after
+	// the side question's wait ended.
+	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict)
+	// ReaderWordsForbidden refuses a person who reads another person's recorded words.
+	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden)
+	// TestModelRefused refuses a request whose Dispatch-Test-Model header names a test model, on
+	// a server without its test hooks or naming one DISPATCH_TEST_MODELS does not list.
+	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
 )
 
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
@@ -638,6 +673,7 @@ var (
 // row is served in both versions by one declaration), while every route of the /api/v1 table
 // keeps the answer it gave.
 var (
+	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity)
 	// StepNotFound is a step record's {id} that no record holds, under a write that does not
 	// name the run's identity and so cannot make one (StepMissing). The step, rating and
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
@@ -651,6 +687,10 @@ var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound)
 	// PositionInvalid is a position parameter that is not one of the route's position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	// PreconditionRequired is a write that takes effect only over the state its caller read, and
+	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
+	// with `*` (the api package's ifMatchMissingRefusal).
+	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's

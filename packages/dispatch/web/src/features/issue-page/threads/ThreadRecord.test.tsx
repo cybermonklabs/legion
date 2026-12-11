@@ -533,10 +533,22 @@ describe("the boxes and the send (R9, R11)", () => {
       body: "Under the ask's reply.",
       id: "ask-sub-reply",
     } as never);
-    const edit = spyOn(api, "editComment").mockResolvedValue({
-      ...(readerReply ?? {}),
+    const edit = spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
       body: "Thank you very much.",
-    } as never);
+      id: readerReply?.id ?? "",
+      indexed: false,
+    });
+    // The edit reads the reply's body with its ETag as it opens, and its save is held to it.
+    const read = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: {
+        blocks: [],
+        body: readerReply?.body ?? "",
+        id: readerReply?.id ?? "",
+        indexed: false,
+      },
+      etag: '"0"',
+    });
     const drawn = drawThreads(threadsAt(SETTLED?.id));
     try {
       await waitFor(() => expect(entry(plannerReply?.id ?? "")).toBeDefined());
@@ -586,6 +598,7 @@ describe("the boxes and the send (R9, R11)", () => {
     } finally {
       create.mockRestore();
       edit.mockRestore();
+      read.mockRestore();
       drawn.done();
       window.restore();
     }
@@ -703,23 +716,32 @@ describe("the new page's palette (R9, root R42)", () => {
     }
   });
 
-  test("an open question opened in its record draws Decline to answer in the new page's palette", async () => {
+  // The record's ask body offers Decline to answer from its split button's menu, which has no
+  // button of its own on the record; the dialog it opens draws in the page's
+  // palette.
+  test("an open question opened in its record draws Decline to answer's dialog in the new page's palette", async () => {
     const window = stubWindow(1440);
     answerThreads();
+    const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(OPEN_ASK?.id));
     try {
-      const decline = await waitFor(() =>
+      const more = await waitFor(() =>
         within(entry(OPEN_ASK?.id ?? "") as HTMLElement).getByRole("button", {
-          name: ASK_DECLINE_WORDS.decline,
+          name: "More actions",
         })
       );
-      // Decline to answer is the page's line rule and its muted words, where `main`'s palette
-      // draws the surface's border (`DeclineControl`'s `TONES`).
-      expect(decline, "Decline to answer is not the new page's").toHaveClass(
-        pageLineBorder,
-        pageMutedText
+      await user.click(more);
+      await user.click(
+        await within(document.body).findByRole("menuitem", { name: ASK_DECLINE_WORDS.decline })
       );
-      expect(decline, "Decline to answer draws main's border").not.toHaveClass(borderDefault);
+      const dialog = await within(document.body).findByRole("dialog", {
+        name: ASK_DECLINE_WORDS.decline,
+      });
+      const cancel = within(dialog).getByRole("button", { name: ASK_DECLINE_WORDS.cancel });
+      // Cancel is the page's line rule and its muted words, where `main`'s palette draws its
+      // secondary button (`DeclineControl`'s `TONES`).
+      expect(cancel, "Cancel is not the new page's").toHaveClass(pageLineBorder, pageMutedText);
+      expect(cancel, "Cancel draws main's border").not.toHaveClass(borderDefault);
     } finally {
       drawn.done();
       window.restore();

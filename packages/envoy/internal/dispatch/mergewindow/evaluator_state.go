@@ -17,7 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
+
+// passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
+// failed check-token mint or installation lookup that GitHub named no wait for, read by the
+// failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
+var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
+
+// passRetryAfter is passRetry's wait with failures failures before it.
+func passRetryAfter(failures int) time.Duration {
+	return passRetry.Ceiling(failures + 1)
+}
 
 // passState is a repository's row of merge_window_passes as a pass reads it. watched is its
 // watched_at, or the pass's now where the repository has no row yet: whichever pass write first
@@ -95,19 +106,13 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		return time.Time{}
 	}
 	if due.IsZero() {
-		due = e.clock().Now().Add(passBackoff(failures))
+		due = e.clock().Now().Add(passRetryAfter(failures))
 	}
 	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record the retry", "repository", repo, "error", err)
 	}
 	return due
-}
-
-// passBackoff is how long a repository waits after an incomplete pass, failures being the failed
-// passes before it: five seconds, doubled at each, up to a minute.
-func passBackoff(failures int) time.Duration {
-	return min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute)
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or
@@ -195,12 +200,25 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 	return value, nil
 }
 
-// A memo keeps only the current pass's needed answers. Successful answers survive unrelated
-// wakes; errors other than the deterministic stale-stack result are retried with pass backoff.
+// A memo holds one repository's worker answers at one base, the default branch's head, at which
+// an answer never changes. answers keeps only the conflict answers the last pass that asked the
+// worker needed (ask); carries keeps every forward-merge answer whose pair's To, and whose base
+// where it is not the memo's, is still the head of a pull request of the snapshot (carry). A
+// stacked layer's pairs are asked at the head of the layer below it, so carries keys each answer
+// by the base it was asked at too, and a memo never resets for a lower layer's head. Successful
+// answers survive unrelated wakes; errors other than the deterministic stale-stack result are
+// retried with pass backoff.
 type workerMemo struct {
 	base    string
-	carries map[conflicts.ForwardMergePair]bool
+	carries map[carryKey]conflicts.ForwardMergeAnswer
 	answers Answers
+}
+
+// carryKey is a forward-merge pair and the base the worker was asked it at: the head of the base
+// branch of the pull request whose pair it is (baseHeads).
+type carryKey struct {
+	Base string
+	Pair conflicts.ForwardMergePair
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {
@@ -211,7 +229,7 @@ func (e *Evaluator) memo(repo, base string) *workerMemo {
 	}
 	m := e.work[repo]
 	if m == nil || m.base != base {
-		m = &workerMemo{base: base, carries: map[conflicts.ForwardMergePair]bool{}, answers: Answers{}}
+		m = &workerMemo{base: base, carries: map[carryKey]conflicts.ForwardMergeAnswer{}, answers: Answers{}}
 		e.work[repo] = m
 	}
 	return m

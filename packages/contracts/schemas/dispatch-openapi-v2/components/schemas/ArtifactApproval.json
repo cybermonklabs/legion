@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask_id": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string"
+    },
+    "by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "carries_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "content_sha256": {
+      "type": "string"
+    },
+    "content_sha256_source": {
+      "type": "string"
+    },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "latest_version": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "requested_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "waiting_on": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "latest_version",
+    "carries_version"
+  ],
+  "type": "object"
+}

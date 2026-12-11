@@ -5,7 +5,11 @@
 // forgotten: no database row, no file, and no log line carrying a frame body. Tool output can
 // hold anything the tool printed, secrets included, so the relay treats every frame as opaque
 // bytes it never reads into and never records. The transport is core NATS on a subject family
-// the notification stream does not capture, so the bus retains nothing either.
+// the notification stream does not capture, so the bus retains nothing either. That has a cost:
+// a frame a session publishes while Dispatch's connection to the sessions is down is gone, and
+// nats.go's reconnect resumes a subscription with no word of what it missed. So a source says
+// when its connection is lost (Source.Disconnected), and the relay ends every view that was open
+// then rather than stitching the gap into it (api/live_agent.go).
 package agentstream
 
 import (
@@ -26,7 +30,8 @@ import (
 // the dashboard (packages/contracts/src/agent-stream.ts); the relay never parses it. A nil Frame
 // is reserved where frames are delivered (Subscribe below): it is the relay ending a viewer's
 // subscription (api/live_agent.go), which Memory.Drop alone produces, and no source publishes one
-// as a session's own output. Replay's nil is a different answer, an empty history.
+// as a session's own output. A lost connection is no nil frame: it closes Disconnected's channel.
+// Replay's nil is a different answer, an empty history.
 type Frame []byte
 
 // controlReplay asks a session for the history it can still replay; controlWatch tells it a
@@ -46,8 +51,9 @@ type Source interface {
 	// returns a nil frame and no error: an empty history is an answer. A session with nobody
 	// listening on its control subject returns ErrNoResponder, which is a different statement
 	// and the only thing that tells a session that cannot stream from one that has not spoken
-	// yet - every plugin release that can stream answers, and none that cannot does.
-	// A session that does not reply before the deadline returns an error matching ctx.Err().
+	// yet - every plugin release that can stream answers, and none that cannot does. A session
+	// that does not answer before ctx ends returns an error matching ctx.Err(), which is no answer
+	// at all.
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	// History asks for an older page without attaching a viewer. It returns the session's
 	// reply verbatim, ErrNoResponder if nobody is listening, or ctx.Err() if the wait ends.
@@ -60,6 +66,16 @@ type Source interface {
 	// Watch tells the session a viewer is attached. A session hears nothing for long enough
 	// stops publishing, so a viewer that stays open keeps calling it.
 	Watch(sessionID string) error
+	// Disconnected is closed at the next loss of the source's connection to the sessions. From
+	// the loss until the source has subscribed again on a new connection, a frame a session
+	// publishes reaches no subscription, so a viewer subscribed before the loss has lost frames
+	// its subscription never brings back. A caller takes the channel before it subscribes, so a
+	// loss between the two closes the channel it holds. A loss closes every channel handed out
+	// before the source learnt of it, and a later call returns a fresh one, unless the connection
+	// is closed for good, when every later call returns a closed channel. A source with no
+	// connection to lose returns a channel that never closes, such as nil, which a select never
+	// picks.
+	Disconnected() <-chan struct{}
 }
 
 // ErrNoResponder means nobody subscribed to the session's control subject.
@@ -147,9 +163,21 @@ type NATS struct {
 }
 
 // NewNATS returns a Source over conn. conn should be a connection of the relay's own (bus.Dial),
-// so a viewer's subscription cannot be lost to another component replacing a shared one.
+// so a viewer's subscription cannot be lost to another component replacing a shared one. It has
+// bus follow conn's lives from now on (bus.CurrentLife), so a view finds conn followed already.
 func NewNATS(conn *nats.Conn) *NATS {
+	bus.CurrentLife(conn)
 	return &NATS{conn: conn}
+}
+
+// Disconnected is the channel closed when the current life of n's connection ends
+// (bus.CurrentLife): nats.go reports the connection reconnecting, disconnected or closed, the last
+// also straight from connected, as it closes it for a server error it does not know. Over a
+// connection already closed it is closed from the start. nats.go reports a loss before it redials,
+// so the channel closes before any frame of the new connection arrives unless the goroutine that
+// closes it is not run for that long; a view holding it ends either way.
+func (n *NATS) Disconnected() <-chan struct{} {
+	return bus.CurrentLife(n.conn)
 }
 
 func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) {

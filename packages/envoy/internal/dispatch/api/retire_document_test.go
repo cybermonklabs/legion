@@ -111,7 +111,7 @@ func TestRetireDocument(t *testing.T) {
 	if got := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != "" {
 		t.Fatalf("after the retirement the issue names Verification document %q, want none: its slug gives it the role back", got)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, verification.RefKey)
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the retired document's node is held %t in state %q (%v), want it gone", held, node.State, err)
 	}

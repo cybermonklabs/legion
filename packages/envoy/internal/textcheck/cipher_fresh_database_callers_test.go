@@ -1,17 +1,5 @@
 package textcheck
 
-//ci:reads **/*.go !**/node_modules/** !**/vendor/** scanCipherDatabaseCallers parses tracked Go source, including tests and helpers, from ../../../.. (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads **/*.sh !**/node_modules/** !**/vendor/** scanCipherDatabaseCallers reads tracked shell launchers and their stand-ins (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads **/* !**/*.* !**/node_modules/** !**/vendor/** scanCipherDatabaseCallers inspects extensionless files for shell or Python shebangs (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads **/*.ts !**/node_modules/** !**/vendor/** scanCipherDatabaseCallers reads tracked TypeScript, including tests and helpers (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads **/*.tsx !**/node_modules/** !**/vendor/** scanCipherDatabaseCallers reads tracked TypeScript JSX (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads .github/** scanCipherDatabaseCallers reads workflow YAML and Python build declarations, including dot directories (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads **/*Dockerfile* !**/node_modules/** !**/vendor/** scanCipherDatabaseCallers reads image build and command declarations (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads docs/** scanCipherDatabaseCallers reads documentation text and the media rig, not only packages (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads packages/envoy/cmd/cipherd/*_test.go goTestNames parses every named Go startup proof, including tagged tests (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads packages/envoy/internal/cipher/store/storetest/*_test.go goTestNames checks the migrated-template proof (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-//ci:reads packages/envoy/scripts/*.sh cipherLauncherProof checks fresh-broker-check.sh and its accepted launcher cases (TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration)
-
 import (
 	"bytes"
 	"go/ast"
@@ -27,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // This is an inventory, not startup evidence. Each source site has one database owner:
@@ -115,7 +105,6 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	{Path: cipherPackage + "/multiprocess_test.go", Symbol: "newBrokerFleet", Class: cipherCommand, Reason: "prepares an empty fleet database without starting a process; startBrokerFleet or the two-explicit-migrators row owns migration", Proof: "go test -tags multiprocess ./cmd/cipherd -run '^TestTwoBrokers$'"},
 	{Path: cipherPackage + "/multiprocess_test.go", Symbol: "TestTwoBrokers", Class: cipherStack, Reason: "ordinary rows use startBrokerPair's migrated database; the migration race explicitly migrates newBrokerFleet's empty database with two commands before Start adds serving processes", Proof: "go test -tags multiprocess ./cmd/cipherd -run '^TestTwoBrokers$'"},
 	{Path: "packages/envoy/scripts/dev-broker.test.sh", Symbol: "packages/envoy/scripts/dev-broker.test.sh", Class: cipherFake, Reason: "a broker stand-in distinguishes migrate from serving and checks environment-only database settings; starts no real database", Proof: "bash packages/envoy/scripts/dev-broker.test.sh"},
-	{Path: cipherPackage + "/main_test.go", Symbol: "runRefusedBroker", Class: cipherText, Reason: "configuration-refusal primitive must exit before listening, usually before reaching any database", Proof: "go test ./cmd/cipherd -run '^TestDevelopmentSettings$'"},
 	{Path: cipherPackage + "/multiprocess_test.go", Symbol: "launch", Class: cipherStack, Reason: "starts or replaces a fleet member on startBrokerFleet's database; migration belongs to that fresh-database owner", Proof: "go test -tags multiprocess ./cmd/cipherd -run '^TestTwoBrokers$'"},
 	{Path: cipherPackage + "/restricted_member_test.go", Symbol: "restrictedMemberEnv", Class: cipherStack, Reason: "passes the restricted-member test's database to both builds; TestARestrictedMembersMachineLoginEnrollsNothing owns its explicit migration", Proof: "go test ./cmd/cipherd -run '^TestARestrictedMembersMachineLoginEnrollsNothing$'"},
 	{Path: cipherPackage + "/migration_runner_multiprocess_test.go", Symbol: "runLongConcurrentBuild", Class: cipherStack, Reason: "starts the old release on prepareMaintenance's explicitly migrated transactional prefix, not a new database", Proof: "go test -tags multiprocess ./cmd/cipherd -run '^TestAuditRuntimeMaintenancePrerequisite$'"},
@@ -133,6 +122,7 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	{Path: cipherPackage + "/main_test.go", Symbol: "refusedSecretEnv", Class: cipherStack, Reason: "passes the logging/refusal fixture's storetest.URL database; the secret refusal is not an empty-schema test", Proof: "go test ./cmd/cipherd -run '^TestMainLogsRealBoundAddress$'"},
 	{Path: cipherPackage + "/proxy_chain_test.go", Symbol: "localProxyEnv", Class: cipherStack, Reason: "proxy fixture callers supply storetest.URL databases", Proof: "go test ./cmd/cipherd -run '^TestABrokerOnAPoolIsNotReadyUntilItHoldsAnIntermediate$'"},
 	{Path: cipherPackage + "/token_exchange_test.go", Symbol: "exchangeEnv", Class: cipherStack, Reason: "exchange fixtures supply storetest.URL databases", Proof: "go test ./cmd/cipherd -run '^TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt$'"},
+	{Path: cipherPackage + "/named_issuers_fixture_test.go", Symbol: "namedIssuersEnv", Class: cipherStack, Reason: "passes the named-issuer fixture caller's storetest.URL database, including restarts on the same migrated-template clone", Proof: "go test ./cmd/cipherd -run '^TestTheBrokerTrustsEachNamedIssuer$'"},
 	{Path: cipherPackage + "/token_exchange_test.go", Symbol: "startPairedRegistrar", Class: cipherStack, Reason: "the paired-registrar caller supplies its migrated-template URL", Proof: "go test ./cmd/cipherd -run '^TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds$'"},
 	{Path: cipherPackage + "/result_write_test.go", Symbol: "start", Class: cipherStack, Reason: "uses newResultsEnvironment's migrated-template database", Proof: "go test ./cmd/cipherd -run '^TestAResultWriteLeavesTheProxyWithTheRunsTokenAndAProofOfThePodsKey$'"},
 	{Path: cipherPackage + "/second_prefix_test.go", Symbol: "start", Class: cipherStack, Reason: "uses one of the store-move test's three migrated-template databases", Proof: "go test ./cmd/cipherd -run '^TestSecondPrefixCarriesGrantsAcrossAStoreMove$'"},
@@ -158,13 +148,14 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	{Path: "packages/envoy/scripts/judge-check.sh", Symbol: "check_k10g", Class: cipherBuilder, Reason: "builds the admin-refusal control for an already-running stack", Proof: "bash packages/envoy/scripts/judge-check.sh k10g"},
 	{Path: "packages/envoy/scripts/judge-check.sh", Symbol: "check_k43", Class: cipherBuilder, Reason: "builds the judge batching control for an already-running stack", Proof: "bash packages/envoy/scripts/judge-check.sh k43"},
 	{Path: "packages/envoy/scripts/audit-check.sh", Symbol: "packages/envoy/scripts/audit-check.sh", Class: cipherBuilder, Reason: "builds immutable head and mutant inputs; runtime test drivers own database preparation", Proof: "go test -tags multiprocess ./cmd/cipherd -run '^TestAuditRuntimeMaintenancePrerequisite$'"},
+	{Path: "packages/envoy/scripts/audit-check.sh", Symbol: "extract_previous_image", Class: cipherBuilder, Reason: "extracts the archived broker and records its immutable image/source provenance; never executes the broker or owns a database", Proof: "go test -tags multiprocess ./cmd/cipherd -run '^TestAuditRuntimeStartup$'"},
 	{Path: cipherFreshProof, Symbol: "build_head", Class: cipherBuilder, Reason: "builds the tested broker from --source-root for the launchers' prebuilt-binary options; starts nothing and owns no database", Proof: `TEST_PG_DSN="$LEGION_TEST_PG_DSN" bash packages/envoy/scripts/fresh-broker-check.sh --source-root "$PWD" --artifacts "$TMPDIR/fresh" --launcher dev-broker --control none`},
 	{Path: "docs/site/scripts/build-binaries.sh", Symbol: "docs/site/scripts/build-binaries.sh", Class: cipherBuilder, Reason: "builds the docs generation artifacts without starting a server", Proof: `bash docs/site/scripts/build-binaries.sh "$TMPDIR/docs-bin"`},
+	{Path: "docs/site/BUILD.bazel", Symbol: "docs/site/BUILD.bazel", Class: cipherText, Reason: "commands_go_srcs declares source dependencies for docs generation; go_srcs compiles and serves no broker", Proof: "go test ./internal/textcheck -run '^TestEveryFreshDatabaseBrokerLauncherHasAnExplicitMigration$'"},
 	{Path: "packages/envoy/docker/Dockerfile", Symbol: "packages/envoy/docker/Dockerfile", Class: cipherBuilder, Reason: "packages cipherd as an artifact; its entrypoint is envoy-listener, not a fresh-database broker harness", Proof: "docker build -f packages/envoy/docker/Dockerfile ."},
-	{Path: ".github/ci-gates/docs.py", Symbol: ".github/ci-gates/docs.py", Class: cipherText, Reason: "declares docs artifact builds; runs no process itself", Proof: "bash .github/scripts/check-ci-filters.sh"},
-	{Path: ".github/ci-gates/broker-multiprocess.py", Symbol: ".github/ci-gates/broker-multiprocess.py", Class: cipherText, Reason: "declares audit artifact builds and test runs; runtime test helpers own database setup", Proof: "bash .github/scripts/check-ci-filters.sh"},
-	{Path: ".github/ci-gates/envoy-session-stall.py", Symbol: ".github/ci-gates/envoy-session-stall.py", Class: cipherText, Reason: "declares builds and invokes the inventoried CI-results stack rather than owning a database", Proof: "bash .github/scripts/check-ci-filters.sh"},
-	{Path: ".github/scripts/ci_job_reads.py", Symbol: ".github/scripts/ci_job_reads.py", Class: cipherText, Reason: "records browser artifact build commands, not broker startup", Proof: "bash .github/scripts/check-ci-filters.sh"},
+	{Path: ".github/scripts/ci-workflow-rules.test.sh", Symbol: ".github/scripts/ci-workflow-rules.test.sh", Class: cipherText, Reason: "holds broker build-line strings for workflow fixtures and refusal assertions; never builds or serves a broker", Proof: "bash .github/scripts/ci-workflow-rules.test.sh"},
+	{Path: ".github/scripts/ci-workflow-rules.test.sh", Symbol: "binaries_steps", Class: cipherText, Reason: "writes browser artifact build commands into synthetic workflow YAML; starts no broker and owns no database", Proof: "bash .github/scripts/ci-workflow-rules.test.sh"},
+	{Path: ".github/scripts/ci_workflow_rules.py", Symbol: ".github/scripts/ci_workflow_rules.py", Class: cipherText, Reason: "BROWSER_BINARIES_SCRIPT and BINARIES_FILLS declare the browser workflows' build-step text; execute no broker and own no database", Proof: "bash .github/scripts/ci-workflow-rules.test.sh"},
 	{Path: ".github/workflows/ci-caches.yaml", Symbol: ".github/workflows/ci-caches.yaml", Class: cipherBuilder, Reason: "prebuilds broker artifacts for the browser launcher", Proof: "bash .github/scripts/check-ci-filters.sh"},
 	{Path: ".github/workflows/dispatch-browser.yaml", Symbol: ".github/workflows/dispatch-browser.yaml", Class: cipherBuilder, Reason: "prebuilds the browser launcher artifacts; exec_broker owns the database", Proof: "bash .github/scripts/check-ci-filters.sh"},
 	{Path: ".github/workflows/ci-job-envoy-session-stall.yaml", Symbol: ".github/workflows/ci-job-envoy-session-stall.yaml", Class: cipherBuilder, Reason: "prebuilds commands; its real brokers start through startCIResultsStack", Proof: "bash .github/scripts/check-ci-filters.sh"},
@@ -222,7 +213,13 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	cipherTemplates(cipherPackage+"/migration_disposal_multiprocess_test.go", "observeMigrationDisposal"),
 	cipherTemplates(cipherPackage+"/minted_boot_test.go", "TestTheBootTakesDPoPBlocksOfTheDestinationsHost"),
 	cipherTemplates(cipherPackage+"/multiprocess_test.go", "TestAFixedSessionNameAcrossARollout"),
+	cipherTemplates(cipherPackage+"/named_issuers_audiences_test.go", "TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod"),
+	cipherTemplates(cipherPackage+"/named_issuers_backfill_test.go", "TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer"),
+	cipherTemplates(cipherPackage+"/named_issuers_hang_routes_test.go", "TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute"),
+	cipherTemplates(cipherPackage+"/named_issuers_hang_test.go", "TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503"),
+	cipherTemplates(cipherPackage+"/named_issuers_test.go", "TestTheBrokerTrustsEachNamedIssuer TestTheBrokerBootsWithAnIssuerItCannotRead TestAKeySetTheBrokerCannotReadIsAnswered503 TestARegistrationTokenIsCheckedByTheIssuerItNames TestTheExchangeTakesTheIssuersItNames TestAnAccountIsAcceptedFromTheIssuersItsEntryNames TestAPairedAccountsPodTakesNoNameWithATokenOfAnIssuerItsEntryDoesNotName TestAPersonsPodLogsInThroughTheIssuersItsLoginNames"),
 	cipherTemplates(cipherPackage+"/nats_hold_test.go", "TestTheBrokerStartsWithNoVerifiedRow"),
+	cipherTemplates(cipherPackage+"/natscallout_issuers_test.go", "TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames"),
 	cipherTemplates(cipherPackage+"/oauth_secret_timeout_test.go", "TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout"),
 	cipherTemplates(cipherPackage+"/ordering_test.go", "TestBootLoadsThePolicyAgainAfterTheFirstListen"),
 	cipherTemplates(cipherPackage+"/outage_test.go", "TestABrokerOutageLongerThanALease"),
@@ -244,6 +241,7 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	cipherTemplates(cipherPackage+"/service_login_test.go", "TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin"),
 	cipherTemplates(cipherPackage+"/serving_start_test.go", "TestABrokerThatDiesBeforeServingRecordsNoServingBeat TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind"),
 	cipherTemplates(cipherPackage+"/session_carry_test.go", "TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant TestASessionsGrantFollowsItToANewBox"),
+	cipherTemplates(cipherPackage+"/session_handover_test.go", "TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames TestTheBrokerBootsOnlyWithAWellFormedHandoverList"),
 	cipherTemplates(cipherPackage+"/signin_off_test.go", "TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApprove"),
 	cipherTemplates(cipherPackage+"/signin_status_test.go", "TestClientCheckLogsAChangeOfStateNotEachPass TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain TestClientCheckLogsNoCredentialOfTheIssuer TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient TestTheBinaryAnswersSignInStatusFromPostgres TestTheBinaryEndSessionsEndsALiveSession"),
 	cipherTemplates(cipherPackage+"/test_time_unit_refusal_test.go", "TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction"),
@@ -252,6 +250,7 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	cipherTemplates(cipherPackage+"/unreadable_key_set_test.go", "TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter"),
 	cipherTemplates(cipherPackage+"/vm_identity_test.go", "TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor TestWithNoGoogleAudienceTheBootLogHoldsNoGoogleLine"),
 	cipherTemplates(cipherPackage+"/workflow_exchange_test.go", "TestTheBinaryExchangesAWorkflowRunsGitHubToken TestTheBinaryRefusesAWorkflowRunOfAnotherRef"),
+	cipherTemplates("packages/envoy/cmd/dispatch/twobuild_forward_repair_test.go", "startForwardRepairCallout"),
 	cipherTemplates("packages/envoy/internal/cipher/api/api_test.go", "newTestServerOf"),
 	cipherTemplates("packages/envoy/internal/cipher/api/grantlog_test.go", "TestGrantLogPagesByPrimaryKey"),
 	cipherTemplates("packages/envoy/internal/cipher/api/nats_hold_test.go", "newHoldRig"),
@@ -282,7 +281,6 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	cipherTemplates("packages/envoy/internal/cipher/proxy/slack_test.go", "newSlackBroker"),
 	cipherTemplates("packages/envoy/internal/cipher/requests/airlock_test.go", "newAirlockFixture"),
 	cipherTemplates("packages/envoy/internal/cipher/requests/grant_readers_test.go", "TestGrantReadersReadOnlyTheGrantsTheyAnswerFor"),
-	cipherTemplates("packages/envoy/internal/cipher/requests/groups_project_test.go", "TestAGroupsSecretOfAPrivateProject"),
 	cipherTemplates("packages/envoy/internal/cipher/requests/groups_test.go", "newGroupFixture"),
 	cipherTemplates("packages/envoy/internal/cipher/requests/machine_read_test.go", "TestPendingForApproverAvoidsSequentialScans"),
 	cipherTemplates("packages/envoy/internal/cipher/requests/machine_test.go", "newAppFixture"),
@@ -304,6 +302,7 @@ var cipherDatabaseCallers = slices.Concat([]FreshDatabaseCaller{
 	cipherTemplates("packages/envoy/internal/cipher/store/person_subject_test.go", "TestAReplacedAccountWithNoGenerationIsRefused TestATradeOfAReplacedAccountIsRefusedOnEveryBoxKey TestATradeRecordsTheAccountItsPersonTokenNames TestThePersonSubjectsMigrationHoldsAnAccountWholeOrNotAtAll TestTheReplacedSubjectRowsMoveOnlyAsTheRevokeMovesThem"),
 	cipherTemplates("packages/envoy/internal/cipher/store/project_standing_test.go", "TestANoSuchProjectAnswerDeletesEveryEarlierAnswerOfItsProject TestProjectStandingKeepsANoPersonAnswerForNoPersonAlone TestProjectStandingKeepsTheLaterAnswer TestProjectStandingNoSuchProjectEndsAtAnAnswerThatItExists TestProjectStandingPublicEndsAtAnAnswerThatItIsPrivate TestTheBrokerKeepsAtMostMaxKeptMissingProjectsNoSuchProjectAnswers"),
 	cipherTemplates("packages/envoy/internal/cipher/store/signin_status_test.go", "TestEachSignInStatusWriterTouchesOnlyItsOwnFact TestSignInStatusHoldsOneRowAndOnlyOne TestSignInStatusIsAbsentUntilSomethingHappens TestSignInStatusRefusesAWordOutsideItsVocabulary"),
+	cipherTemplates("packages/envoy/internal/cipher/store/token_issuer_test.go", "TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone"),
 	cipherTemplates("packages/envoy/internal/dispatch/api/contract_test.go", "newContractRig"),
 	cipherTemplates("packages/envoy/internal/holdrecord/holdrecordtest/holdrecordtest.go", "Start"),
 )
@@ -424,11 +423,12 @@ func (scan *cipherDatabaseScan) add(file, symbol, kind string, line, offset int)
 
 // The index, not a directory walk, bounds this to tracked regular files: generated output,
 // symlinked directories, submodules, .git, node_modules and vendor cannot expand it. Git
-// gets no pod credentials or repository-selection variables and always runs at this root.
+// gets no pod credentials or repository-selection variables and always runs at this root, the
+// checkout's own (testcheckout.In) where Bazel runs the test from runfiles that hold no index.
 func scanCipherDatabaseCallers(t *testing.T) cipherDatabaseScan {
 	t.Helper()
 	cmd := exec.Command("git", "ls-files", "-z", "--format=%(objectmode) %(path)")
-	cmd.Dir = repository
+	cmd.Dir = testcheckout.In(t, repository)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 	out, err := cmd.Output()
 	if err != nil {

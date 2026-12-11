@@ -91,24 +91,42 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			_, _ = r.precedes(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "merge-base", planted, planted2)
 		}},
-		{"gitrepo.go/forwardMergeOnly/rev-list --parents", func(t *testing.T) {
+		{"gitrepo.go/forwardMergeOnly/rev-list --no-commit-header", func(t *testing.T) {
 			git.refusedBeforeGit(t, append(atBase("o/r", planted), from, to)...)
 			r := argvClone(t)
-			// From reads as an ancestor of To, so the rev-list runs.
+			// From reads as an ancestor of To, so the rev-list of the range runs, at an option-like
+			// base.
 			git.plant(t, plantedAnswer{pattern: "merge-base\x1f--is-ancestor"})
-			_, _ = r.forwardMergeOnly(t.Context(), "", sha, ForwardMergePair{From: planted, To: other})
-			afterMarker(t, git.calls(t), "rev-list", planted)
+			_, _, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: planted, To: other})
+			afterMarker(t, git.calls(t), "rev-list", planted, planted2)
 		}},
-		{"gitrepo.go/forwardMergeOnly/rev-list --max-count=1", func(t *testing.T) {
+		{"gitrepo.go/forwardMergeOnly/rev-list of what To adds", func(t *testing.T) {
+			git.refusedBeforeGit(t, append(atBase("o/r", planted), to)...)
 			r := argvClone(t)
-			// To's one commit past From reads as a merge whose second parent is option-like, so the
-			// second rev-list names that parent.
+			// The range reads as one two-parent merge, so the rev-list of what To adds to the base
+			// runs, at an option-like base.
 			git.plant(t,
 				plantedAnswer{pattern: "merge-base\x1f--is-ancestor"},
-				plantedAnswer{pattern: "rev-list\x1f--parents", stdout: other + " " + sha + " " + planted + "\n"},
+				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + sha + " " + other + "\n"},
 			)
-			_, _ = r.forwardMergeOnly(t.Context(), "", sha, ForwardMergePair{From: sha, To: other})
-			afterMarker(t, git.calls(t), "rev-list", planted)
+			_, _, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: sha, To: planted})
+			// The range's rev-list carries To and the base too, and has a row of its own.
+			calls := slices.DeleteFunc(git.calls(t), func(args []string) bool { return slices.Contains(args, "--no-commit-header") })
+			afterMarker(t, calls, "rev-list", planted, planted2)
+		}},
+		{"gitrepo.go/forwardMergeOnly/merge-tree --write-tree", func(t *testing.T) {
+			// Its outside values are the parents of a merge that the range's rev-list names, which
+			// no request carries.
+			r := argvClone(t)
+			// The range reads as one merge whose two parents are option-like, and To adds neither, so
+			// the base holds them and the merge's parents are merged again.
+			git.plant(t,
+				plantedAnswer{pattern: "merge-base\x1f--is-ancestor"},
+				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + planted + " " + planted2 + "\n"},
+				plantedAnswer{pattern: "rev-list"},
+			)
+			_, _, _ = r.forwardMergeOnly(t.Context(), "", sha, ForwardMergePair{From: sha, To: other})
+			afterMarker(t, git.calls(t), "merge-tree", planted, planted2)
 		}},
 		{"gitrepo.go/writeRollUp/pack-objects", func(t *testing.T) {
 			r := argvClone(t)

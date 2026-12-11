@@ -2,10 +2,6 @@
 
 package main
 
-//ci:builds packages/envoy ./cmd/cipherd maintenanceBrokerFrom builds the tested head/control source with isolated real probe migrations
-//ci:reads packages/envoy/internal/cipher/store/migrate.go maintenanceBrokerFrom uses the actual runner in every probe build
-//ci:reads packages/envoy/internal/cipher/store/migrations/* maintenanceBrokerFrom copies the head's unchanged migrations before adding its isolated probes
-
 import (
 	"context"
 	"encoding/json"

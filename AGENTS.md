@@ -63,7 +63,7 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` says how each one runs.
+- `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` indexes the document for each one.
 
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
@@ -90,6 +90,8 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - Guides keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a guide and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
+
+- A pull request that adds, moves, deletes or edits a Go file runs `bazel run //:gazelle` from the repository root and commits the `BUILD.bazel` files it writes: the `lint` job refuses any `BUILD.bazel` that is not the one Gazelle writes (`docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md`).
 
 - Version control is jj (Jujutsu).
 

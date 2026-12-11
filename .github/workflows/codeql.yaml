@@ -92,14 +92,8 @@ jobs:
       # each go.work, from its directory, on the modules it uses, with autobuild's -mod=readonly;
       # unlike autobuild, it leaves out a module outside that directory, which the run of the
       # go.work whose directory holds it extracts, and a module an earlier run extracted.
-      # packages/envoy/infra/go.work uses `..`, so autobuild's run for it (`./... ./../...`)
-      # extracted every file of packages/envoy a second time after the root run had. Before any
-      # run autobuild also ran `go mod tidy -e` and `go get -v ./...` in each module, envoy's
-      # once for each workspace, and after them one run for each module and loose .go file no
-      # go.work uses, each of which extracted nothing ("directory prefix . does not contain
-      # modules listed in go.work"). The extractor's own package load fetches the modules it
-      # needs, so none of that is kept. A package of packages/envoy that infra imports is still
-      # loaded by infra's run for its types, as every dependency is; its code is the root run's.
+      # The extractor's own package load fetches the modules it needs, so the step runs no
+      # `go mod tidy` or `go get`.
       # The step fails when it finds no go.work, when go cannot read one (`shell: bash` runs it
       # with pipefail, so a failed `go work edit` fails the step rather than reading as a
       # go.work that uses nothing), and when no go.work whose directory holds a module left out
@@ -151,7 +145,8 @@ jobs:
       # The module cache, saved by a push to main alone and only when the restore missed its exact
       # key, under the key the restore computed. A hashFiles() here would hash the go.sum files
       # after the extraction, which may have added a checksum to one, and save under a key no
-      # restore asks for (check-ci-filters.sh's rule 11 says how go-envoy-infra's did).
+      # restore asks for (`.github/scripts/ci_workflow_rules.py#saves_of` says how go-envoy-infra's
+      # did).
       # The schedule writes no cache. Saving before analysis keeps fetched modules even if
       # analysis fails. The preceding step removes module zips, which the extractor does not
       # read and which do not compress. gomod-superseded deletes entries the new save replaces.

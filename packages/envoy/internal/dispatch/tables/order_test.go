@@ -1,7 +1,5 @@
 package tables
 
-//ci:reads .dispatch/architecture/** TestEachModuleOfTheOrderHasOneNote reads the architecture notes under -dispatch-root, their front matter's keys among them.
-
 import (
 	"maps"
 	"os"
@@ -14,15 +12,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The 23 module notes of the module order, and the existing notes that the modules took under them,
+// The 24 module notes of the module order, and the existing notes that the modules took under them,
 // each with the module note that is its parent.
 var (
 	moduleNoteIDs = []string{
 		"dispatch-agents", "dispatch-api", "dispatch-app", "dispatch-architecture", "dispatch-asks", "dispatch-checks",
 		"dispatch-deploys", "dispatch-documents", "dispatch-github", "dispatch-going", "dispatch-graph",
-		"dispatch-identity", "dispatch-issues", "dispatch-legion", "dispatch-lib", "dispatch-loadtest", "dispatch-model",
-		"dispatch-platform", "dispatch-posts", "dispatch-priorities", "dispatch-projects", "dispatch-search",
-		"dispatch-usecases",
+		"dispatch-identity", "dispatch-issues", "dispatch-legion", "dispatch-lib", "dispatch-live", "dispatch-loadtest",
+		"dispatch-model", "dispatch-platform", "dispatch-posts", "dispatch-priorities", "dispatch-projects",
+		"dispatch-search", "dispatch-usecases",
 	}
 	notesUnderModules = map[string]string{
 		"dispatch-auth": "dispatch-identity", "dispatch-delivery": "dispatch-deploys", "dispatch-docs": "dispatch-documents",
@@ -34,7 +32,8 @@ var (
 )
 
 func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
-	repo := os.DirFS(*dispatchRoot)
+	root := repositoryRoot(t)
+	repo := os.DirFS(root)
 	model, err := readArchitectureNotes(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +50,7 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 		case note.Parent != "dispatch-server":
 			problems = append(problems, id+".md has the parent "+note.Parent+", not dispatch-server")
 		default:
-			data, err := os.ReadFile(filepath.Join(*dispatchRoot, ArchitectureDir, id+".md"))
+			data, err := os.ReadFile(filepath.Join(root, ArchitectureDir, id+".md"))
 			if err != nil {
 				t.Fatal(err)
 			}
