@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Release archives and the worker image now include `legiond` beside `legion`. `legion start` and `legion config check` run `legiond`; install both binaries from the same release.
+  Release archives and the worker image now include `legiond` beside `legion`. `legion start` and `legion config check` run `legiond`; install both binaries from the same release beside each other.
 time: 2026-12-11T16:56:09Z
 custom:
     Issue: INFRA-8379

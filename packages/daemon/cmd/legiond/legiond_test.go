@@ -58,8 +58,17 @@ func buildLegion(t *testing.T) string {
 	return filepath.Join(dir, "legion")
 }
 
-// TestLegionStopStopsLegiond also checks that a second daemon cannot hold the state directory.
+func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) {
+	daemonLifecycle(t, true)
+}
+
 func TestLegionStopStopsLegiond(t *testing.T) {
+	daemonLifecycle(t, false)
+}
+
+// daemonLifecycle shares the bounded first boot; the tests exercise distinct transitions after it.
+func daemonLifecycle(t *testing.T, checkSecond bool) {
+	t.Helper()
 	// Not parallel: the registry home is process-wide.
 	fixtureenv.Unset(t, "OMP_CONFIG_ROOT", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_DATA_HOME", "PI_PROFILE")
 	t.Setenv("OMP_PROFILE", "legion")
@@ -181,19 +190,27 @@ func TestLegionStopStopsLegiond(t *testing.T) {
 	if err := os.WriteFile(second, []byte(strings.Replace(body, "project: FIRST", "project: SECOND", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	otherState := t.TempDir()
-	other := exec.CommandContext(ctx, binary, "start", "--config", second)
-	other.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "XDG_STATE_HOME="+otherState)
-	output, err := other.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), fmt.Sprintf("pid %d", cmd.Process.Pid)) || strings.Contains(string(output), "took its project's hold") {
-		t.Fatalf("second daemon = %v, %s", err, output)
+	if checkSecond {
+		otherState := t.TempDir()
+		other := exec.CommandContext(ctx, binary, "start", "--config", second)
+		other.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "XDG_STATE_HOME="+otherState)
+		output, err := other.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), fmt.Sprintf("pid %d", cmd.Process.Pid)) || strings.Contains(string(output), "took its project's hold") {
+			t.Fatalf("second daemon = %v, %s", err, output)
+		}
+		return
 	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err == nil {
-		t.Fatal("crashed daemon exited successfully")
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("crashed daemon exited successfully")
+		}
+	case <-ctx.Done():
+		t.Fatalf("crashed daemon did not exit: %v", ctx.Err())
 	}
 	for _, name := range []string{statelock.FileName, control.SocketName} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
@@ -339,8 +356,13 @@ func TestLegionStopStopsLegiond(t *testing.T) {
 	if err := third.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-thirdDone; err != nil {
-		t.Fatalf("signal stop: %v", err)
+	select {
+	case err := <-thirdDone:
+		if err != nil {
+			t.Fatalf("signal stop: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("signalled daemon did not exit: %v", ctx.Err())
 	}
 	logged, err = os.ReadFile(log.Name())
 	if err != nil {
