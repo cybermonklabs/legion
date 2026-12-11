@@ -1,0 +1,243 @@
+package mergebot_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+type setupEvidenceReads struct {
+	mergebot.StagingReads
+	evidence mergebotgithub.Reads
+	active   int64
+	jobReads *atomic.Int64
+}
+
+func (g *setupEvidenceReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+	if run != g.active {
+		return g.StagingReads.RunJobs(ctx, repo, run)
+	}
+	return g.evidence.RunJobs(ctx, repo, run)
+}
+func (g *setupEvidenceReads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
+	return g.evidence.FailedTargets(ctx, repo, run)
+}
+
+// Use the real job/artifact adapter: a step name alone cannot establish that a
+// failed-target file was absent, or that a different failed job was explained.
+func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, setupFile bool) *setupEvidenceReads {
+	t.Helper()
+	file := stagingFile(t, "staging-failed-targets.json")
+	if testFailure == "unrelated" {
+		file = bytes.ReplaceAll(file, []byte("pkg/x.go"), []byte("unrelated/x.go"))
+	}
+	var zipped bytes.Buffer
+	archive := zip.NewWriter(&zipped)
+	entry, err := archive.Create(mergebot.FailedTargetsName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = entry.Write(file); err != nil {
+		t.Fatal(err)
+	}
+	if err = archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	job := func(id int, name, failedStep string) map[string]any {
+		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": []any{
+			map[string]any{"name": "Set up job", "status": "completed", "conclusion": "success"},
+			map[string]any{"name": failedStep, "status": "completed", "conclusion": "failure"},
+		}}
+	}
+	jobs := []any{job(501, "setup shard", setupStep), job(503, "ci-ok", "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}}
+	if testFailure != "" && testFailure != "outside_cancel" {
+		jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
+	}
+	if testFailure == "unexplained" {
+		jobs = append(jobs, job(504, "unexplained test shard", mergebot.FailedTargetsStep))
+	}
+	if testFailure == "outside_cancel" {
+		jobs = append(jobs, map[string]any{"id": 504, "name": "cancelled sibling", "status": "completed", "conclusion": "cancelled"})
+	}
+	var jobReads atomic.Int64
+	var base string
+	base = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		permissions := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
+		switch {
+		case req.URL.Path == "/repos/"+stagingRepo+"/installation", req.URL.Path == "/app/installations/1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "permissions": permissions})
+		case req.URL.Path == "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_read", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": permissions})
+		case strings.HasSuffix(req.URL.Path, "/attempts/1/jobs"):
+			jobReads.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(jobs), "jobs": jobs})
+		case strings.HasSuffix(req.URL.Path, "/artifacts"):
+			var artifacts []any
+			for _, id := range []int{501, 502} {
+				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel") {
+					continue
+				}
+				artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("bazel-failed-%d", id), "size_in_bytes": zipped.Len(), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped.Bytes()))})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
+		case strings.HasSuffix(req.URL.Path, "/zip"):
+			http.Redirect(w, req, base+"/storage/failed", http.StatusFound)
+		case req.URL.Path == "/storage/failed":
+			_, _ = w.Write(zipped.Bytes())
+		default:
+			t.Errorf("unexpected setup evidence read: %s", req.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		}
+	}})
+	_, pem := githubapptest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client), active: 100, jobReads: &jobReads}
+	r.b.StagingGitHub = g
+	return g
+}
+
+func TestStagingSetupOnlyFailureRecoversTheSameCommitWithTheCancelBound(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	holdRecoveryPushes(r)
+	g := setupEvidence(t, r, "Set up Bazel", "", false)
+	for _, run := range []int64{100, 200, 300} {
+		g.active = run
+		r.step(t)
+	}
+	st := r.first(t)
+	if st.Verdict != mergebot.StagingCancelledThrice || len(st.Pushes) != 3 || st.Cancels["setup shard"] != 3 {
+		t.Fatalf("setup failure did not take the bounded infrastructure recovery: %+v; %s", st, r.logs.String())
+	}
+	for i, sent := range r.builder.sent {
+		if sent.ExpectSHA != "sha" || sent.Ref != fmt.Sprintf("automation/merge-bot/%s/%d", st.ID, i+1) {
+			t.Fatalf("setup recovery changed the commit or ref sequence: %+v", sent)
+		}
+	}
+	hold, err := r.s.StagingHold(t.Context(), stagingRepo, st.Members)
+	if err != nil || hold.Count != 0 {
+		t.Fatalf("infrastructure failure acquired an unknown hold: %+v %v", hold, err)
+	}
+	cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, st.Members)
+	if err != nil || !cooldown.Active {
+		t.Fatalf("third setup cancellation has no cooldown: %+v %v", cooldown, err)
+	}
+	r.step(t)
+	if len(r.builder.sent) != 3 || len(r.all(t)) != 1 {
+		t.Fatal("setup failure restaged during its cooldown")
+	}
+}
+
+func TestStagingSetupDoesNotEraseTestFailureAuthority(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"named", "flaky", "unexplained", "unrelated", "setup_file"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newStagingRig(t)
+			holdRecoveryPushes(r)
+			testFailure := kind
+			if kind == "setup_file" {
+				testFailure = ""
+			}
+			setupEvidence(t, r, "Set up Bazel", testFailure, kind == "setup_file")
+			if kind == "unexplained" || kind == "flaky" {
+				record, err := mergebotgithub.DecodeMainRecord(stagingFile(t, "main-record.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.b.Flaky = &fixtureFlakyRecord{record: record}
+			}
+			r.step(t)
+			st := r.first(t)
+			if kind == "named" {
+				left := recoveryLeft(t, r)
+				if st.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 2 || left[0].Reason != mergebot.LeftOwnFailure {
+					t.Fatalf("setup failure erased the independently implicated member: %+v %+v; %s", st, left, r.logs.String())
+				}
+			} else if st.Verdict == mergebot.StagingPassed || st.Verdict == mergebot.StagingLands {
+				t.Fatalf("incomplete setup work authorized landing: %+v", st)
+			}
+			if kind == "unexplained" && (st.Verdict != mergebot.StagingSplits || len(st.Pushes) != 1) {
+				t.Fatalf("a setup recovery or retry erased the unexplained test failure: %+v; %s", st, r.logs.String())
+			}
+			if kind == "flaky" && (len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushRetry) {
+				t.Fatalf("setup erased a test's ordinary confirmed-flake retry: %+v", st)
+			}
+			if kind == "unrelated" && (len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushRunsAgain || st.Cancels["setup shard"] != 1) {
+				t.Fatalf("unfinished setup work was not counted beside the unrelated test: %+v", st)
+			}
+			if kind == "setup_file" && (st.Verdict != mergebot.StagingSplits || len(st.Pushes) != 1) {
+				t.Fatalf("a setup step with a target file bypassed normal cause rules: %+v", st)
+			}
+		})
+	}
+}
+
+func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		step    string
+		recover bool
+	}{
+		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
+		{"Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", true},
+		{"Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", true},
+		{"Run actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", true},
+		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", true},
+		{"Restore the previous build", true},
+		{"Restore the first-rollout build", true},
+		{"Set up Bazel for the selector harnesses", true},
+		{"Install pinned Quint for model replay", true},
+		{"Run ./.github/actions/install-elan", true},
+		{"Check the cache setup contract", false},
+		{mergebot.FailedTargetsStep, false},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			r := newStagingRig(t)
+			holdRecoveryPushes(r)
+			setupEvidence(t, r, tc.step, "", false)
+			r.step(t)
+			st := r.first(t)
+			if tc.recover {
+				if len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushOutsideCancel || st.Cancels["setup shard"] != 1 || st.Verdict != "" {
+					t.Fatalf("known setup failure was not recovered: %+v", st)
+				}
+			} else if len(st.Pushes) != 1 || st.Verdict != mergebot.StagingSplits {
+				t.Fatalf("unrecognized or test work bypassed normal cause rules: %+v", st)
+			}
+		})
+	}
+}
+
+func TestStagingUnrelatedFailFastRestartsOnItsSingleJobsRead(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	holdRecoveryPushes(r)
+	g := setupEvidence(t, r, "Check the cache setup contract", "outside_cancel", false)
+	r.step(t)
+	st := r.first(t)
+	if len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushOutsideCancel || st.Cancels["cancelled sibling"] != 1 {
+		t.Fatalf("ordinary fail-fast work no longer recovered in its observing step: %+v", st)
+	}
+	if reads := g.jobReads.Load(); reads != 1 {
+		t.Fatalf("ordinary fail-fast recovery made %d jobs reads, want the single observing read", reads)
+	}
+}

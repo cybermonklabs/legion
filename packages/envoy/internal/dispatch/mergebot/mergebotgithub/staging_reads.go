@@ -78,6 +78,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 			}
 		}
 		j.FailedInGroupsStep = explains(job)
+		j.FailedInSetupStep = failedInSetup(job)
 		out[i] = j
 	}
 	return out, nil

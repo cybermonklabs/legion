@@ -109,11 +109,36 @@ type causeCache struct {
 // causeOf reads exact run/attempt evidence for known members, without queue
 // inference or the pod clock. A partial file set retains the targets it does know.
 func causeOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
+	failures, err := readRunFailures(ctx, reads, repo, run, cache)
+	if err != nil {
+		return Cause{}, err
+	}
+	return causeFromFailures(ctx, reads, repo, failures, members, cache)
+}
+
+func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
+	failures, err := readRunFailures(ctx, reads, repo, run, cache)
+	if err != nil {
+		return Cause{}, err
+	}
+	if len(failures.SetupOnly) > 0 {
+		files := make([][]byte, 0, len(failures.Files))
+		for i, data := range failures.Files {
+			if _, setup := failures.SetupOnly[i]; !setup || data != nil {
+				files = append(files, data)
+			}
+		}
+		failures.Files = files
+		// Like cancelled work, setup that never ran its tests forbids landing,
+		// but cannot erase a test target's independently known attribution.
+		failures.Cancelled = true
+	}
+	return causeFromFailures(ctx, reads, repo, failures, members, cache)
+}
+
+func readRunFailures(ctx context.Context, reads CauseReads, repo string, run GroupRun, cache *causeCache) (RunFailures, error) {
 	if cache.failures == nil {
 		cache.failures = map[runKey]RunFailures{}
-	}
-	if cache.changes == nil {
-		cache.changes = map[headKey]MemberChange{}
 	}
 	key := runKey{run.ID, max(run.Attempt, 1)}
 	failures, held := cache.failures[key]
@@ -121,9 +146,16 @@ func causeOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, m
 		var err error
 		failures, err = reads.FailedTargets(ctx, repo, run)
 		if err != nil {
-			return Cause{}, err
+			return RunFailures{}, err
 		}
 		cache.failures[key] = failures
+	}
+	return failures, nil
+}
+
+func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failures RunFailures, members []QueueEntry, cache *causeCache) (Cause, error) {
+	if cache.changes == nil {
+		cache.changes = map[headKey]MemberChange{}
 	}
 	if !slices.ContainsFunc(failures.Files, func(data []byte) bool { return data != nil }) {
 		cause := FindCause(failures.Files, nil)

@@ -28,6 +28,7 @@ type RunJob struct {
 	CompletedAt              time.Time
 	Steps, FailedSteps       int
 	FailedInGroupsStep       bool
+	FailedInSetupStep        bool
 }
 
 type stagingLogState struct {
@@ -333,7 +334,17 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if err != nil {
 		return false, errors.Join(completionErr, err)
 	}
-	if recovery := recoveryOf(jobs); recovery.Restart {
+	var setupOnly map[int]string
+	if slices.ContainsFunc(jobs, func(job RunJob) bool {
+		return job.FailedInSetupStep
+	}) {
+		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1}, cache)
+		if err != nil {
+			return false, err
+		}
+		setupOnly = failures.SetupOnly
+	}
+	if recovery := recoveryOf(jobs, setupOnly); recovery.Restart {
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() {
@@ -349,7 +360,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
-		cause, err = causeOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache)
+		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache)
 		if err != nil {
 			return false, err
 		}
@@ -398,6 +409,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			if job.Conclusion == "cancelled" {
 				works = append(works, job.Name)
 			}
+		}
+		for _, work := range setupOnly {
+			works = append(works, work)
 		}
 		return b.cancelStaging(ctx, s, push, works, PushRunsAgain)
 	case CauseLeaves:
