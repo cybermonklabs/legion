@@ -29,6 +29,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -240,7 +241,7 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 			dialed := person.Clone()
 			dialed.Del("Origin")
 			dialed.Set("Host", revokeHost)
-			conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(signIn.port)+"/ws/live", dialed)
+			conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(signIn.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", dialed)
 			if err != nil {
 				status := "no response"
 				if response != nil {

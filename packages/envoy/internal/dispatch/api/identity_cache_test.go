@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -593,10 +594,11 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	process, recorded := newCacheStores(t, false, storetest.Open(t))
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret", "http://dispatch.test/auth/callback")
-	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com")
+	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rule := identity.DomainRule{Domain: "example.com"}
 	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: &identity.Membership{
 		People: process.people, Sessions: process.sessions, SignIn: flow, Rule: rule, Cache: process.cache,
+		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}}
 	broker := events.NewBroker()
 	appCtx, err := routes.BuildAppContext(routes.AppContextOptions{

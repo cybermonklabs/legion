@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -143,7 +144,11 @@ func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *rev
 	dialed := header.Clone()
 	dialed.Del("Origin")
 	dialed.Set("Host", revokeHost)
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(process.port)+"/ws/live", dialed)
+	target := "ws://127.0.0.1:" + strconv.Itoa(process.port) + "/ws/live"
+	if dialed.Get("Cookie") != "" {
+		target += "?" + contracts.LiveSocketWebBuildParam + "=dev"
+	}
+	conn, response, err := gws.DefaultDialer.Dial(target, dialed)
 	if err != nil {
 		status := "no response"
 		if response != nil {

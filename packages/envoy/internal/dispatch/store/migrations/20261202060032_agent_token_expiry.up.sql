@@ -1,4 +1,5 @@
 -- 20261202060032_agent_token_expiry.up.sql — the moment each personal agent token stops working.
+-- replaces: 20261202060032_agent_token_expiry.up.sql sha256:14f78c0ce6293b5875cfc0bb11380af087026903b3be1b3fbd26c6d27884742a
 --
 -- A personal token expires. A mint may name its expiry, at most 366 days after the
 -- mint, and one that names none gets 90 days after it (api/agent_tokens.go). From expires_at on,
@@ -21,9 +22,9 @@
 -- every process runs this release; that lasts as long as the rollout.
 --
 -- Adding a column whose default is stable writes the catalog alone, so each statement holds its
--- table's ACCESS EXCLUSIVE lock for milliseconds. Both tables are small, far below the census's
--- size limit. The identifier is the UTC moment this was written, as `migrationid` requires of
--- every migration past the numbered series (cmd/dispatch/README.md, "Database migrations").
+-- table's ACCESS EXCLUSIVE lock for milliseconds. The identifier is the UTC moment this was
+-- written, as `migrationid` requires of every migration past the numbered series
+-- (cmd/dispatch/README.md, "Database migrations").
 alter table agent_tokens
   add column expires_at timestamptz not null default (now() + interval '90 days');
 alter table agent_read_tokens
