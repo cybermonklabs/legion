@@ -38,6 +38,9 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
 - `plan`: chooses the run's mode before any Bazel step starts, measuring the change from `BASE`,
   the commit the base step found (on a merge group, main's commit under the group, so the change
   holds every entry ahead of it: #the-commit-a-change-is-measured-against):
+  - `two-builds-job`: `TWO_BUILDS_JOB` is set (`workflow_dispatch` of a branch other than main
+    naming `two-builds-job`): runs `dispatch-two-builds` with its `same` unit alone, whole, with
+    no Bazel step.
   - `two-builds`: `TWO_BUILDS_ALONE` is set (`workflow_dispatch` naming `two-builds-previous`):
     runs `dispatch-two-builds` alone, whole, with no Bazel step.
   - `every-job`: `EVERY_JOB` is set (`schedule`, a dispatch of `refs/heads/main`, `every-job`, or
@@ -461,8 +464,8 @@ with no Bazel selection: the audit of Bazel selection
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`
-and `formal-models-models` inputs belong to a dispatch.
+It passes no input. The `migration-base`, `every-job`, `two-builds-previous`, `two-builds-job`,
+`formal-models-deep` and `formal-models-models` inputs belong to a dispatch.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -605,7 +608,8 @@ The changes job's step "Read whether this run selects every job" decides the sco
 `every-job` input is true, or whose ref is no branch, and on every scheduled run
 (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on no other event. It never
 does so on a dispatch that names `two-builds-previous`, which selects the two-build job alone
-(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone), or on one that sets
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone), or `two-builds-job`,
+which selects its same unit alone there, or on one that sets
 `formal-models-deep`, which selects the formal-models job alone
 (#a-dispatch-can-run-the-formal-models-at-deep-depth): the scope step writes `two_builds_alone` or
 `formal_models_deep` instead.
@@ -671,7 +675,7 @@ The step that posts the `quality-report` check reads the pull request's head rep
 
 The limit: a value the event step accepts only holds slow suites back and adds the jobs only a pull request runs.
 It never starts a slow suite its labels do not start, and a dispatch with it never runs a slow suite the same dispatch without it would not, since each label term only narrows the tool's answer, which the input does not move (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-The event step refuses the input beside `every-job` or `two-builds-previous`, on a dispatch of main, and on a ref that is no branch, each of which selects every job or the two-build job alone, which no pull request does.
+The event step refuses the input beside `every-job`, `two-builds-previous` or `two-builds-job`, on a dispatch of main, and on a ref that is no branch, each of which selects every job or the two-build job alone, which no pull request does.
 It refuses a value that is no JSON array of label names too.
 A refused value fails the run's first job, `changes`, so the fail-open jobs run whole (#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken), `test`, `daemon-go` and `step-models-chain` among them, where the same dispatch without the input runs only what the tool reaches, and `ci-ok` fails the run.
 Those jobs are a strict subset of what an `every-job` dispatch runs, so the input opens no new way to start a held-back suite by hand.
@@ -731,7 +735,8 @@ The changes job's scope step writes `two_builds_alone=true` and `every_job` empt
 this run" are skipped, `bazel/bazel-select.sh plan` chooses `two-builds`, and `answer` marks only
 `dispatch-two-builds` whole so every output that selects a job reads false except `dispatch_two_builds` and
 `dispatch_two_builds_go`, which read `steps.scope.outputs.two_builds_alone && 'true' ||` right
-after the every-job term. `lint`, `priority-conflicts`, `pr-title (dispatch)` and
+after the every-job term, the Go output with `!steps.scope.outputs.two_builds_job` in that term
+before its `'true'`. `lint`, `priority-conflicts`, `pr-title (dispatch)` and
 `ci-ok (dispatch)` run as on any dispatch off main. The step refuses the input on a dispatch of
 main, whose `ci-ok` is the bypass check's and sets every other `ci-ok` on main's head, and beside
 `every-job`, which asks for the opposite. `ci-router-outputs.test.sh` and `bazel/bazel-select.test.sh`
@@ -740,16 +745,29 @@ ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty 
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
 legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
-one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
-dispatch-two-builds-same admits no dispatch, so the run skips it.
+one ci-caches.yaml saved in main's scope when that release was tagged.
+legion-envoy-v30.11.0 is the harness's boot-compatibility floor, not a promise that every newer feature exists in that release.
+A row that asserts a newer feature can fail on a version gap when a dispatch names an older build.
+`dispatch-two-builds-same` admits `workflow_dispatch` when `inputs.ref_is_main == 'true'`, passed from `.github/workflows/ci.yaml#needs.changes.outputs.ref_is_main`, and on a branch other than main when `inputs.alone == 'dispatch-two-builds-same'`, passed from `.github/workflows/ci.yaml#inputs.two-builds-job`.
+Every admitted event also requires `bazel_units['dispatch-two-builds']['same'] != null`.
+A dispatch that names a previous build runs off main, so it skips the same-build job.
+`gh workflow run ci.yaml --ref <branch> -f two-builds-job=dispatch-two-builds-same` runs the same-build job alone on a branch other than main; the release-pair job runs alone through `two-builds-previous`.
+The scope step refuses, with one message that states this rule, any other value, a combination with `two-builds-previous`, `every-job` or `formal-models-deep`, each of which selects another way, and a dispatch of main or of a ref that is no branch.
+It writes the value as its output `two_builds_job` and `two_builds_alone=true`, so the Bazel steps and the slow-suite statement are skipped and every output that selects a job reads false but `dispatch_two_builds`; `dispatch_two_builds_go` reads false too, since its `two_builds_alone` term holds only where `two_builds_job` is empty.
+`bazel/bazel-select.sh plan` chooses `two-builds-job`, and `answer` lists the two-build job's `same` unit alone, whole.
+ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `alone`, as it hands `two-builds-previous` as `previous`; the caller runs only after `changes` succeeded, so a refused value never reaches it, and the release-pair job skips on `inputs.alone == 'dispatch-two-builds-same'`.
+The input joins the concurrency key as `two-builds-previous` does, so such a dispatch and a `two-builds-previous` dispatch of one branch run at once and neither cancels the other.
+A dispatch of any ref but main that leaves `two-builds-job` empty skips the same-build job, even one that selects every job.
+`ci-router-outputs.test.sh` holds the selection, the refusals, the two jobs of ci-job-dispatch-two-builds.yaml and the concurrency key of a dispatch that names `two-builds-job`; `bazel/bazel-select.test.sh` holds its plan and answer.
+A named job that is missing or skipped in a run is unread, never a pass.
 
 ## A dispatch can run the formal models at deep depth
 
 Dispatch `ci.yaml` with `formal-models-deep=true` on a branch. Set `formal-models-models`
 to space-separated model IDs, or leave it empty for every model; the input is read only with
-`formal-models-deep`. The scope step refuses tags and combinations with `every-job` or
-`two-builds-previous`, and `bazel/bazel-select.sh event-fields` refuses one with
-`as-pull-request-labels`.
+`formal-models-deep`. The scope step refuses tags and combinations with `every-job`,
+`two-builds-previous` or `two-builds-job`, and `bazel/bazel-select.sh event-fields` refuses one
+with `as-pull-request-labels`.
 The scope step writes `formal_models_deep=true`, and the run selects the formal-models job alone,
 whole, as `two-builds-previous` selects the two-build job: the base step, the Bazel setup and
 bazel-diff and the slow-suite statement are skipped, `bazel/bazel-select.sh plan` answers in its
@@ -883,6 +901,9 @@ again. A dispatch that names two-builds-previous
 so release_publish's run at a release's tag, which names the release before it, and a run a
 person or another workflow starts at that tag beside another release are two groups, and neither
 cancels the other: the deployment repository's move of Dispatch can read a run of either kind.
+A dispatch that names two-builds-job adds that input to the key the same way
+(`ci-refs/heads/<branch>-dispatch-two-builds-same`), so it and a two-builds-previous dispatch of
+one branch are two groups too, and neither cancels the other.
 Two dispatches of one ref that name the same previous build share a group, and the newer cancels
 the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
 at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
@@ -950,7 +971,7 @@ it selects the modelled jobs, `lint` because every change is linted, and `priori
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails).
 The native `browser-image` and `pgvector-textsearch-image` jobs have no Bazel execution unit.
-Their policy-only outputs, `browser_image` and `pgvector_textsearch_image`, admit both jobs on non-draft runs except `two-builds-previous` and `formal-models-deep` dispatches.
+Their policy-only outputs, `browser_image` and `pgvector_textsearch_image`, admit both jobs on non-draft runs except `two-builds-previous`, `two-builds-job` and `formal-models-deep` dispatches.
 ci-ok maps the callers to those outputs in `selected_by`, not `always_run`, and accepts those dispatch skips.
 Both callers remain in ci-ok's `needs:`, and an admitted caller must succeed.
 A cancelled run or a merge-group re-run attempt does not start either caller; a failed `changes` job does not suppress them.
@@ -1184,7 +1205,7 @@ that selects any of that job's harness steps.
 ## Why the browser image's build carries no label term
 
 The browser image's build has no label or graph-selection gate.
-Its policy-only `browser_image` output admits the whole native image workflow on every non-draft run except a `two-builds-previous` or `formal-models-deep` dispatch.
+Its policy-only `browser_image` output admits the whole native image workflow on every non-draft run except a `two-builds-previous`, `two-builds-job` or `formal-models-deep` dispatch.
 The image is what the shard and alone jobs of .github/workflows/dispatch-browser.yaml pin,
 so gating its build behind a label would leave a pull request that edits the Dockerfile
 writing a row whose digest the package does not hold, which the ci-images job then refuses.
@@ -1793,7 +1814,7 @@ none compares with the branch's merge base with main, which the script finds.
 `bazel/bazel-select.sh plan` hands that base and `github.sha` to `bazel/affected.sh <base> <head>`
 (bazel-diff). Using the commit SHA rather than the branch name ensures a later push to the branch
 does not change what this run selects. On a run that selects every job (`every-job`, main, tag,
-schedule) or `two-builds-previous`, the Bazel query is skipped altogether.
+schedule), `two-builds-previous` or `two-builds-job`, the Bazel query is skipped altogether.
 
 ## Why the lint job holds each of its scopes
 
@@ -3384,11 +3405,17 @@ an envoy-dispatch of an earlier build and one of this tree against one Postgres 
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
-dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
-each, and the earlier builds are built here first. Most rows run the previous build, the newest
+dispatch-multiprocess is: a row waits out durable hand-overs, tens of seconds
+each, and the earlier builds are built here first.
+The parallel rows that start Dispatch processes call `t.Parallel()` first and reserve `dispatchSlots` as their second statement, before any helper that can start a process.
+Each reserves the most Dispatch processes it can run at once; a row that starts none reserves none.
+The reservation comes before `laneDatabase`'s `sync.Once` and `previousBuildOwnerLockProtocol`'s mutex, so a row that holds either cannot wait for slots held by rows waiting on it.
+Two rows stay serial with `// Not parallel:` reasons because load from other rows could break their time bounds.
+
+Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
-which needs main's history and the release tags, and builds it from `git archive`. The job checks
+which needs main's history and the release tags, and builds it in archive mode. The job checks
 out its own commit alone and then fetches main and the release tags with their history but none
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
 the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
@@ -3397,6 +3424,10 @@ The first-rollout row runs the first-rollout build instead, the newest release b
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
 it the same way.
+`//packages/envoy/scripts:dispatch_previous_build` and `//packages/envoy/scripts:dispatch_first_rollout_build` run concurrently in archive mode, even when their commit is `HEAD`.
+On a cache miss, the script first tries the release image's server and web app through optional Docker, using `.github/scripts/repo-paths.sh` for the image path.
+If the image cannot supply them, it builds both from archive source and prints the reason.
+The archive supplies the other parts either way, and `ORIGIN` records the source of the server and web app (packages/envoy/scripts/README.md, "build-dispatch-build.sh").
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
@@ -3427,6 +3458,7 @@ and the rows get a database of their own, since they truncate it. The called fil
 dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
 build, beside this job and not after it, on the runs its own `if:` admits (that job's comment
 says why).
+`dispatch-two-builds-same` builds in its checkout with `--checkout --commit HEAD` through `//packages/envoy/scripts:dispatch_same_build`.
 
 ## Why the two-builds jobs restore go-envoy-test
 
@@ -3444,10 +3476,9 @@ go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, whi
 test binary of every package and runs no test, so it holds what both steps' host go builds (the
 twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
-dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches: the
-modules and the compiled dependencies match, while the tree's own packages, built from the
-script's `git archive` directory, compile again, since without -trimpath Go keys a package
-outside the module cache on its directory.
+dispatch-two-builds-same's "Build this tree as the previous build" runs `//packages/envoy/scripts:dispatch_same_build` in the job's checkout after `bun install`.
+It warms the native Go build cache reused by `cmdtest.Build` inside the Bazel-run twobuild suite, whose `testcheckout.Find()` resolves that same checkout.
+This cache reuse is separate from Bazel's compilation of the test binary (packages/envoy/scripts/README.md, "build-dispatch-build.sh").
 
 ## Why the envoy lanes with a database restore go-envoy-test
 

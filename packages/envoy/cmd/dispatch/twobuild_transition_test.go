@@ -212,6 +212,8 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 // the previous release registers numbers as well, and the read-only window it opens, if any, is
 // the next row's to drive.
 func TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newFirstRolloutBuilds(t)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
@@ -235,6 +237,8 @@ func TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet(t
 // left (requirePageAcrossTheDeparture). The row runs whichever the previous release is and skips
 // neither case, since a skip would hide a window that wrongly opens or wrongly stays shut.
 func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)

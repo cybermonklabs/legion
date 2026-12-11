@@ -352,6 +352,8 @@ While a process is stopped, the proxy sends every request and websocket meant fo
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
+The directory's `ORIGIN` records whether the server and web app came from source or a published release image.
+The script prints that origin when it builds the directory and when it reuses one.
 `--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, which is CI's B, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
 
@@ -365,7 +367,7 @@ The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` 
 Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
 For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
 `--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
-`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
+`COMMIT` marks a complete build for the requested kind of build (full or web-only); a full build can supply web-only output, but a full request refuses a web-only directory.
 When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
 
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:

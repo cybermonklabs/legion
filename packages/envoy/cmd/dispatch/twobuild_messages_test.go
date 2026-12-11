@@ -30,14 +30,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── messages and subscription settings ───────────────────────────────────
 
-// settingsPolls is two of the delivery intake's settings polls (delivery.settingsPollInterval,
-// 30 s, unexported) and a margin: the window a standby of the build before generations compares
-// the consumers' settings with its own, twice.
-const settingsPolls = 2*30*time.Second + 5*time.Second
+// reconcileWindow is two of the reconciliation passes of a previous build from before holds, such
+// as the first-rollout build, and 5 s: the window the row watches the bus settings for beside such
+// a build. That build reconciles each durable's configuration every 30 s (consumerReconcileInterval
+// in its delivery package, unexported) and may update a durable another process holds. The timer is
+// that build's own, which the row neither starts nor reads, so the row waits out two passes of it.
+// Beside a build that holds a hold, the row waits for that build's standby line instead.
+const reconcileWindow = 2*30*time.Second + 5*time.Second
 
 // consumerGenerationKey is the consumer metadata key this tree stamps its generation under
 // (delivery.consumerGenerationKey, unexported).
@@ -278,6 +282,30 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// standbyMessage is the message of the line a process logs while another process holds a
+// durable's hold (delivery.heldElsewhere, unexported), as both the previous release and this tree
+// write it. The line carries the durable as its name attribute.
+const standbyMessage = "dispatch delivery: NATS consumer held by another process; standing by"
+
+// standingByOnEach reports whether output holds, for each of durables, a line with the standby
+// message and that durable as its name attribute. The attribute is matched whole: it ends at a
+// space or at the line's end, so delivery-events is not delivery-events-other.
+func standingByOnEach(output string, durables []string) bool {
+	for _, durable := range durables {
+		standing := false
+		for line := range strings.Lines(output) {
+			if strings.Contains(line, `msg="`+standbyMessage+`"`) && slices.Contains(strings.Fields(line), "name="+durable) {
+				standing = true
+				break
+			}
+		}
+		if !standing {
+			return false
+		}
+	}
+	return true
 }
 
 // standbyWindow is how long a restarted process of this tree is watched while a process of the
@@ -619,14 +647,25 @@ func pullRequestNumbers(first, count int) []int {
 // (messagesRow.logOnFailure).
 //
 // The delivery durables' filter, ack wait, ack bound and generation, and the stream's age,
-// duplicate window, subjects and replicas, stay as they are across two settings polls with both
-// builds running, and across a restart of each build in turn. While a process of the previous
-// build delivers from the durable, a restarted process of this tree stands by rather than take
-// the durable from it. From legion-envoy-v30.21.0 on, the previous build holds the durable's
-// hold, and the restarted process stands by because takeHold refuses a live hold. A build before
-// holds, such as the first-rollout build, delivers under no hold, and the restarted process
-// stands by because it finds the durable bound to a subject no hold recorded (boundElsewhere).
+// duplicate window, subjects and replicas, stay as this tree left them before the previous build
+// started: once the previous build has stood by beside this tree, and across a restart of each
+// build in turn. No build the row runs polls its settings, which are read on a Postgres
+// notification. What can change a durable is the previous build's own work on a durable it finds
+// held. A previous build from legion-envoy-v30.21.0 on holds a hold and reconciles nothing while
+// it stands by, so the row reads the settings once that build has logged that it stands by for
+// each delivery durable. A build before holds, such as the first-rollout build, reconciles each
+// durable's configuration every 30 s and may update a durable another process holds, so the row
+// reads the settings after two of its passes (reconcileWindow).
+//
+// While a process of the previous build delivers from the durable, a restarted process of this
+// tree stands by rather than take the durable from it. From legion-envoy-v30.21.0 on, the
+// previous build holds the durable's hold, and the restarted process stands by because takeHold
+// refuses a live hold. A build before holds, such as the first-rollout build, delivers under no
+// hold, and the restarted process stands by because it finds the durable bound to a subject no
+// hold recorded (boundElsewhere).
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	seedPullRequestSettings(t, builds)
 	// One App key for both builds; each build calls its own server of the one fake, so each
@@ -647,11 +686,13 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// build starts beside it as a standby, which is a rolling release's first moment.
 	row.started(builds.currentName(), builds.startCurrent(t, currentEnv))
 	row.waitForBinds(t, builds.current(), builds.currentName(), nil)
-	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
-
-	head := streamHead(t, js)
+	// The baseline is read before the previous build starts, so a change that build makes to a
+	// durable or to the stream, at its start or at its first attempt to take a durable, differs
+	// from the baseline and is not part of it.
 	baseline := readBusSettings(t, js)
-	t.Logf("bus settings with both builds running: %+v", baseline)
+	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
+	head := streamHead(t, js)
+	t.Logf("bus settings with this tree holding both durables, read before the previous build started: %+v", baseline)
 
 	t.Run("outbox events", func(t *testing.T) {
 		project := uniqueProjectKey(t, "OBX")
@@ -673,8 +714,26 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		}
 	})
 
-	time.Sleep(settingsPolls)
-	requireBusSettings(t, js, baseline, "after two settings polls with both builds running")
+	var settled string
+	if fleet := builds.fleet(t); fleet.minVersion > 0 {
+		// The previous build registers schema numbers, as every release from legion-envoy-v30.21.0
+		// on does, and every such build holds a hold. While it stands by it reconciles nothing, and
+		// it logs its first refusal at once. It logs a durable's standby line after its first
+		// attempt on that durable, so a change that attempt made is in place when the row reads.
+		t.Logf("the fleet reads schema version %d, so the %s holds a hold: the row waits for its standby line for each delivery durable", fleet.minVersion, builds.previousName())
+		testwait.Eventually(t, "the previous build to log that it stands by for each delivery durable", func() bool {
+			return standingByOnEach(builds.previous().Output.String(), deliveryDurables)
+		})
+		settled = "once the previous build stood by for each delivery durable with both builds running"
+	} else {
+		// A build before holds reconciles each durable's configuration on a timer of its own and
+		// may update a durable another process holds. The row does not read that timer, so it waits
+		// out two passes of it.
+		t.Logf("the fleet reads schema version %d, so the %s holds no hold: the row waits out %v for two of its reconciliation passes", fleet.minVersion, builds.previousName(), reconcileWindow)
+		testwait.Span(t, reconcileWindow, "no state of the test reaches the previous build's reconciliation timer, which runs in that build's own process, so the row waits out two of its passes")
+		settled = "after two reconciliation passes of the previous build with both builds running"
+	}
+	requireBusSettings(t, js, baseline, settled)
 
 	if boundLines(builds.previous(), bus.DispatchDeliveryDurable) != 0 {
 		t.Fatalf("the %s bound %s while the %s held it:\n%s", builds.previousName(), bus.DispatchDeliveryDurable,
@@ -706,7 +765,21 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// handled again is counted. A handling a stopping process abandoned is one of them: it is
 	// counted at its read of the first commit, which it made, and NATS delivers that message again,
 	// so the build that took the durable over handles it once more.
-	time.Sleep(5 * time.Second)
+	// The wait ends once each delivery durable holds nothing delivered and unacknowledged
+	// (NumAckPending) and nothing undelivered (NumPending). A handling is counted before its
+	// message is acknowledged, so no handling is left to be counted once they hold neither.
+	testwait.Eventually(t, "each delivery durable to hold nothing delivered and unacknowledged and nothing undelivered", func() bool {
+		for _, durable := range deliveryDurables {
+			info, err := js.ConsumerInfo(bus.Stream, durable)
+			if err != nil {
+				t.Fatalf("read the durable %s: %v", durable, err)
+			}
+			if info.NumAckPending != 0 || info.NumPending != 0 {
+				return false
+			}
+		}
+		return true
+	})
 	done, abandoned := fake.handled()
 	handOvers := []handOver{currentHandOver, previousHandOver}
 	for index := range handOvers {

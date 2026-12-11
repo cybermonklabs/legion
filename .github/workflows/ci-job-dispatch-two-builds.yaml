@@ -4,7 +4,8 @@ name: CI job dispatch-two-builds
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # `if:` that decides whether this file runs at all. Inside it, the same-build job below and each
 # step that runs a unit read that unit's presence in the `changes` job's `bazel_units`, except the
-# Go step, which reads the input below; the same-build job also reads the caller's event.
+# Go step, which reads the input below; the same-build job also reads the caller's event and the
+# optional `ref_is_main` and `alone` inputs, and the release-pair job reads only `alone`.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -25,6 +26,15 @@ name: CI job dispatch-two-builds
 # against in place of the newest release in main's history. A run at a release's own tag needs it,
 # since that release is then the newest in its history: release-envoy-listener.yaml's
 # release_publish dispatches ci.yaml at each tag it pushes with the release before it
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+#
+# `alone` is ci.yaml's workflow_dispatch input two-builds-job, empty on every other run:
+# dispatch-two-builds-same, which a dispatch of a branch other than main names to run the
+# same-build job alone. The caller runs only after its `changes` job succeeded, whose scope step
+# refuses any other value, main, a ref that is no branch, and a combination with
+# two-builds-previous, every-job or formal-models-deep. The release-pair job then skips, and the
+# same-build job's one-job arm admits that dispatch; `changes` selected the same unit alone, so
+# every other job of ci.yaml that tests stays unselected
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -52,6 +62,25 @@ on:
           history.
         type: string
         required: true
+      ref_is_main:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.ref_is_main`: exact refs/heads/main
+          workflow_dispatch runs admit dispatch-two-builds-same when its Bazel unit is reached.
+          Defaults to 'false' so omission never admits a dispatch.
+        type: string
+        required: false
+        default: 'false'
+      alone:
+        description: >-
+          `.github/workflows/ci.yaml#inputs.two-builds-job`: dispatch-two-builds-same
+          on a dispatch of a branch other than main that runs that job alone, which skips the
+          release-pair job and admits the same-build job when its Bazel unit is reached. Empty on
+          every other run: the release-pair job then runs whenever this file runs, and the
+          same-build job only on the merge-group, approval, scheduled and main-dispatch runs its
+          `if:` names.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -64,6 +93,7 @@ env:
 
 jobs:
   dispatch-two-builds:
+    if: inputs.alone != 'dispatch-two-builds-same'
     name: dispatch-two-builds-share
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -263,14 +293,14 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
-          flags: --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
+          flags: --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=GITHUB_REPOSITORY
       - name: Build the earlier releases for reached two-build tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] == null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
-        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+        run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD --test_env=GITHUB_REPOSITORY //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -393,17 +423,21 @@ jobs:
   # A merge-group run runs it, as a job of its own beside the one above, so the group fails before
   # the merge and its wall time does not grow; so do the approval-time run of a large pull request
   # (`pull_request_review`, .github/workflows/large-pr-lanes.yaml), which runs what the queue
-  # would, and the daily scheduled run, which audits the queue's selection. A pull-request or
-  # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
-  # event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
-  # whose targets are the Go suite's and //.github/ci/jobs:dispatch-two-builds-same_steps, which
-  # holds what the build of this tree below reads (the install, the contracts, the web app, the
-  # dispatch command and the server's Go sources), so a change to one of those runs the unit whole:
-  # the job runs only where that unit has a leg file to run, not where the tool reached only the
-  # Go step's own step files.
+  # would, and the daily scheduled run, which audits the queue's selection. A workflow_dispatch
+  # run also admits it when inputs.ref_is_main is 'true', the caller's case-sensitive check for
+  # exactly refs/heads/main; the input defaults to 'false'. A workflow_dispatch run of a branch
+  # other than main admits it when inputs.alone is dispatch-two-builds-same, the caller's
+  # two-builds-job input, which its scope step accepted and which runs this job alone; that input
+  # defaults to ''. Pull-request runs and every other dispatch skip it. Every
+  # admitted event requires this job's own unit, `same`, whose
+  # targets include //packages/envoy/scripts:dispatch_same_build, the Go suite and
+  # //.github/ci/jobs:dispatch-two-builds-same_steps. The last holds the HEAD source/input closure
+  # (the install, contracts, web app, dispatch command and server's Go sources), so a change to one
+  # runs the unit whole. The job runs only where that unit has a leg file to run, not where the
+  # tool reached only the Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
+    if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.ref_is_main == 'true') || (github.event_name == 'workflow_dispatch' && inputs.alone == 'dispatch-two-builds-same' && inputs.ref_is_main != 'true')) && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -428,6 +462,7 @@ jobs:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: dispatch-two-builds/same
       BAZEL_TARGETS: >-
+        //packages/envoy/scripts:dispatch_same_build
         //packages/envoy/cmd/dispatch:dispatch_test
         //.github/ci/jobs:dispatch-two-builds-same_steps
     steps:
@@ -484,14 +519,13 @@ jobs:
         with:
           job: dispatch-two-builds
           export-go-env: 'true'
-      # No cache: the head is a new commit in every run. The target's data are the script alone, as
-      # for the earlier releases it builds above; what this build reads of this tree is in the
-      # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.
+      # No cache: the head is a new commit in every run. //packages/envoy/scripts:dispatch_same_build
+      # runs build-dispatch-build.sh --checkout --commit HEAD in the checkout after bun install.
+      # //.github/ci/jobs:dispatch-two-builds-same_steps holds the HEAD source/input closure.
       - name: Build this tree as the previous build
         env:
-          PREVIOUS_COMMIT: HEAD
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
-        run: bazel test --config=ci --test_timeout=1200 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD //packages/envoy/scripts:dispatch_previous_build
+        run: bazel test --config=ci --test_timeout=1200 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=GITHUB_REPOSITORY //packages/envoy/scripts:dispatch_same_build
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -517,7 +551,7 @@ jobs:
           job: dispatch-two-builds
           changes: ${{ inputs.ci-ok-changes }}
           unit: same
-          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
+          flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=GITHUB_REPOSITORY
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

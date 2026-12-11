@@ -25,12 +25,12 @@
 #       and its pull_request field holds them, with no number and no base. This verb is the one
 #       reader of that input.
 #       It refuses an input that is no JSON array of label names, and one given beside every-job,
-#       two-builds-previous or formal-models-deep, on main, or on a ref that is no branch: each of
-#       those selects every job, the two-build job alone or formal-models alone, which no pull
-#       request does. Where $GITHUB_OUTPUT is
-#       set it writes `pull_request` (true, or empty) and `labels` (the labels as JSON, [] on a run
-#       that does not select as a pull request) there: the outputs that ci.yaml's label terms and
-#       its pull-request gates read.
+#       two-builds-previous, two-builds-job or formal-models-deep, on main, or on a ref that is no
+#       branch: each of those selects every job, the two-build job alone (with its same unit alone
+#       for two-builds-job) or formal-models alone, which no pull request does. Where
+#       $GITHUB_OUTPUT is set it writes `pull_request` (true, or empty) and `labels` (the labels as
+#       JSON, [] on a run that does not select as a pull request) there: the outputs that ci.yaml's
+#       label terms and its pull-request gates read.
 #       It reads $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF and $GITHUB_SHA, as Actions
 #       sets them; the first job uploads the object as event-fields.
 #
@@ -38,6 +38,12 @@
 #       Decides, before any Bazel step, how the run answers, and writes `mode`, `query`, `base`
 #       and `head` to $GITHUB_OUTPUT and plan.json to $BAZEL_SELECT_DIR. The modes, in the order
 #       they are tested:
+#         two-builds-job
+#                      TWO_BUILDS_JOB names a job of the two-build workflow (a workflow_dispatch of
+#                      a branch other than main naming two-builds-job, which sets TWO_BUILDS_ALONE
+#                      too): the two-build job with that job's unit alone, whole, and no Bazel at
+#                      all. dispatch-two-builds-same, whose unit is `same`, is the one such job
+#                      (TWO_BUILDS_JOBS below); the plan fails on any other value.
 #         two-builds   TWO_BUILDS_ALONE is set (a workflow_dispatch naming two-builds-previous):
 #                      the two-build job alone, whole, and no Bazel at all.
 #         formal-models
@@ -66,7 +72,7 @@
 #       written. The graph checks (the Gazelle diff and bazel/test-inventory.sh) run in lint.
 #       The workflow rule reads the change's file list under .github/workflows/ alone: a workflow
 #       is no input of the targets that run the job it defines.
-#       Env: EVENT_FIELDS (the file event-fields wrote), BASE, HEAD, EVERY_JOB,
+#       Env: EVENT_FIELDS (the file event-fields wrote), BASE, HEAD, EVERY_JOB, TWO_BUILDS_JOB,
 #       TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE. BASE is the commit ci.yaml's base step found: on a
 #       merge group main's
 #       commit under the group, never the event's base_sha, the head of the group ahead, so a
@@ -162,6 +168,8 @@ case "$verb" in
              refused("and every-job are given together: a pull request never selects every job")
            elif ($inputs["two-builds-previous"] // "" | tostring) != "" then
              refused("and two-builds-previous are given together: a pull request never runs the two-build job alone")
+           elif ($inputs["two-builds-job"] // "" | tostring) != "" then
+             refused("and two-builds-job are given together: a pull request never runs the same-build job alone")
            elif ($inputs["formal-models-deep"] | tostring) == "true" then
              refused("and formal-models-deep are given together: a pull request never runs formal-models alone")
            elif $ref == "refs/heads/main" then
@@ -533,16 +541,29 @@ def labels_in(path):
 
 
 # ------------------------------------------------------------------ plan
+# The jobs of the two-build workflow (.github/workflows/ci-job-dispatch-two-builds.yaml) that a
+# two-builds-job dispatch runs alone, each with the unit its BAZEL_UNIT names.
+TWO_BUILDS_JOBS = {"dispatch-two-builds-same": "same"}
+
+
 def plan():
     fields = json.loads(Path(os.environ["EVENT_FIELDS"]).read_text())
     event = fields.get("event_name") or ""
+    two_builds_job = os.environ.get("TWO_BUILDS_JOB", "")
     two_builds = bool(os.environ.get("TWO_BUILDS_ALONE"))
     formal_models = bool(os.environ.get("FORMAL_MODELS_ALONE"))
     every_job = bool(os.environ.get("EVERY_JOB"))
     base = os.environ.get("BASE", "")
     head = os.environ.get("HEAD", "")
     record = {"event": event, "base": base, "head": head, "whole_jobs": {}, "changed_workflows": []}
-    if two_builds:
+    if two_builds_job:
+        if two_builds_job not in TWO_BUILDS_JOBS:
+            raise Failed(f"TWO_BUILDS_JOB is {two_builds_job!r}, which is no job of the two-build workflow that runs "
+                         f"alone; the jobs that do: {', '.join(sorted(TWO_BUILDS_JOBS))}")
+        unit = TWO_BUILDS_JOBS[two_builds_job]
+        record.update(mode="two-builds-job", unit=unit,
+                      why=f"two-builds-job runs {two_builds_job} alone, the two-build job's {unit} unit")
+    elif two_builds:
         record.update(mode="two-builds", why="two-builds-previous runs the two-build job alone")
     elif formal_models:
         record.update(mode="formal-models", why="formal-models-deep runs the formal-models job alone")
@@ -595,6 +616,9 @@ def plan():
 # The modes that run one job alone, whole, each with the output that selects that job: the
 # two-build job for two-builds-previous, and formal-models for formal-models-deep.
 ALONE = {"two-builds": "dispatch_two_builds", "formal-models": "formal_models"}
+# The modes that run one unit of one job alone, whole, each with the output that selects that job;
+# the plan records the unit: the two-build job's unit of the job two-builds-job names.
+ALONE_UNIT = {"two-builds-job": "dispatch_two_builds"}
 
 
 def outcomes():
@@ -630,16 +654,22 @@ def answer():
         failure = f"the plan step ended {outcomes()['plan']}"
     mode = record["mode"] if record else "failed"
     if failure is None:
+        missing_units = []
         if mode in ALONE:
             wanted = set(jobs_by_output.get(ALONE[mode], []))
             missing = sorted(wanted - set(units))
+        elif mode in ALONE_UNIT:
+            missing = []
+            missing_units = sorted(f"{job}/{record['unit']}" for job in jobs_by_output.get(ALONE_UNIT[mode], [])
+                                   if record["unit"] not in units.get(job, {}))
         else:
             missing = sorted({job for jobs in jobs_by_output.values() for job in jobs} - set(units))
         gate_units = {unit.replace("-", "_") for job in units.values() for unit in job}
         missing_gates = [name for name in gates if name not in gate_units]
-        if missing or missing_gates:
+        if missing or missing_units or missing_gates:
             failure = ("no BAZEL_UNIT names " + ", ".join(
                 [f"the job {job}, which an output of changes selects" for job in missing]
+                + [f"the unit {unit}, which the plan's {mode} mode runs alone" for unit in missing_units]
                 + [f"the unit {name.replace('_', '-')}, which answers the step gate {name}" for name in missing_gates]))
     whole, whole_units, ran = {}, {}, {}
     # The steps the plan ran must each have succeeded: the Bazel setup and the query, which run in
@@ -704,6 +734,9 @@ def answer():
     elif failure is None and mode in ALONE:
         for job in jobs_by_output.get(ALONE[mode], []):
             whole[job] = record["why"]
+    elif failure is None and mode in ALONE_UNIT:
+        for job in jobs_by_output.get(ALONE_UNIT[mode], []):
+            whole_units.setdefault(job, {})[record["unit"]] = record["why"]
     elif failure is None:
         whole = {job: record["why"] for job in units}
     if failure is not None:

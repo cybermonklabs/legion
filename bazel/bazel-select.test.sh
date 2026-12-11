@@ -348,11 +348,11 @@ payload() {
 }
 
 # run_select <root> <event> <payload json> <change fixture or -> [env...]: the three verbs a
-# run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE,
-# OUTCOMES and STUB_FAIL may be given as env words, and BASE, the plan's base, which is the
-# repository's `base` tag otherwise. Sets `out` (both verbs' output), `outputs`
-# (the answer's name=value lines), `event_out` (the event-fields verb's), `status`, `queries` (how
-# many Bazel calls the stand-in logged) and `reached` (the bazel-reached directory).
+# run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE,
+# TWO_BUILDS_JOB, FORMAL_MODELS_ALONE, OUTCOMES and STUB_FAIL may be given as env words, and BASE,
+# the plan's base, which is the repository's `base` tag otherwise. Sets `out` (both verbs' output),
+# `outputs` (the answer's name=value lines), `event_out` (the event-fields verb's), `status`,
+# `queries` (how many Bazel calls the stand-in logged) and `reached` (the bazel-reached directory).
 run_select() {
   local root=$1 event=$2 json=$3 fixture=$4
   shift 4
@@ -613,6 +613,7 @@ done
 echo "case: the event-fields verb refuses as-pull-request-labels where no pull request selects so, and a value no list of labels"
 for row in "refs/heads/x|{\"every-job\": \"true\", \"as-pull-request-labels\": \"[]\"}|every-job" \
   "refs/heads/x|{\"two-builds-previous\": \"v1\", \"as-pull-request-labels\": \"[]\"}|two-builds-previous" \
+  "refs/heads/x|{\"two-builds-job\": \"dispatch-two-builds-same\", \"as-pull-request-labels\": \"[]\"}|two-builds-job" \
   "refs/heads/x|{\"formal-models-deep\": \"true\", \"as-pull-request-labels\": \"[]\"}|formal-models-deep" \
   "refs/heads/main|{\"as-pull-request-labels\": \"[]\"}|main" \
   "refs/tags/v1|{\"as-pull-request-labels\": \"[]\"}|refs/tags/v1" \
@@ -674,6 +675,55 @@ check "bazel_units lists the two-build job's units alone, whole" \
   "$(is "$(units)" '{"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]}}')"
 check "no query ran" "$(is "$queries" 0)"
 check "formal_models is false" "$(is "$(value formal_models)" false)"
+
+echo "case: workflow_dispatch with two-builds-job: the two-build job's same unit alone, whole"
+# A dispatch of a branch naming two-builds-job=dispatch-two-builds-same: the scope step writes
+# two_builds_job and two_builds_alone, the plan answers with no Bazel step, and the answer lists
+# the two-build job's same unit alone, whole, and none of the job's other units, so the Go gate is
+# false. write_router's two-build workflow gains the same-build sub-job and its unit, as the real
+# one holds them.
+root=$(repo two-builds-job)
+cat >> "$root/.github/workflows/ci-job-dispatch-two-builds.yaml" <<'YAML'
+  dispatch-two-builds-same:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: dispatch-two-builds/same
+      BAZEL_TARGETS: //packages/envoy/scripts:dispatch_same_build //.github/ci/jobs:dispatch-two-builds-same_steps
+    steps:
+      - run: "true"
+YAML
+change "$root" README.md
+run_select "$root" workflow_dispatch '{"inputs": {"two-builds-job": "dispatch-two-builds-same"}}' - TWO_BUILDS_ALONE=true TWO_BUILDS_JOB=dispatch-two-builds-same OUTCOMES=plan=success
+check "exits 0" "$(is "$status" 0)"
+check "plans no Bazel step" "$(is "$(plan_value mode)/$(plan_value query)" two-builds-job/)"
+check "dispatch_two_builds is true, and its Go gate false" "$(is "$(value dispatch_two_builds)/$(value dispatch_two_builds_go)" true/false)"
+check "every other output is false" "$(
+  for word in $ALL_TRUE; do
+    case ${word%%=*} in dispatch_two_builds | dispatch_two_builds_go) ;; *) [ "$(value "${word%%=*}")" = false ] || { echo false; exit; } ;; esac
+  done
+  echo true
+)"
+check "bazel_units lists the same unit alone, whole" "$(is "$(units)" '{"dispatch-two-builds":{"same":[1]}}')"
+check "its leg's file is the unit's patterns, whole" \
+  "$(file_is "$reached/dispatch-two-builds/same.1.txt" 'whole
+//packages/envoy/scripts:dispatch_same_build
+//.github/ci/jobs:dispatch-two-builds-same_steps')"
+check "and the job's other units have no leg file" \
+  "$([ ! -e "$reached/dispatch-two-builds/dispatch-two-builds.1.txt" ] && [ ! -e "$reached/dispatch-two-builds/dispatch-two-builds-go.1.txt" ] && echo true || echo false)"
+check "no query ran" "$(is "$queries" 0)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+echo "case: two-builds-job where the two-build workflow writes no same unit fails open; another job fails the plan"
+root=$(repo two-builds-job-no-unit)
+change "$root" README.md
+run_select "$root" workflow_dispatch '{"inputs": {"two-builds-job": "dispatch-two-builds-same"}}' - TWO_BUILDS_ALONE=true TWO_BUILDS_JOB=dispatch-two-builds-same OUTCOMES=plan=success
+check "exits 0" "$(is "$status" 0)"
+check "names the unit no BAZEL_UNIT writes" \
+  "$(contains "$out" "no BAZEL_UNIT names the unit dispatch-two-builds/same, which the plan's two-builds-job mode runs alone")"
+check "every output is true, and selector_failed with them" "$(is "$(every_output_true)/$(value selector_failed)" true/true)"
+run_select "$root" workflow_dispatch '{"inputs": {"two-builds-job": "dispatch-two-builds"}}' - TWO_BUILDS_ALONE=true TWO_BUILDS_JOB=dispatch-two-builds OUTCOMES=plan=success
+check "another job: the plan exits 1" "$(is "$status" 1)"
+check "  naming it" "$(contains "$out" "TWO_BUILDS_JOB is 'dispatch-two-builds', which is no job of the two-build workflow that runs alone")"
 
 echo "case: workflow_dispatch with formal-models-deep: the formal-models job alone, whole"
 # A deep dispatch, with or without formal-models-models, runs formal-models alone at the depth

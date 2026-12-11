@@ -12,11 +12,7 @@ on:
     inputs:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
-        description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations and
-          text-checks' move registry with the branch's merge base with main, and the clone gate
-          of dispatch-ui compares the head's clone baseline with the head's own.
+        description: The commit main pointed at before the push this run tests. Required on main; elsewhere, empty lets each job use its own default.
         type: string
         required: false
       every-job:
@@ -25,19 +21,14 @@ on:
         default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
-        description: >-
-          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
-          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        description: A commit or tag in this ref's history to run dispatch-two-builds alone against as the previous build.
         type: string
         required: false
+      two-builds-job:
+        description: 'dispatch-two-builds-same: run that job alone on a branch other than main.'
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       as-pull-request-labels:
-        description: >-
-          A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this
-          branch with those labels would, to measure a pull request's selection on a scratch
-          branch. It holds slow suites back, takes the pull-request fuzz and property counts, runs
-          the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
-          Empty selects as any dispatch of a branch does.
+        description: 'A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this branch with them would. Empty selects as any branch dispatch.'
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
@@ -51,11 +42,7 @@ on:
         required: false
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       round-trips:
-        description: >-
-          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
-          merge groups and the daily run. plain adds a control outside the alone job.
-          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
-          and enables the sampler in the alone job.
+        description: Envoy Postgres timing. default (pull requests, merge groups, daily runs) adds none, plain a control outside the alone job, delay-0.5ms and delay-1ms delay too, sample-alone plain's control and the alone job's sampler.
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
@@ -67,7 +54,7 @@ on:
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}${{ inputs.two-builds-job && '-' || '' }}${{ inputs.two-builds-job }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
@@ -155,7 +142,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (!steps.event.outputs.pull_request || contains(fromJSON(steps.event.outputs.labels), 'lane:dispatch_two_builds')) && steps.select.outputs.dispatch_two_builds || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
-      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go }}
+      dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && !steps.scope.outputs.two_builds_job && 'true' || steps.select.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.broker_multiprocess }}
       # why: .github/ci-notes/ci.md#the-formal-models-and-the-code-they-cover
@@ -193,11 +180,17 @@ jobs:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+          TWO_BUILDS_JOB: ${{ inputs.two-builds-job }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
         run: |
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
             echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
+            exit 1
+          fi
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && j=$TWO_BUILDS_JOB || j=
+          if [ -n "$j" ] && [[ $j != dispatch-two-builds-same || -n $t || $IS_MAIN == true || $EVERY_JOB == true || $FORMAL_MODELS_DEEP == true || $GITHUB_REF != refs/heads/* ]]; then
+            echo "::error::two-builds-job takes only dispatch-two-builds-same, on a branch other than main, without two-builds-previous, every-job or formal-models-deep" >&2
             exit 1
           fi
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
@@ -207,10 +200,14 @@ jobs:
           fi
           [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
           [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-          echo "every_job=$v" >> "$GITHUB_OUTPUT"
-          echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-          echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
+          {
+            echo "every_job=$v"
+            echo "two_builds_alone=${t:-${j:+true}}"
+            echo "two_builds_job=$j"
+            echo "formal_models_deep=$d"
+          } >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
+          [ -z "$j" ] || echo "two-builds-job names $j, so this run selects it alone"
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
@@ -249,6 +246,7 @@ jobs:
           HEAD: ${{ github.sha }}
           EVERY_JOB: ${{ steps.scope.outputs.every_job }}
           TWO_BUILDS_ALONE: ${{ steps.scope.outputs.two_builds_alone }}
+          TWO_BUILDS_JOB: ${{ steps.scope.outputs.two_builds_job }}
           FORMAL_MODELS_ALONE: ${{ steps.scope.outputs.formal_models_deep }}
         run: bazel/bazel-select.sh plan
       # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
@@ -846,7 +844,9 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
+      ref_is_main: ${{ needs.changes.outputs.ref_is_main }}
       previous: ${{ inputs.two-builds-previous }}
+      alone: ${{ inputs.two-builds-job }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:

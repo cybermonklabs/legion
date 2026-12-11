@@ -1322,6 +1322,11 @@ if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
   echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
   exit 1
 fi
+[ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && j=$TWO_BUILDS_JOB || j=
+if [ -n "$j" ] && [[ $j != dispatch-two-builds-same || -n $t || $IS_MAIN == true || $EVERY_JOB == true || $FORMAL_MODELS_DEEP == true || $GITHUB_REF != refs/heads/* ]]; then
+  echo "::error::two-builds-job takes only dispatch-two-builds-same, on a branch other than main, without two-builds-previous, every-job or formal-models-deep" >&2
+  exit 1
+fi
 [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$FORMAL_MODELS_DEEP" = true ] && d=true || d=
 if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* ]]; then
   echo "::error::formal-models-deep runs alone: dispatch a branch without every-job or two-builds-previous" >&2
@@ -1329,10 +1334,14 @@ if [ -n "$d" ] && [[ $EVERY_JOB == true || -n $t || $GITHUB_REF != refs/heads/* 
 fi
 [ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && { [ "$IS_MAIN" = true ] || [ "$EVERY_JOB" = true ] || [[ $GITHUB_REF != refs/heads/* ]]; } && v=true || v=
 [ "$GITHUB_EVENT_NAME" != schedule ] || v=true
-echo "every_job=$v" >> "$GITHUB_OUTPUT"
-echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
-echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
+{
+  echo "every_job=$v"
+  echo "two_builds_alone=${t:-${j:+true}}"
+  echo "two_builds_job=$j"
+  echo "formal_models_deep=$d"
+} >> "$GITHUB_OUTPUT"
 [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
+[ -z "$j" ] || echo "two-builds-job names $j, so this run selects it alone"
 """.strip()
 
 

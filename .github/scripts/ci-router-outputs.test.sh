@@ -31,6 +31,12 @@
 # two-builds-previous selects the two-build job and its Go step alone, at a tag or a branch, and
 # is refused on main and beside every-job
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# One that names two-builds-job=dispatch-two-builds-same, on a branch other than main, selects
+# the two-build job alone with its Go step's output false; ci-job-dispatch-two-builds.yaml's
+# release-pair job then skips and its same-build job runs where the answer lists its unit. Such a
+# dispatch is a concurrency group apart from the branch's other dispatches, and the scope step
+# refuses any other value, main, a tag and a combination with two-builds-previous, every-job or
+# formal-models-deep.
 # A scheduled run selects every job whatever the tool answers, is a group of its own, keyed on its
 # run id, never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and runs
@@ -674,6 +680,8 @@ check "$query_step: skipped on a dispatch of main" \
   "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/heads/main --step-outputs plan="$work/plan-query.out")" skipped)"
 check "$query_step: skipped on a two-build dispatch" \
   "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous="$old" --step-outputs plan="$work/plan-query.out")" skipped)"
+check "$query_step: skipped on a two-builds-job dispatch" \
+  "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/heads/feature --input two-builds-job=dispatch-two-builds-same --step-outputs plan="$work/plan-query.out")" skipped)"
 check "$query_step: skipped on a formal-models-deep dispatch" \
   "$(is "$(step_runs "$ci" "$query_step" --event workflow_dispatch --ref refs/heads/feature --input formal-models-deep=true --step-outputs plan="$work/plan-query.out")" skipped)"
 check "and the query is skipped where the plan does not query" \
@@ -723,13 +731,52 @@ done
 
 echo "case: a two-build output without its term, or a scope step that selects every job beside it, fails the two-build case"
 broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
-  "steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go" \
+  "steps.scope.outputs.two_builds_alone && !steps.scope.outputs.two_builds_job && 'true' || steps.select.outputs.dispatch_two_builds_go" \
   "steps.select.outputs.dispatch_two_builds_go")
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "no term on the Go output: the Go step's output is off" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
 broken=$(copy_with "$work/two-builds-every-job" ci.yaml '[ -z "$t" ] && [ -z "$d" ] && [ "$GITHUB_EVENT_NAME"' '[ "$GITHUB_EVENT_NAME"')
 got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
 check "a scope step that selects every job beside it: a release's tag then selects every job" "$(is "$(off_of "$got")" "")"
+
+# A dispatch that names two-builds-job runs the two-build job's same-build job alone
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone), on
+# a branch other than main. What the select step answers there is bazel-select.test.sh's
+# two-builds-job row (the same unit alone, whole), so these cases hand it an answer that reached
+# nothing, as the two-builds-previous cases above do. The scope step refuses every other value
+# (GitHub compares the called workflow's input without case, the scope step with it), main, a tag,
+# and the input beside two-builds-previous, every-job or formal-models-deep.
+echo "case: a dispatch that names two-builds-job selects the two-build job alone, without its Go step"
+named_job=(--event workflow_dispatch --ref refs/heads/feature --input two-builds-job=dispatch-two-builds-same)
+got=$(outputs "${named_job[@]}" --verdicts false)
+check "a branch: only dispatch_two_builds" "$(is "$(on_of "$got")" "dispatch_two_builds ")"
+check "  and its Go step's output is false" "$(is "$(value "$got" dispatch_two_builds_go)" false)"
+check "  and ci.yaml starts the two-build job" \
+  "$(is "$(value "$(outputs "${named_job[@]}" --verdicts false --ci-jobs)" dispatch-two-builds)" true)"
+got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input two-builds-job= --verdicts false)
+check "an empty two-builds-job retains the graph answer and native policy" \
+  "$(is "$(selecting "$got")" "$(selecting "$native_baseline")")"
+same_job=two-builds-job=dispatch-two-builds-same
+for refused in "--ref refs/heads/feature --input two-builds-job=dispatch-two-builds" \
+  "--ref refs/heads/feature --input two-builds-job=Dispatch-Two-Builds-Same" \
+  "--ref refs/heads/feature --input $same_job --input two-builds-previous=$old" \
+  "--ref refs/heads/feature --input $same_job --input every-job=true" \
+  "--ref refs/heads/feature --input $same_job --input formal-models-deep=true" \
+  "--ref refs/heads/main --input $same_job" "--ref refs/tags/v1 --input $same_job"; do
+  status=0
+  # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
+  said=$("$script_dir/ci_router_outputs.py" "$ci" --event workflow_dispatch $refused 2>&1) || status=$?
+  check "$refused: refused" "$(is "$status" 2)"
+  check "  by the scope step" "$(contains "$said" 'step scope exited 1')"
+done
+broken=$(copy_with "$work/two-builds-job-go-on" ci.yaml \
+  "steps.scope.outputs.two_builds_alone && !steps.scope.outputs.two_builds_job && 'true'" \
+  "steps.scope.outputs.two_builds_alone && 'true'")
+check "a Go output without its two_builds_job term fails it: the Go step's output turns on beside the job" \
+  "$(is "$(on_of "$(outputs_of "$broken" "${named_job[@]}" --verdicts false)")" "dispatch_two_builds dispatch_two_builds_go ")"
+broken=$(copy_with "$work/two-builds-job-not-alone" ci.yaml 'echo "two_builds_alone=${t:-${j:+true}}"' 'echo "two_builds_alone=$t"')
+check "a scope step that writes no two_builds_alone for it fails it: the dispatch then selects as one without it" \
+  "$(is "$(selecting "$(outputs_of "$broken" "${named_job[@]}" --verdicts false)")" "$(selecting "$native_baseline")")"
 
 # A dispatch that sets formal-models-deep runs the formal-models job alone
 # (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth), of a branch or of
@@ -868,6 +915,24 @@ check "a dispatch of main that names a previous build, which the scope step refu
 broken=$(copy_with "$work/concurrency-no-previous" ci.yaml "}}\${{ inputs.two-builds-previous && '-' || '' }}\${{ inputs.two-builds-previous }}" '}}')
 check "a group that reads no previous build fails it: a tag's two-build run and one beside another release then share the tag's group" \
   "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$new")" "group=ci-refs/tags/legion-envoy-v1.2.3 cancel-in-progress=true ")"
+
+echo "case: a two-builds-job dispatch of a branch is a group apart from the branch's other dispatches"
+# It and a two-builds-previous dispatch of one branch run at once, and neither cancels the other,
+# nor does a dispatch of the branch that names neither; a newer one of each cancels the older.
+named_group=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --input two-builds-job=dispatch-two-builds-same)
+previous_group=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --input two-builds-previous="$old")
+plain_group=$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$old")
+check "it and a two-builds-previous dispatch of the branch are two groups" \
+  "$([ "${named_group%% *}" != "${previous_group%% *}" ] && echo true || echo false)"
+check "  it and a dispatch of the branch that names neither are two groups" \
+  "$([ "${named_group%% *}" != "${plain_group%% *}" ] && echo true || echo false)"
+check "  each of the three cancels an older run of its own group" \
+  "$(is "${named_group#* }${previous_group#* }${plain_group#* }" "cancel-in-progress=true cancel-in-progress=true cancel-in-progress=true ")"
+check "  and a newer one at another commit joins its group" \
+  "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/feature --sha "$new" --input two-builds-job=dispatch-two-builds-same)" "$named_group")"
+broken=$(copy_with "$work/concurrency-no-job" ci.yaml "}}\${{ inputs.two-builds-job && '-' || '' }}\${{ inputs.two-builds-job }}" '}}')
+check "a group that reads no two-builds-job fails it: the dispatch then joins the group of one that names neither" \
+  "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/heads/feature --sha "$old" --input two-builds-job=dispatch-two-builds-same)" "$plain_group")"
 
 echo "case: a scope step that reads no main fails the dispatch-of-main case"
 broken=$(copy_with "$work/scope-no-main" ci.yaml '[ "$IS_MAIN" = true ] || ' '')
@@ -1215,6 +1280,27 @@ broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \
 check "a legs matrix whose term is gone lists no leg when changes failed" \
   "$(is "$(value "$(jobs_of "$broken" daemon-go --event merge_group --verdicts false --changes-result failure)" daemon-go-legs.matrix.leg)" null)"
 
+echo "case: on a two-builds-job dispatch the release-pair job skips and the same-build job runs where the answer lists its unit"
+# ci-job-dispatch-two-builds.yaml's two jobs, handed the dispatch's input as ci.yaml's call hands
+# it, beside a dispatch of the branch that names no job, which never runs the same-build job, and
+# one of main, which runs both.
+same_unit='bazel_units={"dispatch-two-builds":{"same":[1]}}'
+check "the same unit listed: the same-build job alone" \
+  "$(is "$(jobs_of "$ci" dispatch-two-builds "${named_job[@]}" --verdicts false --verdict "$same_unit" | tr '\n' ' ')" "dispatch-two-builds=false dispatch-two-builds-same=true ")"
+check "  no same unit listed: neither" \
+  "$(is "$(jobs_of "$ci" dispatch-two-builds "${named_job[@]}" --verdicts false | tr '\n' ' ')" "dispatch-two-builds=false dispatch-two-builds-same=false ")"
+check "a dispatch of the branch that names no job: the release-pair job, never the same-build job" \
+  "$(is "$(jobs_of "$ci" dispatch-two-builds --event workflow_dispatch --ref refs/heads/feature --verdicts false --verdict "$same_unit" | tr '\n' ' ')" "dispatch-two-builds=true dispatch-two-builds-same=false ")"
+check "a dispatch of main: both" \
+  "$(is "$(jobs_of "$ci" dispatch-two-builds --event workflow_dispatch --ref refs/heads/main --verdicts false --verdict "$same_unit" | tr '\n' ' ')" "dispatch-two-builds=true dispatch-two-builds-same=true ")"
+broken=$(copy_with "$work/release-pair-no-skip" ci-job-dispatch-two-builds.yaml "    if: inputs.alone != 'dispatch-two-builds-same'"$'\n' '')
+check "a release-pair job without its skip fails it: it runs beside the same-build job" \
+  "$(is "$(jobs_of "$broken" dispatch-two-builds "${named_job[@]}" --verdicts false --verdict "$same_unit" | tr '\n' ' ')" "dispatch-two-builds=true dispatch-two-builds-same=true ")"
+broken=$(copy_with "$work/same-build-no-arm" ci-job-dispatch-two-builds.yaml \
+  " || (github.event_name == 'workflow_dispatch' && inputs.alone == 'dispatch-two-builds-same' && inputs.ref_is_main != 'true')" '')
+check "a same-build job without its one-job arm fails it: it skips on the dispatch" \
+  "$(is "$(jobs_of "$broken" dispatch-two-builds "${named_job[@]}" --verdicts false --verdict "$same_unit" | tr '\n' ' ')" "dispatch-two-builds=false dispatch-two-builds-same=false ")"
+
 # answer_half <0|1>: a --verdict argument for every output the select step answers, every other
 # one true (starting at the first for 0, the second for 1), so the comparisons below cover each
 # output both ways.
@@ -1406,7 +1492,8 @@ check "  and envoy-go's says the labels run it" \
 
 echo "case: the input is refused where no pull request selects so, and where it names no list of labels"
 for refused in "--ref refs/heads/main" "--ref refs/tags/v1" "--ref refs/heads/feature --input every-job=true" \
-  "--ref refs/heads/feature --input two-builds-previous=$old"; do
+  "--ref refs/heads/feature --input two-builds-previous=$old" \
+  "--ref refs/heads/feature --input two-builds-job=dispatch-two-builds-same"; do
   status=0
   # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
   err=$("$script_dir/ci_router_outputs.py" "$ci" --event workflow_dispatch $refused --input 'as-pull-request-labels=[]' 2>&1 >/dev/null) || status=$?
