@@ -3849,8 +3849,9 @@ func drainOf(budget time.Duration) time.Duration {
 // memory kill reports is joined too, including each pending report's loss warning, whether or not
 // Observe began before boot failed. Last it waits for the writer's records of open fleet alert
 // lines, so the next boot reads them as open and writes none of them again. The panes and pods keep
-// running; the next boot re-adopts them. The wait is unbounded here; run stops waiting for it at
-// the stop's budget.
+// running. The next boot re-adopts them. This wait is unbounded. On the normal serving path,
+// awaitStop bounds how long run waits for cleanup. Early boot failures call stop synchronously,
+// without that outer stop budget.
 func (s *supervision) stop() {
 	s.stopOnce.Do(func() {
 		s.halt(nil)
@@ -3858,7 +3859,7 @@ func (s *supervision) stop() {
 		s.supervisor.stop()
 		s.supervisor.wait()
 		s.wg.Wait()
-		if reports, ok := s.runtime.(interface{ WaitMemoryKillReports() }); ok {
+		if reports, ok := s.runtime.(runtime.MemoryKillReportWaiter); ok {
 			reports.WaitMemoryKillReports()
 		}
 		s.sessionStops.wait()

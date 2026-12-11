@@ -4,8 +4,10 @@ body: >-
   without blocking launcher frames or losing queued reports on reconnect. Each
   receiver call is bounded to 30 seconds. Retries stop at daemon shutdown or 24
   hours from each report's arrival, with an identified warning for every pending
-  report lost at either bound. Graceful shutdown waits for those workers and loss
-  warnings within its existing stop budget, including a failed boot.
+  report lost at either bound. Supervision cleanup joins those workers and loss
+  warnings, even if boot fails before observation starts. The normal serving path
+  bounds its wait for cleanup with the existing outer stop budget. Early boot
+  cleanup joins have no timeout.
 time: 2026-12-11T08:06:06Z
 custom:
     Issue: pr8911

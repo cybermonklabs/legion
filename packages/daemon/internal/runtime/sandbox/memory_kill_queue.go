@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+var _ runtime.MemoryKillReportWaiter = (*Runtime)(nil)
+
 const memoryKillLifetime = 24 * time.Hour
 
 // memoryKillQueues owns reports independently of launcher sessions. A token's predecessor and
@@ -53,7 +55,8 @@ func newMemoryKillQueues(killed runtime.MemoryGuardKilled, controllerKilled runt
 
 // WaitMemoryKillReports waits for this runtime's lifetime to end and for every pending kill-report
 // worker to finish, including its loss warnings. The daemon calls it after cancelling the runtime,
-// even if boot failed before Observe began, and bounds its wait with the daemon's stop budget.
+// even if boot failed before Observe began. The join has no timeout. The normal serving path has
+// an outer stop budget, but early boot cleanup joins synchronously without that bound.
 func (r *Runtime) WaitMemoryKillReports() {
 	q := &r.launchers.memoryKills
 	<-q.ctx.Done()

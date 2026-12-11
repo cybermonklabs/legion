@@ -8080,7 +8080,9 @@ Retries end on success, daemon shutdown or 24 hours from that report's arrival a
 The report's own timestamp does not set this deadline.
 Each report still pending at shutdown or expiry has one identified `pending kill report lost` warning with its last attempt number (0 if no receiver call began); the queue is in memory and does not survive a daemon restart.
 
-Graceful shutdown waits for the report workers and their loss warnings within the daemon's existing stop budget, including a boot that fails before observation starts.
+Supervision cleanup joins the report workers and their loss warnings after cancelling the runtime, even if boot failed before observation started.
+On the normal serving path, the daemon's existing outer stop budget bounds how long it waits for cleanup.
+Early boot failures call cleanup synchronously, with no timeout on the join.
 
 On a successful application, the daemon queues one message to that role's topic, `notifications.role.<role token>` (`memoryGuardNote`, `packages/daemon/internal/workflow/engine.go`), with the sizes in binary units (`3.13 GiB`).
 The message names the process as the lines do, by its executable's base name or its `comm`, escaped and cut, and prints no argument, since an argument may hold a credential that no masking rule names, and the role that started the process already has its arguments:
@@ -8261,7 +8263,17 @@ The pod's kernel stopped one of your processes because the pod ran out of memory
 A report with no cause, the guard's, gets the guard's note above.
 
 An `eval` cell that answers `Kernel died during execution; completion is uncertain` beside such a notice is that kill: the process stopped was the cell's kernel.
-A notice can be lost in the first three cases of "The report and the note" above, and for a claim that is not the controller's.
+The report-loss cases in "The report and the note" above also apply to controller notices:
+
+- The launcher drops the report.
+
+- The connection ends before the daemon reads the frame.
+
+- The daemon refuses the report because it fails frame checks or has no receiver for that pod kind.
+
+- The report remains queued at daemon shutdown or its 24-hour arrival deadline.
+
+A claim that is not the controller's also produces no notice.
 In each case the `ended` line stays in the `controller` container's log.
 
 **The settings.**

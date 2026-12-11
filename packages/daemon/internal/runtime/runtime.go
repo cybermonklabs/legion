@@ -457,6 +457,13 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// MemoryKillReportWaiter joins a runtime's pending memory-kill report workers, including their loss
+// warnings, after the runtime is cancelled. The daemon calls it during cleanup even if Observe
+// never began. Runtimes without report workers need not implement it.
+type MemoryKillReportWaiter interface {
+	WaitMemoryKillReports()
+}
+
 // CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
 // (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
 // issue's exact key, read from the pod's own provisioning command, not from its issue label,
