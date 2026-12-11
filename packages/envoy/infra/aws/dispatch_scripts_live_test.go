@@ -21,6 +21,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The images aws:Dispatch's scripts run in, as the CI package holds them (.github/ci-images.yaml).
@@ -250,7 +251,8 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 
 	t.Run("a database another role owns", func(t *testing.T) {
 		r.sql(t, "postgres", "CREATE ROLE earlier LOGIN")
-		r.sql(t, "postgres", "CREATE DATABASE taken_db OWNER earlier")
+		r.sql(t, "postgres", "CREATE DATABASE taken_db OWNER earlier STRATEGY file_copy")
+		r.sql(t, "postgres", testdb.WithoutJIT("taken_db"))
 		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "taken_db", "newcomer"))
 		require.NotZero(t, code)
 		require.Contains(t, out, "Dispatch's database is owned by another role: databaseUser cannot change once the database exists")

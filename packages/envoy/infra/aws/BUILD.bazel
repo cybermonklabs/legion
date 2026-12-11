@@ -92,6 +92,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/testexec",
         "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_nats_go//:nats_go",
