@@ -103,7 +103,7 @@ func (f *reasonFixture) snapshot() reasonState {
 		return nil
 	})
 	var err error
-	s.Claims, err = f.st.EveryClaimOfProject(f.t.Context(), f.project)
+	s.Claims, err = f.st.EveryClaimOfProject(f.t.Context(), f.projectToken())
 	if err != nil {
 		f.t.Fatal(err)
 	}

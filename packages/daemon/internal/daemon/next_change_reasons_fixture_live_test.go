@@ -205,13 +205,20 @@ func (f *reasonFixture) requireCheck(got dispatch.IssueResults, id, answer, reas
 	}
 }
 
-func (f *reasonFixture) token(role claim.Role) claim.Token {
+// projectToken is the project as the claims store holds it: claim.ProjectToken of f.project,
+// which lowercases it, so a claim read by project must name this and not f.project.
+func (f *reasonFixture) projectToken() string {
 	f.t.Helper()
 	project, err := claim.ProjectToken(f.project)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	token, err := claim.NewToken(project, f.key, role)
+	return project
+}
+
+func (f *reasonFixture) token(role claim.Role) claim.Token {
+	f.t.Helper()
+	token, err := claim.NewToken(f.projectToken(), f.key, role)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -319,10 +326,7 @@ func (f *reasonFixture) seed(made createdIssue, spec string, initial dispatch.Is
 		}
 		return f.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: f.key, Project: f.project, Seq: made.LastSeq, Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry([]string{}), Labels: record.Carry([]string{"legion"}), Rank: record.Carry(made.Rank)})
 	})
-	project, err := claim.ProjectToken(f.project)
-	if err != nil {
-		t.Fatal(err)
-	}
+	project := f.projectToken()
 	if _, err := f.st.OpenTreeLifecycle(t.Context(), project, f.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
