@@ -75,7 +75,11 @@ import (
 //   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx or a 4xx is stored and
 //     the row finished in one statement; a 5xx, a 401 (a session that lapsed mid-write), a 408, a 429
 //     and a panic release the key, so the next attempt runs the handler again - unless the request
-//     committed a write (below).
+//     committed a write (below), or its run kept its failure (keepKeyedFailure): a run that has done
+//     what a repeat must not do again and no commit records, a Define's model call, keeps a 5xx it
+//     answers from there as its key's answer, stored as a 4xx is, so a repeat is answered that 5xx,
+//     or from its recovery point where the run committed one, and the handler does not run again.
+//     Its 401, 408 and 429 still release the key.
 //   - Every transaction the handler commits marks the key committed in that same transaction, when
 //     it wrote anything (markRequestKeyCommitted, through the pool's store.WithBeforeCommit). A row
 //     whose holder never answered - its process died - can be taken over by a repeat past the
@@ -95,6 +99,10 @@ import (
 //     delivery sweep resumes it (resumeOwedDeliveries), and a repeat only sooner.
 //   - An upload keeps its artifact id and version number in its recovery point. A repeat
 //     returns the kept answer byte for byte, or reads that version if the answer is unavailable.
+//   - A Define keeps its definition's id in its recovery point, bound in the transaction that
+//     commits the definition. A repeat returns a kept success byte for byte, or reads that
+//     definition where the key kept none, its answer lost or a 5xx (replayDefinition), and never
+//     defines again.
 //   - A write made of steps that each commit in a transaction of their own, the status change
 //     (status_change.go), keeps its progress as its recovery point instead: each step adds what it
 //     made in its own transaction - the ids of its events and of the asks it withdrew to the head
@@ -371,6 +379,24 @@ type requestKeyClaim struct {
 // bindRequestKeyRecovery.
 type requestKeyClaimKey struct{}
 
+// keepKeyedFailureKey carries a keyed run's flag that a 5xx it answers is its key's answer
+// (keepKeyedFailure) from keyedWrites to its handler.
+type keepKeyedFailureKey struct{}
+
+// keepKeyedFailure marks the keyed run ctx carries as one whose 5xx is its key's answer: from here
+// on a 5xx the run answers is stored as a 2xx or a 4xx is, and a repeat under the key is answered
+// it (storedStatus), or from the recovery point where the run committed one, where the key would
+// otherwise be released for the next attempt to run the request again. A handler calls it once
+// its run has done what a repeat must not do again and no commit records, so neither the
+// committed mark nor a recovery point would stop a second run: a Define's model call. A 401, a
+// 408 and a 429 the run answers still release the key. A request without a key carries no flag,
+// and is left as it is.
+func keepKeyedFailure(ctx context.Context) {
+	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
+		keep.Store(true)
+	}
+}
+
 // resolvedCallerKey carries a caller already decided to the layers behind it, so optionalActor
 // neither verifies one bearer twice in a request nor presents one DPoP proof twice: keyedWrites
 // resolves before its handler, and decideBrokerToken decides a DPoP presentation before any of
@@ -543,14 +569,18 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
+		// keepsFailure is the run's flag that a 5xx it answers is its key's answer, which its
+		// handler sets (keepKeyedFailure).
+		var keepsFailure atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
+		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		run(answer, r.WithContext(runs))
 		// The lease stops moving before the answer is kept, so a renewal never lands on a row the
 		// answer released and holds a repeat at KEY_IN_FLIGHT for a lease it no longer has.
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer)
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
 		settled = true
 		answer.deliver()
 	}
@@ -1650,22 +1680,32 @@ func versionNumber(version any) (int64, bool) {
 // storedStatus reports whether an answer of this status is a key's answer. An outage
 // (httpoutage.Is: a 5xx, which says nothing of whether the write could succeed, a 408 or a 429)
 // and a 401 (a session that lapsed mid-write) say only that this attempt was not heard: each
-// leaves the next attempt to run the request again.
-func storedStatus(status int) bool {
+// leaves the next attempt to run the request again. keepsFailure is set for a run that kept its
+// failure (keepKeyedFailure): it has done what the next attempt must not do again, so a 5xx it
+// answers is the key's answer. Its 401, 408 and 429 still leave the next attempt to run the
+// request again.
+func storedStatus(status int, keepsFailure bool) bool {
+	if keepsFailure && status >= http.StatusInternalServerError {
+		return true
+	}
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
 // settleRequestKey records what claim's handler answered: a stored status finishes the row with
 // it, and any other - or any answer of a route that never keeps one (answerHoldsSecret) - releases
-// the key (releaseRequestKey). A row another attempt has taken over is left as it is. A failure is
+// the key (releaseRequestKey). keepsFailure is whether the run kept its failure (keepKeyedFailure),
+// which makes a 5xx a stored status (storedStatus): the row is finished with it as with a 2xx or a
+// 4xx. A row another attempt has taken over is left as it is. A failure to record the answer is
 // logged and the caller is still answered, since the handler has run: its row stays in flight, and
 // a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
 // committed a write, and runs it again when it did not. The answer is kept with the values the
 // handler recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker
 // upload. Neither is part of the stored answer's public headers.
-func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer bool) {
+func (s *server) settleRequestKey(
+	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
+) {
 	status := answer.finalStatus()
-	if !storedStatus(status) || !keepsAnswer {
+	if !storedStatus(status, keepsFailure) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
@@ -1781,21 +1821,20 @@ func outlivingTheClient(r *http.Request) context.Context {
 
 // recoveryPoint is every value a keyed write commits as its key's recovery point: the message a
 // send to one session or an issue message made, the broadcast, the comment whose mentions deliver
-// it, an upload's stored version, and the progress of a status change. A route binds one
-// (bindRequestKeyRecovery), and its keyedReplay reads the same type back (replayRecovered),
-// so the two cannot disagree about the point's shape. A status change's point is a head on
-// the key's row - the ids of the events and
-// the asks its steps made, then the mark and the answer's issue - and one row per step in
-// request_key_steps holding the step's entry and what a step of an option changed, which every
-// reader reads back under changed and moved (recoveryPointRead); status_change_recovery.go
-// names each member once (pointChanged and the others). Each step writes its part in its own
-// transaction, right after its write phase's batch (queueStatusChangeStep, which writeIssue
-// queues through docs.Ledger.AfterWrites), since the step's issue as its write answered it is
-// known only once that batch has run, and the call marks the point finished in the transaction
-// that ends it, with the comment on the named issue where it owes one (statusChangeRun.finish,
-// markStatusChangeFinished).
+// it, an upload's stored version, a Define's definition, and the progress of a status change. A
+// route binds one (bindRequestKeyRecovery), and its keyedReplay reads the same type back
+// (replayRecovered), so the two cannot disagree about the point's shape. A status change's point is
+// a head on the key's row - the ids of the events and the asks its steps made, then the mark and
+// the answer's issue - and one row per step in request_key_steps holding the step's entry and what
+// a step of an option changed, which every reader reads back under changed and moved
+// (recoveryPointRead); status_change_recovery.go names each member once (pointChanged and the
+// others). Each step writes its part in its own transaction, right after its write phase's batch
+// (queueStatusChangeStep, which writeIssue queues through docs.Ledger.AfterWrites), since the
+// step's issue as its write answered it is known only once that batch has run, and the call marks
+// the point finished in the transaction that ends it, with the comment on the named issue where it
+// owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the
