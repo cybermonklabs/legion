@@ -18,7 +18,6 @@ function checkout(dir: string): string {
     "daemon-go-job.sh",
     "daemon-go-job.yaml",
     "lib/daemon-go-job-run.sh",
-    "lib/go-tests-passed.sh",
     "lib/report-port.sh",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
