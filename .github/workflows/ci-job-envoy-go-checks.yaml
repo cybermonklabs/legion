@@ -101,8 +101,8 @@ jobs:
           token: ''
           cache: false
       # No Go cache restore: the harnesses that name go put a stand-in go on PATH, and the unit
-      # holds no go_test, so the host go runs only setup-bazel's `go env` and cluster.test.sh's
-      # `command -v go`, and reads no module and no build cache
+      # holds no go_test, so the host go runs only setup-bazel's `go env`, and the cluster harness
+      # only asks whether go is on PATH; it reads no module and no build cache
       # (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners).
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
