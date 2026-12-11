@@ -11,10 +11,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // StagingStepForTest exercises one staging step without the outer outcome rate claim.
 func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
+
+func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
+	b.init()
+	b.latest[repo] = evaluated{snapshot: snapshot, evaluation: evaluation}
+}
 
 func ExpireStagingRefusalLogForTest(b *Bot, repo string) {
 	b.stagingLogs.mu.Lock()
