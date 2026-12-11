@@ -12,6 +12,7 @@ import * as ts from "typescript";
 
 import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
+import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__/tree-pairs";
 
 /**
  * The two lists say what the framework covers: `DISPATCH_WRITING_BOXES` every box a person
@@ -53,12 +54,18 @@ import { stripComments } from "../../__tests__/strip-comments";
  * alone, so a made broadcast's row, drawn from the body Dispatch stored, is held to that body's
  * tree.
  *
- * The stored texts are the contract's: a field with a tree beside it (`<field>_tree`) is one.
- * A stored text with no such tree in the generated contract is named by hand (`HAND_NAMED_TEXTS`),
- * with where its tree is or that the server sends none: one whose tree rides elsewhere - an
- * event's under its payload path, a hand-written shape's, the dashboard's own `excerptTree` - is
- * held to a call or an element of the dashboard that hands it beside that tree, and every one to
- * staying a text the contract's trees do not name.
+ * The stored texts are the contract's: a field of a schema that declares a tree beside it
+ * (`<field>_tree`) is one, named by the schema and the field (`TREE_PAIRS`, the one list the
+ * recordings' test holds to the OpenAPI document too). The walk reads syntax and not types, so
+ * it reads a field of a pair as a stored text wherever it is written, by its name, unless values
+ * of another kind also hold a field of that name (`TREE_HOLDERS`: an issue's `title`, a
+ * control's `label`): such a field is one only on a value reached through a property of the
+ * contract whose type names a schema of its pair, a person's node under `rows`. A stored text
+ * with no such tree in the generated contract is named by hand (`HAND_NAMED_TEXTS`), with where
+ * its tree is or that the server sends none: one whose tree rides elsewhere - an event's under
+ * its payload path, a hand-written shape's, the dashboard's own `excerptTree` - is held to a
+ * call or an element of the dashboard that hands it beside that tree, and every one to staying a
+ * text the contract's trees do not name.
  *
  * What it cannot see, since it reads each file's syntax and not its types:
  *
@@ -67,8 +74,9 @@ import { stripComments } from "../../__tests__/strip-comments";
  * - A stored text carried by a value that is no field read - state, a context, a ref, a store, a
  *   query's `select`, an argument of a callback - and a function of another module that answers
  *   one but is not imported by its own name.
- * - A field the dashboard names like its own words (`label`, `description`) on a value the
- *   trace does not see reached through `options`, and any field whose name no stored text has.
+ * - A field of `TREE_HOLDERS` (an ask option's `label`, a person's node's `title`) on a value the
+ *   trace does not see reached through a holder of its pair (`options`, `rows`), and any field
+ *   whose name no stored text has.
  * - What a spread (`{...props}`) hands a construct: a spread counts as handing it a source, and
  *   a tree.
  * - A stored text written into the page by the DOM itself (`textContent`, `setAttribute`,
@@ -254,13 +262,13 @@ const READER_MODULES: readonly string[] = [
   "packages/dispatch/web/src/features/refs/head-refs.ts",
 ];
 
-/** The API's generated contract, whose trees name the stored texts (`TREED_FIELDS`). */
+/** The API's generated contract, whose trees name the stored texts (`TREE_PAIRS`). */
 const API_CONTRACT = "packages/contracts/src/dispatch-api.generated.ts";
 
-/** A stored text the contract's scan cannot name (`TREED_FIELDS`), since no `<field>_tree` stands
- *  beside it in the generated contract: a writer's own words, where a mention reads as
- *  `[@name](address)` until something reads it. The raw-draw walk reads each as the stored text
- *  it is (`STORED_PROSE_FIELDS`). */
+/** A stored text the contract's scan cannot name (`TREE_PAIRS`), since no `<field>_tree` stands
+ *  beside it in its schema of the generated contract: a writer's own words, where a mention reads
+ *  as `[@name](address)` until something reads it. The raw-draw walk reads each as the stored
+ *  text it is (`STORED_PROSE_FIELDS`). */
 interface HandNamedText {
   /** The field the text stands in. */
   readonly field: string;
@@ -270,6 +278,10 @@ interface HandNamedText {
    *  tree as that file writes it beside the text, in one call or element (`handsWithTree`).
    *  Absent for a text no read the dashboard draws carries a tree of. */
   readonly tree?: { readonly file: string; readonly written: string };
+  /** The schemas of the generated contract that declare the text, where a pair names a field of
+   *  the same name in another schema: the check below holds these schemas alone to declaring the
+   *  field with no tree beside it. Absent for a text no pair names a field of its name. */
+  readonly schemas?: readonly string[];
 }
 
 /** The stored texts the contract's scan cannot name, each held below to what it says of its
@@ -302,7 +314,8 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
   },
   {
     field: "heading",
-    what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`).",
+    what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`). A risk's `heading` is another text, which its own schemas tree (`RiskRead.heading`).",
+    schemas: ["Decision"],
     tree: {
       file: "packages/dispatch/web/src/features/issue/DecisionsPanel.tsx",
       written: "headingTree",
@@ -940,12 +953,17 @@ function forwardedSourceComplaints(trees: readonly ts.SourceFile[]): string[] {
 
 /** What the API's contract says of the stored texts it sends. */
 interface ContractTexts {
-  /** Every field the server also sends read as a tree - `<field>_tree` beside it, or for a list
-   *  of texts `<field>_trees`, one tree for each item: a tree is what the server makes of a
-   *  writer's stored text, so the field holds one. */
-  readonly fields: readonly string[];
-  /** For each of those fields, the properties of the contract's schemas, at any depth, whose type
-   *  names a schema holding it, or a list of one (`schemasNamed`): `options` for an ask option's
+  /** Every stored text the server also sends read as a tree, as the schema that declares it and
+   *  its field (`schema.field`, as `TREE_PAIRS` writes it): a property with `<field>_tree` beside
+   *  it, or for a list of texts `<field>_trees`, one tree for each item. A tree is what the server
+   *  makes of a writer's stored text, so the field holds one in that schema. The schema is the
+   *  property the object type stands under, which for a schema of `components` is its name. */
+  readonly pairs: readonly string[];
+  /** The properties of each object type the contract declares under a property, by that
+   *  property's name: a schema of `components`' properties, by the schema's name. */
+  readonly declared: ReadonlyMap<string, ReadonlySet<string>>;
+  /** For each field of a pair, the properties of the contract's schemas, at any depth, whose type
+   *  names a schema of its pair, or a list of one (`schemasNamed`): `options` for an ask option's
    *  `label`. These are the fields a dashboard value is reached through, so neither a schema's
    *  own name nor a key of the API's operations (`responses`, `content`, `application/json`)
    *  is one. */
@@ -973,7 +991,8 @@ function schemasNamed(type: ts.TypeNode, contract: ts.SourceFile): string[] {
 function readContract(): ContractTexts {
   const source = readFileSync(join(REPO_ROOT, API_CONTRACT), "utf8");
   const contract = parseSource(API_CONTRACT, source);
-  const fields = new Set<string>();
+  const pairs = new Set<string>();
+  const declared = new Map<string, ReadonlySet<string>>();
   /** Each schema's stored fields, by the schema's name. */
   const bySchema = new Map<string, string[]>();
   /** Each property of a schema: its name and the schemas its type names (`schemasNamed`). */
@@ -992,16 +1011,18 @@ function readContract(): ContractTexts {
       const stored = [...names].filter(
         (name) => names.has(`${name}_tree`) || names.has(`${name}_trees`)
       );
-      for (const field of stored) {
-        fields.add(field);
-      }
       const owner = node.parent;
       if (
-        stored.length > 0 &&
         ts.isPropertySignature(owner) &&
         (ts.isIdentifier(owner.name) || ts.isStringLiteral(owner.name))
       ) {
-        bySchema.set(owner.name.text, stored);
+        declared.set(owner.name.text, names);
+        for (const field of stored) {
+          pairs.add(`${owner.name.text}.${field}`);
+        }
+        if (stored.length > 0) {
+          bySchema.set(owner.name.text, stored);
+        }
       }
     }
     let inside = inSchemas;
@@ -1029,31 +1050,29 @@ function readContract(): ContractTexts {
       }
     }
   }
-  return { fields: [...fields].sort(), holders };
+  return { declared, holders, pairs: [...pairs].sort() };
 }
 
 const CONTRACT_TEXTS = readContract();
 
-const TREED_FIELDS = CONTRACT_TEXTS.fields;
-
-/** The fields whose value is a writer's stored text. */
+/** The fields whose value is a writer's stored text: the field of each pair (`TREE_PAIRS`), and
+ *  each text named by hand. */
 const STORED_PROSE_FIELDS = new Set([
-  ...TREED_FIELDS,
+  ...TREE_PAIRS.map(pairField),
   ...HAND_NAMED_TEXTS.map((text) => text.field),
 ]);
 
-/** The stored fields the dashboard's own controls and records also call their words by - a
- *  tab's, a menu item's or a filter's `label`, a picker row's `description`, and the `name` of a
- *  document, a project, a job or a group - so a member of one of these names is read as a stored
- *  text only on a value reached through a field of the contract that holds it
- *  (`ContractTexts.holders`; the test "reads exactly the fields of the contract that hold a
- *  label, a description or a name" lists them). Every other field is read as stored wherever it
- *  is written. */
-const UI_WORD_FIELDS: readonly string[] = ["description", "label", "name"];
+/** The stored fields that values of another kind also hold under the same name (`TREE_HOLDERS`
+ *  says which and why), so a member of one of these names is read as a stored text only on a
+ *  value reached through a field of the contract that holds it (`ContractTexts.holders`; the
+ *  test "reads exactly the fields of the contract that hold a field values of another kind also
+ *  hold" holds them to `TREE_HOLDERS`). Every other field is read as stored wherever it is
+ *  written. */
+const HELD_FIELDS: readonly string[] = Object.keys(TREE_HOLDERS);
 
-/** The fields of the contract a value holding one of `UI_WORD_FIELDS` is reached through. */
-const UI_WORD_HOLDERS = new Set(
-  UI_WORD_FIELDS.flatMap((field) => [...(CONTRACT_TEXTS.holders.get(field) ?? [])])
+/** The fields of the contract a value holding one of `HELD_FIELDS` is reached through. */
+const HELD_FIELD_HOLDERS = new Set(
+  HELD_FIELDS.flatMap((field) => [...(CONTRACT_TEXTS.holders.get(field) ?? [])])
 );
 
 /** The list methods whose callback's first parameter is each item of the list. */
@@ -1133,7 +1152,7 @@ function drawnLeaves(expression: ts.Expression): ts.Expression[] {
 const PROJECTED = Symbol("projected");
 
 /** A name holding a value reached through a field of the contract that holds one of
- *  `UI_WORD_FIELDS`: an ask's option, mapped out of its `options`. */
+ *  `HELD_FIELDS`: an ask's option, mapped out of its `options`. */
 interface Through {
   readonly through: string;
 }
@@ -1151,7 +1170,7 @@ interface ProseRecord {
 }
 
 /** What a name in a function holds: the stored-prose field it was read from, `PROJECTED`, a
- *  value reached through a holder of a field named like the dashboard's own words, a
+ *  value reached through a holder of a field values of another kind also hold (`HELD_FIELDS`), a
  *  component's props, or one of the dashboard's records that carry a stored text. */
 type Held = string | typeof PROJECTED | Through | Props | ProseRecord;
 
@@ -1714,8 +1733,9 @@ function memoAnswers(expression: ts.Expression): ts.Expression[] {
  *  stored field, as `askResolutionReason` hands back a resolution's `reason` - read off a value,
  *  through a constant of the function's own initialised with one, or through a `useMemo` of
  *  one. A call of one is read as the field it answers in the file that declares it and in every
- *  file that imports it (`rawDrawsOf`). A field named like the dashboard's own words makes no
- *  such function: what answers a `label` is a control's far more often than a record's. */
+ *  file that imports it (`rawDrawsOf`). A field values of another kind also hold (`HELD_FIELDS`)
+ *  makes no such function: what answers a `label` or a `title` is a control's or an issue's far
+ *  more often than a record's of its pair. */
 function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswer> {
   const answers = new Map<string, ProseAnswer>();
   const answered = (
@@ -1730,7 +1750,7 @@ function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswe
         const local = ts.isIdentifier(leaf) ? locals.get(leaf.text) : undefined;
         return local === undefined ? [] : [local];
       })
-      .find((field) => STORED_PROSE_FIELDS.has(field) && !UI_WORD_FIELDS.includes(field));
+      .find((field) => STORED_PROSE_FIELDS.has(field) && !HELD_FIELDS.includes(field));
   for (const tree of trees) {
     const answer = (owner: string | undefined, field: string | undefined): void => {
       if (owner !== undefined && field !== undefined) {
@@ -1785,8 +1805,8 @@ function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswe
  * their value (`UNDRAWN_ATTRIBUTES`) - or into a template literal, outside the text a construct
  * is handed (`handedToConstruct`). A `className` is a list of classes rather than text, so
  * nothing in one is a draw, and neither is a member of a name the theme module exports
- * (`importsOf`). A field named like the dashboard's own words is a stored text only on a value
- * reached through a field that holds it (`UI_WORD_FIELDS`).
+ * (`importsOf`). A field values of another kind also hold is a stored text only on a value
+ * reached through a field that holds it (`HELD_FIELDS`).
  *
  * The field is read where it is written, as what a function that answers one hands back
  * (`answers`), as the argument of any other call whose answer is drawn - a call of the
@@ -1819,11 +1839,11 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
     }
     return undefined;
   };
-  /** The holder of a field named like the dashboard's own words that `expression` is reached
-   *  through: a member of that name on its chain, through every `Cast`, or a name held as
+  /** The holder of a field values of another kind also hold (`HELD_FIELDS`) that `expression` is
+   *  reached through: a member of that name on its chain, through every `Cast`, or a name held as
    *  reached through one. */
   const throughOf = (expression: ts.Expression): string | undefined => {
-    if (ts.isPropertyAccessExpression(expression) && UI_WORD_HOLDERS.has(expression.name.text)) {
+    if (ts.isPropertyAccessExpression(expression) && HELD_FIELD_HOLDERS.has(expression.name.text)) {
       return expression.name.text;
     }
     if (
@@ -1843,10 +1863,10 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
     const what = ts.isIdentifier(expression) ? heldAs(expression) : undefined;
     return typeof what === "object" && "through" in what ? what.through : undefined;
   };
-  /** Whether `field` read off `receiver` is a stored text: any stored field is, but one named
-   *  like the dashboard's own words only on a value reached through a field that holds it. */
+  /** Whether `field` read off `receiver` is a stored text: any stored field is, but one values of
+   *  another kind also hold only on a value reached through a field that holds it. */
   const storedOn = (field: string, receiver: ts.Expression): boolean =>
-    !UI_WORD_FIELDS.includes(field) ||
+    !HELD_FIELDS.includes(field) ||
     CONTRACT_TEXTS.holders.get(field)?.has(throughOf(receiver) ?? "") === true;
   /** What each mount in the file hands each prop, by `<component>.<prop>`. */
   const handed = new Map<string, ts.Expression[]>();
@@ -2033,7 +2053,7 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
         STORED_PROSE_FIELDS.has(field) &&
         ts.isVariableDeclaration(root) &&
         (root.initializer === undefined
-          ? !UI_WORD_FIELDS.includes(field)
+          ? !HELD_FIELDS.includes(field)
           : !isProjection(root.initializer) && storedOn(field, root.initializer))
       ) {
         hold(scopeOf(node), node.name.text, field);
@@ -2394,6 +2414,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
       "the words of that Markdown an inline mark wraps (`wrapSince`): a bold's, an italic's, a link's, written back into the same quote and drawn nowhere",
     written: "core",
   },
+  {
+    file: `${FEATURES}/writes/PendingWritesIndicator.tsx`,
+    holds:
+      "the reader's own unsent text a write in this tab kept (an edit an older page kept, or a conflict's draft), which no server stored, offered to copy as they wrote it",
+    written: "text",
+  },
 ];
 
 /** Whether `draw` is one the list of fields that hold no stored text names. */
@@ -2487,10 +2513,6 @@ const UNTREED_ROWS: readonly UntreedRow[] = [
   {
     surface: "margin-suggestion-diff",
     why: "A suggestion's two sides are drawn inside a diff (`ReferenceHostIs host=\"diff\"`), where the renderer writes the characters it is handed and parses nothing (`hostDrawsMarkup`), so no tree is needed. The mounts are main's own (`margin/ThreadCard.tsx`).",
-  },
-  {
-    surface: "person-node-title",
-    why: "A node's line on a person's page reaches the page with no tree: the person nodes read (`api/person_nodes.go`) sends the first line of the node's text, cut to 240 runes, and no reading of it, so the preview parses that line on the page. A tree for it is carried to cybermonklabs/legion#4105.",
   },
 ];
 
@@ -3025,41 +3047,23 @@ describe("the walk reads the dashboard's source", () => {
   });
 
   test("reads every stored text the contract gives a tree", () => {
-    // A guard on the reading of the contract: were it to find no tree, the raw-draw walk would
-    // look for the hand-written fields alone. `selected` is an answer's chosen labels, whose
+    // A guard on the reading of the contract: the walk looks for the pairs of `TREE_PAIRS`, the
+    // one list the recordings' test holds to the OpenAPI document, and this holds that list to
+    // the pairs the generated contract declares, so a tree the API gains or loses fails here
+    // until the list names it. `AskAnswerWithTrees.selected` is an answer's chosen labels, whose
     // trees are a list beside them (`selected_trees`) rather than one tree.
-    expect(TREED_FIELDS).toEqual(
-      expect.arrayContaining([
-        "body",
-        "description",
-        "label",
-        "markdown",
-        "name",
-        "prose",
-        "question",
-        "reason",
-        "selected",
-        "snippet",
-        "subject",
-        "text",
-      ])
-    );
+    expect(CONTRACT_TEXTS.pairs).toEqual(TREE_PAIRS);
   });
 
-  test("reads exactly the fields of the contract that hold a label, a description or a name", () => {
+  test("reads exactly the fields of the contract that hold a field values of another kind also hold", () => {
     // A guard on the reading of the contract's holders, each field's whole set: a holder it
     // missed would leave that field read as a stored text on no value reached through it, and
     // one too many - a schema's own name, a key of an operation - would read it as one on any
     // value reached through a member so named.
-    const holders: Readonly<Record<string, readonly string[]>> = {
-      description: ["options", "priorities"],
-      label: ["options"],
-      name: ["linked_from", "links"],
-    };
     const read: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
-      UI_WORD_FIELDS.map((field) => [field, [...(CONTRACT_TEXTS.holders.get(field) ?? [])].sort()])
+      HELD_FIELDS.map((field) => [field, [...(CONTRACT_TEXTS.holders.get(field) ?? [])].sort()])
     );
-    expect(read).toEqual(holders);
+    expect(read).toEqual(TREE_HOLDERS);
   });
 
   test("looks for raw draws across the dashboard", () => {
@@ -4342,10 +4346,22 @@ describe("every stored text the contract's scan cannot name keeps what its entry
         : `${file} hands ${field} to no call or element beside ${tree.written}`
     ).toBe(field);
   });
-  test.each(HAND_NAMED_TEXTS.map((text) => [text.field] as const))(
+  test.each(HAND_NAMED_TEXTS.map((text) => [text.field, text.schemas] as const))(
     "%s is a text no tree of the contract's names",
-    (field) => {
-      expect(TREED_FIELDS).not.toContain(field);
+    (field, schemas) => {
+      // A text named with its schemas is held in those alone, since a pair of another schema
+      // names a field of its name (a risk's `heading`, beside a decision's); each of them must
+      // still declare the field, or the check would hold nothing.
+      expect({
+        treed: TREE_PAIRS.filter(
+          (pair) =>
+            pairField(pair) === field &&
+            (schemas === undefined || schemas.includes(pairSchema(pair)))
+        ),
+        undeclared: (schemas ?? []).filter(
+          (schema) => CONTRACT_TEXTS.declared.get(schema)?.has(field) !== true
+        ),
+      }).toEqual({ treed: [], undeclared: [] });
     }
   );
 });

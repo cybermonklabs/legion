@@ -35,6 +35,8 @@
 -- writes over records no decline it never read.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back.
 alter table root_asks add column declined boolean not null default false;
 alter table root_asks add column declined_note text;
 alter table root_asks add column declined_words text;

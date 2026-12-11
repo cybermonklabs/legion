@@ -928,12 +928,7 @@ func TestTheTrimmerRefusesSettingsOutsideItsRangesAndStaysOff(t *testing.T) {
 			f.setSettings(&set)
 			tr := f.trimmer()
 
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				tr.run(ctx)
-			}()
+			cancel, done := f.start(tr)
 			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the trimmer to refuse the settings and stay off", func() bool {
 				return f.logged("stays off") > 0
 			})

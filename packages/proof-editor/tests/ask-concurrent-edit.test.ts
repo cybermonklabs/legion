@@ -234,7 +234,7 @@ test("A19: menu keys take precedence in a two-list ask, then Enter splits a list
       typeText(view, "/");
       const box = view.dom.parentElement;
       const menu = box?.querySelector('[role="menu"]:not([hidden])');
-      expect(menu?.textContent).toBe("Image");
+      expect(menu?.textContent).toBe("ImageLink");
       const picker = box?.querySelector<HTMLInputElement>('input[type="file"]');
       if (!picker) throw new Error("missing Image picker");
       let picks = 0;
@@ -246,6 +246,8 @@ test("A19: menu keys take precedence in a two-list ask, then Enter splits a list
         key: "ArrowDown",
         cancelable: true,
       });
+      // Down twice goes round the menu's two items, Image to Link and back, so Enter picks Image.
+      expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
       expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
       expect(view.state.selection.from).toBe(at);
       press("Enter");

@@ -1,12 +1,48 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+	a, err := readAPI(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeRefusals(&out, a); err != nil {
+		t.Fatalf("write refusals: %v", err)
+	}
+	var printed struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
+	}
+	if len(printed.Routes) != len(a.routes) {
+		t.Errorf("printed %d routes, want %d", len(printed.Routes), len(a.routes))
+	}
+	for _, r := range a.routes {
+		route := r.Method + " " + r.Pattern
+		if printed.Routes[route] == nil {
+			t.Errorf("no refusal list for %s", route)
+		}
+	}
+	const approve = "POST /v1/credential-requests/{record}/approve"
+	if !slices.Contains(printed.Routes[approve], "403 DECIDE_ON_BROKER_PAGE") {
+		t.Errorf("%s refusals = %q, want 403 DECIDE_ON_BROKER_PAGE", approve, printed.Routes[approve])
+	}
+	if fields := printed.Bodies["DECIDE_ON_BROKER_PAGE"]; !slices.Contains(fields, "approve_url") {
+		t.Errorf("DECIDE_ON_BROKER_PAGE fields = %q, want approve_url", fields)
+	}
+}
 
 // TestTheApprovalPagesRoutesAreReadInTheirOwnPackage reads the broker's own source, as the docs
 // build does. A route whose handler is a method of *approval.Page is read in the approval package,
@@ -153,6 +189,30 @@ func TestTheSignInClassRefusesPastTheRateLimit(t *testing.T) {
 	}
 	if !strings.Contains(row, "429") {
 		t.Errorf("the %s row of the Authentication table is %q, want its 429 in the refusals column", class.Label, row)
+	}
+}
+
+// TestTheServiceClassRefusesAnUnreadableIssuer503 reads the broker's own source, as the docs build
+// does. authenticate's authService case answers a token whose issuer's discovery document or key
+// set the broker cannot read through refuseIssuerUnavailable, which writes 503 ISSUER_UNAVAILABLE
+// with one sentence, the answer every route that checks a ServiceAccount token gives that fault.
+// refgen has to read both through that call, so the routes page lists the 503 among the class's
+// refusals.
+func TestTheServiceClassRefusesAnUnreadableIssuer503(t *testing.T) {
+	a, err := readAPI(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(a.classes, func(c authClass) bool { return c.Wrapper == "serviceAuth" })
+	if i < 0 {
+		t.Fatalf("no serviceAuth class among %+v", a.classes)
+	}
+	class := a.classes[i]
+	const code, sentence = "ISSUER_UNAVAILABLE", "the broker could not check the token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"
+	if !slices.ContainsFunc(class.Refusals, func(o outcome) bool {
+		return o.Status == http.StatusServiceUnavailable && o.Code == code && slices.Equal(o.Messages, []string{sentence})
+	}) {
+		t.Errorf("the %s class refuses %+v, want a 503 %s saying %q", class.Label, class.Refusals, code, sentence)
 	}
 }
 
