@@ -549,8 +549,8 @@ func Quiet(e model.Event) bool {
 		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
 		// Legion daemon's own record of which session it gave each role: a reader of the issue's
 		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
-		// repository's invalidation tells an open page to ask for its snippets again, and it asks
-		// nobody anything. This build writes no settings.repo_project.updated; the case stays for
+		// repository's invalidation withdraws an open page's snippets of those repositories, and it
+		// asks nobody anything. This build writes no settings.repo_project.updated; the case stays for
 		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":
