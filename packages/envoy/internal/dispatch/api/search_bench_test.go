@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestSearchLatencyOnCorpus measures GET /api/v1/search against a real corpus copy
@@ -68,20 +69,21 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate corpus database: %v", err)
+	}
+	// A search of the present reads the search indexes, which a boot builds after its migrations
+	// (store.BuildSearchIndexes).
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes on the corpus database: %v", err)
 	}
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
-	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
+	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
 		Identity:    headerIdentity(database),
@@ -95,7 +97,7 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	}
 
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 

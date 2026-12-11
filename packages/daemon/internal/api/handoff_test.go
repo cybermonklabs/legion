@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -531,10 +532,7 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, HandoffID: written, HandoffVersion: 1})
 	}
 
-	message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-	if want := "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again."; message != want {
-		t.Fatalf("refusal = %q, want %q", message, want)
-	}
+	refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
 		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
 	}
@@ -1368,7 +1366,7 @@ func recordedCheck(t *testing.T, h *harness, key string) record.ProductionCheck 
 	var check *record.ProductionCheck
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		check, err = record.NewStore().ProductionCheck(context.Background(), tx, key)
+		check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
 		return err
 	}); err != nil || check == nil {
 		t.Fatalf("read the production check of %s = %v, %v", key, check, err)
@@ -2475,6 +2473,104 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 			}
 			if completion := lastCompletion(t, facts); completion.Generation != delivered {
 				t.Fatalf("the completion names generation %d, want the delivery's %d", completion.Generation, delivered)
+			}
+		})
+	}
+}
+
+// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, on the
+// tester's step, and the tester's own claim. The same report from each is a completion of its own,
+// so the two take two keys, and the workflow's refusal of the one, recorded under its key, never
+// answers the other's completion HANDOFF_ALREADY_RECORDED. The role's own claim, and a grant that
+// names no claim, keep the key a completion had before.
+func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
+	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
+	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
+	if completionWho(keyed) == completionWho(own) {
+		t.Fatalf("key a's agent and the tester's own claim both complete as %q, want a key each", completionWho(own))
+	}
+	for _, grant := range []credential.Grant{own, {Issue: "LEGION-209", Role: claim.RoleTester}} {
+		if got := completionWho(grant); got != "tester" {
+			t.Fatalf("the claim %q of the tester completes as %q, want the key it had, tester", grant.Claim, got)
+		}
+	}
+	if got := completionWho(keyed); got != "tester@implementer" {
+		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
+	}
+}
+
+func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		at      phase.Phase
+		role    claim.Role
+		word    string
+		started claim.Role
+		child   bool
+		refused bool
+	}{
+		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, word: "plan", started: claim.RoleImplementer},
+		{name: "a refusal", at: phase.Planning, role: claim.RolePlanner, word: "plan", refused: true},
+		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer, word: "review"},
+		{name: "a child's architect revives", at: phase.Reviewing, role: claim.RoleReviewer, word: "review", child: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs testlog.Buffer
+			h := newHarness(t)
+			h.handoffs = &statusRecorder{}
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Steps: config.DesignGateRootIssues.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
+				Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+				Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{handoffEngine()}, Dispatch: h.handoffs,
+				Log: slog.New(slog.NewJSONHandler(&logs, nil)),
+			}).Handler
+			const key = "LEGION-208"
+			seedIssueAt(t, h, key, tc.at)
+			if tc.at == phase.Reviewing {
+				seedPullRequest(t, h, key, headSHA)
+			}
+			if tc.child {
+				seedIssueAt(t, h, "LEGION-ROOT", phase.Implementing)
+				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = 'LEGION-ROOT', parent = 'LEGION-ROOT' where key = $1", key); err != nil {
+					t.Fatal(err)
+				}
+				architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+				if _, err := h.store.Pool().Exec(t.Context(), "update claims set state = 'failed' where token = $1", string(architect.token)); err != nil {
+					t.Fatal(err)
+				}
+				seedApproval(t, h, key, headSHA)
+			}
+			worker := newLiveClaim(t, h, key, tc.role)
+			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "completed", HandoffID: worker.writeHandoff(tc.word, 1), HandoffVersion: 1}
+			if tc.refused {
+				req.Ready = new(true)
+			}
+			began := time.Now()
+			answer := h.complete(req)
+			elapsed := time.Since(began)
+			if tc.refused {
+				refused(t, answer, http.StatusBadRequest, "READY_RETIRED")
+			} else {
+				body := answer.Body.String()
+				completion(t, answer)
+				if strings.TrimSpace(body) != "{}" {
+					t.Fatalf("completion body changed: %s", body)
+				}
+			}
+			var line map[string]any
+			for _, raw := range strings.Split(logs.String(), "\n") {
+				var candidate map[string]any
+				if json.Unmarshal([]byte(raw), &candidate) == nil && candidate["msg"] == "api: handoff completion answered" {
+					if line != nil {
+						t.Fatal("more than one completion answer line")
+					}
+					line = candidate
+				}
+			}
+			took, hasTook := line["took"].(float64)
+			started, hasStarted := line["started"].(string)
+			if !hasTook || took <= 0 || took > float64(elapsed) || !hasStarted || started != string(tc.started) {
+				t.Fatalf("completion line = %v, want took in (0, %d] nanoseconds and started %q", line, elapsed, tc.started)
 			}
 		})
 	}

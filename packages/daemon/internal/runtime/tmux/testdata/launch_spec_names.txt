@@ -1,8 +1,9 @@
 # The names a launch spec carries (runtime.SpawnSpec), which the tmux runtime tells a pane as its
 # -e pairs (panePairs): `env <NAME>` for each name of a spec's Env, which a pane is told as it
-# stands, a numbered name as its class (`GIT_CONFIG_KEY_*`), and `secret <NAME>` for each secret of
-# its Secrets, which a pane is told behind a `<NAME>_FILE` pointer to a file of the launch's own
-# (secretFiles). One a line.
+# stands, and `secret <NAME>` for each secret of its Secrets, which a pane is told behind a
+# `<NAME>_FILE` pointer to a file of the launch's own (secretFiles). One a line. No builder
+# carries a numbered name now; one a builder carried (`GIT_CONFIG_KEY_<n>`) would take one line
+# for its class (`GIT_CONFIG_KEY_*`).
 #
 # The check is in two halves, because the daemon builds the specs and this package tells a pane
 # what they carry, and no package's tests reach both. The daemon half is internal/daemon's
@@ -25,13 +26,11 @@ env GIT_AUTHOR_EMAIL
 env GIT_AUTHOR_NAME
 env GIT_COMMITTER_EMAIL
 env GIT_COMMITTER_NAME
-env GIT_CONFIG_COUNT
-env GIT_CONFIG_GLOBAL
-env GIT_CONFIG_KEY_*
-env GIT_CONFIG_NOSYSTEM
-env GIT_CONFIG_VALUE_*
 env JJ_EMAIL
 env JJ_USER
+env LEGION_REVIEW_BASE
+env LEGION_REVIEW_GIT
+env LEGION_REVIEW_HEAD
 env LEGION_ROLE_IDENTITIES
 env LEGION_STALL_ARCHITECT_AFTER
 env LEGION_STALL_CALL_BOUND_MS

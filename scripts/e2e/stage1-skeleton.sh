@@ -205,7 +205,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   # version CI's service and Cloud SQL run
   docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
     -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
-    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
+    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 -c pg_textsearch.compress_segments=off >/dev/null
   # Over TCP, not the container's unix socket: the entrypoint's bootstrap phase answers on the
   # socket while nothing listens on 5432 yet, and a daemon that connects then is reset.
   for i in $(seq 1 40); do
@@ -263,6 +263,12 @@ wrong_login="$pg_user:hunter2"
 (umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
 cat >"$work/omp" <<'EOF'
 #!/bin/sh
+# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
+if [ "$1" = --help ]; then
+  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
+  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
+  exit 0
+fi
 if [ "$1" = models ]; then
   echo LEGION_PLUGIN_LOADED=yes >&2
   echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func boundRowAccount(t *testing.T) paneuser.Account {
 func boundRowState(t *testing.T) string {
 	t.Helper()
 	state := t.TempDir()
-	for _, root := range []string{workspace.CloneRoot(state), workspace.WorkspaceRoot(state), workspace.ReviewRoot(state)} {
+	for _, root := range []string{workspace.CloneRoot(state), workspace.WorkspaceRoot(state)} {
 		if err := os.MkdirAll(root, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -36,10 +37,10 @@ func boundRowState(t *testing.T) string {
 }
 
 // Every act the daemon makes as the pane user waits on that user's helper, and each ends at its
-// op's bound whatever its caller's context: the outbox's provision, review clone, removals and
-// state read, the codegraph warm-up, the boot's clone credential fix-up, the gate op, the boot's
-// probe of the switch and each launch's run of that probe again. Each row holds one act to a
-// helper the pane user stopped with SIGSTOP and to one that writes a line with no end: the act
+// op's bound whatever its caller's context: the outbox's provision, review preparation, removal
+// and state read, the codegraph warm-up, the boot's clone credential fix-up, the gate op, the
+// boot's probe of the switch and each launch's run of that probe again. Each row holds one act to
+// a helper the pane user stopped with SIGSTOP and to one that writes a line with no end: the act
 // answers within the bound, its error names the op and the bound, and the helper is gone. The
 // callers' contexts are the background one, as the outbox's lane and the boot's are: no deadline
 // of theirs ends the act.
@@ -64,19 +65,14 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			}, nil, paneuser.Lines{})
 			return err
 		}},
-		{"the outbox provisions the reviewer's own clone", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
+		{"the outbox prepares a reviewer's launch commits", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			state := boundRowState(t)
-			review, err := workspace.ReviewLocation(state, acmeWidgets, "DEMO-1")
-			if err != nil {
-				t.Fatal(err)
-			}
 			located, err := workspace.Location(state, acmeWidgets, "DEMO-1")
 			if err != nil {
 				t.Fatal(err)
 			}
-			return newPaneActs(pane, nil, "").ProvisionReview(ctx, state, workspace.ReviewRequest{
-				Clone: located.Clone, Dir: review, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
-				StoreLock: &sync.Mutex{},
+			return newPaneActs(pane, nil, "").PrepareReview(ctx, state, reviewObjects{
+				located: located, git: "/usr/bin/git", base: strings.Repeat("b", 40), head: strings.Repeat("a", 40), store: &sync.Mutex{},
 			}, reviewOrigin{}, paneuser.Lines{})
 		}},
 		{"the outbox removes a workspace", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
@@ -85,13 +81,6 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 				t.Fatal(err)
 			}
 			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{})
-		}},
-		{"the outbox removes the reviewer's own clone", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
-			review, err := workspace.ReviewLocation(boundRowState(t), acmeWidgets, "DEMO-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return newPaneActs(pane, nil, "").RemoveReview(ctx, review)
 		}},
 		{"the outbox reads why a workspace needs provisioning", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")

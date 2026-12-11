@@ -27,9 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -51,6 +54,11 @@ const (
 	// repository, the one whose branches driveGitHub answers for, since a save proves its branch
 	// (checkSourceAccess).
 	driveSpecRepo = "legion/arch"
+	// driveWindowRepo is the repository the server's merge window serves, with a queue cap of
+	// driveWindowCap. It is not driveRepo, so the window owes no read of a pull request the drive
+	// project's issues link, which would add to what the seed writes.
+	driveWindowRepo = "acme/gadgets"
+	driveWindowCap  = 2
 	// driveSessionsJSON is every session the listener stand-in lists: S alone, live, seen at a
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
@@ -104,13 +112,19 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	// server runs the counts loop: the fill runs once here, before the drive's windows, and the
 	// triggers of every write after it keep the counts.
 	fillCoverageCounts(t, world.raw)
+	// The rig's server runs as one whose process runs the search items worker
+	// (searchItemsWorkerRuns), so a search writes nothing before it reads: search_items_queue is
+	// drained once here instead, as the worker would have, so a search reads the seed.
+	drainSearchItems(t, t.Context(), world.raw)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
 	return world
 }
 
-// newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener
-// and the test hooks, and mints the four tokens; it seeds nothing else.
+// newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
+// a merge window and the test hooks, and mints the four tokens; it seeds nothing else. Its server
+// is one whose process runs the search items worker (searchItemsWorkerRuns), as production's is,
+// so a search on it makes no write of search_items_queue or search_items, which no read may make.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -121,17 +135,20 @@ func newDriveRig(t *testing.T) *driveWorld {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:         raw,
-		tracer:        world.tracer,
-		testHooks:     true,
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: world.github.serve(t),
+		store:                 raw,
+		tracer:                world.tracer,
+		testHooks:             true,
+		searchItemsWorkerRuns: true,
+		app:                   &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase:         world.github.serve(t),
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
-		dashboardAssets: holdingSourceMap(driveSourceMap),
+		mergeWindowRepos:     []string{driveWindowRepo},
+		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
+		dashboardAssets:      holdingSourceMap(driveSourceMap),
 	})
-	world.rig.served.readWorkers = &backgroundWork{}
+	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
 	seedPeople(t, raw, drivePerson)
@@ -157,7 +174,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	if err := driveWaitForWork(ctx, s.readWorkers); err != nil {
+	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)
 	}
 	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
@@ -185,26 +202,7 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return driveWaitForWork(ctx, &s.detached)
-}
-
-func driveWaitForWork(ctx context.Context, work *backgroundWork) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		work.mu.Lock()
-		running, idle := work.running, work.idle
-		work.mu.Unlock()
-		if running == 0 {
-			return nil
-		}
-		select {
-		case <-idle:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return s.detached.WaitContext(ctx)
 }
 
 // mintTokens says the two broker tokens to the stub broker, for the caller's key, and mints P's
@@ -336,7 +334,7 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// The Legion daemon setting, naming a daemon nothing samples here.
 	daemon := httptest.NewServer(http.NotFoundHandler())
-	t.Cleanup(daemon.Close)
+	testcleanup.Add(t, daemon.Close)
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
 	// The drive issue, routed to S, with a child, and a finished issue with its plan and steps.
@@ -383,9 +381,11 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.values["notesSlug"] = notes.Artifact.Slug
 	openApprovalAsk(t, w.rig.handler, notes.Artifact.ID)
 	w.as(t, ada, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
-	decisions := uploadDocument(t, w.rig.handler, owner, "decisions.md",
+	// A document whose block links into the spec, for the block-links read: links.md, since an
+	// issue takes no new decisions.md (409 DECISIONS_ARE_NODES).
+	links := uploadDocument(t, w.rig.handler, owner, "links.md",
 		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1.\n")
-	w.values["decisionsRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + decisions.Artifact.Slug)
+	w.values["linksRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + links.Artifact.Slug)
 	guide := uploadDocument(t, w.rig.handler, "/api/v1/projects/"+driveProject, "guide.md", "# Guide\n\nHow the drive project works.\n")
 	w.values["guide"] = guide.Artifact.ID
 	w.values["guideSlug"] = guide.Artifact.Slug
@@ -455,6 +455,21 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.values["followedAsk"] = answered
 	w.as(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
 	w.values["ask"] = openAnchoredAsk(t, w.rig.handler, issue.Key, "spec", "after it", "Is the cut in the right place?")
+	// A definition of P's words in that ask, and its Define use, which the reader's words read. The
+	// rig sets no model group for Rewrite and Define, so the row is written as a Define writes it.
+	var definition string
+	if err := w.raw.Pool.QueryRow(context.Background(), `
+		insert into definitions (id, person, ask_id, project, words, inputs, definitions, calls)
+		values (gen_random_uuid(), $1, $2::uuid, $3, '{cut}', '{text}', '[]', '[]') returning id::text`,
+		drivePerson, w.values["ask"], driveProject).Scan(&definition); err != nil {
+		t.Fatalf("seed P's definition: %v", err)
+	}
+	w.values["definition"] = definition
+	if err := w.raw.RecordDefineUse(context.Background(), w.raw.Pool, store.DefineUse{
+		DefinitionID: definition, Person: drivePerson, Project: driveProject, Words: []string{"cut"}, Answers: "ask:" + w.values["ask"],
+	}); err != nil {
+		t.Fatalf("seed P's Define use: %v", err)
+	}
 
 	// A broadcast to S.
 	broadcast := postBroadcast(t, w.rig.handler, map[string]any{"body": "Report your state.", "delivery": "btw", "session_ids": []string{driveSession}}, ada)
@@ -525,6 +540,26 @@ func (w *driveWorld) seed(t *testing.T) {
 		t.Fatalf("read the near-copy gate's answer to a drive project create: %v", err)
 	}
 	w.values["nearCopy"] = nearCopy
+
+	// The merge window's facts of the repository it serves, as its reconcile records them, which
+	// the tail row plans from: a complete read of the repository and a read of its queue, one entry
+	// being built and two behind it, which the plan removes. The recorded base-branch required checks
+	// include the exact name merge-window, so the configured cap applies. Both reads are stamped at
+	// the end of the run (runLeft), since the window holds a read older than 15 minutes as not read,
+	// and the plan then lists however late in the run the drive reads it.
+	if _, err := w.raw.Pool.Exec(context.Background(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
+		`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
+		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
+	}
+	if _, err := w.raw.Pool.Exec(context.Background(), `
+		insert into merge_window_queues (repo, read_at, entries) values ($1, now() + make_interval(secs => $2),
+			'[{"number": 21, "head": "head-21", "group": "group-21", "position": 1, "state": "AWAITING_CHECKS"},
+			  {"number": 22, "head": "head-22", "position": 2, "state": "QUEUED"}, {"number": 23, "head": "head-23", "position": 3, "state": "QUEUED", "against_held": true}]')
+		`, driveWindowRepo, runLeft(t).Seconds()); err != nil {
+		t.Fatalf("record the merge window's read of the queue of %s: %v", driveWindowRepo, err)
+	}
 
 	// The pre-check's prose: a document no other test or world of this process has shown. A write
 	// stores the tree of a document's text in the latest mode (and of a body in the body mode), and

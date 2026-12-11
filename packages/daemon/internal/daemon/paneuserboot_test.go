@@ -77,8 +77,7 @@ func TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount(t *testing.T) {
 // the mode paneuser.Modes gives it: the state directory 0710, which the group passes through and
 // does not list; the secrets and the launcher directory 02750, which the daemon alone writes; and
 // the pane's own state directory, the directory its provisioning credentials are made in and the
-// layout above the workspaces, the clones and the reviewer clones 02770, which the pane user
-// writes in as well.
+// layout above the workspaces and the clones 02770, which the pane user writes in as well.
 // Every directory is setgid, so a file either user makes in one keeps the group the other reads
 // it by.
 func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
@@ -101,13 +100,10 @@ func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 		{"the state directory", cfg.StateDir, 0o710},
 		{"the secrets directory", runtime.SecretsDir(cfg.StateDir), 0o2750},
 		{"the launcher directory", workerbin.LauncherDir(cfg.StateDir), 0o2750},
-		{"the reviewer's git directory", workspace.ReviewGitDir(cfg.StateDir), 0o2750},
-		{"the directory the reviewer's git shim stands in", workspace.ReviewGitBin(workspace.ReviewGitDir(cfg.StateDir)), 0o2750},
 		{"the panes' own state directory", paneuser.PaneStateDir(cfg.StateDir), 0o2770},
 		{"the provisioning credentials' directory", paneuser.CredentialsDir(cfg.StateDir), 0o2770},
 		{"the workspace layout", workspace.WorkspaceRoot(cfg.StateDir), 0o2770},
 		{"the clone layout", workspace.CloneRoot(cfg.StateDir), 0o2770},
-		{"the review clone layout", workspace.ReviewRoot(cfg.StateDir), 0o2770},
 	} {
 		info, err := os.Stat(row.path)
 		if err != nil {

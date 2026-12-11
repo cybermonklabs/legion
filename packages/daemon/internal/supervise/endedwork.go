@@ -354,7 +354,8 @@ const (
 	endFromOutside = "its pod was ended from outside it"
 	endRepointed   = "its address changed"
 	endStopped     = "its claim was stopped"
-	endReviewHead  = "the head it reviews moved, and it was started again in a clone at that head"
+	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
+	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
 )
 
 // endDied is a death's cause. Where the runtime read a cause the daemon tells in plain words it is
@@ -404,6 +405,22 @@ func endedPastBound(bound time.Duration) string {
 // endSuspended is a suspension's cause, naming who suspended the claim.
 func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
 
+// The suspension causes keepsWakePlace compares against, built once rather than at every let-go.
+var (
+	endSuspendedByController = endSuspended(SuspendedByController)
+	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
+)
+
+// keepsWakePlace is whether a let-go under cause keeps a waiting launch's position for the claim's
+// next launch (Machine.keepWakePlace): the controller's or the operator's stop (endStopped) or
+// suspension. Any other end — a daemon's park or close, a pause, a retirement — keeps no position
+// of its own: the waiting launch gives its place up, and a position an earlier suspension or stop
+// kept stays as it stands unless the pacer let out a place it returned, which spends it, or the
+// claim's next let-out or ready agent ends it (Machine.letGo).
+func keepsWakePlace(cause string) bool {
+	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
+}
+
 // endFailed is a failure's cause, with the sentence the failure is recorded under (fail), quoted:
 // it can carry the provider's refusal or the launcher's error.
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }
@@ -445,17 +462,22 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // and none had run in this process, which can have started no background work; a process that
 // ran a turn and left no report of it is recorded as unreported rather than as having ended
 // nothing. A take-back always leaves a record of its let-go, since the task it took is sent again
-// behind that record's sentence (Delivery.message). A record still untold is replaced as the
-// union of the two (joined).
+// behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
+// process ran at a head the record had left (endReviewTurn): that turn may have been a request the
+// process could not read, and the record's sentence is what prompts the next process to do it at
+// the recorded head (queueRelaunch). A record still untold is replaced as the union of the two
+// (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
 // claim in working in no turn; once a gone verdict has dropped such a compaction with its process
 // (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
-// death or the displacement that calls this first; and while a held suspension runs at the end of
-// the turn or the compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts
-// off no turn: the record is not Turn, its task is in no turn cut off unless the let-go's own
-// decision takes it back (above), and whether the process ran a turn is read from the state that
+// death or the displacement that calls this first, a turn's start or end over the claim
+// (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
+// (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
+// compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
+// turn: the record is not Turn, its task is in no turn cut off unless the let-go's own decision
+// takes it back (above), and whether the process ran a turn is read from the state that
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
 // the compaction (compacting.inTurn) is a turn as any other.
 //
@@ -537,7 +559,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// lists who dates it). A daemon restarted under a working claim reads the one the daemon before
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	kept := ended.Death != "" && HoldsTask(m.claim.Pending)
+	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return
 	}

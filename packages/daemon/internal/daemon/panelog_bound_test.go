@@ -77,13 +77,14 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 				t.Fatalf("the provision whose helper flooded its log: %v", err)
 			}
 		}},
-		{"the outbox provisions the reviewer's own clone", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
+		{"the outbox prepares a reviewer's launch commits", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
 			r := &outbox{
 				stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, ""),
 				supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
 			}
-			if err := r.ensureReviewClone(ctx, "DEMO-1", acmeWidgets, "main", ""); err != nil {
-				t.Fatalf("the review clone whose helper flooded its log: %v", err)
+			base, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
+			if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, rig.tools["git"], base, head); err != nil {
+				t.Fatalf("the review preparation whose helper flooded its log: %v", err)
 			}
 		}},
 		{"the boot gate verifies the plugins", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {

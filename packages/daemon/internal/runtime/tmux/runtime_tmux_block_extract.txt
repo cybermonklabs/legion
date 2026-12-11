@@ -66,11 +66,9 @@
 | `GIT_AUTHOR_EMAIL` | sets | The same identity's address for a plain `git commit`'s author. |
 | `GIT_COMMITTER_NAME` | sets | The same identity for a plain `git commit`'s committer. |
 | `GIT_COMMITTER_EMAIL` | sets | The same identity's address for a plain `git commit`'s committer. |
-| `GIT_CONFIG_GLOBAL` | sets | `/dev/null` on a reviewer's pane, so the reviewer's git reads no global configuration, which another role's run can write and which can name a program for git to run. |
-| `GIT_CONFIG_NOSYSTEM` | sets | `1` on a reviewer's pane, so the reviewer's git reads no system configuration either. |
-| `GIT_CONFIG_COUNT` | sets | On a reviewer's pane, the count of the git configuration pairs its git reads after every configuration file: the pairs every pod's role carries, then the fsmonitor off and the hooks at `/dev/null`, so the head under review runs no hook and no fsmonitor program. |
-| `GIT_CONFIG_KEY_*` | sets | On a reviewer's pane, the numbered keys of those pairs. |
-| `GIT_CONFIG_VALUE_*` | sets | On a reviewer's pane, the numbered values beside them. |
+| `LEGION_REVIEW_HEAD` | sets | On a reviewer's pane, the head of the issue's pull request the daemon records, the commit the reviewer reads in the issue's shared workspace; empty where the daemon records no head. |
+| `LEGION_REVIEW_BASE` | sets | On a reviewer's pane, the base tip of that same pull request, read from the forge, against which the reviewer reads the change. |
+| `LEGION_REVIEW_GIT` | sets | On a reviewer's pane, the compiled git the daemon put the two commits into the shared object store with, which the optional `legion review-read` runs; empty where the daemon records no head. |
 | `LEGION_STALL_ARCHITECT_AFTER` | sets | How many delivered reminders in a row change nothing before the pane's plugin tells the architect; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_CALL_BOUND_MS` | sets | The bound the pane's plugin gives a tool call that no deadline judges; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_CALL_GRACE_MS` | sets | The grace the pane's plugin gives a tool call over the deadline the call declared for itself; told only where the daemon's own environment holds it. |

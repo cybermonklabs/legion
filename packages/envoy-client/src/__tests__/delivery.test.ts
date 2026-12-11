@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";
-import { keyedLayer } from "../../test/keyed-layer";
+import { captured } from "../../test/approval-readers";
+import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
@@ -13,6 +15,11 @@ import {
   replyWith,
   senderLabel,
 } from "../delivery";
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchWriteUnsettledError,
+  writeStillRunning,
+} from "../dispatch-http";
 import { objectChainPastTheEncoder } from "./deep-json";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
@@ -759,6 +766,65 @@ describe("renderInbound dispatch events", () => {
       server.stop(true);
     }
   });
+
+  // The listener's delivery path and an agent's turn wait on a reply, so it ends at its own minute
+  // even where Dispatch says it is still running it, rather than at the end of the run Dispatch may
+  // still be making of it. It ends as still running, under its one key; where only silence put it
+  // in that wait, Dispatch may not hold it at all, and the error says that it may be running.
+  test.each([false, true])(
+    "a delivery reply ends at its named minute, after silence alone: %s",
+    async (silent) => {
+      jest.useFakeTimers();
+      const otherFetch = globalThis.fetch;
+      const keys: string[] = [];
+      globalThis.fetch = Object.assign(
+        keyedLayer(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+          return silent ? hang(init?.signal) : keyInFlight();
+        }),
+        { preconnect: otherFetch.preconnect }
+      ) as typeof fetch;
+      try {
+        const started = performance.now();
+        let ended: { at: number; error?: unknown } | undefined;
+        const reply = postDeliveryReply(
+          { url: "http://dispatch.test", credential: bearerCredential(REPLY_TOKEN) },
+          reader,
+          {
+            resource: "message",
+            id: "message-1",
+            attempt: 1,
+            mode: "btw",
+            replyPath: "/api/v1/messages/message-1/reply",
+            replyFields: {},
+            issueKey: null,
+            body: "status?",
+          },
+          { body: "green" }
+        ).then(
+          () => {
+            ended = { at: performance.now() - started };
+          },
+          (error: unknown) => {
+            ended = { at: performance.now() - started, error };
+          }
+        );
+        await turnsUntil("the reply to end at its named minute", () => ended !== undefined, {
+          each: () => jest.advanceTimersByTime(1_000),
+        });
+        await reply;
+
+        expect(ended?.at).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
+        expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
+        expect(ended?.error).toBeInstanceOf(DispatchWriteUnsettledError);
+        expect(writeStillRunning(ended?.error)).toBe(true);
+        expect(ended?.error).toMatchObject({ key: keys[0], running: { told: !silent } });
+      } finally {
+        globalThis.fetch = otherFetch;
+        jest.useRealTimers();
+      }
+    }
+  );
 
   test("renders an issue-less targeted BTW with a reply address and an issue-less reply hint", () => {
     const frame = JSON.parse(targetedDispatchPayload) as {
@@ -3497,5 +3563,79 @@ describe("a body an event carried only in part", () => {
       payloadShownAsText: undefined,
     });
     expect(Buffer.byteLength(rendered.content)).toBeGreaterThan(6 * (1_048_300 - end.length));
+  });
+});
+
+// The shared renderer reads a Dispatch frame through readDispatchPayload (T8 of the approval
+// reader inventory, `packages/contracts/src/approval-readers.test.ts`), whose event payload takes
+// every member. Three review events Dispatch's own event log answered
+// (`packages/contracts/fixtures/approval-readers/events.json`), `own_approved`, `carried_approved`
+// and `changes_requested`, each carried here in an envelope, render as a card on their issue, and
+// so does each with carried_from_version on its payload: a null one states nothing and leaves the
+// card as it was, and the carried approval's source version shows beside the reason that tells it
+// from the person's own approval.
+describe("the review events Dispatch's event log answered", () => {
+  const events = captured("events.json") as Record<string, Record<string, unknown>>;
+  const carriedReason =
+    "Carried forward from the approval of version 1: this version's text is that version's, unchanged.";
+
+  /** `event` as an Envoy envelope on its issue's subject carries it. */
+  function frame(event: Record<string, unknown>): string {
+    return JSON.stringify(
+      envelope({
+        event_id: `dispatch-${String(event.id)}`,
+        source: "dispatch",
+        source_event_id: String(event.id),
+        topic: legacyDispatchIssueSubject("READER-1", String(event.type)),
+        payload_summary: "Dispatch update",
+        payload: JSON.stringify(event),
+      })
+    );
+  }
+
+  /** Whether the renderer skips `raw`, and the Dispatch part of its card. */
+  function card(raw: string) {
+    const rendered = renderInbound(raw, reader);
+    const decoded = decode(rendered.content) as {
+      envoy: { dispatch: Record<string, unknown> & { payload: Record<string, unknown> } };
+    };
+    return { skip: rendered.skip, dispatch: decoded.envoy.dispatch };
+  }
+
+  test("baseline own and carried review frames stay readable", () => {
+    for (const [scenario, provenance] of [
+      ["own_approved", null],
+      ["carried_approved", 1],
+      ["changes_requested", null],
+    ] as const) {
+      const event = events[scenario];
+      if (event === undefined) throw new Error(`no ${scenario} event was captured`);
+      const payload = event.payload as Record<string, unknown>;
+      const baseline = card(frame(event));
+      expect(baseline.skip, scenario).toBe(false);
+      expect(baseline.dispatch, scenario).toMatchObject({
+        owner: "READER-1",
+        type: event.type,
+        payload: { name: payload.name, version: payload.version },
+      });
+      if (scenario === "carried_approved") {
+        expect(baseline.dispatch.payload.reason).toBe(carriedReason);
+      }
+
+      const withProvenance = {
+        ...event,
+        payload: { ...payload, carried_from_version: provenance },
+      };
+      const carried = card(frame(withProvenance));
+      expect(carried.skip, scenario).toBe(false);
+      expect(carried.dispatch, scenario).toEqual(
+        provenance === null
+          ? baseline.dispatch
+          : {
+              ...baseline.dispatch,
+              payload: { ...baseline.dispatch.payload, carried_from_version: provenance },
+            }
+      );
+    }
   });
 });

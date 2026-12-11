@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -299,10 +300,17 @@ var probeReservation = config.Reservation{CPU: "500m", CPURequest: "500m", Memor
 
 // imageProbe is the probe of the daemon's worker image: this daemon's contract, the role prompts
 // every pod is handed — this daemon's, inlined at each launch, so the probe resolves what they name
-// rather than the image's copy — and the probe's own reservation (probeReservation), translated as
-// every pod's is (requirements), its requests equal to its limits so the probe pod is Guaranteed
-// whatever an issue pod requests: a deployment's Burstable issue pods never reach the probe. The error is
-// the translation's, which only an edit to probeReservation can cause. Budget is ProbeBudget's.
+// rather than the image's copy — whether the image's Oh My Pi must take --resume-in-cwd, and the
+// probe's own reservation (probeReservation), translated as every pod's is (requirements), its
+// requests equal to its limits so the probe pod is Guaranteed whatever an issue pod requests: a
+// deployment's Burstable issue pods never reach the probe. The error is the translation's, which
+// only an edit to probeReservation can cause. Budget is ProbeBudget's.
+//
+// The flag is required wherever the deployment runs a role on Oh My Pi (config.Backends), whichever
+// roles those are, since every Oh My Pi resume carries it. The architect runs on Oh My Pi alone
+// (runtime.Backends), so every deployment requires it today; a pod this daemon makes runs the image
+// this probe passed, so its record of its maker stays at or above the resume threshold
+// (sandboxContracts, sandbox.Contracts.BelowResumeInCWD) with an Oh My Pi that takes the flag.
 func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImageProbe, error) {
 	resources, err := requirements("the image probe's reservation", probeReservation)
 	if err != nil {
@@ -311,8 +319,9 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	budget, _ := ProbeBudget(cfg)
 	return sandbox.ImageProbe{
 		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
-		RoleReferences: references,
-		Resources:      resources,
+		RoleReferences:     references,
+		RequireResumeInCWD: slices.Contains(cfg.Backends(), runtime.BackendOmp),
+		Resources:          resources,
 	}, nil
 }
 
@@ -418,7 +427,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
-		NATSURLs: cfg.NatsURLs,
+		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
+		// and a launch into a kept pod built before it waits for the pod's round.
+		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
+		NATSURLs:       cfg.NatsURLs,
 		// The controller this runtime launches reads the project's watched workflows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so
 		// its new registration answers the new list.
@@ -448,6 +460,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
 		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:        cfg.LeakCheck,
+		PrepushRepositories:     cfg.PrepushRepositories,
 		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Contracts:               sandboxContracts(),
 		BootTimeout:             cfg.WorkerBootTimeout,
@@ -467,11 +480,15 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
 // daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
-// version.go (dispatch://INFRA-4754 R5), and the number of the entry from which a pod's shim adopts
-// a task's own branch (api.DaemonAPITaskBranchAdoption).
+// version.go, the number of the entry from which a pod's shim adopts a
+// task's own branch (api.DaemonAPITaskBranchAdoption), that of the entry from which a pod's
+// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads),
+// and the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
+// already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract.
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption()}
+		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the

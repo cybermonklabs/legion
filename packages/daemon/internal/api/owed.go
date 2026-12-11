@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,10 +48,10 @@ type OwedResponse struct {
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
 // a reminder state held in the process cannot give (dispatch://INFRA-2746).
 //
-// It authenticates as claims/activity does — a blank field by its name with 400, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and holds the session to the one the claim records as well, which activity
-// reads no further than its field. A session the claim does not record gets claim.InvalidSecret
+// It refuses a blank field by its name with 400, an unknown claim or a wrong secret with
+// claim.InvalidSecret, and a stale plugin with the stale-contract 409. Unlike activity, it does
+// not name a retired claim. It holds the session to the one the claim records; activity reads the
+// session no further than its field. A session the claim does not record gets claim.InvalidSecret
 // too: the answer names the claim's work, and the route tells it to no process but the one whose
 // turn it is for, nor to a caller that cannot prove it holds the claim.
 //
@@ -115,7 +116,11 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Token)
+	var openedAt *time.Time
+	if look := c.ServingCheck(); look.Look > 0 {
+		openedAt = &look.OpenedAt
+	}
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -166,6 +171,15 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // (HANDOFF_NOT_CURRENT_PHASE). The other way does not hold, and it is not wanted: the route also
 // records a completion that arrives after the daemon moved the issue out of the role's phase
 // (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
+//
+// Where the role's row runs a step of the plan, the role's phase is owed only by the claim that
+// works the step (completionPosition's stepClaim, record.WorkerClaim read in the transaction that
+// reads the row), the one rule the completion route refuses a report by (workflow's
+// HANDOFF_NOT_THE_STEPS_WORKER). Two claims of one issue can hold one role (record.WorkerClaim),
+// and the row's entry and completion are the step worker's: the other
+// claim of the role owes nothing of the phase, since the completion route refuses its report of
+// the step and the daemon sends it none of the step's work. A row that runs no step names no
+// worker, and a claim of the role is judged by its role, as the completion route judges it.
 //
 // The record decides, and not what the claim was handed or remembers. The pending delivery is a
 // copy of the workflow's decision taken when the task was queued, and the process's memory of its
@@ -251,8 +265,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
 // ServingCheck, ServingRetro and claimServes read here. The completion route reads a phase
-// completion's run and entry through claimServes too, and the retro's run through ServingRetro
-// (servedRetroRun), and reads no ServingCheck.
+// completion's run and entry through claimServes too, the retro's run through ServingRetro
+// (servedRetroRun), and ServingCheck only to refuse, in verifying, a served look's completion that
+// names no check (CHECK_LOOK_NOT_SERVED): a check report itself is held to its look id, never to
+// what the claim serves (checkReport).
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
 	issue := position.issue
 	if issue == nil {
@@ -271,11 +287,12 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		}
 	}
 	works := issue.RunsAt(issue.Phase, c.Role)
-	if position.lingers || !works {
+	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
+	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
-	serving, entry, _ := claimServes(c, *issue)
 	row := position.roleRow(c.Role)
+	serving, entry, _ := claimServes(c, *issue, row.Entry)
 	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, *issue, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {

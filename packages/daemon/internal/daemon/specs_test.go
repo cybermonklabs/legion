@@ -44,11 +44,9 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 		steps []record.DesignStep
 		line  string
 	}{
-		{"two steps", []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec},
-			"Design gate steps: `decisions`, `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
+		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
 		{"root-issues", config.DesignGateRootIssues.Steps(),
 			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"the criteria and the spec", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
 		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
 	} {
 		for _, tc := range []struct {
@@ -721,10 +719,14 @@ func TestAClaudeLaunchCarriesTheIssueKeyItStampsIntoItsPane(t *testing.T) {
 	}
 }
 
-// spec.Plugins is set iff the runtime is Kubernetes, the claim has registered a session, and its
-// recorded contract differs from this daemon's — never for tmux, a claim with no session, a claim
-// already at the daemon's contract, or a daemon that knows no plugin pair (LEGION-164's degraded
-// mode) — and always with Contract already api.DaemonAPIVersion.
+// spec.Plugins is set iff the runtime is Kubernetes and either the claim has registered a session
+// whose recorded contract differs from this daemon's, or the launch follows a forget whose resume
+// the runtime refused in a kept pod that cannot show its Oh My Pi takes --resume-in-cwd
+// (supervise.SessionLossResumeDirectoryUnknown), whose fresh agent records no session yet — never
+// for tmux, another claim with no session, a claim already at the daemon's contract, or a daemon
+// that knows no plugin pair (LEGION-164's degraded mode) — and always with Contract already
+// api.DaemonAPIVersion. Without the pair that fresh agent would start on the kept pod's older
+// plugin, and its stale registration would raise a Resume the runtime refuses again.
 func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -737,6 +739,10 @@ func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testin
 		t.Fatal(err)
 	}
 	base := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer, Session: "sess-1"}
+	inPlaceOfResume := withSession(base, "")
+	inPlaceOfResume.SessionLost = supervise.SessionLossResumeDirectoryUnknown
+	otherForget := withSession(base, "")
+	otherForget.SessionLost = supervise.SessionLossGone
 	for _, tc := range []struct {
 		name        string
 		runtimeName string
@@ -750,6 +756,10 @@ func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testin
 		{"kubernetes, at the daemon's contract", "kubernetes", pair, withContract(base, api.DaemonAPIVersion()), false},
 		{"kubernetes, no known pair", "kubernetes", nil, base, false},
 		{"tmux", "tmux", pair, base, false},
+		{"kubernetes, no session, after a forget for an unknown resume directory", "kubernetes", pair, inPlaceOfResume, true},
+		{"kubernetes, no session, after a forget of a session no store holds", "kubernetes", pair, otherForget, false},
+		{"kubernetes, no known pair, after a forget for an unknown resume directory", "kubernetes", nil, inPlaceOfResume, false},
+		{"tmux, after a forget for an unknown resume directory", "tmux", pair, inPlaceOfResume, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: tc.runtimeName, plugins: tc.plugins, appOwners: noAppOwners}

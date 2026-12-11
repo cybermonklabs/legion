@@ -14,7 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
 			"does not emit is listed in unknown_kinds beside the page rather than refused. With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
-			"Position: source_seq, the id of the event that introduced a mention. after=<source_seq> keeps the mentions above " +
+			"Position: source_seq, the mention's publication position in events.id. A late block index publishes an unlisted " +
+			"mention at the references.published event its own transaction appends; published mentions keep their positions. " +
+			"after=<source_seq> keeps the mentions above " +
 			"it, structural edges carrying none, read up to the event log's safe horizon: the mentions committed before the " +
 			"read, unless an open transaction holds the horizon back past 1 s, when the read answers the mentions at or below " +
 			"it and a later read the rest; a reader that starts from after=0 reads on from the highest source_seq it was " +
@@ -23,13 +25,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"limit 1 to 200 (default 50) and offset; total the exact count " +
 			"of the edges the filters keep. 404 NOT_FOUND for a node nothing holds, 409 ID_AMBIGUOUS for a short id two items " +
 			"carry; an after above the highest event id written, or an after or a before that is no integer of 0 or more, is " +
-			"400 POSITION_INVALID naming the parameter and source_seq.",
+			"400 POSITION_INVALID naming the parameter and source_seq. " + referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
 		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},
 		Shape: routeShape{Status: http.StatusOK, Response: referencesV2{}},
 		Refusals: listRefusals(positionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 			refPrefixAmbiguousRefusal),
 	}
 })

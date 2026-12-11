@@ -36,7 +36,8 @@ import (
 
 // Report is what the stand-in writes once registered. SystemPromptArgs are the
 // --append-system-prompt values as its argv holds them, SystemPrompt the text it took from each,
-// in the same order.
+// in the same order. Secret is the secret the daemon answered the registration with, which a
+// driver presents beside SessionID to act as this session (a grant, a completion).
 type Report struct {
 	Pid              int      `json:"pid"`
 	Argv             []string `json:"argv"`
@@ -47,6 +48,7 @@ type Report struct {
 	SessionID        string   `json:"sessionId"`
 	SessionFile      string   `json:"sessionFile"`
 	ClaimToken       string   `json:"claimToken"`
+	Secret           string   `json:"secret"`
 }
 
 func main() {
@@ -121,7 +123,7 @@ func run() error {
 	}, &registered); err != nil {
 		return err
 	}
-	report.ClaimToken = string(registered.ClaimToken)
+	report.ClaimToken, report.Secret = string(registered.ClaimToken), registered.Secret
 	encoded, err := json.Marshal(report)
 	if err != nil {
 		return err

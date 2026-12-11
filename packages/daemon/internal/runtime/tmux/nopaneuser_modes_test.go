@@ -44,10 +44,6 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 			return err
 		}
 	}
-	installReviewGit := func(_ *testing.T, stateDir string) error {
-		_, err := workspace.InstallReviewGit(workspace.ReviewGitDir(stateDir), modes)
-		return err
-	}
 	for _, row := range []struct {
 		name string
 		dir  func(stateDir string) string
@@ -129,13 +125,6 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 				return filepath.Join(workspace.WorkspaceRoot(stateDir), spec.Issue)
 			},
 			make:     workIn(spec),
-			standing: 0o755,
-		},
-		{name: "review-git", dir: workspace.ReviewGitDir, make: installReviewGit, standing: 0o755},
-		{
-			name:     "review-git/bin",
-			dir:      func(stateDir string) string { return workspace.ReviewGitBin(workspace.ReviewGitDir(stateDir)) },
-			make:     installReviewGit,
 			standing: 0o755,
 		},
 	} {

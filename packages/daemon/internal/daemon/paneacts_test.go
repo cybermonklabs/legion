@@ -60,10 +60,9 @@ func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch) *p
 }
 
 // paneUserRig is what one row of the inventory drives: a state directory with a shared clone and
-// an issue's workspace in it, and the layout above the issue's reviewer clone, standing as earlier
-// provisions left them (an act leaves a layout directory that stands as it is, ensureLayout); the
-// recording git, jj and Oh My Pi the daemon would run itself; and the switch every act must go
-// through instead.
+// an issue's workspace in it, standing as earlier provisions left them (an act leaves a layout
+// directory that stands as it is, ensureLayout); the recording git, jj and Oh My Pi the daemon
+// would run itself; and the switch every act must go through instead.
 type paneUserRig struct {
 	host      *paneUserSwitch
 	pane      *paneuser.Deployment
@@ -98,11 +97,7 @@ func newPaneUserRig(t *testing.T) *paneUserRig {
 		t.Fatal(err)
 	}
 	rig.workspace = located
-	review, err := workspace.ReviewLocation(stateDir, acmeWidgets, "DEMO-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{located.Dir, filepath.Join(located.Clone, ".git"), filepath.Dir(review)} {
+	for _, dir := range []string{located.Dir, filepath.Join(located.Clone, ".git", "objects")} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -130,17 +125,25 @@ func (r *paneUserRig) outboxOf(t *testing.T, acts paneActs) *outbox {
 	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, nil, "legion", "DEMO", r.stateDir, "", nil, acts, false, quietLogger())
 }
 
-// reviewRequest is the reviewer's own clone of the rig's issue, as the outbox asks for one
-// (ensureReviewClone): made from the rig's shared clone into the place ReviewLocation names.
-func (r *paneUserRig) reviewRequest(t *testing.T) workspace.ReviewRequest {
+// review is the review preparation of the rig's issue, as the outbox asks for one
+// (ensureReviewObjects): two commits prepared in the rig's shared clone through the recording
+// git, under a store lock of the row's own.
+func (r *paneUserRig) review() reviewObjects {
+	return reviewObjects{located: r.workspace, git: r.tools["git"], base: strings.Repeat("b", 40), head: strings.Repeat("a", 40), store: &sync.Mutex{}}
+}
+
+// retiredReviewClone is a retired review clone of the rig's issue where workspace.ReviewLocation
+// names it, as a build before the shared review kept it, with its `.jj`.
+func (r *paneUserRig) retiredReviewClone(t *testing.T) string {
 	t.Helper()
 	review, err := workspace.ReviewLocation(r.stateDir, acmeWidgets, "DEMO-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return workspace.ReviewRequest{
-		Clone: r.workspace.Clone, Dir: review, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
+	if err := os.MkdirAll(filepath.Join(review, ".jj"), 0o750); err != nil {
+		t.Fatal(err)
 	}
+	return review
 }
 
 // held fails t unless the switch took exactly ops and no tool ran in this process.
@@ -177,50 +180,47 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig.held(t, "workspace")
 	})
 
-	t.Run("the outbox provisions the reviewer's own clone", func(t *testing.T) {
+	t.Run("the outbox prepares a reviewer's launch commits", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		_ = rig.outbox(t).acts.ProvisionReview(ctx, rig.stateDir, rig.reviewRequest(t), reviewOrigin{}, paneuser.Lines{})
+		_ = rig.outbox(t).acts.PrepareReview(ctx, rig.stateDir, rig.review(), reviewOrigin{}, paneuser.Lines{})
 		rig.held(t, "workspace")
 
 		// The same act of a deployment that names no pane user runs in this process, where it
-		// always has: the git it clones the shared clone with is the one this rig records.
+		// always has: the git it prepares the commits with is the one this rig records.
 		here := newPaneUserRig(t)
-		_ = here.outboxOf(t, newPaneActs(nil, here.tools, "")).acts.ProvisionReview(ctx, here.stateDir, here.reviewRequest(t), reviewOrigin{}, paneuser.Lines{})
+		_ = here.outboxOf(t, newPaneActs(nil, here.tools, "")).acts.PrepareReview(ctx, here.stateDir, here.review(), reviewOrigin{}, paneuser.Lines{})
 		if ran, err := os.ReadFile(here.ran); err != nil || !strings.Contains(string(ran), "git") {
-			t.Errorf("the review clone of a daemon with no pane user ran %q, %v in this process; want the git it is cloned with", ran, err)
+			t.Errorf("the review preparation of a daemon with no pane user ran %q, %v in this process; want the git it prepares with", ran, err)
 		}
 		if took := here.host.took(); len(took) != 0 {
-			t.Errorf("the review clone of a daemon with no pane user went through the switch as %q", took)
+			t.Errorf("the review preparation of a daemon with no pane user went through the switch as %q", took)
 		}
 	})
 
-	t.Run("the outbox removes the reviewer's own clone with the workspace", func(t *testing.T) {
+	// A retired review clone is the daemon's own under either mode, kept by a build before the
+	// shared review under a `reviews` the pane user never writes, so its removal is the one act on
+	// a workspace of this host that runs in the daemon's process under a pane user too.
+	t.Run("the outbox removes a retired review clone with the workspace", func(t *testing.T) {
 		t.Parallel()
-		rig := newPaneUserRig(t)
-		review := rig.reviewRequest(t).Dir
-		if err := os.MkdirAll(filepath.Join(review, ".jj"), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		_ = rig.acts.RemoveReview(ctx, review)
-		rig.held(t, "workspace")
-		// The clone and every file below it are the pane user's, so the daemon deletes none of
-		// it here: the helper the switch took the act for does.
-		if _, err := os.Stat(review); err != nil {
-			t.Errorf("the daemon removed the review clone %s in its own process: %v", review, err)
-		}
-
-		// With no pane user the same act removes it here, where it always has.
-		here := newPaneUserRig(t)
-		gone := here.reviewRequest(t).Dir
-		if err := os.MkdirAll(filepath.Join(gone, ".jj"), 0o750); err != nil {
-			t.Fatal(err)
-		}
-		if err := newPaneActs(nil, here.tools, "").RemoveReview(ctx, gone); err != nil {
-			t.Fatalf("the review clone removal of a daemon with no pane user: %v", err)
-		}
-		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-			t.Errorf("%s is still there after the removal: %v", gone, err)
+		for _, row := range []struct {
+			name string
+			acts func(rig *paneUserRig) paneActs
+		}{
+			{"under a pane user", func(rig *paneUserRig) paneActs { return rig.acts }},
+			{"with no pane user", func(rig *paneUserRig) paneActs { return newPaneActs(nil, rig.tools, "") }},
+		} {
+			rig := newPaneUserRig(t)
+			gone := rig.retiredReviewClone(t)
+			if err := row.acts(rig).RemoveReview(ctx, gone); err != nil {
+				t.Fatalf("the retired review clone's removal %s: %v", row.name, err)
+			}
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Errorf("%s is still there after the removal %s: %v", gone, row.name, err)
+			}
+			if took := rig.host.took(); len(took) != 0 {
+				t.Errorf("the retired review clone's removal %s went through the switch as %q", row.name, took)
+			}
 		}
 	})
 

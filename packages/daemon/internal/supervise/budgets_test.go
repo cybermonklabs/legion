@@ -674,6 +674,31 @@ func TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure(t *testing.T) {
 	h.wantCalls("Spawn", 0)
 }
 
+// A spec that waits for what it reads (ErrLaunchWaits: a reviewer's GitHub read that got no
+// answer, or a head the store has not recorded yet) starts nothing and charges nothing, where the
+// refusal above is charged at every try until the claim fails: the claim stays launching with the
+// wait on it, and the same launch is tried again at the probe interval and starts once the read
+// answers.
+func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
+	h := newHarness(t)
+	h.specs.err = errors.Join(errors.New("GitHub answered pull request #42 at another head than the record's"), ErrLaunchWaits)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("spawn whose spec waits = %v, want the spec's wait", err)
+	}
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Spawn", 0)
+	if c := h.claim(); !strings.Contains(c.LastStartFailure, "another head than the record's") {
+		t.Errorf("the waiting claim records %q as its last start failure, want the spec's wait", c.LastStartFailure)
+	}
+
+	h.specs.err = nil
+	h.advance(testProbe)
+	h.wantCalls("Spawn", 1)
+	h.wantBudgets(Budgets{})
+}
+
 func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -834,7 +859,9 @@ func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 // phase decides it for a worker, and the operator's retry for an architect, which a later start
 // the daemon writes for it also relaunches (a child's next phase start, a re-admission of its
 // tree), and for a phase worker whose own retries do not reach it. Each relaunches the same
-// session with fresh budgets, or a new one once Machine.forgetSession has dropped it.
+// session with fresh budgets, or a new one once Machine.forgetSession has dropped it. The
+// architect's retry reaches the claim as the workflow's start (RequestRetry), which leaves the
+// hour of the claim's failed launches (Claim.LaunchFailureTimes), so it comes after that hour.
 func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -852,6 +879,9 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 				h.observe(runtime.Gone)
 			}
 			h.wantState(StateFailed)
+			if _, workflow := tc.retry.(RequestRetry); workflow {
+				h.advance(time.Hour)
+			}
 			resumes := len(h.calls("Resume"))
 
 			h.must(tc.retry)
@@ -869,7 +899,9 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 }
 
 // The operator's retry is no route to the daemon's controller, which its keeper retries, so the
-// operator's retry of it is refused, naming that keeper, and changes nothing.
+// operator's retry of it is refused, naming that keeper, and changes nothing. The controller here
+// failed an hour before the retry, so its launches did not fail launch_failure_limit times within
+// the hour, which would admit the operator's retry (TestALaunchThatFailsPastTheLimitWaitsOutTheWindow).
 func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, names string
@@ -884,6 +916,7 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 				h.observe(runtime.Gone)
 			}
 			h.wantState(StateFailed)
+			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
 			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: SuspendedByOperator})
@@ -908,10 +941,13 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 
 // A retry that keeps the recorded session relaunches it, so it hands the runtime the process the
 // claim last ran to wait out — the one its own exit released, or the one it failed on — rather
-// than open a second agent on the session while the first may still be going.
+// than open a second agent on the session while the first may still be going. The retry is the
+// workflow's start (RequestRetry), which leaves the hour of the claim's failed launches
+// (Claim.LaunchFailureTimes), so it comes after that hour.
 func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 	wantRetryWaitsOut := func(t *testing.T, h *harness, last runtime.Locator) {
 		t.Helper()
+		h.advance(time.Hour)
 		resumes := len(h.calls("Resume"))
 		h.must(RequestRetry{Claim: testToken})
 		calls := h.wantCalls("Resume", resumes+1)

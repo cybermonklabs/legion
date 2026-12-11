@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubgittest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -245,10 +243,10 @@ func waitForTheGroupToGo(t *testing.T, pids []int) {
 // `legion worker-shim host <op>` answers each op it makes from the one request the daemon writes
 // on its standard input: who it is (self-test), whether this user may read a path (can-read),
 // what a program printed and exited with (run), and, of the workspace op, the act the request
-// names, which the review row reads. The helper is alone here — the daemon's end is the switch,
-// which the round-trip below runs — so each row writes the request itself. The self-test's
-// helper still runs after its answer, while the daemon reads its /proc entry, and exits 0 once
-// the daemon replies, or once its input ends with no reply, writing nothing more.
+// names, which the prepare-review row reads. The helper is alone here — the daemon's end is the
+// switch, which the round-trip below runs — so each row writes the request itself. The
+// self-test's helper still runs after its answer, while the daemon reads its /proc entry, and
+// exits 0 once the daemon replies, or once its input ends with no reply, writing nothing more.
 func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 	t.Parallel()
 
@@ -371,40 +369,38 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 		}
 	})
 
-	t.Run("workspace review", func(t *testing.T) {
+	t.Run("workspace prepare-review", func(t *testing.T) {
 		t.Parallel()
 		state := t.TempDir()
-		clone := filepath.Join(state, "repos", "github.com", "acme", "widgets")
-		// The helper is alone, so each review is refused before it asks the daemon for the store
-		// lock it would take: what the done line carries is workspace.ProvisionReviewClone's own
-		// refusal, which is the act running here as a review and not as an act this helper makes
-		// no case for.
-		refused := func(wanted paneuser.WorkspaceRequest) string {
+		// The helper is alone, so each preparation is refused before it asks the daemon for the
+		// store lock it would take: what the done line carries is the refusal of the workspace
+		// the request names, which is the act running here as a review preparation and not as an
+		// act this helper makes no case for.
+		refused := func(at paneuser.WorkspaceAt) string {
 			t.Helper()
-			wanted.Act, wanted.Tools = paneuser.ActReview, map[string]string{"git": filepath.Join(state, "bin", "git"), "jj": filepath.Join(state, "bin", "jj")}
-			wanted.Workspace, wanted.Repo = paneuser.WorkspaceAt{Clone: clone}, "acme/widgets"
+			wanted := paneuser.WorkspaceRequest{
+				Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": filepath.Join(state, "bin", "git")},
+				Workspace: at, Base: strings.Repeat("b", 40), Head: strings.Repeat("a", 40),
+			}
 			h := startHelper(t, hostEnviron(t), paneuser.OpWorkspace)
 			h.ask(paneuser.Request{Op: paneuser.OpWorkspace, Path: os.Getenv("PATH"), Body: body(t, wanted)})
 			var done paneuser.ActLine
 			oneAnswer(t, h, &done)
 			if done.Kind != paneuser.LineDone {
-				t.Fatalf("the review act wrote a %s line, want the act's own done line", done.Kind)
+				t.Fatalf("the prepare-review act wrote a %s line, want the act's own done line", done.Kind)
 			}
 			return done.Error
 		}
 
-		// A review clone inside the shared clone it would be made from: the refusal names both,
-		// so the shared clone the request names and the review clone's own directory each
+		// A request that names no workspace directory, and one whose repository is no
+		// `owner/name`: each refusal is the workspace's, so the workspace the request names
 		// reached the act.
-		inside := filepath.Join(clone, "review")
-		if said := refused(paneuser.WorkspaceRequest{Issue: "WIDGETS-42", Review: inside}); !strings.Contains(said, clone) || !strings.Contains(said, inside) {
-			t.Errorf("the review act answered %q, want the refusal naming the shared clone %s and the review clone %s", said, clone, inside)
+		if said := refused(paneuser.WorkspaceAt{Repo: "acme/widgets"}); !strings.Contains(said, "names no workspace directory") {
+			t.Errorf("the prepare-review act answered %q, want the refusal of a request that names no workspace directory", said)
 		}
-		// A head that is no commit id: the refusal names the issue and the head, so those two
-		// reached it as well.
-		review := filepath.Join(state, "reviews", "acme", "widgets", "widgets-42")
-		if said := refused(paneuser.WorkspaceRequest{Issue: "WIDGETS-42", Review: review, Head: "the-tip-of-the-branch"}); !strings.Contains(said, "WIDGETS-42") || !strings.Contains(said, "the-tip-of-the-branch") {
-			t.Errorf("the review act answered %q, want the refusal naming the issue WIDGETS-42 and the head it was given", said)
+		dir := filepath.Join(state, "workspaces", "acme", "widgets", "widgets-42")
+		if said := refused(paneuser.WorkspaceAt{Dir: dir, Repo: "widgets"}); !strings.Contains(said, `"widgets"`) {
+			t.Errorf("the prepare-review act answered %q, want the refusal naming the repository %q it was given", said, "widgets")
 		}
 	})
 }
@@ -928,42 +924,39 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 		})
 
-		t.Run("a review clone is made from the shared clone", func(t *testing.T) {
-			store, places := &countingLock{}, &countingPlaces{}
+		t.Run("a review preparation reads its commits in the shared clone", func(t *testing.T) {
+			store := &countingLock{}
+			// The record is the pane user's file, which this process reads and does not write, so
+			// the row reads what the preparation adds past what the rows before it wrote.
+			before, err := os.ReadFile(rig.record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Both commits are the one the provision above took from the stand-in, so the shared
+			// clone holds them, and the preparation reads them there and fetches nothing.
 			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
-				Act: paneuser.ActReview, Tools: rig.tools,
-				Repo: rig.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",
+				Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": rig.tools["git"]},
 				CredentialDir: paneuser.CredentialsDir(rig.stateDir),
 				OriginURL:     workspace.GitHubURL(rig.located.Repo),
-				Workspace:     paneuser.WorkspaceAt{Clone: rig.located.Clone},
-				Review:        rig.review,
-			}, daemon.PaneAnswers{Store: store, Slot: places.take, Token: rig.mint}); err != nil {
-				t.Fatalf("the review clone: %v", err)
-			}
-			// The clone stands where the daemon named it, holds the tree GitHub holds, and is
-			// colocated with jj, which is what the reviewer's pane and its shim read.
-			if body, err := os.ReadFile(filepath.Join(rig.review, "tracked.txt")); err != nil || string(body) != "tracked\n" {
-				t.Errorf("the review clone holds tracked.txt = %q, %v; want the file the shared clone holds", body, err)
-			}
-			if _, err := os.Stat(filepath.Join(rig.review, ".jj")); err != nil {
-				t.Errorf("the review clone was not colocated with jj: %v", err)
-			}
-			// It is the pane user's, at the mode the daemon reads it by and no other user of
-			// the host enters (paneuser.DirMode).
-			if info, err := os.Stat(rig.review); err != nil {
-				t.Errorf("the review clone: %v", err)
-			} else if mode := info.Mode().Perm() | (info.Mode() & fs.ModeSetgid); mode != paneuser.DirMode {
-				t.Errorf("the review clone is %04o, want %04o", mode, paneuser.DirMode)
+				Workspace:     rig.at(), Base: rig.head, Head: rig.head,
+			}, daemon.PaneAnswers{Store: store, Token: rig.mint}); err != nil {
+				t.Fatalf("the review preparation: %v", err)
 			}
 			if store.held() != 0 || store.taken() == 0 {
 				t.Errorf("the helper took the store lock %d times and holds it %d times over at the end; want it taken and let go", store.taken(), store.held())
 			}
-			if places.held() != 0 || places.taken() != 1 {
-				t.Errorf("the helper took %d checkout places and holds %d at the end; want one taken for the checkout and let go", places.taken(), places.held())
+			// The preparation ran its reads through the git the request named, which is the
+			// recording one, and was given no token.
+			recorded, err := os.ReadFile(rig.record)
+			if err != nil || len(recorded) <= len(before) {
+				t.Fatalf("the recording git wrote nothing for the preparation: %v", err)
+			}
+			if ran := string(recorded[len(before):]); !strings.Contains(ran, "cat-file") || strings.Contains(ran, rig.token) || strings.Contains(ran, "the token was in") {
+				t.Errorf("the preparation's git ran %q; want its object reads, with no token in its argv or its environment", ran)
 			}
 		})
 
-		t.Run("a removal takes the workspace and the review clone off this host", func(t *testing.T) {
+		t.Run("a removal takes the workspace off this host", func(t *testing.T) {
 			store := &countingLock{}
 			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
 				paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
@@ -975,20 +968,6 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 			if store.held() != 0 || store.taken() == 0 {
 				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
-			}
-			// The reviewer's own clone goes with it, as the daemon's removal takes it
-			// (internal/daemon's removeWorkspace): it is the pane user's, and the helper that
-			// made it removes it. It holds nothing of the daemon's, so this act asks for
-			// nothing.
-			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
-				paneuser.WorkspaceRequest{Act: paneuser.ActRemoveReview, Tools: rig.tools, Review: rig.review},
-				daemon.PaneAnswers{}); err != nil {
-				t.Fatalf("the review clone removal: %v", err)
-			}
-			for _, gone := range []string{rig.review, rig.review + ".removing"} {
-				if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-					t.Errorf("%s is still there after the removal: %v", gone, err)
-				}
 			}
 		})
 	})
@@ -1460,17 +1439,17 @@ func (p *countingPlaces) held() int {
 }
 
 // paneWorkspaceRig is what the workspace rows provision from and into: a GitHub stand-in that a
-// real git reaches as https://github.com/acme/widgets (internal/githubgittest), a state directory
-// the helper writes its clone and its workspace into as the pane user, the real jj and a git that
-// records what it was given before it runs, and a switch whose helpers reach all three.
+// real git reaches as https://github.com/acme/widgets (fixturegit.GitHubStandIn), a state
+// directory the helper writes its clone and its workspace into as the pane user, the real jj and a
+// git that records what it was given before it runs, and a switch whose helpers reach all three.
 type paneWorkspaceRig struct {
 	host     paneuser.Switch
 	stateDir string
 	tools    map[string]string
 	located  workspace.Workspace
-	// review is where the reviewer's own clone of the rig's issue goes
-	// (workspace.ReviewLocation), beside the workspace and under neither it nor the clone.
-	review string
+	// head is the one commit the stand-in's repository holds, on main, which a provision brings
+	// into the shared clone.
+	head string
 	// record is the file the recording git writes its argv and the names of its environment to,
 	// and token the one the stand-in accepts, which the daemon mints and no argv or environment
 	// may hold.
@@ -1503,8 +1482,9 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 		token:    "ghs_" + strings.Repeat("w", 16),
 	}
 	home := paneDir(t, row, "home", 0o777)
-	seeded := seedGitHubRepository(t, paneDir(t, row, "github", 0o700))
-	github := githubgittest.New(t, githubgittest.Spec{Remote: seeded, Dir: paneDir(t, row, "certificate", 0o755), Token: rig.token})
+	seeded, head := seedGitHubRepository(t, paneDir(t, row, "github", 0o700))
+	rig.head = head
+	github := fixturegit.NewGitHubStandIn(t, seeded, false, rig.token)
 
 	// The git every provisioning command runs is the recording one, by its absolute path, as the
 	// daemon hands the helper the git it resolved at boot; the real git it runs is the one this
@@ -1525,12 +1505,12 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 			"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid",
 			"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		},
-		github.Env(),
+		certificateEveryUserReads(t, github.Env, paneDir(t, row, "certificate", 0o755)),
 	)...)
 
 	// The directories of the layout are the boot's and the daemon's, as they are on a daemon's
-	// host (paneuser.PrepareStateDir, internal/daemon's ensureLayout and ensureReviewLayout),
-	// and the clone, the workspace and the review clone below them are the helper's.
+	// host (paneuser.PrepareStateDir, internal/daemon's ensureLayout), and the clone and the
+	// workspace below them are the helper's.
 	if err := paneuser.PrepareStateDir(rig.stateDir, paneuser.ModesFor(account), tmux.StateDirLayout(rig.stateDir), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("prepare the state directory: %v", err)
 	}
@@ -1540,10 +1520,7 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 		t.Fatal(err)
 	}
 	rig.located = located
-	if rig.review, err = workspace.ReviewLocation(rig.stateDir, repo, "WIDGETS-42"); err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{filepath.Dir(located.Dir), filepath.Dir(located.Clone), filepath.Dir(rig.review)} {
+	for _, dir := range []string{filepath.Dir(located.Dir), filepath.Dir(located.Clone)} {
 		if err := os.MkdirAll(dir, 0o777); err != nil {
 			t.Fatal(err)
 		}
@@ -1552,6 +1529,34 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 		}
 	}
 	return rig
+}
+
+// certificateEveryUserReads is env, a GitHub stand-in's environment, with its GIT_SSL_CAINFO
+// copied into dir at 0644: the stand-in writes its certificate where the test user alone reads
+// it, and a helper's git runs as the pane user, which every user of the host is to such a file.
+// The certificate is public by design, and the copy holds no key.
+func certificateEveryUserReads(t *testing.T, env []string, dir string) []string {
+	t.Helper()
+	copied := slices.Clone(env)
+	for i, pair := range copied {
+		ca, found := strings.CutPrefix(pair, "GIT_SSL_CAINFO=")
+		if !found {
+			continue
+		}
+		body, err := os.ReadFile(ca)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readable := filepath.Join(dir, "github-stand-in-ca.pem")
+		if err := os.WriteFile(readable, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(readable, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		copied[i] = "GIT_SSL_CAINFO=" + readable
+	}
+	return copied
 }
 
 // provision runs the provision act with answers, which the row fills with what the daemon keeps,
@@ -1668,13 +1673,13 @@ func (k *keptRecords) reset() {
 	k.records = nil
 }
 
-// seedGitHubRepository is the bare repository the stand-in serves as acme/widgets: one commit on
-// main holding tracked.txt, pushed from a colocated jj repository, as the daemon's own tests seed
-// a remote.
-func seedGitHubRepository(t *testing.T, root string) string {
+// seedGitHubRepository is the bare repository the stand-in serves as acme/widgets (remote): one
+// commit on main holding tracked.txt (head), pushed from a colocated jj repository, as the
+// daemon's own tests seed a remote.
+func seedGitHubRepository(t *testing.T, root string) (remote, head string) {
 	t.Helper()
 	fixture := fixturegit.Isolated(t, filepath.Join(root, "home"))
-	remote := filepath.Join(root, "remote.git")
+	remote = filepath.Join(root, "remote.git")
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	seed := filepath.Join(root, "seed")
 	fixture.Run(root, fixturegit.JJInit(seed, true)...)
@@ -1685,5 +1690,5 @@ func seedGitHubRepository(t *testing.T, root string) string {
 	fixture.Run(seed, "jj", "git", "remote", "add", "origin", remote, "-R", seed)
 	fixture.Run(seed, "jj", "bookmark", "set", "main", "-R", seed)
 	fixture.Run(seed, "jj", "git", "push", "--remote", "origin", "--bookmark", "exact:main", "--allow-empty-description", "-R", seed)
-	return remote
+	return remote, strings.TrimSpace(fixture.Out(root, "git", "--git-dir="+remote, "rev-parse", "refs/heads/main"))
 }

@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "comment": {
+      "$ref": "#/components/schemas/CommentWithTrees"
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "comment",
+    "replies"
+  ],
+  "type": "object"
+}

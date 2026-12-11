@@ -323,12 +323,11 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 // commit.
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
-// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
-// of them is one of exactly three kinds, each told by its payload: a session-addressed message or
-// viewer state (agentEventSessionID), keyed "agent:<session>"; a priority's write
-// (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; and a group's write
-// (model.AccessGroupEventPayload, `access_group.changed`), keyed "access_group:<name>", since a
-// group belongs to no project. Any other ownerless event is refused, so there is still no
+// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
+// is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
+// a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; or a
+// late document index's publication, keyed "references:<artifact>". Their typed payloads supply
+// their keys. Any other ownerless event is refused, so there is still no
 // ownerless event for a plain configuration change: a cross-project singleton settings table (no
 // project, issue, or artifact of its own) has nothing valid to pass here. See
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
@@ -364,6 +363,11 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "", fmt.Errorf("ownerless group event requires type access_group.changed and a group name")
 			}
 			return "access_group:" + payload.Name, nil
+		case model.ReferencesPublishedEventPayload:
+			if e.Type != "references.published" || payload.ArtifactID == "" {
+				return "", fmt.Errorf("ownerless references event requires type references.published and an artifact id")
+			}
+			return "references:" + payload.ArtifactID, nil
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -492,6 +496,9 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
+	case "references.published":
+		// A late index publishes positions for cursor readers, not an owner's activity.
+		return true
 	case "issue.updated":
 		// A write to one issue that moves what it passes down to the issues under it that take
 		// their priority from it - a change or a clear of its own priority, a move, a detach -
@@ -510,6 +517,11 @@ func Quiet(e model.Event) bool {
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		// Refresh is a document mutation side effect, not a human addressing its
 		// author. Retain it for every stream consumer without waking anyone.
+		return true
+	case "ask.rewriting", "ask.rewrite_failed":
+		// A person's Rewrite of an ask that runs, and one that failed or was not applied: an open
+		// page follows the rewrite on them, and no session is told of either as a card. Its
+		// ask.edited is quiet by its payload (quietAskEdit).
 		return true
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
@@ -533,7 +545,8 @@ func Quiet(e model.Event) bool {
 		// opened or last handed back changes only the version it names, and a settlement's move
 		// that keeps the request waiting on the human (a settlement's version byte for byte the
 		// text the request names, docs.MoveApprovalAsk) changes only the number that text is
-		// stored under.
+		// stored under. A rewrite's edit (model.AskEditEventPayload.Rewrite) asks no agent anything
+		// either.
 		if quietAskEdit(e.Payload) {
 			return true
 		}
@@ -602,8 +615,8 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-// quietAskEdit reports whether an ask edit marks itself a quiet version move of an approval
-// request (model.AskEditEventPayload.Quiet), from either payload shape.
+// quietAskEdit reports whether an ask edit marks itself quiet (model.AskEditEventPayload.Quiet): a
+// quiet version move of an approval request, or a rewrite's edit, from either payload shape.
 func quietAskEdit(payload any) bool {
 	switch edit := payload.(type) {
 	case model.AskEditEventPayload:

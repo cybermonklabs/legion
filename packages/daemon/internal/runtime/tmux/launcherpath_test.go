@@ -18,10 +18,10 @@ func TestLaunchPath(t *testing.T) {
 			want: launcher + ":/opt/toolchain/bin:/usr/bin",
 		},
 		{
-			name:     "a reviewer's git shim over the operator's own PATH",
-			specDirs: []string{"/state/review-git/bin"},
+			name:     "a directory the spec adds over the operator's own PATH",
+			specDirs: []string{"/state/role/bin"},
 			pane:     launcher + ":/opt/toolchain/bin:/usr/bin",
-			want:     launcher + ":/state/review-git/bin:/opt/toolchain/bin:/usr/bin",
+			want:     launcher + ":/state/role/bin:/opt/toolchain/bin:/usr/bin",
 		},
 		{
 			name:     "a directory of the pane's PATH the spec adds again in front",

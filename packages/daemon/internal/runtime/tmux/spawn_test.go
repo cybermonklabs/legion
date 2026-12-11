@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -580,6 +581,34 @@ func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 				t.Errorf("the pane was told %s %q, want %q", leakguard.CheckerVar, told, tc.want)
 			}
 		})
+	}
+}
+
+// No pane is told the bytecode pair of the shared check (leakguard.BytecodeCheckerVar): only a
+// pod's launcher tells it, of the pair its install built, and a pane has no such install. So no
+// launch spec, no operator's pane variable and no provider key may set it either: a pane's guard
+// holds the check it finds to whatever pair the name carries.
+func TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt(t *testing.T) {
+	name := leakguard.BytecodeCheckerVar
+	spec := testSpec()
+	in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheck: "/opt/machine/public-leak-check.sh",
+		LeakCheckManifestSHA256: strings.Repeat("5e", 32)}
+	for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
+		if strings.HasPrefix(pair, name+"=") {
+			t.Errorf("a pane is told %s, which only a pod's launcher tells", pair)
+		}
+	}
+	spec.Env[name] = "cpython-313:" + strings.Repeat("6f", 32)
+	if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
+		t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
+	}
+	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true),
+		"tmux runtime: pane variable "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
+		t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
+	}
+	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true),
+		"tmux runtime: provider key "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
+		t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
 	}
 }
 

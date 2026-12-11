@@ -13,7 +13,7 @@ import (
 // A write holds the fork lock only for a program, and only while the program is open for
 // writing. Linux refuses to run a file another process holds open for writing, and every fork of
 // the daemon holds a copy of each descriptor it has open until the child's own exec, so a write of
-// a launcher wrapper or of the reviewer's git shim keeps every fork out of its open-to-close span
+// a launcher wrapper keeps every fork out of its open-to-close span
 // (syscall.ForkLock's read side, which each fork takes for writing). No process runs a secret
 // file, a gh file, an MCP configuration or a system prompt, so a write of one keeps no fork
 // waiting, not even through the sync of its content to the disk: a fork that takes the lock in

@@ -21,11 +21,11 @@ import (
 
 // A step record names the model its agent's launches were set to. It also names each model that
 // answered the agent's own calls during the step, with its count. The agent's shim counts the
-// calls of its launch, and the daemon reads those totals before each fact (Config.ReadTotals). A
-// step's calls are what the shim counted between the read its start used and the read its end
-// used. A launch that started during the step counts from zero. The final totals of a launch that
-// ended during the step stand in for the read at its end. Where any of these is missing, the
-// record says that it does not know its counts.
+// calls of its launch, and the daemon reads those totals before each fact that can start or end a
+// step (Config.ReadTotals, Engine.ReadFact). A step's calls are what the shim counted between the
+// read its start used and the read its end used. A launch that started during the step counts from
+// zero. The final totals of a launch that ended during the step stand in for the read at its end.
+// Where any of these is missing, the record says that it does not know its counts.
 
 // FactReads is each read of a launch's totals that a fact made before its transaction and that
 // gave totals, by launch (Config.ReadTotals).
@@ -62,15 +62,38 @@ var _ intake.Reader = (*Engine)(nil)
 // pull request. A fact that names no issue reads nothing. The issue and its agents are read in one
 // read-only transaction on pool. That transaction ends before the totals are read, so a read that
 // waits holds no connection. Without Config.ReadTotals nothing is read.
+//
+// A change of what Dispatch computes for an issue's checks (intake.DispatchResultChanged) reads
+// nothing, not even its issue's agents. Its handler (resultChanged) starts and ends no step: it
+// asks for a read of the checks, opens one more look of a production check, or tells the
+// controller of a fail. Only a step's start and its end use a read (keepStartTotals, writeCounts).
+// The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
+// which reads the totals as every other fact does. So an agent that answers no read does not hold
+// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	if _, ok := fact.(intake.DispatchResultChanged); ok {
+		return withAppliedFact(ctx, fact, nil)
+	}
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {
 		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			issue, err := e.factIssue(ctx, tx, fact)
-			if err != nil || issue == "" {
+			issues, err := e.factIssues(ctx, tx, fact)
+			if err != nil || len(issues) == 0 {
 				return nil, err
 			}
-			return e.store.StepAgentClaims(ctx, tx, issue)
+			var all []claim.Token
+			for _, issue := range issues {
+				claims, err := e.store.StepAgentClaims(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				for _, c := range claims {
+					if !slices.Contains(all, c) {
+						all = append(all, c)
+					}
+				}
+			}
+			return all, nil
 		})
 		// The read-only transaction has ended here.
 		switch {
@@ -83,26 +106,35 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 	return withAppliedFact(ctx, fact, reads)
 }
 
-// factIssue is the issue fact names: its own, or the issue of the pull request it names by number
-// or by branch. That pull request is read as the fact's handlers read it (pullRequestRow,
-// pullRequestRowByBranch). So it is found under a renamed repository's other name too, and only
-// where its issue is on the fact's repository. It is "" for a fact that names none, or a pull
-// request the store does not hold.
-func (e *Engine) factIssue(ctx context.Context, tx pgx.Tx, fact intake.Fact) (string, error) {
+// factIssues is each issue fact names: its own, or the issue of each pull request it names by
+// number or by branch (pullRequestRow, pullRequestRowsOnBranch). So it is found under a renamed
+// repository's other name too, and only where its issue is on the fact's repository. It is nil for
+// a fact that names none, or a pull request the store does not hold.
+func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
 	if issue, ok := intake.IssueOf(fact); ok {
-		return issue, nil
+		return []string{issue}, nil
 	}
-	var pr *record.PullRequest
-	var err error
 	if push, ok := fact.(intake.Push); ok {
-		pr, err = e.pullRequestRowByBranch(ctx, tx, push.Repo, push.Branch)
-	} else if repo, number, ok := pullRequestOf(fact); ok {
-		pr, err = e.pullRequestRow(ctx, tx, repo, number)
+		prs, err := e.pullRequestRowsOnBranch(ctx, tx, push.Repo, push.Branch)
+		if err != nil {
+			return nil, err
+		}
+		var issues []string
+		for _, pr := range prs {
+			if !slices.Contains(issues, pr.Issue) {
+				issues = append(issues, pr.Issue)
+			}
+		}
+		return issues, nil
 	}
-	if err != nil || pr == nil {
-		return "", err
+	if repo, number, ok := pullRequestOf(fact); ok {
+		pr, err := e.pullRequestRow(ctx, tx, repo, number)
+		if err != nil || pr == nil {
+			return nil, err
+		}
+		return []string{pr.Issue}, nil
 	}
-	return pr.Issue, nil
+	return nil, nil
 }
 
 // pullRequestOf is the repository and number of the pull request fact is of, for a fact of one.

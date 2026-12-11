@@ -16,14 +16,14 @@ const refusedCommitsShown = 3
 
 // StartAtBranch starts the working copy of workspace, the jj workspace a role of an issue works in,
 // at the commit of bookmark, the issue's branch, for the issue's next change, once the branch moved
-// on origin. base is the branch the issue's last pull request merged into, and mergedHead is the
-// pull request's final head, not the merge or squash commit GitHub writes on the base. A start
-// needs the merged head: without it the start cannot tell that pull request's commits from work only
-// this workspace holds, so an empty mergedHead is refused before the fetch (leftBehindRevset).
-// Its jj commands run through run, which runs one command and answers its trimmed standard output
-// (RunCommand under the caller's budget and environment). The shim runs it for the daemon's
-// start-at-branch request (shimwire.StartAtBranch), which runtime.Runtime.StartAtBranch sends. Its
-// steps:
+// on origin. base is the branch the merge the next change starts from went into (the newest merge
+// of the run in the issue's own repository), and mergedHead is the final head of that merge's pull
+// request, not the merge or squash commit GitHub writes on the base. A start needs the merged head:
+// without it the start cannot tell that pull request's commits from work only this workspace holds,
+// so an empty mergedHead is refused before the fetch (leftBehindRevset). Its jj commands run
+// through run, which runs one command and answers its trimmed standard output (RunCommand under the
+// caller's budget and environment). The shim runs it for the daemon's start-at-branch request
+// (shimwire.StartAtBranch), which runtime.Runtime.StartAtBranch sends. Its steps:
 //
 //  1. It reads the working copy's commit and its parents, which snapshots the working copy, and then
 //     without a snapshot the work a move would leave behind (leftBehindRevset). leftBehindRevset
@@ -65,10 +65,10 @@ const refusedCommitsShown = 3
 // longer has answers false: there is nothing of it to merge.
 func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, mergedHead string) (runtime.StartedAt, error) {
 	if mergedHead == "" {
-		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the issue's last pull request.", bookmark, workspace, workspace)
+		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
 	}
 	if !commitID.MatchString(mergedHead) {
-		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the issue's last pull request.", bookmark, workspace, mergedHead)
+		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
 	}
 	before, err := run(jj, "log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
 	if err != nil {
@@ -139,7 +139,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	}
 	at := rows.local.added[0]
 
-	ahead, err := run(jj, "log", "-r", "remote_bookmarks("+exactName(base)+", "+exactName("origin")+") ~ ::"+at,
+	ahead, err := run(jj, "log", "-r", "remote_bookmarks("+exactName(base)+", "+exactName("origin")+") ~ ::"+byCommitID(at),
 		"--limit", "1", "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
 		return runtime.StartedAt{}, err
@@ -153,7 +153,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 			"Push that work, or put a bookmark on it with %s, then start again.",
 			workspace, fewCommits(work), wayOut(workspace, "bookmark", "create", "<name>", "-r", "@"))
 	}
-	if _, err := run(jj, "new", at, "--color=never", "-R", workspace); err != nil {
+	if _, err := run(jj, "new", byCommitID(at), "--color=never", "-R", workspace); err != nil {
 		return runtime.StartedAt{}, err
 	}
 	started.Moved = true

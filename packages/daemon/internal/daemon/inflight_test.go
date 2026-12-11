@@ -199,11 +199,19 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 func runLogging(t *testing.T, cfg config.Config, o overrides) (context.CancelFunc, chan error, *syncBuffer) {
 	t.Helper()
 	logs := &syncBuffer{}
+	_, cancel, done := runTo(t, cfg, o, logs)
+	return cancel, done, logs
+}
+
+// runTo is runLogging with a supplied log buffer. It returns the daemon's context too, so a
+// test of a boot refusal can distinguish that refusal from the daemon being stopped.
+func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (context.Context, context.CancelFunc, chan error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), bootEnviron(cfg, o)) }()
-	return cancel, done, logs
+	return ctx, cancel, done
 }
 
 // stopRun cancels a daemon's context, as SIGTERM does, and waits up to bound for run to return on
@@ -546,23 +554,14 @@ func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.C
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	claims, err := st.Claims(ctx)
+	c, found, err := st.ReadClaim(ctx, token)
 	if err != nil {
-		t.Fatalf("read the claims: %v", err)
+		t.Fatalf("read claim %s: %v", token, err)
 	}
-	return storedOf(t, claims, token)
-}
-
-// storedOf is token's claim among the stored claims.
-func storedOf(t *testing.T, claims []supervise.Claim, token claim.Token) supervise.Claim {
-	t.Helper()
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		t.Fatalf("the store holds no claim %s", token)
 	}
-	t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
+	return c
 }
 
 // operatorRequest sends one operator request from a goroutine of its own and answers its status on

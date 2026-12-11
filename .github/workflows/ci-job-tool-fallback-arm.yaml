@@ -6,9 +6,12 @@ name: CI job tool-fallback-arm
 # own. .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof, which that job's `# why:`
 # line names, says what the arm64 half proves and why it needs both jobs.
 #
-# The split is for the filters. The tool_fallback filter names this file beside ci.yaml and the
-# tool-fallback job's own file, so a change to these steps selects this job alone, where a change
-# to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 # action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
@@ -76,7 +79,8 @@ jobs:
     # meets it is already in the Bun halves' 15. The rest of these cases, the readings, the
     # stand-in and the removals, took 2 s in run 44073112404 and 1 s in the every-job run
     # 46131305951 at 8cc4da41 (1). That is 29, and with the Bun halves' 15 it is 44, so the limit
-    # is the next minute up, 45.
+    # is the next minute up, 45. setup-bazel's three arm64 rows are the job below's, for the
+    # reason its comment gives.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.
@@ -95,6 +99,11 @@ jobs:
     timeout-minutes: 45
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
+      # a change reaches them. No step runs that target: the proof runs actions, and the target
+      # checks only that their files parse, which the steps prove by running.
+      BAZEL_UNIT: tool-fallback-arm/tool-fallback-arm
+      BAZEL_TARGETS: //.github/ci/jobs:tool-fallback-arm_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -293,6 +302,108 @@ jobs:
       # it: the ci-ok-report step below can read the run's jobs and post a check run with gh, which
       # would otherwise go through a proxy that is about to go. The rig writes the emptied variables, as it
       # wrote the proxy ones.
+      - name: Stop routing this job through the fault
+        if: always()
+        run: .github/scripts/ci-tools-proof.sh stop-fault
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: tool-fallback-arm
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
+  # proved as the job above proves its other rows: once from their release assets and once more
+  # under the fault, from their ghcr copies. A job of its own because the job above's budget is
+  # 44 of its 45 minutes (no change raises a job's ceiling), and
+  # these six fetches would add 12.4 minutes to it.
+  # ci.yaml's call decides whether this file runs, so this job runs where that one does.
+  # The budget, added up as the job above adds up its own, from the slowest run that still
+  # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch
+  # that can be slow and still be served, at the 124 s a ladder takes against a host that hangs,
+  # the three release assets of the healthy install and the three ghcr copies of the faulted one,
+  # whose primaries the fault refuses and the stand-in cuts to about a second: 6 × 124 s, 12.4
+  # minutes (13); the two probes, each two requests bounded at 15 s (1); the readings, the fault's
+  # start and stop and the stand-in, seconds in the job above, where setup-bazel restores no cache
+  # (restore-cache: "false") (1). That is 16, and a job its own limit cuts off reports
+  # `cancelled`, which ci-ok fails, so the limit is the next minute up, 17. Each install step
+  # declares `timeout-minutes: 11`, for the reason the job above gives.
+  tool-fallback-arm-bazel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 17
+    env:
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The healthy path, with nothing faulted: the action picks the -aarch64 rows from `uname -m`
+      # and holds each binary to its row's digest before it puts it on PATH.
+      - timeout-minutes: 11
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback-arm
+          bazel-diff: "true"
+          restore-cache: "false"
+      - name: Read the bazelisk, Bazel and bazel-diff the release assets served
+        run: |
+          set -euo pipefail
+          # shellcheck source=.github/scripts/ci-tools.sh
+          . .github/scripts/ci-tools.sh
+          proof=.github/scripts/ci-tools-proof.sh
+          wrong=""
+          # bazelisk answers its own version only through `bazel version`, which starts a Bazel
+          # server behind it, so its reading is the digest of the binary on PATH, as jj's is.
+          ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
+          "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
+          if [ -n "$wrong" ]; then
+            echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
+            exit 1
+          fi
+
+      # The fault, its first reading and the stand-in curl, as in the job above.
+      - name: Start the fault in front of GitHub's release assets
+        run: .github/scripts/ci-tools-proof.sh start-fault
+
+      - name: Read the fault before any install meets it
+        run: .github/scripts/ci-tools-proof.sh probe github.com
+
+      - name: Shorten the ladder of every fetch this job arranges to fail
+        run: .github/scripts/ci-tools-proof.sh shorten-ladder
+
+      - name: Mark the fault's log before the faulted setup-bazel install
+        run: .github/scripts/ci-tools-proof.sh probe github.com
+
+      # setup-bazel fetches its three rows on every run, whatever it finds, so nothing is taken
+      # away here: the binaries the healthy half left are overwritten by the ones the copies serve.
+      - timeout-minutes: 11
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback-arm
+          bazel-diff: "true"
+          restore-cache: "false"
+      - name: Read the bazelisk, Bazel and bazel-diff the copies served
+        run: |
+          set -euo pipefail
+          # shellcheck source=.github/scripts/ci-tools.sh
+          . .github/scripts/ci-tools.sh
+          proof=.github/scripts/ci-tools-proof.sh
+          wrong=""
+          ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
+          "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
+          if [ -n "$wrong" ]; then
+            echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
+            exit 1
+          fi
+          "$proof" refusals github.com
+
+      # As in the job above: the ci-ok report below must not be routed through a proxy that is
+      # about to go.
       - name: Stop routing this job through the fault
         if: always()
         run: .github/scripts/ci-tools-proof.sh stop-fault

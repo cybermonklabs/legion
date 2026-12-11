@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubgittest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
@@ -403,7 +403,7 @@ func TestFetchRefusesARequestWithNoLogOrClock(t *testing.T) {
 				t.Fatalf("Fetch = %v, want %q", err, tc.want)
 			}
 			if calls := run.Calls(); len(calls) != 0 {
-				t.Errorf("Fetch ran %q before refusing", calls)
+				t.Errorf("Fetch ran %+v before refusing", calls)
 			}
 			if entries, err := os.ReadDir(req.Root); err != nil || len(entries) != 0 {
 				t.Errorf("Fetch left %v (%v) on the cache's volume before refusing", entries, err)
@@ -415,31 +415,11 @@ func TestFetchRefusesARequestWithNoLogOrClock(t *testing.T) {
 	}
 }
 
-// gitHubStandIn is the GitHub stand-in of internal/githubgittest — a real git http-backend that
-// git reaches as https://github.com/acme/widgets, through a CONNECT proxy https_proxy names and
-// a certificate for github.com that GIT_SSL_CAINFO trusts — with the production runner these
-// tests drive it through. The stand-in itself is its own package because cmd/legion's round trip
-// of the pane user's helper provisions a real workspace from it, and that package may import no
-// workspace.
-type gitHubStandIn struct {
-	*githubgittest.StandIn
-}
-
-// runner is the production runner, with testTools' git and jj, whose git reaches the stand-in:
-// its certificate and its proxy are told to this runner's children alone, never to the test
-// process.
-func (s *gitHubStandIn) runner(t *testing.T) Runner {
+// gitHubRunner is the production runner, with testTools' git and jj, whose git reaches github, the
+// GitHub stand-in (fixturegit.GitHubStandIn).
+func gitHubRunner(t *testing.T, github *fixturegit.GitHubStandIn) Runner {
 	t.Helper()
-	return NewRunnerIn(procgroup.NoReaper, merge(merge(os.Environ(), testIdentity), s.Env()), testTimeout, testTools(t))
-}
-
-// newGitHubStandIn stands one up over a bare repository seeded for this test, accepting token and
-// failing each pack request the next of failures' ways before it serves them.
-func newGitHubStandIn(t *testing.T, http2 bool, token string, failures ...githubgittest.PackFailure) *gitHubStandIn {
-	t.Helper()
-	return &gitHubStandIn{githubgittest.New(t, githubgittest.Spec{
-		Remote: localBareRemote(t), Dir: t.TempDir(), HTTP2: http2, Token: token, Failures: failures,
-	})}
+	return NewRunnerIn(procgroup.NoReaper, merge(merge(os.Environ(), testIdentity), github.Env), testTimeout, testTools(t))
 }
 
 // gitHubTransfers are the two fills from GitHub that transferWithRetries runs a real git for: the
@@ -508,30 +488,30 @@ func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
 			http2    bool
-			failures []githubgittest.PackFailure
+			failures []fixturegit.PackFailure
 			logged   [][]string
 		}{
 			{
-				name: "a 408, then a transfer cut short", failures: []githubgittest.PackFailure{http.StatusRequestTimeout, githubgittest.CutShort},
+				name: "a 408, then a transfer cut short", failures: []fixturegit.PackFailure{http.StatusRequestTimeout, fixturegit.CutShort},
 				logged: [][]string{
 					{"error: RPC failed; HTTP 408 curl 22 The requested URL returned error: 408", "expected 'packfile'"},
 					{"error: RPC failed; curl 18 transfer closed with outstanding read data remaining"},
 				},
 			},
 			{
-				name: "an HTTP/2 stream reset mid-pack", http2: true, failures: []githubgittest.PackFailure{githubgittest.ResetStream},
+				name: "an HTTP/2 stream reset mid-pack", http2: true, failures: []fixturegit.PackFailure{fixturegit.ResetStream},
 				logged: [][]string{{"error: RPC failed; curl 92 HTTP/2 stream", "was not closed cleanly"}},
 			},
 		} {
 			t.Run(how.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
-				github := newGitHubStandIn(t, tc.http2, testInstallationToken, tc.failures...)
+				github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), tc.http2, testInstallationToken, tc.failures...)
 				clock := newTestClock()
 				var logged []string
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				defer cancel()
 
-				gitDir, err := how.transfer(t, ctx, github.runner(t), staticToken(testInstallationToken), clock, func(line string) { logged = append(logged, line) })
+				gitDir, err := how.transfer(t, ctx, gitHubRunner(t, github), staticToken(testInstallationToken), clock, func(line string) { logged = append(logged, line) })
 				if err != nil {
 					t.Fatalf("the transfer: %v", err)
 				}
@@ -549,7 +529,7 @@ func TestFetchRetriesWhatARealGitPrintsForATransientFailure(t *testing.T) {
 				if want := fetchBackoff[:len(tc.logged)]; !slices.Equal(clock.waits, want) {
 					t.Fatalf("the transfer waited %v, want %v", clock.waits, want)
 				}
-				if attempts, want := github.Attempts(), how.before+len(tc.logged)+1; attempts != want {
+				if attempts, want := github.AttemptCount(), how.before+len(tc.logged)+1; attempts != want {
 					t.Fatalf("git made %d attempts, want %d", attempts, want)
 				}
 				github.TokensPresented(t, testInstallationToken)
@@ -569,24 +549,24 @@ func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 	for _, how := range gitHubTransfers {
 		for _, tc := range []struct {
 			name, accepts string
-			failures      []githubgittest.PackFailure
+			failures      []fixturegit.PackFailure
 			says          string
 			// refs is whether the failure meets the fill's read of GitHub's refs, which presents
 			// the token before the transfer of the pack does.
 			refs bool
 		}{
-			{name: "a 403 on the pack request", failures: []githubgittest.PackFailure{http.StatusForbidden, http.StatusForbidden}, says: "error: RPC failed; HTTP 403 curl 22"},
+			{name: "a 403 on the pack request", failures: []fixturegit.PackFailure{http.StatusForbidden, http.StatusForbidden}, says: "error: RPC failed; HTTP 403 curl 22"},
 			{name: "the token refused", accepts: "ghs_another", says: "fatal: Authentication failed for 'https://github.com/acme/widgets/'", refs: true},
 		} {
 			t.Run(how.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
-				github := newGitHubStandIn(t, false, cmp.Or(tc.accepts, testInstallationToken), tc.failures...)
+				github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, cmp.Or(tc.accepts, testInstallationToken), tc.failures...)
 				clock := newTestClock()
 				var logged []string
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				defer cancel()
 
-				_, err := how.transfer(t, ctx, github.runner(t), staticToken(testInstallationToken), clock, func(line string) { logged = append(logged, line) })
+				_, err := how.transfer(t, ctx, gitHubRunner(t, github), staticToken(testInstallationToken), clock, func(line string) { logged = append(logged, line) })
 				if err == nil || !strings.Contains(err.Error(), tc.says) {
 					t.Fatalf("the transfer = %v, want git's %q", err, tc.says)
 				}
@@ -598,7 +578,7 @@ func TestFetchFailsWhatARealGitPrintsForAPermanentFailureAtOnce(t *testing.T) {
 				if tc.refs {
 					want = 1
 				}
-				if attempts := github.Attempts(); attempts != want || len(clock.waits) != 0 || len(logged) != 0 {
+				if attempts := github.AttemptCount(); attempts != want || len(clock.waits) != 0 || len(logged) != 0 {
 					t.Fatalf("git made %d attempts, the transfer waited %v and logged %q; want %d attempts, no wait, nothing logged", attempts, clock.waits, logged, want)
 				}
 				github.TokensPresented(t, testInstallationToken)
@@ -618,14 +598,14 @@ func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *tes
 	t.Parallel()
 	t.Run("rewritten during the fill's wait on the repository cache", func(t *testing.T) {
 		t.Parallel()
-		github := newGitHubStandIn(t, false, "ghs_fresh")
+		github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, "ghs_fresh")
 		served := &fakeCache{body: cacheTar(t, cacheOf(t, github.Remote)), notReady: 2}
 		pushRemoteBranch(t, github.Remote, "legion/WIDGETS-42", "newer.txt")
 		file := tokenFile(t, "ghs_stale")
 		clock := &rewritingClock{testClock: newTestClock(), file: file, token: "ghs_fresh"}
 		source := issuePodRemote(t, tokenFrom(file), served.serve(t), clock, func(string) {})
 
-		if _, err := fillIssueClone(t, github.runner(t), clock, source); err != nil {
+		if _, err := fillIssueClone(t, gitHubRunner(t, github), clock, source); err != nil {
 			t.Fatalf("the fill: %v", err)
 		}
 		if served.healthAsked != 3 || served.tarAsked != 1 {
@@ -635,7 +615,7 @@ func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *tes
 	})
 	t.Run("rewritten during a retry's backoff", func(t *testing.T) {
 		t.Parallel()
-		github := newGitHubStandIn(t, false, "ghs_stale", http.StatusRequestTimeout)
+		github := fixturegit.NewGitHubStandIn(t, localBareRemote(t), false, "ghs_stale", http.StatusRequestTimeout)
 		github.Accept("ghs_fresh")
 		req := fetchRequest(t)
 		file := tokenFile(t, "ghs_stale")
@@ -644,13 +624,13 @@ func TestFetchReadsTheProvisioningTokenAsItsFileStandsBeforeEveryTransfer(t *tes
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		if err := Fetch(ctx, github.runner(t), req); err != nil {
+		if err := Fetch(ctx, gitHubRunner(t, github), req); err != nil {
 			t.Fatalf("Fetch: %v", err)
 		}
 		presented := github.Presented()
 		fresh := slices.Index(presented, "ghs_fresh")
-		if github.Attempts() != 3 || fresh <= 0 || slices.Contains(presented[:fresh], "ghs_fresh") || slices.Contains(presented[fresh:], "ghs_stale") {
-			t.Fatalf("git presented %q over %d transfers, want the stale token on the read of GitHub's HEAD and the first attempt, then the rewritten one alone", presented, github.Attempts())
+		if github.AttemptCount() != 3 || fresh <= 0 || slices.Contains(presented[:fresh], "ghs_fresh") || slices.Contains(presented[fresh:], "ghs_stale") {
+			t.Fatalf("git presented %q over %d transfers, want the stale token on the read of GitHub's HEAD and the first attempt, then the rewritten one alone", presented, github.AttemptCount())
 		}
 	})
 	// A read of the token that fails is a cause outside the issue's volume (ErrOutsideVolume):
@@ -1087,7 +1067,7 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 				t.Errorf("Fetch logged %q, want the planted cache removed and why", logged)
 			}
 			if calls := run.Calls()[before:]; len(calls) == 0 || !commandWith(calls[0].Argv, "git", "init", "--bare") {
-				t.Errorf("the Fetch after the plant ran %q, want its first git the init of a fresh cache, and none in the planted one", calls)
+				t.Errorf("the Fetch after the plant ran %+v, want its first git the init of a fresh cache, and none in the planted one", calls)
 			}
 			if kept != "" {
 				if _, err := os.Lstat(kept); err != nil {
@@ -1199,6 +1179,130 @@ func TestFetchKeepsACacheAfterGitGC(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A git killed while it wrote the cache's packed-refs leaves packed-refs.new at the top of the bare
+// repository, and a fetch's prune of a packed ref writes packed-refs. git only creates and renames
+// that file and reads nothing of it, so it is a lock: OwnCacheRepository keeps a cache holding one
+// as a file, removes the file with a stale lock's line, and keeps the ref refs/heads/packed-refs.new,
+// which is a ref; a Fetch takes such a cache and fills nothing afresh. A packed-refs.new that is a
+// directory or a symlink is no file git writes there, so the cache is removed as one Fetch did not
+// write, and what the symlink names is left as it was.
+func TestOwnCacheRepositoryKeepsACacheHoldingALeftPackedRefsNew(t *testing.T) {
+	t.Parallel()
+	filled := func(t *testing.T) (run *recordingRunner, req FetchRequest, cache string) {
+		t.Helper()
+		run, req = newLocalRunner(t), fetchRequest(t)
+		if err := Fetch(context.Background(), run, req); err != nil {
+			t.Fatalf("the first Fetch: %v", err)
+		}
+		return run, req, filepath.Join(req.Root, "acme", "widgets.git")
+	}
+	foreign := func(line string) bool { return strings.Contains(line, "is not one this fetch wrote") }
+
+	t.Run("a file at the top is a lock", func(t *testing.T) {
+		t.Parallel()
+		run, req, cache := filled(t)
+		main := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main"))
+		runSetup(t, cache, "git", "--git-dir="+cache, "update-ref", "refs/heads/packed-refs.new", main)
+		left := filepath.Join(cache, "packed-refs.new")
+		leave := func() {
+			t.Helper()
+			if err := os.WriteFile(left, []byte("# pack-refs with: peeled fully-peeled sorted \n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		removed := func(line string) bool {
+			return strings.HasPrefix(line, "removed the stale git lock "+left+", last written ")
+		}
+
+		leave()
+		var logged []string
+		kept, err := OwnCacheRepository(cache, req.Repo, time.Now(), func(line string) { logged = append(logged, line) })
+		if err != nil || !kept {
+			t.Fatalf("OwnCacheRepository of a cache holding a left %s = %t, %v, want the cache kept; it logged %q", left, kept, err, logged)
+		}
+		if slices.ContainsFunc(logged, foreign) {
+			t.Errorf("OwnCacheRepository refused a cache holding a left packed-refs.new: %q", logged)
+		}
+		if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("OwnCacheRepository left %s (%v)", left, err)
+		}
+		if !slices.ContainsFunc(logged, removed) {
+			t.Errorf("OwnCacheRepository logged %q, want the removal line of %s", logged, left)
+		}
+		if at := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "--verify", "refs/heads/packed-refs.new")); at != main {
+			t.Errorf("after OwnCacheRepository the ref refs/heads/packed-refs.new stands at %q, want %s", at, main)
+		}
+
+		leave()
+		logged = nil
+		req.Log = func(line string) { logged = append(logged, line) }
+		before := len(run.Calls())
+		if err := Fetch(context.Background(), run, req); err != nil {
+			t.Fatalf("the Fetch into a cache holding a left packed-refs.new: %v", err)
+		}
+		if slices.ContainsFunc(logged, foreign) {
+			t.Errorf("Fetch refused a cache holding a left packed-refs.new: %q", logged)
+		}
+		for _, call := range run.Calls()[before:] {
+			if commandWith(call.Argv, "git", "init") {
+				t.Errorf("Fetch filled the cache afresh: %q", call.Argv)
+			}
+		}
+		if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) || !slices.ContainsFunc(logged, removed) {
+			t.Errorf("after Fetch %s is there (%v), and Fetch logged %q, want it removed with its line", left, err, logged)
+		}
+	})
+
+	t.Run("a directory is no file git writes", func(t *testing.T) {
+		t.Parallel()
+		_, req, cache := filled(t)
+		if err := os.Mkdir(filepath.Join(cache, "packed-refs.new"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var logged []string
+		kept, err := OwnCacheRepository(cache, req.Repo, time.Now(), func(line string) { logged = append(logged, line) })
+		if err != nil || kept {
+			t.Fatalf("OwnCacheRepository of a cache holding a directory packed-refs.new = %t, %v, want the cache removed; it logged %q", kept, err, logged)
+		}
+		if !slices.ContainsFunc(logged, func(line string) bool {
+			return foreign(line) && strings.Contains(line, "(it holds packed-refs.new, a directory where git writes a file)")
+		}) {
+			t.Errorf("OwnCacheRepository logged %q, want the cache removed as one holding a directory where git writes a file", logged)
+		}
+		if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("OwnCacheRepository left the cache %s (%v)", cache, err)
+		}
+	})
+
+	t.Run("a symlink is no file git writes", func(t *testing.T) {
+		t.Parallel()
+		_, req, cache := filled(t)
+		target := filepath.Join(t.TempDir(), "packed-refs.new")
+		if err := os.WriteFile(target, []byte("kept\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(cache, "packed-refs.new")); err != nil {
+			t.Fatal(err)
+		}
+		var logged []string
+		kept, err := OwnCacheRepository(cache, req.Repo, time.Now(), func(line string) { logged = append(logged, line) })
+		if err != nil || kept {
+			t.Fatalf("OwnCacheRepository of a cache holding a symlink packed-refs.new = %t, %v, want the cache removed; it logged %q", kept, err, logged)
+		}
+		if !slices.ContainsFunc(logged, func(line string) bool {
+			return foreign(line) && strings.Contains(line, "(it holds packed-refs.new, a symlink)")
+		}) {
+			t.Errorf("OwnCacheRepository logged %q, want the cache removed as one holding a symlink", logged)
+		}
+		if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("OwnCacheRepository left the cache %s (%v)", cache, err)
+		}
+		if body, err := os.ReadFile(target); err != nil || string(body) != "kept\n" {
+			t.Errorf("what the symlink named, %s, after OwnCacheRepository holds %q (%v), want it left as it was", target, body, err)
+		}
+	})
 }
 
 // killGitGC runs a large, real repack and kills its process group once the repack is writing its
@@ -1317,60 +1421,77 @@ func appendConfig(t *testing.T, gitDir, text string) {
 // it already held is kept.
 func TestFetchRemovesTheLocksAnInterruptedFetchLeftInTheCache(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	req := fetchRequest(t)
-	if err := Fetch(context.Background(), run, req); err != nil {
-		t.Fatalf("the first Fetch: %v", err)
-	}
-	cache := filepath.Join(req.Root, "acme", "widgets.git")
-	objects := strings.Fields(runSetup(t, cache, "git", "--git-dir="+cache, "rev-list", "--objects", "--no-object-names", "--all"))
-	locks := []string{"refs/heads/main.lock", "packed-refs.lock", "HEAD.lock", "shallow.lock"}
-	for _, lock := range locks {
-		if err := os.WriteFile(filepath.Join(cache, lock), []byte("interrupted\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	partial := filepath.Join(cache, "objects", "pack", "tmp_pack_Ab12Cd")
-	if err := os.WriteFile(partial, []byte("PACK half a pack\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	moved := pushRemoteBranch(t, run.remote, "main", "after-the-interruption.txt")
-	var logged []string
-	req.Log = func(line string) { logged = append(logged, line) }
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := fetchRequest(t)
+			root, siblingRoot := literalRootDirs(t, tc.root, tc.sibling)
+			req.Root = root
+			sibling := ""
+			if siblingRoot != "" {
+				sibling = filepath.Join(siblingRoot, "acme", "widgets.git", "objects", "pack", "tmp_pack_sibling")
+				writeFiles(t, filepath.Dir(sibling), map[string]string{filepath.Base(sibling): "sibling's partial pack\n"})
+			}
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the first Fetch: %v", err)
+			}
+			cache := filepath.Join(req.Root, "acme", "widgets.git")
+			objects := strings.Fields(runSetup(t, cache, "git", "--git-dir="+cache, "rev-list", "--objects", "--no-object-names", "--all"))
+			locks := []string{"refs/heads/main.lock", "packed-refs.lock", "HEAD.lock", "shallow.lock"}
+			for _, lock := range locks {
+				if err := os.WriteFile(filepath.Join(cache, lock), []byte("interrupted\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			partial := filepath.Join(cache, "objects", "pack", "tmp_pack_Ab12Cd")
+			if err := os.WriteFile(partial, []byte("PACK half a pack\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			moved := pushRemoteBranch(t, run.remote, "main", "after-the-interruption.txt")
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
 
-	if err := Fetch(context.Background(), run, req); err != nil {
-		t.Fatalf("the Fetch after an interrupted one: %v", err)
-	}
-	if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); got != moved {
-		t.Errorf("the cache's main is %s, want the remote's %s", got, moved)
-	}
-	for _, lock := range locks {
-		if _, err := os.Stat(filepath.Join(cache, lock)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s is still in the cache (%v)", lock, err)
-		}
-		if !slices.ContainsFunc(logged, func(line string) bool {
-			return strings.HasPrefix(line, "removed the stale git lock "+filepath.Join(cache, lock)+", last written ")
-		}) {
-			t.Errorf("the removal of %s was not logged: %q", lock, logged)
-		}
-	}
-	if _, err := os.Stat(partial); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the partial pack is still in the cache (%v)", err)
-	}
-	if !slices.ContainsFunc(logged, func(line string) bool {
-		return strings.HasPrefix(line, "removed the partial pack "+partial+", last written ")
-	}) {
-		t.Errorf("the partial pack's removal was not logged: %q", logged)
-	}
-	for _, object := range objects {
-		// The probe reads the cache the fetch left, under the package's fixture environment, so
-		// the home it reads is the one the code under test and every other fixture read.
-		held := exec.Command("git", "--git-dir="+cache, "cat-file", "-e", object)
-		held.Dir = cache
-		held.Env = setupEnvironment()
-		if err := held.Run(); err != nil {
-			t.Errorf("the cache lost %s, an object it held", object)
-		}
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the Fetch after an interrupted one: %v", err)
+			}
+			if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); got != moved {
+				t.Errorf("the cache's main is %s, want the remote's %s", got, moved)
+			}
+			for _, lock := range locks {
+				if _, err := os.Stat(filepath.Join(cache, lock)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s is still in the cache (%v)", lock, err)
+				}
+				if !slices.ContainsFunc(logged, func(line string) bool {
+					return strings.HasPrefix(line, "removed the stale git lock "+filepath.Join(cache, lock)+", last written ")
+				}) {
+					t.Errorf("the removal of %s was not logged: %q", lock, logged)
+				}
+			}
+			if _, err := os.Stat(partial); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the partial pack is still in the cache (%v)", err)
+			}
+			if !slices.ContainsFunc(logged, func(line string) bool {
+				return strings.HasPrefix(line, "removed the partial pack "+partial+", last written ")
+			}) {
+				t.Errorf("the partial pack's removal was not logged: %q", logged)
+			}
+			for _, object := range objects {
+				// The probe reads the cache the fetch left, under the package's fixture environment, so
+				// the home it reads is the one the code under test and every other fixture read.
+				held := exec.Command("git", "--git-dir="+cache, "cat-file", "-e", object)
+				held.Dir = cache
+				held.Env = setupEnvironment()
+				if err := held.Run(); err != nil {
+					t.Errorf("the cache lost %s, an object it held", object)
+				}
+			}
+			if sibling != "" {
+				if body, err := os.ReadFile(sibling); err != nil || string(body) != "sibling's partial pack\n" {
+					t.Errorf("the sibling's partial pack = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 }
 
@@ -1378,45 +1499,74 @@ func TestFetchRemovesTheLocksAnInterruptedFetchLeftInTheCache(t *testing.T) {
 // temporary sibling renamed into place once git finished, so a volume that outlives the process
 // never holds a half-filled repository the next Fetch would take for a whole one and fetch into. A
 // sibling a Fetch killed outright left (no defer ran) is removed by the next one, which fills the
-// cache whole. An issue pod's fill stages its clone the same way (stageBeside).
+// cache whole and leaves every other name beside it. An issue pod's fill stages its clone the same
+// way (stageBeside).
 func TestFetchLeavesNoHalfFilledRepositoryAtTheCache(t *testing.T) {
 	t.Parallel()
-	req := fetchRequest(t)
-	run := newLocalRunner(t)
-	killed := killedFetch{Runner: run}
-	if err := Fetch(context.Background(), &killed, req); err == nil || !strings.Contains(err.Error(), "killed mid-transfer") {
-		t.Fatalf("Fetch = %v, want the killed fetch's failure", err)
-	}
-	if killed.gitDir == "" {
-		t.Fatal("the stand-in saw no fetch")
-	}
-	cache := filepath.Join(req.Root, "acme", "widgets.git")
-	if killed.gitDir == cache {
-		t.Fatalf("Fetch filled %s in place", cache)
-	}
-	for _, path := range []string{cache, killed.gitDir} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the killed fetch left %s behind (%v)", path, err)
-		}
-	}
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := fetchRequest(t)
+			root, siblingRoot := literalRootDirs(t, tc.root, tc.sibling)
+			req.Root = root
+			sibling := ""
+			if siblingRoot != "" {
+				sibling = filepath.Join(siblingRoot, "acme", "widgets.git"+cloneSuffix+"12345", "keep")
+				writeFiles(t, filepath.Dir(sibling), map[string]string{"keep": "the sibling's\n"})
+			}
+			run := newLocalRunner(t)
+			killed := killedFetch{Runner: run}
+			if err := Fetch(context.Background(), &killed, req); err == nil || !strings.Contains(err.Error(), "killed mid-transfer") {
+				t.Fatalf("Fetch = %v, want the killed fetch's failure", err)
+			}
+			if killed.gitDir == "" {
+				t.Fatal("the stand-in saw no fetch")
+			}
+			cache := filepath.Join(req.Root, "acme", "widgets.git")
+			if killed.gitDir == cache {
+				t.Fatalf("Fetch filled %s in place", cache)
+			}
+			for _, path := range []string{cache, killed.gitDir} {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the killed fetch left %s behind (%v)", path, err)
+				}
+			}
 
-	stale := cache + cloneSuffix + "12345"
-	if err := os.MkdirAll(filepath.Join(stale, "objects"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	var logged []string
-	req.Log = func(line string) { logged = append(logged, line) }
-	if err := Fetch(context.Background(), run, req); err != nil {
-		t.Fatalf("the next Fetch: %v", err)
-	}
-	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the next Fetch left the killed one's %s (%v)", stale, err)
-	}
-	if want := []string{"removed the clone an earlier fetch left at " + stale}; !slices.Equal(logged, want) {
-		t.Errorf("the next Fetch logged %q, want %q", logged, want)
-	}
-	if main := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); main != strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+run.remote, "rev-parse", "main")) {
-		t.Errorf("the cache's main is %s, not the remote's", main)
+			stale := cache + cloneSuffix + "12345"
+			if err := os.MkdirAll(filepath.Join(stale, "objects"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Beside it, another repository's staging directory and a name with no separator after
+			// the staging suffix: neither is a clone this cache's fetch left.
+			others := []string{filepath.Join(filepath.Dir(cache), "gadgets.git"+cloneSuffix+"777"), cache + ".clone"}
+			for _, other := range others {
+				writeFiles(t, other, map[string]string{"keep": "not this cache's\n"})
+			}
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
+			if err := Fetch(context.Background(), run, req); err != nil {
+				t.Fatalf("the next Fetch: %v", err)
+			}
+			if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the next Fetch left the killed one's %s (%v)", stale, err)
+			}
+			if want := []string{"removed the clone an earlier fetch left at " + stale}; !slices.Equal(logged, want) {
+				t.Errorf("the next Fetch logged %q, want %q", logged, want)
+			}
+			if main := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); main != strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+run.remote, "rev-parse", "main")) {
+				t.Errorf("the cache's main is %s, not the remote's", main)
+			}
+			for _, other := range others {
+				if body, err := os.ReadFile(filepath.Join(other, "keep")); err != nil || string(body) != "not this cache's\n" {
+					t.Errorf("the next Fetch changed %s, whose file = %q (%v), want it unchanged", other, body, err)
+				}
+			}
+			if sibling != "" {
+				if body, err := os.ReadFile(sibling); err != nil || string(body) != "the sibling's\n" {
+					t.Errorf("the sibling's staging file = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
 	}
 }
 
@@ -1575,9 +1725,19 @@ func cacheOf(t *testing.T, remote string) string {
 // packOf is the one pack of the bare repository dir.
 func packOf(t *testing.T, dir string) string {
 	t.Helper()
-	packs, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "pack-*.pack"))
-	if err != nil || len(packs) != 1 {
-		t.Fatalf("%s holds packs %v (%v), want one", dir, packs, err)
+	packDir := filepath.Join(dir, "objects", "pack")
+	entries, err := os.ReadDir(packDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packs []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, "pack-") && strings.HasSuffix(name, ".pack") {
+			packs = append(packs, filepath.Join(packDir, name))
+		}
+	}
+	if len(packs) != 1 {
+		t.Fatalf("%s holds packs %v, want one", dir, packs)
 	}
 	return packs[0]
 }
@@ -1907,7 +2067,7 @@ func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 				t.Errorf("StreamCache = %v, want a failure outside the volume (ErrOutsideVolume)", err)
 			}
 			if calls := run.Calls(); len(calls) != 0 {
-				t.Errorf("StreamCache ran %q, want nothing run", calls)
+				t.Errorf("StreamCache ran %+v, want nothing run", calls)
 			}
 			if _, err := os.Lstat(gitDir); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("StreamCache made %s (%v), want nothing written", gitDir, err)
@@ -2043,29 +2203,75 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	}
 }
 
+// Stream verification checks the packs in the directory it was given, not a sibling
+// that the directory's spelling would match as a pattern.
+func TestStreamCacheChecksPacksUnderLiteralRoots(t *testing.T) {
+	t.Parallel()
+	for _, rootCase := range literalRootCases {
+		t.Run(rootCase.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name string
+				body func(*testing.T, string) []byte
+				says string
+			}{
+				{"damaged pack", func(t *testing.T, remote string) []byte { return cacheTar(t, corruptCacheOf(t, remote)) }, "which does not verify"},
+				{"damaged index", func(t *testing.T, remote string) []byte { return cacheTar(t, damagedIndexOf(t, remote)) }, "which does not verify"},
+				{"no packs but a missing history", func(t *testing.T, remote string) []byte {
+					head := strings.TrimSpace(runSetup(t, remote, "git", "--git-dir="+remote, "rev-parse", "main"))
+					return tarOf(t, [2]string{"HEAD", "ref: refs/heads/main\n"}, [2]string{"refs/heads/main", head + "\n"})
+				}, "the repository cache's history is not whole"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					run := newLocalRunner(t)
+					root, sibling := literalRootDirs(t, rootCase.root, rootCase.sibling)
+					if sibling != "" {
+						runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
+					}
+					body := tc.body(t, run.remote)
+					gitDir := filepath.Join(root, "widgets.git")
+					_, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: body}).serve(t), newTestClock(), func(string) {}), gitDir)
+					if err == nil || !strings.Contains(err.Error(), tc.says) {
+						t.Fatalf("StreamCache = %v, want %q", err, tc.says)
+					}
+				})
+			}
+		})
+	}
+}
+
 // A pack the cache streamed without its index — a cache on a release that never streamed one — is
 // indexed in the pod, as every pack was before, and the history is whole.
 func TestAPackWithoutItsIndexIsIndexedInThePod(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	cache := cacheOf(t, run.remote)
-	if err := os.Remove(strings.TrimSuffix(packOf(t, cache), ".pack") + ".idx"); err != nil {
-		t.Fatal(err)
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			cache := cacheOf(t, run.remote)
+			if err := os.Remove(strings.TrimSuffix(packOf(t, cache), ".pack") + ".idx"); err != nil {
+				t.Fatal(err)
+			}
+			root, sibling := literalRootDirs(t, tc.root, tc.sibling)
+			if sibling != "" {
+				runSetup(t, sibling, "git", "clone", "--bare", "--quiet", "--no-local", run.remote, filepath.Join(sibling, "widgets.git"))
+			}
+			gitDir := filepath.Join(root, "widgets.git")
+			if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}), gitDir); err != nil {
+				t.Fatalf("StreamCache: %v", err)
+			}
+			indexed := 0
+			for _, call := range run.Calls() {
+				if slices.Contains(call.Argv, "index-pack") {
+					indexed++
+				}
+			}
+			if indexed != 1 {
+				t.Errorf("StreamCache indexed %d packs, want the one the cache streamed without its index", indexed)
+			}
+			runSetup(t, gitDir, "git", "--git-dir="+gitDir, "fsck", "--connectivity-only")
+		})
 	}
-	gitDir := filepath.Join(t.TempDir(), "widgets.git")
-	if _, err := StreamCache(context.Background(), run, cacheStream((&fakeCache{body: cacheTar(t, cache)}).serve(t), newTestClock(), func(string) {}), gitDir); err != nil {
-		t.Fatalf("StreamCache: %v", err)
-	}
-	indexed := 0
-	for _, call := range run.Calls() {
-		if slices.Contains(call.Argv, "index-pack") {
-			indexed++
-		}
-	}
-	if indexed != 1 {
-		t.Errorf("StreamCache indexed %d packs, want the one the cache streamed without its index", indexed)
-	}
-	runSetup(t, gitDir, "git", "--git-dir="+gitDir, "fsck", "--connectivity-only")
 }
 
 // An issue pod's fill gives the verification of what the cache streamed one FetchTimeout, counted

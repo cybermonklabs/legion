@@ -21,7 +21,12 @@ const OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
 const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 
 /** The Details drawer, which the new issue page's shell hands the margin and no other page does. */
-const drawer: MarginDrawer = { open: true, setOpen: () => {}, setPage: () => {} };
+const drawer: MarginDrawer = {
+  closedByReader: () => false,
+  open: true,
+  setOpen: () => {},
+  setPage: () => {},
+};
 
 let restore = () => {};
 
@@ -60,6 +65,7 @@ function stubDecisionsRead(): Mock<typeof api.getIssueDecisions> {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
     decisions: [],
     document: null,
+    entries: [],
     open_questions: [],
   });
   const before = restore;

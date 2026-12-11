@@ -5,11 +5,8 @@
 // binary links, so a module that enters either is weighed before it ships. The decoder
 // (secrets.ParseValue) is the code each minter runs and the client calls, and the client links
 // every module the broker's secrets package needs. The broker's list is read from here, beside the
-// client's, so that one test run holds both (the //ci:builds lines below name this listing).
+// client's, so that one test run holds both.
 package main
-
-//ci:builds packages/envoy ./cmd/cipher CGO_ENABLED=0 GOOS=darwin TestTheAgentSecretsBinaryLinksItsListedModules requireModules' go list -deps . CGO_ENABLED=0 GOOS=darwin
-//ci:builds packages/envoy ./cmd/cipherd CGO_ENABLED=0 GOOS=linux TestTheBrokerBinaryLinksItsListedModules requireModules' go list -deps . in ../cipherd CGO_ENABLED=0 GOOS=linux
 
 import (
 	"debug/buildinfo"
@@ -23,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // agentSecretsModules is every module the agent-secrets binary links, by path without its
@@ -362,7 +360,7 @@ func listModules(t *testing.T, what, dir string, env ...string) []string {
 		args = append(args, "-overlay", overlay)
 	}
 	list := exec.Command("go", append(args, ".")...)
-	list.Dir = dir
+	list.Dir = testcheckout.In(t, dir)
 	list.Env = append(os.Environ(), env...)
 	out, err := list.Output()
 	if err != nil {

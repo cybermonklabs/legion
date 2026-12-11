@@ -331,7 +331,7 @@ func makeDirIfMissingNoFollow(path string, group int, mode fs.FileMode) error {
 //
 // Nothing resolves the path a second time, and nothing above it is made: the mkdir and what then
 // changes act on a name under the descriptor the walk opened, so a directory the daemon makes in
-// one the pane user writes — the layout above a clone, a workspace or a reviewer's own clone, the
+// one the pane user writes — the layout above a clone or a workspace, the
 // claim's own Claude Code directory — lands there and nowhere a symlink that user put at an
 // element leads. The mkdir is given the mode the directory keeps, which the process umask narrows
 // and the chmod that follows restores, so a directory a pane reads is owner-only for no part of

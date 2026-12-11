@@ -135,6 +135,7 @@ var (
 	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
 	// one refusal of that field that is not a 400.
 	AdvancesRevision                   = both("ADVANCES_REVISION", http.StatusConflict)
+	AgentHistoryNoAnswer               = both("AGENT_HISTORY_NO_ANSWER", http.StatusConflict)
 	AgentNoAnswer                      = both("AGENT_NO_ANSWER", http.StatusConflict)
 	AgentSecretsAccountTokenUnreadable = both("AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError)
 	AgentSecretsUnavailable            = both("AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable)
@@ -143,87 +144,99 @@ var (
 	AmbiguousIssueRef                  = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest)
 	AnchorMissing                      = both("ANCHOR_MISSING", http.StatusConflict)
 	AnchorOrphaned                     = both("ANCHOR_ORPHANED", http.StatusConflict)
-	ApprovalWaitsOnHuman               = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
-	ApproverMeOnly                     = both("APPROVER_ME_ONLY", http.StatusBadRequest)
-	ArtifactAgentOwned                 = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	ArtifactInput                      = both("ARTIFACT_INPUT", http.StatusBadRequest)
-	ArtifactKindMismatch               = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
-	ArtifactLinked                     = both("ARTIFACT_LINKED", http.StatusBadRequest)
-	ArtifactNameTaken                  = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
-	ArtifactNotFound                   = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	ArtifactNotUntouched               = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
-	ArtifactPrimary                    = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
-	ArtifactProjectDocument            = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
-	ArtifactReferenceAmbiguous         = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
-	ArtifactRoleName                   = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
-	AskAnswerChanged                   = both("ASK_ANSWER_CHANGED", http.StatusConflict)
-	AskAnswered                        = both("ASK_ANSWERED", http.StatusConflict)
-	AskApprovalReview                  = both("ASK_APPROVAL_REVIEW", http.StatusConflict)
-	AskBlockText                       = both("ASK_BLOCK_TEXT", http.StatusBadRequest)
-	AskEdited                          = both("ASK_EDITED", http.StatusConflict)
-	AskIDInput                         = both("ASK_ID_INPUT", http.StatusBadRequest)
-	AskKindFixed                       = both("ASK_KIND_FIXED", http.StatusConflict)
-	AskKindInput                       = both("ASK_KIND_INPUT", http.StatusBadRequest)
-	AskNotDeclinable                   = both("ASK_NOT_DECLINABLE", http.StatusConflict)
-	AskNotOpen                         = both("ASK_NOT_OPEN", http.StatusConflict)
-	AskResolved                        = both("ASK_RESOLVED", http.StatusConflict)
-	AskRevisionRequired                = both("ASK_REVISION_REQUIRED", http.StatusBadRequest)
-	AskStateInvalid                    = both("ASK_STATE_INVALID", http.StatusInternalServerError)
-	AssigneeNotAllowed                 = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
-	AuthorSessionOrProjectConflict     = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
-	AuthorSessionOrProjectRequired     = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
-	BlockedByInput                     = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
-	BroadcastEmpty                     = both("BROADCAST_EMPTY", http.StatusBadRequest)
-	BroadcastInput                     = both("BROADCAST_INPUT", http.StatusBadRequest)
-	BroadcastNotFound                  = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
-	BrokerTokenKeyMismatch             = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
-	BrokerTokenNotActive               = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized)
-	BrokerTokenNotASession             = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized)
-	BrokerTokenProofInvalid            = both("BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized)
-	BrokerTokenRateLimited             = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
-	BrokerUnavailable                  = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous                     = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended                     = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI                    = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended                     = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput                     = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound                    = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput                    = both("COMPONENTS_INPUT", http.StatusBadRequest)
-	DatabaseUnavailable                = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DecisionBlockInBody                = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
-	DecisionChanged                    = both("DECISION_CHANGED", http.StatusConflict)
-	DeleteContended                    = both("DELETE_CONTENDED", http.StatusConflict)
-	DeliveryNotConfigured              = both("DELIVERY_NOT_CONFIGURED", http.StatusNotFound)
-	DeliverySettingsAccess             = both("DELIVERY_SETTINGS_ACCESS", http.StatusConflict)
-	DeliverySettingsInput              = both("DELIVERY_SETTINGS_INPUT", http.StatusBadRequest)
-	DeployCommitUnknown                = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
-	DeployInput                        = both("DEPLOY_INPUT", http.StatusBadRequest)
-	DeployNotNewest                    = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
-	DocNewerContent                    = both("DOC_NEWER_CONTENT", http.StatusConflict)
-	DocServiceUnavailable              = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DocumentLive                       = both("DOCUMENT_LIVE", http.StatusConflict)
-	DocumentLoads                      = both("DOCUMENT_LOADS", http.StatusConflict)
-	DocumentUnloadable                 = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
-	DocumentWriterNotArchitect         = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
-	DueDateInput                       = both("DUE_DATE_INPUT", http.StatusBadRequest)
-	DurationInput                      = both("DURATION_INPUT", http.StatusBadRequest)
-	EditLostToConcurrentChange         = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
-	EditQueueFull                      = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
-	EnvoyRefilling                     = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
-	EnvoyUnavailable                   = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
-	EnvoyUnsubscribeFailed             = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway)
-	ExcludeIssueInput                  = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
-	ExternalLinkTaken                  = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
-	ExternalProjectMismatch            = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
-	FeatureOff                         = both("FEATURE_OFF", http.StatusNotFound)
-	FileMissing                        = both("FILE_MISSING", http.StatusInternalServerError)
-	FollowerForbidden                  = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
-	FollowerInput                      = both("FOLLOWER_INPUT", http.StatusBadRequest)
-	FollowerNotFound                   = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
-	ForeignChildOpen                   = both("FOREIGN_CHILD_OPEN", http.StatusConflict)
-	FrameInput                         = both("FRAME_INPUT", http.StatusBadRequest)
-	GitHubAppUnconfigured              = both("GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable)
-	GitHubUnreadable                   = both("GITHUB_UNREADABLE", http.StatusBadGateway)
+	// AnsweredAskKept refuses a document write by a credential with no person scope that would
+	// drop or retype the block of an answered ask (docs.ErrAnsweredAskKept).
+	AnsweredAskKept                = both("ANSWERED_ASK_KEPT", http.StatusConflict)
+	ApprovalWaitsOnHuman           = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
+	ApproverMeOnly                 = both("APPROVER_ME_ONLY", http.StatusBadRequest)
+	ArtifactAgentOwned             = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
+	ArtifactInput                  = both("ARTIFACT_INPUT", http.StatusBadRequest)
+	ArtifactKindMismatch           = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
+	ArtifactLinked                 = both("ARTIFACT_LINKED", http.StatusBadRequest)
+	ArtifactNameTaken              = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	ArtifactNotFound               = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
+	ArtifactNotUntouched           = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
+	ArtifactPrimary                = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
+	ArtifactProjectDocument        = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
+	ArtifactReferenceAmbiguous     = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
+	ArtifactRoleName               = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
+	AskAnswerChanged               = both("ASK_ANSWER_CHANGED", http.StatusConflict)
+	AskAnswered                    = both("ASK_ANSWERED", http.StatusConflict)
+	AskApprovalReview              = both("ASK_APPROVAL_REVIEW", http.StatusConflict)
+	AskBlockText                   = both("ASK_BLOCK_TEXT", http.StatusBadRequest)
+	AskEdited                      = both("ASK_EDITED", http.StatusConflict)
+	AskIDInput                     = both("ASK_ID_INPUT", http.StatusBadRequest)
+	AskKindFixed                   = both("ASK_KIND_FIXED", http.StatusConflict)
+	AskKindInput                   = both("ASK_KIND_INPUT", http.StatusBadRequest)
+	AskNotDeclinable               = both("ASK_NOT_DECLINABLE", http.StatusConflict)
+	AskNotOpen                     = both("ASK_NOT_OPEN", http.StatusConflict)
+	AskResolved                    = both("ASK_RESOLVED", http.StatusConflict)
+	AskRevisionRequired            = both("ASK_REVISION_REQUIRED", http.StatusBadRequest)
+	AskStateInvalid                = both("ASK_STATE_INVALID", http.StatusInternalServerError)
+	AssigneeNotAllowed             = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
+	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
+	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
+	BlockIndexOwed                 = both("BLOCK_INDEX_OWED", http.StatusConflict)
+	BlockedByInput                 = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
+	BroadcastEmpty                 = both("BROADCAST_EMPTY", http.StatusBadRequest)
+	BroadcastInput                 = both("BROADCAST_INPUT", http.StatusBadRequest)
+	BroadcastNotFound              = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
+	BrokerTokenKeyMismatch         = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
+	BrokerTokenNotASession         = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized)
+	BrokerTokenNotActive           = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized)
+	BrokerTokenProofInvalid        = both("BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized)
+	BrokerTokenRateLimited         = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
+	BrokerUnavailable              = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous                 = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended                 = both("CHECK_CONTENDED", http.StatusConflict)
+	CheckProvedByCI                = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended                 = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput                 = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound                = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput                = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	DatabaseUnavailable            = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DecisionBlockInBody            = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
+	DecisionChanged                = both("DECISION_CHANGED", http.StatusConflict)
+	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
+	// write of new text to an issue's decisions document once it is retired (api's
+	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
+	DecisionsAreNodes      = both("DECISIONS_ARE_NODES", http.StatusConflict)
+	DeleteContended        = both("DELETE_CONTENDED", http.StatusConflict)
+	DeliveryNotConfigured  = both("DELIVERY_NOT_CONFIGURED", http.StatusNotFound)
+	DeliverySettingsAccess = both("DELIVERY_SETTINGS_ACCESS", http.StatusConflict)
+	DeliverySettingsInput  = both("DELIVERY_SETTINGS_INPUT", http.StatusBadRequest)
+	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
+	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
+	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DocNewerContent        = both("DOC_NEWER_CONTENT", http.StatusConflict)
+	DocServiceUnavailable  = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DocumentLive           = both("DOCUMENT_LIVE", http.StatusConflict)
+	DocumentLoads          = both("DOCUMENT_LOADS", http.StatusConflict)
+	// DocumentRetired refuses a write of new text to a retired document that is no decisions
+	// document (api's documentRetiredRefusal).
+	DocumentRetired            = both("DOCUMENT_RETIRED", http.StatusConflict)
+	DocumentUnloadable         = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
+	DocumentWriterNotArchitect = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
+	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
+	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
+	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
+	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
+	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
+	EnvoyUnavailable           = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
+	EnvoyUnsubscribeFailed     = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway)
+	ExcludeIssueInput          = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
+	ExternalLinkTaken          = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
+	ExternalProjectMismatch    = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
+	FeatureOff                 = both("FEATURE_OFF", http.StatusNotFound)
+	FileMissing                = both("FILE_MISSING", http.StatusInternalServerError)
+	FindCrossesSpan            = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
+	FollowerForbidden          = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
+	FollowerInput              = both("FOLLOWER_INPUT", http.StatusBadRequest)
+	FollowerNotFound           = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
+	ForeignChildOpen           = both("FOREIGN_CHILD_OPEN", http.StatusConflict)
+	FrameInput                 = both("FRAME_INPUT", http.StatusBadRequest)
+	GitHubAppUnconfigured      = both("GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable)
+	GitHubUnreadable           = both("GITHUB_UNREADABLE", http.StatusBadGateway)
 	// GoingAskerNamesNobody refuses the POST of a question by a credential that names nobody:
 	// the deployment's shared token, which resolves as {}. The stream serves a run to the
 	// credential that asked it and to no other, and comparing identities cannot tell two holders
@@ -241,6 +254,7 @@ var (
 	HandoffIDInput       = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
 	HandoffNotFound      = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
+	InsertDoesNotFit     = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
@@ -297,10 +311,13 @@ var (
 	IssueClaimed         = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
-	JSONContentType      = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
-	LabelsInput          = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionNotConfigured  = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput   = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
+	// credential holds neither person nor issue-create; its challenge names issue-create.
+	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
+	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
+	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	// LegionStatusScopeRequired refuses one of R26's three writes of a Legion issue (#4601) to a
 	// credential that holds neither the person scope nor legion-status; its challenge names
 	// legion-status.
@@ -340,6 +357,7 @@ var (
 	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput      = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
@@ -348,6 +366,13 @@ var (
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
+	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
+	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
+	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
+	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
+	// the event that carries its UUID, so the two spellings change together: no mechanism shares a
+	// value between the two Go modules.
+	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict)
 	// PriorityChanged refuses a patch whose expected title or description is not the one the
 	// priority stores now: somebody else wrote it after the writer's edit began, and the patch
 	// would write over that change unseen (the api package's priorityChangedRefusal).
@@ -390,7 +415,7 @@ var (
 	ResultInput                    = both("RESULT_INPUT", http.StatusBadRequest)
 	ResultNotFound                 = both("RESULT_NOT_FOUND", http.StatusNotFound)
 	ResultRetracted                = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that does not state ResultsScope (refuseLimitedToken)
+	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
 	RetractionForbidden            = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
 	RetractionInput                = both("RETRACTION_INPUT", http.StatusBadRequest)
 	ReviewVersionMoved             = both("REVIEW_VERSION_MOVED", http.StatusConflict)
@@ -403,6 +428,7 @@ var (
 	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
+	SearchItemsNotFilled           = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
@@ -442,11 +468,12 @@ var (
 	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
 	UnknownCheck       = both("UNKNOWN_CHECK", http.StatusBadRequest)
 	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
-	// that names one (dispatch://INFRA-4071/spec R7), and, since #4179 on main, of the form of The
-	// Spec's read of a version in either version (spec_form.go), which /api/v1 answers under the
-	// same name.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
+	// which /api/v1 answers under the same name, and of the version a Define body names
+	// (definitions.go) in both.
+	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
+	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
+	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
@@ -470,6 +497,16 @@ var (
 	// of at most 24 hours: from or to left out, or to more than 24 hours after from, so no read
 	// counts or scans more than one day of records.
 	SearchRecordsWindowOver24Hours = both("SEARCH_RECORDS_WINDOW_OVER_24_HOURS", http.StatusBadRequest)
+
+	// The refusals writeHandlerError answers from graphstore's write checks: both versions'
+	// write paths reach writeHandlerError, so both answer each code alike.
+	AuthorNamesNobody         = both("AUTHOR_NAMES_NOBODY", http.StatusForbidden)
+	InvalidAttributeValue     = both("INVALID_ATTRIBUTE_VALUE", http.StatusBadRequest)
+	InvalidPointer            = both("INVALID_POINTER", http.StatusBadRequest)
+	PointerAlreadyAsserted    = both("POINTER_ALREADY_ASSERTED", http.StatusConflict)
+	SupertagNotHeld           = both("SUPERTAG_NOT_HELD", http.StatusConflict)
+	VisibilityNotAdmitted     = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest)
+	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest)
 )
 
 // The codes the contracts package names for its clients, whose names are those constants, so a
@@ -482,13 +519,13 @@ var (
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
-	// ReadOnlyToken is a read-only token's call of a route outside the read class
-	// (refuseLimitedToken).
+	// ReadOnlyToken is a read-only token's call of a route outside the read class and
+	// caller-introspection routes (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
-	// ApproveOnlyToken is an approve-only token's call of a route the approve list does not name
-	// (refuseLimitedToken), its send of a state of a route that takes several by state that the
-	// list does not give it (gateApproveOnlyStates), or its answer of an ask that is no approval
-	// request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
+	// ApproveOnlyToken is an approve-only token's call outside the approve list and
+	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
+	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
+	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
 	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
@@ -533,6 +570,31 @@ var (
 	// request from a trusted proxy (DISPATCH_TRUSTED_PROXY_RANGES) whose X-Forwarded-For that proxy
 	// could not have written (routes' resolveClientAddress).
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
+)
+
+// The codes of a person's Rewrite and Define (the api package's ask_rewrite.go, definitions.go and
+// reader_words.go) and of the test model hook (test_model.go). Each of their routes is a row served
+// at /api/v1 and /api/v2 by one declaration, so each code answers alike in both versions.
+var (
+	// RewriteNoModel and DefineNoModel answer a Rewrite and a Define on a deployment that sets no
+	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
+	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
+	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
+	// long selections, neither or both of an ask and a document, a document with no words, or a
+	// version with an ask that is no decision block's.
+	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
+	// DefinitionNotFound is a definition's {id} that names none of the caller's own definitions:
+	// another person's answers it too, so an id tells nobody whose it is.
+	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound)
+	// DefinitionAnswerLate is the asking session's answer to a definition's side question after
+	// the side question's wait ended.
+	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict)
+	// ReaderWordsForbidden refuses a person who reads another person's recorded words.
+	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden)
+	// TestModelRefused refuses a request whose Dispatch-Test-Model header names a test model, on
+	// a server without its test hooks or naming one DISPATCH_TEST_MODELS does not list.
+	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
 )
 
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
@@ -615,6 +677,7 @@ var (
 // row is served in both versions by one declaration), while every route of the /api/v1 table
 // keeps the answer it gave.
 var (
+	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity)
 	// StepNotFound is a step record's {id} that no record holds, under a write that does not
 	// name the run's identity and so cannot make one (StepMissing). The step, rating and
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
@@ -628,6 +691,10 @@ var (
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound)
 	// PositionInvalid is a position parameter that is not one of the route's position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	// PreconditionRequired is a write that takes effect only over the state its caller read, and
+	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
+	// with `*` (the api package's ifMatchMissingRefusal).
+	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
@@ -849,4 +916,20 @@ var (
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
 	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
 	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
+
+	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
+	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
+	// those routes land.
+	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
+	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
+	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
+	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
+	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
+	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)
+	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
+	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
+	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
 )

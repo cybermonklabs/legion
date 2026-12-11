@@ -1,48 +1,100 @@
 package api
 
-// v2_role_holders.go is an issue's role holders under /api/v2: the routes #4228 added to
-// /api/v1 before /api/v2's change merged (testdata/v1-only-routes.txt), answered at
-// /api/v2/issues/{key}/role-holder-set, a singleton of the issue whose PUT replaces it whole. A
-// singleton that holds a set is named the singular of the plural /api/v1 named it by, and -set
-// (the architect's ruling, dispatch://INFRA-4071/comment/fa6c9d57-e6a5-462b-8d95-063e5b48b163),
-// so the name is singular, as R1.1 of dispatch://INFRA-2946/spec names a singleton, and a reader
-// of the /api/v1 name can tell it.
-
 import (
+	"context"
 	"net/http"
-	"slices"
-	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
+
+// v2_role_holders.go names an issue's role holders under /api/v2 and holds the two /api/v2 PUT
+// handlers and their shared unchanged-set check. The routes added to /api/v1 before /api/v2's
+// change merged (testdata/v1-only-routes.txt) are answered at /api/v2/issues/{key}/role-holder-set,
+// a singleton of the issue whose PUT replaces it whole. A singleton that holds a set is named the
+// singular of the plural /api/v1 named it by, and -set (the architect's ruling,
+// dispatch://INFRA-4071/comment/fa6c9d57-e6a5-462b-8d95-063e5b48b163), so the name is singular, as
+// R1.1 of dispatch://INFRA-2946/spec names a singleton, and a reader of the /api/v1 name can tell
+// it. role-holder-set keeps the release-before shape, one session per role and no claim, because the
+// release before serves it too.
+//
+// The set by session, with the claim each holder holds its role by and whether that claim works the
+// role's step, is a new singleton the release before does not serve,
+// /api/v2/issues/{key}/role-holder-session-set (putIssueRoleHolderSessionSet,
+// getIssueRoleHolderSessionSet). It is named by the same rule: role-holder-set qualified by the
+// session the set is keyed on, singular and -set, distinct from role-holder-set a release-before
+// reader already knows. An old server does not serve this route: Dispatch answers a publication sent
+// there with its router's 404 NO_ROUTE, which a publisher must read as a wait and retry, not as a
+// refusal. Sent instead to the role-holder-set route an old server does serve, a body naming a claim
+// loses it in silence (the v2 decode, decode_v2.go, drops a field the shape does not declare) and a body naming two
+// sessions of one role is refused a coded 400.
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
 	"deployment defines by name, [] when no session holds a role"
 
-// putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the publication PUT
-// /api/v1/issues/{key}/role-holders makes (putIssueRoleHoldersFrom), once the no-op rule of
-// dispatch://INFRA-4071/spec R8 has found the body is a change. The set records no setter,
-// so a body naming the stored set answers it and
-// writes nothing (noSetterRecorded), once the core has refused the writers a write refuses, asked
-// the proof a write would ask for and found the project marked and each pair's daemon_proven what
-// the write would write (putIssueRoleHoldersFrom). The body and the stored set are each put in one
-// order, by role, before they are compared, since the body names a set and its order says nothing.
+// putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
+// the /api/v1 publication, one session per role and no claim, which the release before serves too,
+// so its body and answer keep that shape. It maps the body to the by-session entries the write
+// stores (no claim, works_step false) with asSetInput, and putIssueRoleHoldersFrom checks it
+// unchanged (roleHolderSetUnchanged) and answers the fold. The by-session set, with each holder's
+// claim and whether it works the step, is the new route putIssueRoleHolderSessionSet answers, which
+// the release before does not serve.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)
-	byRole := func(left, right issueRoleHolder) int { return strings.Compare(left.Role, right.Role) }
-	s.putIssueRoleHoldersFrom(w, r, body, func(stored issueRoleHolders) bool {
-		sent := body
-		ordered := slices.SortedFunc(slices.Values(*body.Holders), byRole)
-		sent.Holders = &ordered
-		held := make([]issueRoleHolder, len(stored.Holders))
-		for index, holder := range stored.Holders {
-			held[index] = issueRoleHolder{Role: holder.Role, Session: holder.Session}
-		}
-		slices.SortFunc(held, byRole)
-		present := sent
-		present.Holders = &held
-		return putChangesNothing(sent, present, noSetterRecorded, "")
-	})
+	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), v1RoleHolderShape, true)
+}
+
+// putIssueRoleHolderSessionSet answers PUT /api/v2/issues/{key}/role-holder-session-set: the
+// by-session publication, each pair with the claim it holds the role by and whether that claim
+// works the role's step. It is a new /api/v2 singleton the release before does not serve, so a
+// publication of a role two sessions hold gets its router's 404 NO_ROUTE from an old server, which
+// does not serve the route, and never the coded 400 role-holder-set would answer it. A role is named
+// once per session, so two sessions of one role are taken. putIssueRoleHoldersFrom checks its body
+// unchanged (roleHolderSetUnchanged) and answers the set by session.
+func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	body := v2Body[issueRoleHolderSetInput](r)
+	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
+}
+
+// roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing.
+// The body must equal the complete by-session set (putChangesNothing), and the stored legacy copy
+// must name the pairs in that set's fold (sameRoleHolders). Comparing the complete set ensures
+// that a publication of only the fold still removes a session the fold hides. Checking the copy
+// ensures that a republication repairs drift: the architect status-write exception
+// (owningArchitectSQL) and the daemon_proven probe still read it.
+//
+// Both reads run in one REPEATABLE READ read-only transaction, so they answer one snapshot. It is
+// rolled back, never committed: a commit runs the request's BeforeCommit step (store/pool.go),
+// which marks a keyed request's Idempotency-Key and fails in a read-only transaction. The answer
+// comes from the by-session set: its fold for role-holder-set, or the complete set for
+// role-holder-session-set (shape.answer).
+func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
+	var zero A
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return false, zero, err
+	}
+	defer tx.Rollback(ctx)
+	storedSession, found, err := readIssueRoleHolderSet(ctx, tx, key)
+	if err != nil || !found {
+		return false, zero, err
+	}
+	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {
+		return false, zero, nil
+	}
+	copied, err := readLegacyRoleHolders(ctx, tx, key)
+	if err != nil {
+		return false, zero, err
+	}
+	fold := foldRoleHolders(storedSession.Holders)
+	if !sameRoleHolders(copied, fold) {
+		return false, zero, nil
+	}
+	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
 }

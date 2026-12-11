@@ -66,8 +66,8 @@ const (
 //
 //   - Protocol 2, one side alone: listIssueAsksQueryAll, listIssueRootMessagesQuery and
 //     listArtifactAsksQueryOpen. This release edits the two ask statements only to read each
-//     ask's answer state off its node (askNodeAnswerColumn), and listArtifactAsksQueryOpen also to
-//     pick its open asks by that state (askNodeStateOf); their gain is
+//     ask's answer state off its node (asks.NodeAnswerColumn), and listArtifactAsksQueryOpen also to
+//     pick its open asks by that state (asks.NodeStateOf); their gain is
 //     asks_issue_key (20261101182426) and messages_issue_roots (20261101182433), and for the
 //     artifact list the drop of asks_open_artifact (20261101182440), whose before side needs
 //     that index present. No one schema holds both sides of those, so each is measured alone,
@@ -102,14 +102,14 @@ func TestStatementTimings(t *testing.T) {
 	listArguments[1] = []string{}
 	runner.Pair(t, "the issue list, unpaged",
 		benchtime.Statement{SQL: mainListIssuesQuery, Args: filters},
-		benchtime.Statement{SQL: listIssuesQuery, Args: listArguments})
+		benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listArguments})
 	// The paged read's before side is the one text the release before this change had: it
 	// answered a paged request by reading every matching issue, resolving all of them and
 	// cutting the page in Go, so the push-down is measured against the read it replaced rather
 	// than against itself.
 	runner.Pair(t, "the issue list, the first page of 20",
 		benchtime.Statement{SQL: mainListIssuesQuery, Args: filters},
-		benchtime.Statement{SQL: listIssuesPageQuery,
+		benchtime.Statement{SQL: listingTextsV1.walk.paged,
 			Args: slices.Concat(listArguments, []any{issueListTimingLimit, issueListTimingOffset})})
 
 	runner.Pair(t, "the project list",
@@ -173,9 +173,8 @@ func TestStatementTimings(t *testing.T) {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
-	afterSearchArguments := searchQueryArguments(searchParameters{
-		text: word, project: subjects.Project, limit: searchDefaultLimit,
-	})
+	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	afterSearchArguments := searchQueryArguments(afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
 	relatedMeaningArguments := slices.Concat(relatedArguments, meaning, []any{lexemes, weights})
@@ -242,23 +241,36 @@ func TestStatementTimings(t *testing.T) {
 		return
 	}
 
-	runner.Pair(t, "searchQuery, keywords only",
+	// A search of the present sends two statements in one transaction:
+	// the bm25 read, over pgx's simple protocol with its values written into its text (readBM25),
+	// and then its statement, which takes the read's answer as arguments. So its side of each pair
+	// is that series (PairSeries), the read first and the statement after it, the statement bound
+	// to the read's answer on this database, read once here (bm25ReadAnswered).
+	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
+	present := searchKinds(0).statements()
+	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", afterParameters.text, err)
+	}
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine)}
+	runner.PairSeries(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
-		benchtime.Statement{SQL: searchQuery, Args: afterSearchArguments})
+		[]benchtime.Statement{read, {SQL: present.keyword,
+			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchArguments)}})
 	// The before side is main's meaning statement at 497581c7 (mainAt4975SearchQueryMeaningScoped),
 	// written out whole, not the older main's frozen meaning text: this release moved meaning
 	// search to one vector per window and deletes the whole-text rows four of the older main's
 	// five meaning arms read, so that text would measure a statement whose arms find nothing.
 	// The older main's own text still measures the pre-release schema, in the Before branch
 	// above, where the window kinds and the covers column do not exist. Main's text at 497581c7
-	// binds the same eighteen parameters as this release's, so both sides take the same
-	// arguments.
+	// binds the broadened run's two values beside this release's own (mainAt4975Arguments).
 	//
 	// Both sides are the scoped shape: afterSearchMeaningArguments binds the subject's project,
 	// and that is the statement search sends for one (runMeaningSearch, meaningProjectScope).
-	runner.Pair(t, "searchQueryMeaning, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: afterSearchMeaningArguments},
-		benchtime.Statement{SQL: searchQueryMeaningScoped, Args: afterSearchMeaningArguments})
+	runner.PairSeries(t, "searchQueryMeaning, main's at 497581c7",
+		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true)},
+		[]benchtime.Statement{read, {SQL: present.meaningScoped,
+			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
 	// a fraction of a second of a statement of about ten, whose other four arms, fusion, page
@@ -295,7 +307,7 @@ func TestStatementTimings(t *testing.T) {
 	// excluding shape: relatedArguments binds the subject's project, which is what the check
 	// sends such a call (relatedMeaningStatementFor).
 	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: slices.Concat(relatedMeaningArguments, documentSearchSeen()),
+		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(slices.Concat(relatedMeaningArguments, documentSearchSeen())),
 			Setup: meaningSetup},
 		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 
@@ -304,8 +316,7 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: relatedProbeSQL, Args: probeArguments})
 
 	// The newest event, the backlog move and the walk all read the priorities read's live
-	// priorities and their relations, read once here through a pool on the measurement database.
-	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
+	// priorities and their relations, read once here through the pool on the measurement database.
 	ids, keys, priorities := priorityReadSeed(t, database)
 	measurePriorityNewestEvent(t, runner, database, ids, keys, priorities)
 	measureBacklogMoveAndMemberWalk(t, runner, ids, keys, priorities)
@@ -558,11 +569,11 @@ const keyedMemberWalkQuery = `with recursive ` + keyedMemberTerms + `
 //   - the second fault of the priorities read's walking statement (priorityReadWalkQuery), over
 //     the arguments readPriorities binds for every live priority with no project named (ids,
 //     read by priorityReadSeed), as the newest event is measured;
-//   - the listing with ?moved=true (listIssuesQuery), over the arguments the listing route binds
-//     for `?project=<the largest project>&moved=true` (listIssues): the project of the subjects,
-//     the empty status list, no parent, no updated_since, the empty label list, open false, the
-//     empty priority list, the unset priority false, no closed window, the empty advances list,
-//     advances=none and advances=any false, moved true and own false;
+//   - the listing with ?moved=true (listingTextsV1.walk.unpaged), over the arguments the listing
+//     route binds for `?project=<the largest project>&moved=true` (listIssues): the project of the
+//     subjects, the empty status list, no parent, no updated_since, the empty label list, open
+//     false, the empty priority list, the unset priority false, no closed window, the empty
+//     advances list, advances=none and advances=any false, moved true and own false;
 //   - each walk over the members alone: main's (memberWalkQuery), which both statements of the
 //     read take, over the live priorities, and the walk keyed through issues_parent_key
 //     (keyedMemberWalkQuery), over their relations as two arrays (keys and priorities).
@@ -590,7 +601,7 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 		t.Logf("%s: the listing of project %s, with no other filter, and moved true", backlogListingTiming, project)
 		for _, text := range []struct{ name, sql string }{
 			{backlogFaultTiming + ": priorityReadWalkQuery", priorityReadWalkQuery},
-			{backlogListingTiming + ": listIssuesQuery", listIssuesQuery},
+			{backlogListingTiming + ": listingTextsV1.walk.unpaged", listingTextsV1.walk.unpaged},
 			{memberWalkTiming + ": memberWalkQuery", memberWalkQuery},
 			{keyedMemberWalkTiming + ": keyedMemberWalkQuery", keyedMemberWalkQuery},
 		} {
@@ -608,8 +619,8 @@ func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids
 		runner.PairWithin(t, backlogFaultTiming, []benchtime.Statement{faultBefore}, []benchtime.Statement{faultAfter})
 		pairBuffers(backlogFaultTiming, faultBefore, faultAfter)
 		listing := projectListingArguments(project, true)
-		listingBefore := benchtime.Statement{SQL: listIssuesQuery, Args: listing, Setup: withoutIndex}
-		listingAfter := benchtime.Statement{SQL: listIssuesQuery, Args: listing}
+		listingBefore := benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listing, Setup: withoutIndex}
+		listingAfter := benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listing}
 		runner.PairWithin(t, backlogListingTiming, []benchtime.Statement{listingBefore}, []benchtime.Statement{listingAfter})
 		pairBuffers(backlogListingTiming, listingBefore, listingAfter)
 		for _, walk := range []struct {

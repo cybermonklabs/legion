@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // logReadFailure logs err, a GitHub read of the per-issue read that failed, at error level with
@@ -68,7 +73,8 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 // githubPullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in
 // GET /pulls: its number, state (open or closed), page, body, base branch and the base commit the
 // answer names (`base.sha`, which the mergeability fact carries for the log of the read,
-// intake.PullRequestMergeability.BaseSHA), head branch and commit, when it last changed, its
+// intake.PullRequestMergeability.BaseSHA), the base repository as GitHub names it now
+// (baseRepository), head branch and commit, when it last changed, its
 // nullable, lazily computed `mergeable`, which the list leaves out, and `mergeable_state`,
 // GitHub's own merge state for the head, which the list leaves out too. Merged
 // and MergeCommitSHA are whether GitHub merged it and the commit the merge made, which the
@@ -87,8 +93,9 @@ type githubPullRequest struct {
 	HTMLURL string `json:"html_url"`
 	Body    string `json:"body"`
 	Base    struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string           `json:"ref"`
+		SHA  string           `json:"sha"`
+		Repo *githubrest.Repo `json:"repo"`
 	} `json:"base"`
 	Head struct {
 		Ref string `json:"ref"`
@@ -125,6 +132,17 @@ func (p githubPullRequest) reviewsRequested() *int {
 	}
 	count := len(p.RequestedReviewers) + len(p.RequestedTeams)
 	return &count
+}
+
+// baseRepository is the repository the pull request merges into as GitHub names it now
+// (base.repo.full_name), whatever name the read asked under: GitHub answers a read made under a
+// repository's earlier name with the repository it renamed it to. "" where the answer names none,
+// as a base's GraphQL batch does (graphQLPull).
+func (p githubPullRequest) baseRepository() string {
+	if p.Base.Repo == nil {
+		return ""
+	}
+	return p.Base.Repo.FullName
 }
 
 // mergeability is the pull request's `mergeable` as the mergeability fact reads it: null
@@ -186,16 +204,59 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 	if err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
-	repository := w.repositories.serving(recorded)
-	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
+	github, _, err := w.servedClient(ctx, recorded)
 	if err != nil {
-		return githubrest.Client{}, githubPullRequest{}, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	var pull githubPullRequest
 	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil
+}
+
+// readReviewBase is the base tip a reviewer's launch reads its diff from (runtime.SpawnSpec's
+// ReviewBase), taken from the same GET /pulls/{number} answer as the head, which must be the head
+// the record holds (pr.HeadSHA). A record whose head is no full commit ID, an answer for another
+// pull request, an answer that names no full base commit ID, and an answer GitHub would give again
+// are refusals the launch fails on. Two things are waits instead (supervise.ErrLaunchWaits), for
+// which the launch is tried again, charged nothing: GitHub's trouble (githubTrouble), and an answer
+// that names another head than the record's, since GitHub or the record has not caught up with a
+// push yet.
+func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest) (string, error) {
+	if !reviewround.IsHead(pr.HeadSHA) {
+		return "", fmt.Errorf("pull request #%d records no full head commit ID, %q", pr.Number, pr.HeadSHA)
+	}
+	_, pull, err := w.readPullRequest(ctx, pr)
+	if err != nil {
+		if githubTrouble(err) {
+			return "", fmt.Errorf("read pull request #%d: %w: %w", pr.Number, err, supervise.ErrLaunchWaits)
+		}
+		return "", fmt.Errorf("read pull request #%d: %w", pr.Number, err)
+	}
+	if pull.Number != pr.Number {
+		return "", fmt.Errorf("GitHub answered pull request #%d for pull request #%d", pull.Number, pr.Number)
+	}
+	if pull.Head.SHA != pr.HeadSHA {
+		return "", fmt.Errorf("GitHub answers pull request #%d at head %q, and the record holds %s: %w", pr.Number, pull.Head.SHA, pr.HeadSHA, supervise.ErrLaunchWaits)
+	}
+	if !reviewround.IsHead(pull.Base.SHA) {
+		return "", fmt.Errorf("pull request #%d has no full base commit ID", pr.Number)
+	}
+	return pull.Base.SHA, nil
+}
+
+// githubTrouble is whether err, a GitHub call that failed, failed for GitHub's own trouble rather
+// than for GitHub's answer, as appauth.TransientError draws the line: a token mint appauth calls
+// transient (appTransient), a request that got no answer (a transport failure), or an answer that
+// is an outage (httpoutage.Is: a 5xx, a 408 or a 429) or a rate limit.
+func githubTrouble(err error) bool {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) {
+		return answer.RateLimited || httpoutage.Is(answer.Status)
+	}
+	var transport *url.Error
+	return appTransient(err) || errors.As(err, &transport)
 }
 
 // etagBytes bounds the answer bodies the runtime keeps for its conditional reads (etags): about a
@@ -215,6 +276,24 @@ func implementClient(ctx context.Context, tokens appauth.Tokens, githubAPI strin
 		return githubrest.Client{}, err
 	}
 	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(githubAPI, repository), Scope: implementScope(repository)}, nil
+}
+
+// servedClient is the implement App's client (implementClient) of the repository GitHub serves
+// recorded under (repositories.serving), and that repository, which every GitHub call the daemon
+// makes of a recorded or a linked repository addresses. A failed mint names the owner it was for.
+func (w *workflowRuntime) servedClient(ctx context.Context, recorded ghrepo.Repository) (githubrest.Client, ghrepo.Repository, error) {
+	repository := w.repositories.serving(recorded)
+	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
+	if err != nil {
+		return githubrest.Client{}, repository, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+	}
+	return github, repository, nil
+}
+
+// githubAnswered says whether err carries GitHub's answer of status (a *githubrest.Answer).
+func githubAnswered(err error, status int) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && answer.Status == status
 }
 
 // implementScope is the Scope of the implement App's client of repository (implementClient): the

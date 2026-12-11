@@ -111,7 +111,7 @@ check "counts the findings" "$(contains "$out" '^check-biome-tree: Biome skipped
 check "names no other file" "$(is "$(grep -c '^::error' <<< "$out")" 1)"
 
 # The runner ends a workflow command's properties at `::` and splits them on `,`, so a file name
-# holding either must reach `file=` escaped, as ci_filter_coverage.py's escape_property writes it,
+# holding either must reach `file=` escaped, as check-workflow-files.sh's escape_property writes it,
 # or the annotation names another file.
 echo "case: a skipped file whose name holds ',' and '::' is annotated with that name escaped"
 root=$(fixture escaped)

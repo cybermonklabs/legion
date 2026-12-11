@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The layout above a clone, a workspace and a reviewer's own clone is made nowhere a pane user's
-// symlink leads. `workspaces`, `repos` and `reviews` are 02770 of that user's group with no
+// The layout above a clone and a workspace is made nowhere a pane user's symlink leads.
+// `workspaces` and `repos` are 02770 of that user's group with no
 // sticky bit, so a pane may rename away a name the daemon made under one of them and put a
 // symlink of its own in its place; a directory made through such a link is a directory of the
 // daemon's own, as the daemon's user, wherever that user chose — its home, the directory its
@@ -37,18 +37,6 @@ func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 			name:    filepath.Join("repos", "github.com"),
 			swapped: filepath.Join("repos", "github.com"),
 			layout:  layoutAboveTheWorkspace,
-		},
-		{
-			name:    filepath.Join("reviews", "acme"),
-			swapped: filepath.Join("reviews", "acme"),
-			layout: func(t *testing.T, stateDir string, modes paneuser.Modes) error {
-				t.Helper()
-				review, err := workspace.ReviewLocation(stateDir, repo, "WIDGETS-42")
-				if err != nil {
-					t.Fatal(err)
-				}
-				return ensureReviewLayout(review, modes)
-			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

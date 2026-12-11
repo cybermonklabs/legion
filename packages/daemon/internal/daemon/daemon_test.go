@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch/issue-updated.json TestAnIssueMovedWhileBootListsIsStillAdmitted reads the captured event through ../intake/testdata
-
 import (
 	"bufio"
 	"bytes"
@@ -595,8 +593,14 @@ func refusingPostgres(t *testing.T, code, message string) (string, *atomic.Int32
 // storeOpenWaits is each wait the daemon logged between two attempts to open its store.
 func storeOpenWaits(t *testing.T, logs string) []map[string]any {
 	t.Helper()
+	return bootProbeWaits(t, logs, "Postgres store")
+}
+
+// bootProbeWaits is each transient retry the daemon logged for probe.
+func bootProbeWaits(t *testing.T, logs, probe string) []map[string]any {
+	t.Helper()
 	return slices.DeleteFunc(loggedMessages(t, logs, "boot probe failed transiently; waiting to run it again"), func(line map[string]any) bool {
-		return line["probe"] != "Postgres store"
+		return line["probe"] != probe
 	})
 }
 
@@ -1237,6 +1241,52 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 	}
 }
 
+// A launch the daemon holds out of the pacing because its claim's launches failed
+// launch_failure_limit times within the hour is no wake the pacing holds: the state's
+// `wakesWaiting` does not list it, so the list still empties when a wave has gone out, and the
+// claim's own view names it, kind `launch-held`, due at the moment the hold ends. This restart
+// finds a launch the previous daemon did not finish whose claim's three failed launches, the
+// limit here, are all within the hour, so it holds that launch until the oldest of them is an
+// hour old.
+func TestTheStateNamesALaunchHeldForItsFailedLaunchesOnItsClaimAndNotAmongTheWakesWaiting(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := cfg.Project + "-7"
+	token, err := claim.NewToken(project, issue, claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	failures := []time.Time{now.Add(-50 * time.Minute), now.Add(-40 * time.Minute), now.Add(-30 * time.Minute)}
+	putClaim(t, cfg, supervise.Claim{
+		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RolePlanner,
+		Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(), LaunchFailureTimes: failures,
+	})
+	writePrompt(t, cfg, token)
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+
+	var state api.State
+	testwait.Eventually(t, "the state to name the held launch on its claim's view", func() bool {
+		state = d.state()
+		return state.Issues[issue].Workers[claim.RolePlanner].Claim.Wake != nil
+	})
+	held := state.Issues[issue].Workers[claim.RolePlanner].Claim.Wake
+	if until := failures[0].Add(time.Hour); held.Kind != supervise.WakeLaunchHeld || !held.DueAt.Equal(until) {
+		t.Fatalf("the planner's view names the wake %+v, want a %s wake due at %s, when the oldest failure is an hour old", *held, supervise.WakeLaunchHeld, until)
+	}
+	if state.WakesWaiting == nil || len(state.WakesWaiting) != 0 {
+		t.Fatalf("wakesWaiting = %+v, want an empty list: the pacing holds no wake, and the held launch is on its claim's view alone", state.WakesWaiting)
+	}
+	if launches := rt.CallsOf("Spawn"); len(launches) != 0 {
+		t.Fatalf("the restart launched %+v, want nothing inside the hour", launches)
+	}
+}
+
 // The other lane of the same wave (api.State.WakesWaiting): a re-admission whose architect is
 // already running writes it a catch-up in place of a launch, and that wake waits on its outbox row
 // rather than in a machine (record.Notice.PacedAt). The row here is one a release before the
@@ -1373,6 +1423,12 @@ type daemon struct {
 	stopped atomic.Bool
 }
 
+// testOwedPassRest is the floor of the rest the owed admission pass keeps in a test's daemon
+// (overrides.owedRest), in place of owedPassRest's two seconds: the rest stays at least twice the
+// summed duration of the passes of its cycle, so the owed passes still hold the fact lock at most a
+// third of the time.
+const testOwedPassRest = 10 * time.Millisecond
+
 // startDaemon runs the daemon until the test stops it, and returns once it answers /healthz.
 func startDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	t.Helper()
@@ -1392,7 +1448,9 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // that fails ends that subtest alone: a FailNow of the top-level test from inside a subtest ends
 // the whole run. A test that points its workflow at no GitHub of its own gets repositoriesGitHub,
 // so every launch on a repository reads its default branch from a stand-in rather than from
-// github.com.
+// github.com, and a test that sets no rest of its own for the owed admission pass gets
+// testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
+// last pass rather than two seconds of the wall clock after it.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
@@ -1418,6 +1476,9 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	// is given the one such a boot needs. A test that sets one builds it from tmuxBootEnviron too.
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
+	}
+	if o.owedRest == 0 {
+		o.owedRest = testOwedPassRest
 	}
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
@@ -1534,6 +1595,22 @@ func (d *daemon) stop() {
 	}
 }
 
+// replyContext is the context one request or read a test makes of a server it started (a scratch
+// Dispatch, a database) waits for its reply under: until idleRigRequestSpare (15 s,
+// idle_rig_listener_test.go) before the test binary's deadline, at no span of its own, and with
+// no end under -timeout 0. That is after every testwait wait has given up at its 30 s margin, so
+// the last question of a poll that gives up is still answered, and the poll fails with its own
+// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
+// still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
+// itself, so a goroutine other than the test's may call it. The reply's body is read under it
+// too, so the caller cancels it once the body is read.
+func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
+	if deadline, bounded := t.Deadline(); bounded {
+		return context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
+	}
+	return context.WithCancel(context.Background())
+}
+
 // request sends one request; a nil body sends none. It returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
@@ -1570,8 +1647,8 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
-// 204. Posting before agent_end lets the daemon use the report without holding a task that
-// adopts the shared working copy while it waits for the finished turn's report.
+// 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
+// daemon use the report without holding a task that adopts the shared working copy.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1589,9 +1666,45 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(response.Body)
-		return fmt.Errorf("the turn's report of %s = %d %s, want 204", token, response.StatusCode, body)
+		var refusal api.Failure
+		if response.StatusCode == http.StatusConflict && json.Unmarshal(body, &refusal) == nil &&
+			refusal.Code == "CLAIM_RETIRED" && refusal.Error != "" {
+			return nil
+		}
+		return fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
 	}
 	return nil
+}
+
+func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		ok     bool
+	}{
+		{"accepted", 204, "", true},
+		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
+		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
+		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
+		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
+		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
+		{"malformed", 409, `{`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			d := &daemon{client: server.Client(), base: server.URL}
+			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
+			if (err == nil) != tc.ok {
+				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
+			}
+		})
+	}
 }
 
 func (d *daemon) state() api.State {
@@ -2152,6 +2265,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
+			owedRest:       testOwedPassRest,
 		}))
 	}()
 	t.Cleanup(func() {
@@ -2208,7 +2322,11 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 // An issue moved to todo while boot reads its Dispatch listing, and missing from that listing, is
 // still admitted. A durable consumer created now delivers only what is published after it exists,
 // so boot creates the consumers before it lists: what the listing missed, the consumer delivers.
-// The admitted issue's branch is then created under the GitHub root the daemon was given.
+// The admitted issue's branch is then created under the GitHub root the daemon was given. The
+// delivery is read back once by its id (GET /api/v1/issues/{key}/events?ids=<id>) before it is
+// prepared, and the preparation reads the issue's view, a read of the daemon's own that takes no
+// read-back: the admitted record takes the view's title, which neither the envelope nor the stored
+// event holds.
 func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
@@ -2217,25 +2335,51 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the captured Dispatch issue.updated event: %v", err)
 	}
-	var key, moved string
+	var key, moved, stored string
 	var once sync.Once
+	var readsMu sync.Mutex
+	var reads []string
+	// The view's title, which neither the envelope nor the stored event holds.
+	const viewTitle = "The title Dispatch shows now"
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
-		// The event is this daemon's project's, with an id of its own: processed events are
-		// deduplicated by Envoy's event id across the shared database. The captured issue carries
-		// no labels; this one is handed to Legion.
-		moved = strings.ReplaceAll(strings.ReplaceAll(string(captured), "CAPTURE", project), `"dispatch-15"`, `"dispatch-`+project+`"`)
+		// The event is this daemon's project's, under an id of the test's own, dispatch-9015, as
+		// Dispatch names an event by its global id. The captured issue carries no labels; this one
+		// is handed to Legion.
+		moved = strings.ReplaceAll(strings.ReplaceAll(string(captured), "CAPTURE", project), `"dispatch-15"`, `"dispatch-9015"`)
+		moved = strings.Replace(moved, `"source_event_id": "15"`, `"source_event_id": "9015"`, 1)
+		moved = strings.Replace(moved, `{\"id\":15,`, `{\"id\":9015,`, 1)
 		moved = strings.Replace(moved, `\"labels\":[]`, `\"labels\":[\"legion\"]`, 1)
 		moved = strings.Replace(moved, `\"resolved_repo\":\"sjawhar/legion\"`, `\"resolved_repo\":\"acme/widgets\"`, 1)
+		var envelope struct {
+			Payload string `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(moved), &envelope); err != nil {
+			t.Fatalf("decode the move's envelope: %v", err)
+		}
+		// Dispatch stores the event as the envelope's payload carries it.
+		stored = envelope.Payload
 		key = project + "-3"
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 			if servedBootCall(t, w, r, project) {
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids") {
+				readsMu.Lock()
+				reads = append(reads, r.URL.Query().Get("ids"))
+				readsMu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Query().Get("ids") != "9015" {
+					_, _ = io.WriteString(w, `[]`)
+					return
+				}
+				_, _ = io.WriteString(w, "["+stored+"]")
 				return
 			}
 			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
 				// The admission event of an issue not yet recorded is prepared as Dispatch's
 				// row of the issue shows it now: as the move left it.
 				w.Header().Set("Content-Type", "application/json")
-				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": "Captured workflow issue",
+				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": viewTitle,
 					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
 					t.Errorf("write Dispatch issue: %v", err)
 				}
@@ -2270,7 +2414,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: github.url,
+			githubAPI: github.url, owedRest: testOwedPassRest,
 		}))
 	}()
 	t.Cleanup(func() {
@@ -2316,6 +2460,16 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if want := "refs/heads/legion/" + key; creates[0].ref != want {
 				t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
 			}
+			readsMu.Lock()
+			read := slices.Clone(reads)
+			readsMu.Unlock()
+			if !slices.Equal(read, []string{"9015"}) {
+				t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
+			}
+			admitted := issueInStore(t, cfg.PostgresDSN, key)
+			if admitted == nil || admitted.Title != viewTitle {
+				t.Fatalf("the admitted record of %s = %+v, want the title %q of Dispatch's view of it", key, admitted, viewTitle)
+			}
 			return
 		}
 		if time.Now().After(deadline) {
@@ -2341,7 +2495,7 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		}))
 	}()
 	select {
@@ -2367,7 +2521,7 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: repositoriesGitHub(t),
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		}))
 	}()
 	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")
@@ -2464,17 +2618,27 @@ func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, pro
 }
 
 // workflowDispatch is workflowConfig's board (dispatchBoard): the calls every boot makes
-// (servedBootCall) and an empty listing of issues, and any other call of the daemon's fails the
-// test.
+// (servedBootCall), an empty listing of issues, and the read of one issue the boot makes of each
+// running issue for its links (readLinksAtBoot), which Dispatch answers with the issue linking
+// nothing; any other call of the daemon's fails the test.
 func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		if !ofIssue {
+			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
+		}
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
+			}
+		case r.Method == http.MethodGet && ofIssue && key != "" && !strings.Contains(key, "/"):
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
+				t.Errorf("write Dispatch issue %s: %v", key, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
@@ -2567,6 +2731,9 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
+	if serveFixtureRank(t, w, r, project, nil) {
+		return true
+	}
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
 		strings.HasSuffix(r.URL.Path, "/gated-steps") {
 		w.WriteHeader(http.StatusNoContent)
@@ -2577,8 +2744,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/role-holders") {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}

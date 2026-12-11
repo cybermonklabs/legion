@@ -276,26 +276,26 @@ func underDirectory(root, dir string) bool {
 	return filepath.IsLocal(relative)
 }
 
-// excludeLimit bounds how much of the shared clone's .git/info/exclude excludeCodegraphDirectory
-// reads: an exclude file a person or a tool wrote can pass gitdirLimit's 4 KiB, and one past a
-// MiB is no list of patterns anyone keeps, so it is refused rather than read whole into memory.
+// excludeLimit bounds how much of a clone's .git/info/exclude excludeCodegraphDirectory reads: an
+// exclude file a person or a tool wrote can pass gitdirLimit's 4 KiB, and one past a MiB is no
+// list of patterns anyone keeps, so it is refused rather than read whole into memory.
 const excludeLimit = 1 << 20
 
 // excludeCodegraphDirectory appends ".codegraph/" to cloneDir's ".git/info/exclude" unless a
 // line already matches it exactly, so repeated provisioning of the same clone writes it once. A
 // missing .git or info directory is made at 0700, and a missing exclude file at 0600.
 //
-// The file is on the issue's volume, which every role of the pod writes, and the call runs under
-// whatever Provision's caller holds: the tmux daemon's outbox, with the repository's store lock
-// held, which every later provision and removal of the repository waits on. So it is opened once,
-// read and appended to through that one descriptor, and opened as rolefile.OpenRegular opens a file
-// a role can write: a symlink there is refused rather than followed, which would grow whatever file
-// the link names, and a fifo or a device is refused rather than waited on, in its open or its read.
-// A directory, or a file larger than excludeLimit, is refused too, each naming the file. The clone
-// and the two directories between it and the file are opened the same way, without following a
-// link (rolefile.OpenDirectory), each under the descriptor of the one above it, so a link a role
-// leaves at .git or at info is refused as one at the file is, and nothing below the clone is
-// reached by a path a role could swap between two opens.
+// A role can write the file and the directories above it, and every call runs while something
+// waits on it: whatever waits on a store lock its caller holds, or a role's start. So the file is
+// opened once, read and appended to through that one descriptor, and opened as
+// rolefile.OpenRegular opens a file a role can write: a symlink there is refused rather than
+// followed, which would grow whatever file the link names, and a fifo or a device is refused
+// rather than waited on, in its open or its read. A directory, or a file larger than excludeLimit,
+// is refused too, each naming the file. The clone and the two directories between it and the file
+// are opened the same way, without following a link (rolefile.OpenDirectory), each under the
+// descriptor of the one above it, so a link a role leaves at .git or at info is refused as one at
+// the file is, and nothing below the clone is reached by a path a role could swap between two
+// opens.
 func excludeCodegraphDirectory(cloneDir string) error {
 	excludePath := filepath.Join(cloneDir, ".git", "info", "exclude")
 	dir, err := rolefile.OpenDirectory(unix.AT_FDCWD, cloneDir, cloneDir)
@@ -389,15 +389,11 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 	}, nil
 }
 
-// ReviewRoot is the directory under stateDir that holds every reviewer's clone, each at
-// <owner>/<name>/<issue> below it (ReviewLocation): under tmux the daemon's state directory, and
-// in a pod the issue's volume, where every role but the reviewer has it covered
-// (internal/launcher's role-init).
+// ReviewRoot locates retired review clones for cleanup. Pod roles cannot see this directory.
 func ReviewRoot(stateDir string) string { return filepath.Join(stateDir, "reviews") }
 
-// ReviewLocation is the reviewer's own clone of issue's repository (ProvisionReviewClone),
-// <state>/reviews/<owner>/<name>/<issue>: beside the shared clone and the issue's workspace, and
-// under neither, so no other role's work reaches it. It refuses what Location refuses.
+// ReviewLocation locates a retired review clone for cleanup. New reviews use
+// the existing issue workspace.
 func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
 	located, err := Location(stateDir, repository, issue)
 	if err != nil {
@@ -406,31 +402,8 @@ func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string)
 	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), filepath.Base(located.Dir)), nil
 }
 
-// IssueWorkspace is the issue's own workspace (Location) when dir is a reviewer's clone
-// (ReviewLocation) of that issue, read out of dir's path alone as locationOf reads a workspace's,
-// and dir itself otherwise: the reviewer's LEGION_WORKSPACE is its clone, and what works the
-// issue's workspace whichever role's variable it reads — a pod launcher's git lock sweep, and its
-// read of whether the workspace was made again since a session was written — works the workspace
-// this answers.
-func IssueWorkspace(dir string) string {
-	stateDir := stateDirOf(dir)
-	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
-	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
-	if err != nil {
-		return dir
-	}
-	if review, err := ReviewLocation(stateDir, repository, filepath.Base(dir)); err != nil || review != dir {
-		return dir
-	}
-	located, err := Location(stateDir, repository, filepath.Base(dir))
-	if err != nil {
-		return dir
-	}
-	return located.Dir
-}
-
 // stateDirOf is the state directory of a path layoutDepth below it: a workspace, a shared clone
-// or a reviewer's clone.
+// or a retired review clone an earlier build kept.
 func stateDirOf(dir string) string {
 	for range layoutDepth {
 		dir = filepath.Dir(dir)

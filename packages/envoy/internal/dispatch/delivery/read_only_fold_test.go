@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -60,12 +59,14 @@ var resultsHeadsReads = []resultsHeadsRead{
 // answers: the one that passes them to a read's statement as its parameters
 // (headsStatement.query), and the branch reads, which read no pull_request_heads row and read a
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
-// (Branches.ReadCommitOnBranch). A function is named by its name, and a method as Type.Method.
+// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch).
+// A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
-	"Branches.ReadCommitOnBranch",
+	"Branches.PrefetchDefaultBranchCommit",
+	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",
 }
@@ -114,6 +115,7 @@ var processHolds = map[string][]string{
 // statement, or one that does not end with the read's registered text (resultsHeadsRead.text): a
 // statement only a read-only read sends, before or beside its one, fails here.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
+	t.Parallel()
 	source := parsePackageSource(t)
 
 	keeping := source.keepingTypes()
@@ -217,6 +219,7 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 		}
 		for _, history := range foldHistories() {
 			t.Run(history.name, func(t *testing.T) {
+				t.Parallel()
 				pool, ctx, attributor, answers := foldSetup(t, history.steps)
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
@@ -583,8 +586,10 @@ func (q foldQuestion) String() string {
 // second answer's read time with the third's none: the request then holds two answers, and every
 // read of the merged row reads it under rule 0 where the writer's path reads AttributionRuleVersion.
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
+	t.Parallel()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
 			pool, ctx, attributor, answers := foldSetup(t, history.steps)
 			if held, runs := len(answers.columns.repo), foldAnswerRuns(history.steps); held != runs {
 				t.Errorf("the request holds %d answers, want %d, at most three for each run of its answers for one pull request equal in every "+
@@ -1127,7 +1132,7 @@ func foldColumn[T any](value *T) string {
 // foldRead asks question of its read on q, through attributor, with answers: the pool and the
 // request's answers for the read-only read, and the oracle's transaction and none for the
 // writer's.
-func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
+func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answers HeadAnswers, question foldQuestion) (string, error) {
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":

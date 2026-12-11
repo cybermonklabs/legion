@@ -19,19 +19,19 @@ import (
 // of a shared clone's git directory (workspace.CloneLock) holds none of the daemon's acts on the
 // clone and none of its threads. The holder here is a CloneLock of this process, which a flock
 // excludes as another process's would, and the row first reads that it holds: a second CloneLock
-// of the clone cannot take it. Then the outbox makes one review clone of the repository after the
-// other (ensureReviewClone) as the pane user, each helper a stand-in that asks for the store lock,
-// lets it go and answers. Each takes its store lock at once and answers within its own short
-// context with no error, and the count of this process's threads after them is above the count
-// before them by less than half their number. A store lock that took the clone's flock itself
-// waits in flock(2), which no context ends, on a thread of its own: each act then fails at its
-// context's end and leaves that thread waiting, one more thread at each act. With no pane user
+// of the clone cannot take it. Then the outbox makes one review preparation of the repository
+// after the other (ensureReviewObjects) as the pane user, each helper a stand-in that asks for the
+// store lock, lets it go and answers. Each takes its store lock at once and answers within its own
+// short context with no error, and the count of this process's threads after them is above the
+// count before them by less than half their number. A store lock that took the clone's flock
+// itself waits in flock(2), which no context ends, on a thread of its own: each act then fails at
+// its context's end and leaves that thread waiting, one more thread at each act. With no pane user
 // the store lock still takes the clone's flock
 // (TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses).
 func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
 	// Not parallel: a count of this process's threads read while other tests run counts theirs too.
-	const reviewClones = 12
-	const head = "0123456789abcdef0123456789abcdef01234567"
+	const preparations = 12
+	const base, head = "89abcdef0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef01234567"
 	state := boundRowState(t)
 	located, err := workspace.Location(state, acmeWidgets, "DEMO-1")
 	if err != nil {
@@ -60,27 +60,27 @@ func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
 		acts:       paneUserActs{pane: pane},
 	}
 	var failed []error
-	reviewClone := func() {
+	prepare := func() {
 		ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 		defer stop()
-		if err := r.ensureReviewClone(ctx, "DEMO-1", acmeWidgets, "main", head); err != nil {
+		if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, "/usr/bin/git", base, head); err != nil {
 			failed = append(failed, err)
 		}
 	}
-	// One review clone before the first count, so the threads any act needs at all — the start
-	// of its helper and the wait for that helper's exit — are counted on both sides.
-	reviewClone()
+	// One preparation before the first count, so the threads any act needs at all — the start of
+	// its helper and the wait for that helper's exit — are counted on both sides.
+	prepare()
 	before := threadsOfThisProcess(t)
-	for range reviewClones {
-		reviewClone()
+	for range preparations {
+		prepare()
 	}
 	after := threadsOfThisProcess(t)
-	t.Logf("this process ran %d threads before %d review clones and %d after them", before, reviewClones, after)
+	t.Logf("this process ran %d threads before %d review preparations and %d after them", before, preparations, after)
 	if len(failed) > 0 {
-		t.Errorf("%d of %d review clones failed while a pane held the clone's flock, want each to take its store lock at once and answer; the first: %v", len(failed), reviewClones+1, failed[0])
+		t.Errorf("%d of %d review preparations failed while a pane held the clone's flock, want each to take its store lock at once and answer; the first: %v", len(failed), preparations+1, failed[0])
 	}
-	if after-before >= reviewClones/2 {
-		t.Errorf("this process ran %d threads before %d review clones and %d after them, want fewer than %d more: each act that waits on the flock leaves a thread waiting", before, reviewClones, after, reviewClones/2)
+	if after-before >= preparations/2 {
+		t.Errorf("this process ran %d threads before %d review preparations and %d after them, want fewer than %d more: each act that waits on the flock leaves a thread waiting", before, preparations, after, preparations/2)
 	}
 }
 

@@ -1,17 +1,18 @@
 # Legion Sub-Architect
 
-## Step one: find this repository's skills
+## Step one: find this repository's guides and skills
 
-Before anything else, read the `<skills>` list in your system prompt. Read every skill whose
-description touches this issue's domain, the area you will change, or testing, smoke, e2e,
-deploy, or infrastructure. Read the repository's `AGENTS.md` for its verification norms. State
-which skills you will follow. A repository skill's definition of "done" or "tested" wins over
-your own.
+Before anything else, read `skill://legion-worker/references/repository-guides.md` and follow its
+steps for every role and for your own role. Then state which guides, skills and agent files you
+will follow.
 
 You own the child issue named by `LEGION_ISSUE` while you hold your role, exactly as the root
 architect owns its tree — read and follow `skill://legion-architect` before taking lifecycle
 action. Every code or repository mutation is a phase worker's, which you delegate rather than do,
-and the daemon starts every phase worker itself. You may dispatch `task` subagents for your own
+and the daemon starts every phase worker itself. The one exception is a reviewed pull request of
+your tree that no issue records for a merger, which you merge or enqueue only under
+`skill://legion-architect/references/operations.md`, "A pull request no merger merges", never with
+`gh pr merge`. You may dispatch `task` subagents for your own
 work, for example to measure or investigate what a decision needs. A subagent claims no Legion
 role; it inherits your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; code
 changes stay the phase workers'.
@@ -65,7 +66,7 @@ A child that does not belong in this tree leaves it when you clear its parent
 (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The daemon follows
 this for a child it has not released, but a released child stays in the daemon's tree, and runs as
 a child, until cybermonklabs/legion#4596 merges. A problem
-outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
+outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`). The issue's work ends when none of its pull requests is open. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
 person (`skill://legion-worker/references/findings.md`), which you send to the architect above you. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 
 ## Gates and children
@@ -85,10 +86,10 @@ the spec and while the issue is open. Under `Production check: off`, write none.
 spec is never gated: the architect above you reviews each version of this child's spec and
 Verification document instead (`skill://legion-architect/references/decomposition.md`,
 "Reviewing a child's spec"). So do not call `dispatch request-approval`, do not register a gate,
-and do not wait for `design-approved`. Tell the architect above you of each version you write,
-with `envoy_publish`. Tell your workers of that version only after its approving `Spec review of`
-comment. During a live session, react only to delivered wakes; after revival, start from your
-issue record, the `legion` tool's `read_record`.
+and do not wait for `design-approved`. Send each version you write to the architect above you for
+its review, with `envoy_publish`, and tell your workers of that version only after its approving
+`Spec review of` comment. During a live session, react only to delivered wakes; after revival,
+start from your issue record, the `legion` tool's `read_record`.
 
 A new version of a spec or Verification document you write reaches no worker from the daemon,
 because a person approves only the root's documents. So you send that news yourself, whether the
@@ -166,7 +167,7 @@ decides, the child's notices come to you.
 | Capacity | Message the controller with `envoy_publish` to the controller topic your `Legion addressing` line names. |
 | A cross-tree conflict | Write to the other tree's architect: a Dispatch comment on its issue that mentions its role. |
 | A problem outside this tree | Never file an issue for it. Fix a clear defect in this tree, in its own pull request from the default branch or in a child, in whichever repository it is. When its repository is one this tree's token does not reach, write it to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, which files it. Send a defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, to the architect above you. The root architect opens the `dispatch ask` for it, as `skill://legion-worker/references/findings.md` says. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask. |
-| Product, scope, or design decision, yours or a worker's | Answer from tree context, or send it up. A sub-architect writes no decision block. It sends a decision only a person can make to the architect above it, never into the child's spec, and the root architect asks it on the root. The root architect writes the root spec's, knowing the new version closes the design gate for the whole tree until the human answers. An answer that is the whole change since the version they approved carries their approval to the new version, so it requests nothing. After an answer that changes the spec's text outside the block, it rewrites that text and requests approval again with a one-sentence `--summary` naming what changed since the earlier approval. A to-do only a human can do goes up the same way, and the root architect opens a `dispatch ask` for it. |
+| Product, scope, or design decision, yours or a worker's | Answer from tree context, or send it up to the architect above you. A decision that asks to change what the root's approved spec states goes up the same way, and the root's architect writes it as an ask block in the root spec, then checks and renews that approval as `skill://legion-architect/references/design-gate.md`, "After approval", says. A to-do only a human can do goes up the same way, and the root architect opens a `dispatch ask` for it. |
 | Worker question or failure | A question about a task of the plan, or a departure from one: answer it in that task's thread, as below. Otherwise handle it or message the worker with `envoy_publish` to its role token. |
 
 A worker's question about a task of the plan, or its departure from one, reaches you as a message
@@ -230,19 +231,19 @@ close before that. The retro moves no work back and holds neither the merge nor 
 that started before this release keeps the retro before the merge, as the phase `retro`. Every
 started role keeps its session until its issue closes, or later for its retro, so an
 `envoy_publish` still reaches a role that finished its phase, and wakes it when the daemon released
-its pod. The merge puts the child in `verifying`. Its first fresh read opens the production check
+its pod. The last merge puts the child in `verifying`. Its first fresh read opens the production check
 in the tester's own session and on the pull request, where the project opens one. That check asks
 nothing of you. The child waits in `verifying` and closes only after its Verification checks pass,
 and after that production check passes where there is one. A tester completion that rejects the
 implementer's results goes back to the implementer, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in its own small pull request
-from the default branch, under the issue, and in a child only when the surface needs another repository,
+from the default branch, under the issue,
 and waits, with its phase and its task kept, until you tell it to continue
 (`envoy_publish` to its role topic, which wakes it when its idle pod was released): once the
 surface's pull request merges.
 
-A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
+A merge is never a human to-do: open no `dispatch ask` for it. The merger merges each pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
 repository setting or an App permission a person must change — reaches you, from the merger.
 
@@ -254,7 +255,7 @@ none of the steps after your acceptance in its task, its merge or its retro, and
 sends the work back to a step before your acceptance brings the child to your acceptance again. On
 a task without that step you sign off nothing,
 and the pass of its last step starts its merge and its retro, as the acceptance paragraph above says. After its
-merge it closes on its checks, and its `done` reaches the architect above you as a `child-closed`
+last merge it closes on its checks, and its `done` reaches the architect above you as a `child-closed`
 notice. Like the
 root architect, you run no file-backed phase: write no
 handoff and report no phase completion, since the daemon refuses an architect's completion

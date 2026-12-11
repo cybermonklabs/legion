@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/ArtifactV2"
+    },
+    "excerpt": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "ref_key": {
+      "type": "string"
+    },
+    "to_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind"
+  ],
+  "type": "object"
+}

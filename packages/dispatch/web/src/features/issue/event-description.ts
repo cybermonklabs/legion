@@ -165,6 +165,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Kept a decision";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
+    case "references.published":
+      return `References published from version ${event.payload.version}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
     case "project.controller_changed":
@@ -175,6 +177,19 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return [
         event.payload.previous_answer === undefined ? "Ask answered: " : "Answer changed: ",
         askQuestionProse(event),
+      ];
+    case "ask.rewriting":
+    case "ask.rewrite_failed":
+      // The question as the agent wrote it, which the rewrite keeps as its original: a text of
+      // the record, drawn by the one reader of an event's line (`SentenceParts`).
+      return [
+        event.type === "ask.rewriting" ? "Ask rewrite started: " : "Ask rewrite failed: ",
+        eventProse(
+          event,
+          "payload.rewrite.original.body",
+          event.payload.rewrite.original.body,
+          textSourceOf("ask", event.payload.id, event.issue_key)
+        ),
       ];
     case "ask.edited":
       return ["Ask edited: ", askQuestionProse(event)];
@@ -272,6 +287,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `Removed ${event.payload.artifact.name}`;
+    case "document.retired":
+      return `Retired ${event.payload.name}`;
     case "artifact.approved":
       return `Approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":

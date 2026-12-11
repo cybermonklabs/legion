@@ -110,15 +110,25 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_C
 // pairs are written last on purpose (runtime.SpendAttributesVariable).
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
+// launcherOwned are the variables a pod's launcher sets itself on every role it starts, and no
+// pane is told by anything of Legion's: leakguard.BytecodeCheckerVar, the bytecode pair of the
+// shared leak check a pod's install built (internal/launcher's bytecodeCheckerEnv). A pane has no
+// such install, and its guard holds the check it finds to that pair wherever the name is set, so
+// no launch spec (ownedNames), operator's pane variable or provider key (CheckOperatorNames) may
+// set it. It stays out of runtimeOwned, which is exactly what panePairs sets. Its name begins
+// LEGION_, so no pane inherits it from the daemon's environment either (PaneEnvironment).
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
+
 // ownedNames is every variable a launch spec may not set: the ones the runtime sets on some pane
 // itself, the composed ones, whose value is the operator's to begin and the runtime's to finish,
-// and PATH, which the launch composes itself (launchPath) from the launcher directory, the spec's
-// PathDirs and the operator's PATH, so a spec's own would reach no pane. The shared refusal reads
-// one set (runtime.ValidateSpawnSpec). PATH rides no pair, so it is no runtimeOwned name; the
-// operator's pane variable of that name is theirs to set (`runtime.tmux.pane_env`).
+// the ones only a pod's launcher sets (launcherOwned), and PATH, which the launch composes itself
+// (launchPath) from the launcher directory, the spec's PathDirs and the operator's PATH, so a
+// spec's own would reach no pane. The shared refusal reads one set (runtime.ValidateSpawnSpec).
+// PATH rides no pair, so it is no runtimeOwned name; the operator's pane variable of that name is
+// theirs to set (`runtime.tmux.pane_env`).
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{"PATH": true}
-	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
+	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
 		}
@@ -173,12 +183,11 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 	return nil
 }
 
-// workspaceDir is where spec's agent works, under the daemon's state directory: the issue's jj
-// workspace the daemon provisioned (WorkspaceDir), or, for the reviewer, the reviewer's own clone
-// of the issue the daemon made at `<state_dir>/reviews/<owner>/<repo>/<issue>`
-// (workspace.ReviewLocation), which no other role's pane works in (workspace/reviewgit.go), each
-// of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
-// made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
+// workspaceDir is the workspace spec's agent works, under the daemon's state directory, which its
+// pane is told as LEGION_WORKSPACE: the issue's jj workspace the daemon provisioned
+// (WorkspaceDir), which must exist; for a configuration with no repository,
+// `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no checkout,
+// `<state_dir>/controller`, made here. Every pane starts in its workspace.
 // The two it makes are the pane's own working directory, so under a pane user each is 02770 of
 // that user's group (paneuser.Modes.SharedDir), one an earlier run left included; without one
 // each is made by os.MkdirAll alone, as it has always been, and one that stands keeps its mode
@@ -209,17 +218,10 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		}
 		return dir, nil
 	}
-	missing := "the issue's workspace was never provisioned"
-	if spec.Role == claim.RoleReviewer {
-		if dir, err = workspace.ReviewLocation(r.stateDir, spec.Repository, spec.Issue); err != nil {
-			return "", err
-		}
-		missing = "the reviewer's own clone of the issue was never provisioned"
-	}
 	info, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("workspace %s does not exist: %s", dir, missing)
+		return "", fmt.Errorf("workspace %s does not exist: the issue's workspace was never provisioned", dir)
 	case err != nil:
 		return "", fmt.Errorf("the workspace: %w", err)
 	case !info.IsDir():
@@ -228,9 +230,9 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	return dir, nil
 }
 
-// WorkspaceDir is the directory a pane of issue's role starts in under the state directory
-// stateDir (workspaceDir, whose `cd` is the pane's first command): the issue's jj workspace of
-// repository at `<state_dir>/workspaces/<owner>/<repo>/<issue>` (workspace.Location), and
+// WorkspaceDir is the issue workspace under the state directory stateDir that every pane of
+// issue's roles starts in and is told as LEGION_WORKSPACE (workspaceDir): the issue's jj workspace
+// of repository at `<state_dir>/workspaces/<owner>/<repo>/<issue>` (workspace.Location), and
 // `<state_dir>/workspaces/<issue>` for a configuration with no repository. It reads and makes
 // nothing. The workflow engine names it in every task it composes (workflow.Config.WorkspaceDir,
 // which the daemon reads from here).

@@ -3,7 +3,7 @@
 import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
-import type { Issue, SearchResult } from "../web/src/api/types";
+import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
 import { setLiveSessions } from "./agents";
@@ -12,10 +12,13 @@ import {
   createPriority,
   createProject,
   createProjectDocument,
+  getArtifact,
   getArtifactText,
+  getIssue,
   syncArchitectureSource,
 } from "./api";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
+import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -48,7 +51,7 @@ import {
   SESSION_TITLE,
   seedReferenceWorld,
 } from "./reference-surfaces";
-import { searchPath } from "./search";
+import { searchable, searchPath } from "./search";
 import { expect, type Locator, test } from "./test";
 import { asUser, signIn } from "./users";
 import { NO_MATCH } from "./writing-boxes";
@@ -130,17 +133,29 @@ test("the three triggers select their own kinds and keyword search answers first
       .poll(() => pickerRows(parties))
       .toEqual([`Agents: ${SESSION_TITLE}`, `Roles: ${ROLE_TOKEN}`]);
 
-    // A text match beginning with the number cannot outrank the issue with that number.
+    // A text match beginning with the number cannot outrank the issue with that number. The match
+    // is searchable first, so the ranking is read with it in the answer.
     const number = world.target.key.split("-")[1];
-    await createIssue({ project: "CORE", title: `${number} reasons to warm the cache` });
+    const reasons = await createIssue({
+      project: "CORE",
+      title: `${number} reasons to warm the cache`,
+    });
+    await searchable("reasons", "issue", reasons.key);
     const numbered = await openFresh(field, `#${number}`);
     await expect.poll(() => firstRow(numbered)).toBe(`Issues: ${world.target.title}`);
 
+    // Six documents that name the key, each searchable before the key is typed, so the ranking
+    // is read with them in the answer.
+    const notes: string[] = [];
     for (let index = 0; index < 6; index++) {
-      await createProjectDocument("CORE", {
+      const { artifact } = await createProjectDocument("CORE", {
         content: `Notes on ${world.target.key} and ${world.target.key}.`,
         name: `Cache notes ${index}`,
       });
+      notes.push(artifact.id);
+    }
+    for (const id of notes) {
+      await searchable("notes", "document", id);
     }
     const graph = await openFresh(field, `[[${world.target.key}`);
     await expect.poll(() => firstRow(graph)).toBe(`Issues: ${world.target.title}`);
@@ -885,6 +900,8 @@ for (const trigger of ["@", "#", "[["] as const) {
   }) => {
     const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n`);
     const candidates = new Map<string, string>();
+    // The issues `#` and the documents `[[` find by their words, from the search.
+    const searched: { id: string; kind: SearchResultKind }[] = [];
     for (const suffix of ["alpha", "beta"]) {
       const title = `Keyboard ${suffix}`;
       if (trigger === "@") {
@@ -892,13 +909,19 @@ for (const trigger of ["@", "#", "[["] as const) {
       } else if (trigger === "#") {
         const issue = await createIssue({ project: "CORE", title });
         candidates.set(`Issues: ${title}`, `dispatch://${issue.key}`);
+        searched.push({ id: issue.key, kind: "issue" });
       } else {
         const { artifact } = await createProjectDocument("CORE", {
           content: "A document the keyboard can pick.\n",
           name: `${title}.md`,
         });
         candidates.set(`Documents: ${artifact.name}`, `dispatch://CORE/artifact/${artifact.slug}`);
+        searched.push({ id: artifact.id, kind: "document" });
       }
+    }
+    // Each is searchable before the row types its words.
+    for (const { id, kind } of searched) {
+      await searchable("Keyboard", kind, id);
     }
     if (trigger === "@") {
       await setLiveSessions(
@@ -909,20 +932,41 @@ for (const trigger of ["@", "#", "[["] as const) {
       );
     }
 
+    // mentionOptions (packages/dispatch/web/src/features/refs/party-options.ts) sorts agents by
+    // last_seen descending, then title. fake-envoy.ts gives these sessions tied timestamps,
+    // so alpha precedes beta. Equal search matches follow updated_at desc after the score in
+    // packages/envoy/internal/dispatch/api/search.go.
+    const expected = trigger === "@" ? [...candidates.keys()] : [...candidates.keys()].reverse();
+    // Autosave can make the typed query find this spec and its own issue, which the picker lists
+    // after the candidates: the issue, then its spec.
+    const autosaved: string[] = [];
+    if (trigger !== "@") {
+      const host = await getIssue(document.owner.issue);
+      autosaved.push(`Issues: ${host.title}`);
+      if (trigger === "[[") {
+        const spec = await getArtifact(document.id);
+        autosaved.push(`Documents: ${spec.name}`);
+      }
+    }
+
     await openSpec(page, document.owner.issue, ANCHOR);
     await placeCaret(page, "after", ANCHOR);
     await page.keyboard.press("Enter");
     await page.keyboard.type(`${trigger}Keyboard`);
     const list = refPicker(page);
     const rows = list.getByRole("option");
+    // Require the exact candidate prefix, with only the complete host tail allowed after it.
     await expect
-      .poll(async () => new Set(await pickerRows(list)))
-      .toEqual(new Set(candidates.keys()));
+      .poll(async () => doorRowsFault(await pickerRows(list), expected, autosaved), {
+        message: `the ${trigger} door's rows`,
+      })
+      .toBeUndefined();
     await expect(rows.first()).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
-    // One read is safe here: the poll above settled both rows, and the selection moved already.
-    const picked = candidates.get((await pickerRows(list))[1]);
+    // The exact candidate prefix keeps the second row a candidate even if the host tail arrives later.
+    const selected = (await pickerRows(list))[1];
+    const picked = candidates.get(selected);
     if (picked === undefined) throw new Error("The selected row was not a seeded reference");
     await page.keyboard.press("Enter");
     await expect(list).toHaveCount(0);

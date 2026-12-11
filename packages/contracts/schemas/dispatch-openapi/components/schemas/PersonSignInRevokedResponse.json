@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "state": {
+      "type": "string"
+    },
+    "tokens_ended": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "state",
+    "tokens_ended"
+  ],
+  "type": "object"
+}

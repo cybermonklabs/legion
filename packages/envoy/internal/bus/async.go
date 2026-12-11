@@ -172,6 +172,11 @@ type window struct {
 	// request reads the connection's state (observeToSend). It is nil outside tests: a row sets it
 	// to hold a reconnect's handshake at that moment.
 	requestSubscribed atomic.Pointer[func()]
+	// requestDeadlineSet, when set, runs with the deadline a Request's read of the connection's
+	// state takes (observeToSend), as soon as the request sets it. It is nil outside tests: a row
+	// checks when the request answered against that deadline, and not against a clock read of its
+	// own made before the request set it.
+	requestDeadlineSet atomic.Pointer[func(deadline time.Time)]
 	// requestWaitBegins, when set, runs as a Request's wait for its answer begins, with the inbox's
 	// replies, before the wait takes any of them. It is nil outside tests: a row sets it to hold a
 	// reconnect's handshake once the stream's answer is waiting in replies.
@@ -399,9 +404,12 @@ func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error
 	// it whenever it is recorded (acknowledged).
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
-	future, err := w.js.PublishMsgAsync(&nats.Msg{Subject: subject, Data: data}, options...)
+	// nats.go writes the options' headers into msg before it sends, so a refusal of msg names the
+	// size the send weighed, the Nats-Msg-Id included (refused).
+	msg := &nats.Msg{Subject: subject, Data: data}
+	future, err := w.js.PublishMsgAsync(msg, options...)
 	if err != nil {
-		return nil, w.unsent(err, len(data))
+		return nil, w.unsent(err, msg)
 	}
 	return func() error { return w.acknowledged(future, subject, sentAt, signal) }, nil
 }
@@ -473,22 +481,25 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	// from here on, is the loss this request answers.
 	ended := w.lifeEnded()
 	inbox := w.conn.NewInbox()
-	replies := make(chan *nats.Msg, requestReplies)
-	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
-	if err != nil {
-		return nil, w.unsent(err, len(data))
-	}
 	msg := &nats.Msg{
 		Subject: subject,
 		Reply:   inbox,
 		Data:    data,
 		Header:  nats.Header{nats.MsgIdHdr: []string{opts.MsgID}},
 	}
+	replies := make(chan *nats.Msg, requestReplies)
+	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
+	if err != nil {
+		return nil, w.unsent(err, msg)
+	}
 	if subscribed := w.requestSubscribed.Load(); subscribed != nil {
 		(*subscribed)()
 	}
 	timeout := cmp.Or(opts.Timeout, publishAcknowledgementTimeout)
 	deadline := time.Now().Add(timeout)
+	if set := w.requestDeadlineSet.Load(); set != nil {
+		(*set)(deadline)
+	}
 	before, err := w.observeToSend(deadline)
 	if err != nil {
 		endReplies(inboxSub, false)
@@ -502,7 +513,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	sentAt := time.Now()
 	if err := w.conn.PublishMsg(msg); err != nil {
 		endReplies(inboxSub, false)
-		return nil, w.unsent(err, len(data))
+		return nil, w.unsent(err, msg)
 	}
 	return func() error {
 		// The inbox ends with the wait, on this goroutine only once the wait took a reply that
@@ -831,17 +842,17 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 	}
 }
 
-// unsent names nats.go's refusal to send a message of size bytes: ErrUnavailable when the
+// unsent names nats.go's refusal to send sent, the message it was handed: ErrUnavailable when the
 // connection is not connected (the client keeps no reconnect buffer, so nats.go sends nothing then)
-// or more acknowledgements are pending than nats.go takes, and otherwise as refused names it. A
-// refusal while nats.go reconnects is named ErrReconnecting (Reconnecting), and still wraps
-// ErrUnavailable: its text is `bus: NATS is reconnecting`, which says the bus is reconnecting
-// rather than that a buffer is full.
-func (w *window) unsent(err error, size int) error {
+// or more acknowledgements are pending than nats.go takes, and otherwise as refused names it, which
+// names a refusal past the server's max payload with sent's size. A refusal while nats.go
+// reconnects is named ErrReconnecting (Reconnecting), and still wraps ErrUnavailable: its text is
+// `bus: NATS is reconnecting`, which says the bus is reconnecting rather than that a buffer is full.
+func (w *window) unsent(err error, sent *nats.Msg) error {
 	if !w.current() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) ||
 		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded) ||
 		errors.Is(err, nats.ErrTooManyStalledMsgs) {
 		return Reconnecting(fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
 	}
-	return w.client.refused(err, size)
+	return w.client.refused(err, sent)
 }

@@ -17,21 +17,23 @@ import (
 )
 
 // workspaceActs is every act the outbox makes on a workspace of this daemon's host: a provision,
-// the reviewer's own clone of an issue, the removal of each, the read of why a workspace needs
+// the preparation of the commits a reviewer's launch reads in the issue's shared clone, the
+// removal of a workspace and of a retired review clone, the read of why a workspace needs
 // provisioning, and the warm-up of a provisioned workspace's codegraph index. The daemon's own
 // are paneActs, built once at boot and handed to newOutbox; a test that builds the outbox by hand
 // puts a stand-in of its own in their place.
 //
-// A provision and a review clone log lines as they go, which the act relays to log, the plain
-// logger its caller hands it, within the bound every act's lines are held to (paneuser.Relay):
-// the act keeps that bound itself, in the daemon's own process as in a helper of the pane user's.
+// A provision logs lines as it goes, and so does a review preparation as the pane user (its wait
+// for the shared clone's lock), which the act relays to log, the plain logger its caller hands
+// it, within the bound every act's lines are held to (paneuser.Relay): the act keeps that bound
+// itself, in the daemon's own process as in a helper of the pane user's.
 //
 // CloneLockAcross is the lock across processes of the shared clone at clone that the daemon takes
 // itself, after its own store lock of that clone (cloneLocks), or nil where the daemon takes none.
 // Which one it is belongs to the acts, as every other choice between the two modes does.
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func() (string, error), log paneuser.Lines) (workspace.Workspace, error)
-	ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin, log paneuser.Lines) error
+	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
 	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error
 	RemoveReview(ctx context.Context, dir string) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
@@ -39,12 +41,24 @@ type workspaceActs interface {
 	CloneLockAcross(clone string) sync.Locker
 }
 
-// reviewOrigin is the way to GitHub a review clone's act is handed for the fetch of a head the
-// shared clone lacks: URL is the repository that head is fetched from, and Token mints the token
-// the fetch presents, called when the fetch runs and not before. The act writes that token to a
-// one-shot credential under the directory it makes a provision's in (credentialDir).
-// The zero reviewOrigin names no way to origin, and a head the shared clone lacks is then refused
-// rather than fetched.
+// reviewObjects is what one preparation of a reviewer's launch commits works on
+// (outbox.ensureReviewObjects): the issue's workspace on this host, whose shared clone's object
+// store takes the commits (located), the compiled Git the reviewer reads with, which runs every
+// command of the preparation (git), the two commits the launch reads (base and head), and the
+// store lock of that shared clone, which the preparation holds while it runs (store).
+type reviewObjects struct {
+	located    workspace.Workspace
+	git        string
+	base, head string
+	store      sync.Locker
+}
+
+// reviewOrigin is the way to GitHub a review preparation is handed for the fetch of a commit the
+// shared clone lacks: URL is the repository that commit is fetched from, and Token mints the
+// token the fetch presents, called when the fetch runs and not before. The act writes that token
+// to a one-shot credential under the directory it makes a provision's in (credentialDir).
+// The zero reviewOrigin names no way to origin, and a commit the shared clone lacks is then
+// refused rather than fetched.
 type reviewOrigin struct {
 	URL   string
 	Token func() (string, error)
@@ -92,14 +106,20 @@ type ownActs struct {
 }
 
 // runner is how an act made in this process runs git and jj: the tools boot resolved, on the PATH
-// boot read, so that a program one of them starts for itself — git's own git-remote-https — is
-// found where boot looked and not wherever this process's PATH points at the moment. Acts that
-// name no PATH, as the acts a test builds with newPaneActs may, run them on this process's own.
+// boot read (runnerOf).
 func (a ownActs) runner() workspace.Runner {
+	return a.runnerOf(a.tools)
+}
+
+// runnerOf runs tools, each by its absolute path, on the PATH boot read, so that a program one of
+// them starts for itself — git's own git-remote-https — is found where boot looked and not
+// wherever this process's PATH points at the moment. Acts that name no PATH, as the acts a test
+// builds with newPaneActs may, run them on this process's own.
+func (a ownActs) runnerOf(tools map[string]string) workspace.Runner {
 	if a.path == "" {
-		return workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, a.tools)
+		return workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools)
 	}
-	return workspace.NewRunnerIn(procgroup.NoReaper, append(os.Environ(), "PATH="+a.path), workspace.CommandTimeout, a.tools)
+	return workspace.NewRunnerIn(procgroup.NoReaper, append(os.Environ(), "PATH="+a.path), workspace.CommandTimeout, tools)
 }
 
 // credentialDir is where a provision's one-shot GitHub credential is made under stateDir: the
@@ -129,24 +149,20 @@ func (a ownActs) Provision(ctx context.Context, request workspace.Request, token
 	return workspace.Provision(ctx, a.runner(), request)
 }
 
-// ProvisionReview makes the reviewer's own clone request names, or brings the one there to the
-// head under review (workspace.ProvisionReviewClone), once it has made the directories above it
-// (ensureReviewLayout). A head the shared clone lacks is fetched by way of origin, its token
-// written to a one-shot credential under the directory a provision under stateDir makes its own
-// in (credentialDir), so request's Origin is the act's to make, an origin over the two
-// (workspace.OriginWithToken). So is request's Log: the clone's lines are relayed to log
-// (paneuser.Relay).
-func (a ownActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin, log paneuser.Lines) error {
-	if err := ensureReviewLayout(request.Dir, paneuser.Modes{}); err != nil {
-		return err
-	}
+// PrepareReview fills the shared object store of review's workspace with its base and head where
+// it lacks them (workspace.PrepareReviewObjects), holding review's store lock while it runs and
+// running every command through review's compiled Git. A commit the store lacks is fetched by way
+// of origin, its token written to a one-shot credential under the directory a provision under
+// stateDir makes its own in (credentialDir), an origin over the two (workspace.OriginWithToken).
+// The preparation logs nothing of its own, so log hears nothing here.
+func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
+	review.store.Lock()
+	defer review.store.Unlock()
+	var fetch workspace.ReviewOrigin
 	if origin.URL != "" {
-		request.Origin = workspace.OriginWithToken(origin.URL, origin.Token, a.credentialDir(stateDir))
+		fetch = workspace.OriginWithToken(origin.URL, origin.Token, a.credentialDir(stateDir))
 	}
-	relay := paneuser.NewRelay(log)
-	defer relay.End()
-	request.Log = relay.Line
-	return workspace.ProvisionReviewClone(ctx, a.runner(), request)
+	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
 }
 
 // Remove takes the workspace off this host (workspace.Remove), holding store for every step on
@@ -162,11 +178,10 @@ func (ownActs) CloneLockAcross(clone string) sync.Locker {
 	return workspace.CloneLock(clone)
 }
 
-// RemoveReview takes the reviewer's own clone at dir off this host
-// (workspace.RemoveReviewClone), which the removal of its issue's workspace does with the
-// workspace. It holds nothing of the daemon's: the clone's only writer is its reviewer, which is
-// not running when its issue's linger has expired. A directory that is not there is nothing to
-// remove.
+// RemoveReview takes the retired review clone at dir, one an earlier build kept for the issue's
+// reviewer, off this host (workspace.RemoveReviewClone), which the removal of its issue's
+// workspace does with the workspace. It holds nothing of the daemon's: no reviewer works in such
+// a clone any more. A directory that is not there is nothing to remove.
 func (ownActs) RemoveReview(_ context.Context, dir string) error {
 	return workspace.RemoveReviewClone(dir)
 }
@@ -206,12 +221,13 @@ func (ownActs) WarmCodegraphIndex(_ context.Context, _, dir string) error {
 }
 
 // paneUserActs is the acts of a deployment that names a pane user. The clones and the workspaces
-// belong to that user and the daemon may not write them, so each act runs in `legion worker-shim
-// host` as that user and the daemon answers the helper's questions while it runs: the
+// belong to that user and the daemon may not write them, so each act on them runs in `legion
+// worker-shim host` as that user and the daemon answers the helper's questions while it runs: the
 // repository's store lock, the place it bounds checkouts by and the GitHub App token stay the
 // daemon's, and the token travels on the one pipe between them, never in the helper's argv or
-// its environment. The directories above a clone, a workspace and a reviewer's own clone stay
-// the daemon's to make, which each provision makes before the helper runs (ensureLayout).
+// its environment. The directories above a clone and a workspace stay the daemon's to make,
+// which each provision makes before the helper runs (ensureLayout). A retired review clone is the
+// daemon's own, and its removal runs in this process (RemoveReview).
 type paneUserActs struct {
 	// pane is the Unix user the panes run as, whose switch every act runs through.
 	pane *paneuser.Deployment
@@ -265,24 +281,19 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 	return located, nil
 }
 
-// ProvisionReview makes the reviewer's own clone request names, or brings the one there to the
-// head under review, once it has made the directories above it (ensureReviewLayout). The shared
-// clone it is made from and the clone it makes are the pane user's, so the helper runs it
-// (workspace.ProvisionReviewClone) and asks for the store lock, a checkout place and — for the
-// fetch of a head only origin holds — the token, as a provision does, written to a one-shot
+// PrepareReview fills the shared object store of review's workspace with its base and head where
+// it lacks them. The shared clone is the pane user's, so the helper runs the preparation
+// (workspace.PrepareReviewObjects) through review's compiled Git, the one tool it is told, and
+// asks for the store lock, after which it takes the clone's own lock as its owner, and — for the
+// fetch of a commit only origin holds — the token, as a provision does, written to a one-shot
 // credential under the directory a provision under stateDir makes its own in (credentialDir).
 // What it logs reaches log, within the bound PaneAct holds every act's lines to.
-func (a paneUserActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin, log paneuser.Lines) error {
-	if err := ensureReviewLayout(request.Dir, a.pane.Modes()); err != nil {
-		return err
-	}
+func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {
 	asked := paneuser.WorkspaceRequest{
-		Act: paneuser.ActReview, Tools: a.tools,
-		Repo: request.Repo.String(), Issue: request.Issue, DefaultBranch: request.DefaultBranch,
-		Workspace: paneuser.WorkspaceAt{Clone: request.Clone},
-		Review:    request.Dir, Head: request.Head,
+		Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": review.git},
+		Workspace: WorkspaceAt(review.located), Base: review.base, Head: review.head,
 	}
-	answers := PaneAnswers{Store: request.StoreLock, Slot: request.CheckoutSlot, Log: log}
+	answers := PaneAnswers{Store: review.store, Log: log}
 	if origin.URL != "" {
 		asked.OriginURL, asked.CredentialDir, answers.Token = origin.URL, a.credentialDir(stateDir), origin.Token
 	}
@@ -312,17 +323,16 @@ func (paneUserActs) CloneLockAcross(string) sync.Locker {
 	return nil
 }
 
-// RemoveReview takes the reviewer's own clone at dir off this host
-// (workspace.RemoveReviewClone), which the removal of its issue's workspace does with the
-// workspace. It holds nothing of the daemon's: the clone's only writer is its reviewer, which is
-// not running when its issue's linger has expired. The clone and every file below it are the
-// pane user's, which the daemon may not delete, so the helper removes it; a directory that is not
-// there is nothing to remove, there as in the daemon's own process (ownActs.RemoveReview).
-func (a paneUserActs) RemoveReview(ctx context.Context, dir string) error {
-	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveReview, Tools: a.tools, Review: dir},
-		PaneAnswers{})
-	return err
+// RemoveReview takes the retired review clone at dir, one an earlier build kept for the issue's
+// reviewer, off this host (workspace.RemoveReviewClone), which the removal of its issue's
+// workspace does with the workspace, in this process as ownActs.RemoveReview does. Every such
+// clone was made by a daemon of an earlier build as its own user, which ran with no pane user,
+// under `reviews`, which no row of the state directory's table hands to the pane user
+// (tmux.StateDirLayout): the pane user writes nothing there, so no pane can have left an entry of
+// its own for this removal to follow, and the clone and every file below it are the daemon's to
+// delete. A directory that is not there is nothing to remove.
+func (paneUserActs) RemoveReview(_ context.Context, dir string) error {
+	return workspace.RemoveReviewClone(dir)
 }
 
 // Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
@@ -390,15 +400,13 @@ func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir stri
 }
 
 // ensureLayout makes the directories above located's clone and workspace — `workspaces/<owner>/`,
-// `workspaces/<owner>/<repo>/` and `repos/github.com/<owner>/` — and ensureReviewLayout those
-// above the issue's reviewer clone — `reviews/<owner>/` and `reviews/<owner>/<repo>/`
-// (workspace.ReviewLocation) — with the mode and group every directory a pane writes in gets
-// (paneuser.Modes.SharedDir), leaving one that is already there as it is. The roots above them
-// are the boot's (paneuser.PrepareStateDir); these name a repository, so each is made when its
-// first issue is provisioned or first reviewed. They are the daemon's to make, at the mode and
-// group both users share, before the helper runs: the helper makes its own clone, workspace or
-// review clone under them as the pane user, and a layout directory that user made first would
-// belong to it alone.
+// `workspaces/<owner>/<repo>/` and `repos/github.com/<owner>/` — with the mode and group every
+// directory a pane writes in gets (paneuser.Modes.SharedDir), leaving one that is already there as
+// it is. The roots above them are the boot's (paneuser.PrepareStateDir); these name a repository,
+// so each is made when its first issue is provisioned. They are the daemon's to make, at the mode
+// and group both users share, before the helper runs: the helper makes its own clone or workspace
+// under them as the pane user, and a layout directory that user made first would belong to it
+// alone.
 //
 // Those roots are directories the pane user writes, so a pane may put a symlink of its own
 // where one of these stood. Under a pane user each is made with a mkdir under a descriptor of
@@ -413,10 +421,6 @@ func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir stri
 // as the daemon has always made them, and neither mode nor group of one that stands is changed.
 func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
 	return madeLayout(modes, filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone))
-}
-
-func ensureReviewLayout(review string, modes paneuser.Modes) error {
-	return madeLayout(modes, filepath.Dir(filepath.Dir(review)), filepath.Dir(review))
 }
 
 // madeLayout makes each of dirs, in the order given, giving the ones it made the mode and group

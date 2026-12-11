@@ -25,14 +25,13 @@ import {
   replyToCommentBlock,
   syncArchitectureSource,
 } from "./api";
-import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   checkBlockId,
   checkStateOf,
   checkText,
-  decisionHeadings,
-  decisionsDocument,
+  decisionBlockId,
+  decisionsPart,
   OPEN_QUESTION_BLOCK_ID,
   planDocument,
   rewordedCheckText,
@@ -146,9 +145,9 @@ export async function awaitBlockAsk(issueKey: string, block: string): Promise<st
   }
 }
 
-/** The imported component model, the repository and the pull request the results are measured
- *  against, whose title attributes it to `issueKey`. */
-async function seedProjectSurroundings(issueKey: string, repository: string): Promise<void> {
+/** The fake GitHub's component model and `repository`, whose pull request merged at `HEAD_SHA`
+ *  under a title that attributes it to `issueKey`. */
+async function seedLandedRepository(issueKey: string, repository: string): Promise<void> {
   await seedFakeGithub({
     [ARCHITECTURE_REPO]: { contents: "read", files: ARCHITECTURE_MODEL, installation_id: 311 },
     [repository]: {
@@ -176,11 +175,47 @@ async function seedProjectSurroundings(issueKey: string, repository: string): Pr
       },
     },
   });
+}
+
+/** The imported component model, the repository and the pull request the results are measured
+ *  against, whose title attributes it to `issueKey`. */
+async function seedProjectSurroundings(issueKey: string, repository: string): Promise<void> {
+  await seedLandedRepository(issueKey, repository);
   await putArchitectureSource(PROJECT, { branch: "main", repo: ARCHITECTURE_REPO });
   const source = await syncArchitectureSource(PROJECT, ARCHITECTURE_REPO);
   if (source.last_error !== null) {
     throw new Error(`the component model did not import: ${source.last_error}`);
   }
+}
+
+/** The address of the seeded pull request of `repository`, which an issue links as its own and
+ *  the fake GitHub answers as merged at `HEAD_SHA` (`seedLandedRepository`). */
+function pullRequestUrl(repository: string): string {
+  return `https://github.com/${repository}/pull/${PULL_NUMBER}`;
+}
+
+/** `name` suffixed with a name of its own, for a seed's repository. The server keeps what it last
+ *  read of a repository - its default branch, or that the App cannot read it - for five minutes,
+ *  across rows, and the after-merge checks stand on that answer once the App is gone. A
+ *  repository of a seed's own is read afresh, while the App is installed, so no answer an earlier
+ *  row left behind decides them. */
+function freshRepository(name: string): string {
+  return `${name}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/** The landed merge alone, for a row that reads an issue's after-merge checks and nothing else of
+ *  the whole issue: `seedLandedRepository` in a repository of the issue's own
+ *  (`freshRepository`), and the issue linked to that repository and its pull request, so an
+ *  after-merge check compares with the default branch, which holds the merge at `HEAD_SHA`.
+ *  Answers the repository. */
+export async function seedLandedMerge(issueKey: string): Promise<string> {
+  const repository = freshRepository(WHOLE_REPO);
+  await seedLandedRepository(issueKey, repository);
+  await patchIssue(issueKey, {
+    external_links: [{ kind: "github_pr", url: pullRequestUrl(repository) }],
+    repo: repository,
+  });
+  return repository;
 }
 
 /** The sessions a seeded issue routes to, is claimed by and is subscribed by. A subscriber is a
@@ -200,16 +235,6 @@ export async function seedSessions(
       topics: [`notifications.dispatch.issue.${issueKey}.>`],
     }))
   );
-}
-
-/** The heading block of each decision, in document order: the block id
- *  `GET /api/v1/issues/{key}/decisions` answers each decision under. */
-async function decisionBlockIds(artifactId: string, count: number): Promise<string[]> {
-  const ids: string[] = [];
-  for (const heading of decisionHeadings(count)) {
-    ids.push(await blockId(artifactId, heading));
-  }
-  return ids;
 }
 
 /** One result per check, in the state `checkStateOf` names: a pass and a fail at the pull
@@ -281,7 +306,6 @@ export interface SeededSkeleton {
   readonly commentReplies: string[];
   readonly commentThreads: string[];
   readonly decisions: readonly string[];
-  readonly decisionsArtifactId: string;
   readonly key: string;
   readonly openQuestionAskId: string;
   readonly parentKey: string;
@@ -291,8 +315,8 @@ export interface SeededSkeleton {
 }
 
 /** One whole issue: a parent, every property the identity block draws, its children with one
- *  blocked and one done, its spec, Verification, plan and decisions documents, one result per
- *  check, its comment threads and two handoffs. */
+ *  blocked and one done, its spec with the planner's decisions in its `## Decisions` part, its
+ *  Verification and plan documents, one result per check, its comment threads and two handoffs. */
 export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededSkeleton> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   // `force` past the possible-duplicate guard: these titles are deliberately close to each other.
@@ -309,19 +333,13 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     title: shape.title,
   });
   const specArtifactId = issue.primary_artifact_id ?? "";
-  // The server keeps what it last read of a repository - its default branch, or that the App
-  // cannot read it - for five minutes, across rows, and the after-merge checks stand on that
-  // answer once the App is gone. A repository of this seed's own is read afresh here, while the
-  // App is installed, so no answer an earlier row left behind decides them.
-  const repository = `${shape.repository}-${crypto.randomUUID().slice(0, 8)}`;
+  const repository = freshRepository(shape.repository);
   await seedProjectSurroundings(issue.key, repository);
   await seedSessions(issue.key, [PLANNER, REVIEWER, TESTER]);
   await patchIssue(issue.key, {
     assignee: "alice",
     components: { ids: COMPONENT_IDS, mode: "explicit" },
-    external_links: [
-      { kind: "github_pr", url: `https://github.com/${repository}/pull/${PULL_NUMBER}` },
-    ],
+    external_links: [{ kind: "github_pr", url: pullRequestUrl(repository) }],
     labels: ["dispatch", "layout", "redesign"],
     priority: 1,
     repo: repository,
@@ -367,14 +385,25 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     asPlanner
   );
   await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "All of them." });
-  const decisions = await createIssueArtifact(issue.key, {
-    content: decisionsDocument({
-      askRef: `dispatch://${issue.key}/ask/${answered.id}`,
-      count: shape.decisions,
-      issueKey: issue.key,
-    }),
-    name: "decisions.md",
-  });
+  // The planner's decisions, each a `decision` block of the spec's `## Decisions` part: Dispatch
+  // refuses a document of decisions (409 `DECISIONS_ARE_NODES`).
+  await editArtifact(
+    specArtifactId,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: decisionsPart({
+            askRef: `dispatch://${issue.key}/ask/${answered.id}`,
+            count: shape.decisions,
+            issueKey: issue.key,
+          }),
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
   await recordSeededResults(issue.key, shape.checks, verification.artifact.id);
 
   const commentThreads: string[] = [];
@@ -407,8 +436,7 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     children: { blocked, done, keys: children },
     commentReplies,
     commentThreads,
-    decisions: await decisionBlockIds(decisions.artifact.id, shape.decisions),
-    decisionsArtifactId: decisions.artifact.id,
+    decisions: Array.from({ length: shape.decisions }, (_, index) => decisionBlockId(index + 1)),
     key: issue.key,
     openQuestionAskId: await awaitBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID),
     parentKey: parent.key,

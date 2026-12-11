@@ -7,11 +7,10 @@ import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { keyEvent } from "./marks-editor";
-import { pasteHtml, placeCaret, withDomGlobals } from "./paste";
-import { endOfParagraph, withTwoEditors } from "./two-editors";
+import { pressKey } from "./marks-editor";
+import { DOM_GLOBALS, drag, pasteHtml, placeCaret, withDomGlobals } from "./paste";
+import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
-const SHARED = { awareness: true, undo: "shared" } as const;
 const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
 const REFERENCE = "dispatch://EXAMPLE-1/artifact/file";
 const PICTURE = `![caption from the composer](${STORED})`;
@@ -32,28 +31,10 @@ function paste(view: EditorView, files: readonly File[], html = "", text = ""): 
   return event;
 }
 
-function drag(
-  view: EditorView,
-  type: "dragstart" | "drop",
-  dataTransfer: DataTransfer,
-  clientY = 0
-): DragEvent {
-  const event = new window.DragEvent(type, { cancelable: true });
-  // happy-dom's DragEvent does not supply the browser's drag payload and coordinates.
-  Object.defineProperties(event, {
-    dataTransfer: { value: dataTransfer },
-    clientX: { value: 0 },
-    clientY: { value: clientY },
-  });
-  view.dispatchEvent(event);
-  return event;
-}
-
 function dropFiles(view: EditorView, at: number, files: readonly File[]): DragEvent {
-  view.posAtCoords = () => ({ pos: at, inside: -1 });
   const data = new window.DataTransfer();
   for (const file of files) data.items.add(file);
-  return drag(view, "drop", data);
+  return drag(view, "drop", data, { inside: -1, pos: at });
 }
 
 function openChoice(view: EditorView): HTMLInputElement {
@@ -117,10 +98,8 @@ function start(handle: ProofEditorHandle, file = png(), at = GAP) {
   return { calls, picture: calls[0][0].picture };
 }
 
-function key(view: EditorView, chord: Parameters<typeof keyEvent>[0]): void {
-  const event = keyEvent(chord);
-  withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
-  expect(event.defaultPrevented).toBe(true);
+function key(view: EditorView, chord: Parameters<typeof pressKey>[1]): void {
+  expect(pressKey(view, chord).defaultPrevented).toBe(true);
 }
 
 function expectGap(doc: Node, picture: PendingPicture, block = 0, before = "catXha", after = "t") {
@@ -183,7 +162,7 @@ for (const { name, enter } of PICTURE_ENTRIES) {
         sync();
         expect(attrs(bob.state.doc)).toEqual(attrs(alice.state.doc));
       },
-      SHARED
+      SHARED_UNDO
     );
   });
 }
@@ -201,7 +180,7 @@ test("P1: the pending PNG stands at ha|t in both editors before settlement", asy
       sync();
       expectGap(bob.state.doc, picture);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -223,7 +202,7 @@ test("P2: settlement follows the node after a peer's split and rewrite", async (
       }
       expect(aliceHandle.getMarkdown()).not.toMatch(/pending-upload\\?:/);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -247,7 +226,7 @@ test("P4: refusal removes every copy in the same document change", async () => {
       sync();
       expect(attrs(bob.state.doc)).toEqual([]);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -306,7 +285,7 @@ for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
           expect(images(alice.state.doc)[0].pos).toBe(at);
         }
       },
-      { ...SHARED, blockSchema: serverBlockSchema }
+      { ...SHARED_UNDO, blockSchema: serverBlockSchema }
     );
   });
 }
@@ -326,7 +305,7 @@ test("P5: Retry puts the same address back before t, and settlement leaves one s
       expectGap(alice.state.doc, { ...picture, address: STORED });
       expect(calls).toHaveLength(1);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -349,7 +328,7 @@ for (const reason of ["the text was collected", "the editor no longer takes edit
         expect(alice.state.doc).toBe(before);
         expect(calls).toHaveLength(1);
       },
-      SHARED
+      SHARED_UNDO
     );
   });
 }
@@ -370,7 +349,7 @@ test("P9c: removal with no answer adds no undo step or reference", async () => {
       }
       expect(calls).toHaveLength(1);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -389,7 +368,7 @@ test("P10: a peer deletes the pending picture before settlement, and nothing com
       expect(alice.state.doc).toBe(before);
       expect(attrs(before)).toEqual([]);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -420,7 +399,7 @@ for (const lands of ["before undo", "after undo"] as const) {
         }
         expect(calls).toHaveLength(1);
       },
-      SHARED
+      SHARED_UNDO
     );
   });
 }
@@ -441,7 +420,7 @@ test("P15: typing before and after the picture is two different undo steps", asy
       key(alice, "Mod-z");
       expect(alice.state.doc.textContent).toBe(WORD);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -484,7 +463,7 @@ test("P16: a copied pending image and the moved original both settle in both edi
       expect(calls).toHaveLength(1);
       expect(peerCalls).toHaveLength(0);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -520,7 +499,7 @@ test("P17: equal file names have separate addresses and settle or retry independ
         pendingAttrs({ ...second, address: STORED }),
       ]);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -535,7 +514,7 @@ for (const type of ["application/pdf", "image/svg+xml", ""] as const) {
         expect(alice.state.doc.textContent).toBe(`catXha ${REFERENCE} t`);
         expect(aliceHandle.getMarkdown().trim()).toBe(`catXha ${REFERENCE} t`);
       },
-      SHARED
+      SHARED_UNDO
     );
   });
 }
@@ -552,7 +531,7 @@ test("P24: settlement after edit access is lost does not write the stored addres
       expect(alice.state.doc).toBe(before);
       expectGap(before, picture);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -576,7 +555,7 @@ test("P26: choosing a GIF in the empty line inserts there before the host call a
       expect(aliceHandle.resolvePendingPicture(picture.address, PICTURE)).toBe(true);
       expect(attrs(alice.state.doc)).toEqual([pendingAttrs({ ...picture, address: STORED })]);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -616,7 +595,7 @@ test("P27: cancel changes nothing and choosing the same file again is a new chan
       expect(calls[1].map(({ file }) => file)).toEqual([file]);
       expect(calls[1][0].picture.address).not.toBe(picture.address);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -644,7 +623,7 @@ for (const edit of ["types in the line", "deletes the line"] as const) {
         choose(openChoice(alice), [png()]);
         expect(calls).toHaveLength(1);
       },
-      SHARED
+      SHARED_UNDO
     );
   });
 }
@@ -663,7 +642,7 @@ test("P29: a JPEG drop uses the drop point even with the caret in code", async (
       const [{ picture }] = calls[0];
       expectGap(alice.state.doc, picture, 1, "left ", "right");
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -679,9 +658,8 @@ test("P30: dragging the document's own image moves it once without calling the h
       );
       const image = images(alice.state.doc)[0];
       alice.dispatch(alice.state.tr.setSelection(NodeSelection.create(alice.state.doc, image.pos)));
-      alice.posAtCoords = () => ({ pos: image.pos, inside: image.pos });
       const dataTransfer = new window.DataTransfer();
-      drag(alice, "dragstart", dataTransfer);
+      drag(alice, "dragstart", dataTransfer, { inside: image.pos, pos: image.pos });
       expect(alice.dragging).not.toBeNull();
       dataTransfer.items.add(png());
       // The editor's drop indicator uses block edges from DOM geometry, not posAtCoords.
@@ -690,8 +668,8 @@ test("P30: dragging the document's own image moves it once without calling the h
       first.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 20);
       other.getBoundingClientRect = () => new window.DOMRect(0, 30, 100, 20);
       const at = endOfParagraph(alice.state.doc, 1);
-      alice.posAtCoords = () => ({ pos: at, inside: -1 });
-      expect(drag(alice, "drop", dataTransfer, 50).defaultPrevented).toBe(true);
+      const drop = drag(alice, "drop", dataTransfer, { inside: -1, pos: at }, 50);
+      expect(drop.defaultPrevented).toBe(true);
       sync();
       for (const view of [alice, bob]) {
         expect(images(view.state.doc)).toHaveLength(1);
@@ -702,7 +680,7 @@ test("P30: dragging the document's own image moves it once without calling the h
       }
       expect(calls).toHaveLength(1);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -723,7 +701,7 @@ test("P31: files take precedence over ordinary HTML and plain text still pastes 
       expect(alice.state.doc.textContent).toBe(`${WORD}plain text`);
       expect(calls).toHaveLength(1);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -736,7 +714,7 @@ test("office paste: a PNG beside an HTML table pastes the cells without uploadin
       alice.dispatch(
         alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at, at + "Blank".length))
       );
-      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+      withDomGlobals(DOM_GLOBALS, () =>
         paste(
           alice,
           [png()],
@@ -754,7 +732,7 @@ test("office paste: a PNG beside an HTML table pastes the cells without uploadin
       sync();
       expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -764,7 +742,7 @@ test("office paste: a PNG beside Office body text pastes the text without upload
     ({ alice, aliceHandle, bob, sync }) => {
       const calls = host(aliceHandle);
       placeCaret(alice, GAP);
-      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+      withDomGlobals(DOM_GLOBALS, () =>
         paste(
           alice,
           [png()],
@@ -779,7 +757,7 @@ test("office paste: a PNG beside Office body text pastes the text without upload
       sync();
       expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -811,7 +789,7 @@ test("office paste: image-only whitespace ignores Office header text and uploads
       sync();
       expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -825,7 +803,7 @@ test("P32: paste keeps the selected text and inserts at the selection's end", as
       expect(calls).toHaveLength(1);
       expectGap(alice.state.doc, calls[0][0].picture);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -844,7 +822,7 @@ test("P34: paste creates a pending UUID without crypto.randomUUID", async () => 
         else Reflect.deleteProperty(crypto, "randomUUID");
       }
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -859,7 +837,7 @@ test("P35: settlement preserves the exact file name instead of the parsed captio
       ).toBe(true);
       expectGap(alice.state.doc, { address: STORED, name });
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -880,6 +858,6 @@ test("settlement, removal and Retry keep a destroyed editor unchanged", async ()
       sync();
       expect(server.getXmlFragment("prosemirror").toString()).toBe(before);
     },
-    SHARED
+    SHARED_UNDO
   );
 });

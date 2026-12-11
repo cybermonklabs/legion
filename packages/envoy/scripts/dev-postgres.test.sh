@@ -4,15 +4,16 @@
 # Proves dev-postgres.sh's reuse rule without Docker: a fake `docker` on PATH answers the inspects
 # the script makes from the scenario its environment describes, and records every invocation, so
 # each case asserts both what the script printed and every docker command it ran. A stale
-# `dispatch-pg` (any image but the pinned one, pgvector on PostgreSQL 18) is refused naming the
+# `dispatch-pg` (any image but the pinned one) is refused naming the
 # container, both images and, in order, the commands that list its databases, count the tables in
 # its dispatch database and their rows, dump them, check the dump's last comment, restore them into
 # a new container on the pinned image, list and count them again there, and remove the dump, while
 # the old container stays, stopped and renamed, its removal left to the person as the refusal's
 # last line of text; the script itself never stops, renames, removes, starts or creates anything
 # for it. A `dispatch-pg` on the pinned image is reused only where its server, read once it accepts
-# connections, preloads pg_stat_statements; one whose server does not is refused with the same
-# commands. The printed listing, dump, dump check, run and restore lines are replayed through bash
+# connections, preloads both pg_stat_statements and pg_textsearch and runs with
+# pg_textsearch.compress_segments off. A server missing either library, or with the compression on,
+# is refused with the same commands. The printed listing, dump, dump check, run and restore lines are replayed through bash
 # to prove they paste as they read.
 # Its `quote`, which prints those commands, is held to fixtures/shell-quote.json, the table
 # packages/dispatch's shellQuote test reads too, so the two copies of the rule cannot drift apart.
@@ -25,8 +26,8 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
-readonly pinned_id="sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215"
+readonly pinned_id="sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215"
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
@@ -35,7 +36,8 @@ readonly url="DATABASE_URL=postgres://postgres:dispatch@127.0.0.1:55432/dispatch
 
 # The fake docker. FAKE_CONTAINER=absent makes `container inspect` fail; otherwise the container
 # runs image FAKE_IMAGE_ID (created as FAKE_CONFIG_IMAGE) and is running when FAKE_RUNNING=true,
-# and its server accepts connections and preloads FAKE_PRELOAD (its shared_preload_libraries).
+# and its server accepts connections, preloads FAKE_PRELOAD (its shared_preload_libraries) and runs
+# with pg_textsearch.compress_segments FAKE_COMPRESSION.
 # The pinned image is present when FAKE_PINNED_PRESENT=true.
 cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -46,6 +48,7 @@ case "$1 $2" in
     case "$*" in
       *"{{.Image}}"*) printf '%s\n' "$FAKE_IMAGE_ID" ;;
       *"{{.State.Running}}"*) printf '%s\n' "$FAKE_RUNNING" ;;
+      *"{{json .Config.Cmd}}"*) printf '%s\n' "$FAKE_COMMAND" ;;
       *"{{.Config.Image}}"*) printf '%s\n' "$FAKE_CONFIG_IMAGE" ;;
       "container inspect dispatch-pg") printf '[{}]\n' ;;
       *) echo "fake docker: unexpected inspect: $*" >&2; exit 2 ;;
@@ -59,6 +62,7 @@ case "$1 $2" in
     case "$*" in
       *" pg_isready -h 127.0.0.1 -U postgres") printf '127.0.0.1:5432 - accepting connections\n' ;;
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf '%s\n' "$FAKE_PRELOAD" ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments") printf '%s\n' "$FAKE_COMPRESSION" ;;
       *) echo "fake docker: unexpected exec: $*" >&2; exit 2 ;;
     esac
     ;;
@@ -88,8 +92,8 @@ run_case() {
   : >"$calls"
   status=0
   env PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_PINNED_ID="$pinned_id" \
-    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements \
-    FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
+    FAKE_CONTAINER=present FAKE_PINNED_PRESENT=true FAKE_RUNNING=true FAKE_PRELOAD=pg_stat_statements,pg_textsearch FAKE_COMPRESSION=off \
+    FAKE_COMMAND='["-c","shared_preload_libraries=pg_stat_statements,pg_textsearch","-c","pg_textsearch.compress_segments=off"]' FAKE_IMAGE_ID="$pinned_id" FAKE_CONFIG_IMAGE="$pinned" \
     "$@" bash "$script" >"$out" 2>"$err" || status=$?
 }
 # Fails the case unless the script ran no docker command that changes anything.
@@ -98,10 +102,10 @@ read_only() {
 }
 
 run_case FAKE_CONTAINER=absent
-if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements" "$calls"; then
-  fail "no dispatch-pg: created from the pinned image, preloading pg_stat_statements"
+if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || ! grep -qxF "run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off" "$calls"; then
+  fail "no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off"
 else
-  printf 'PASS: no dispatch-pg: created from the pinned image, preloading pg_stat_statements, URL printed\n'
+  printf 'PASS: no dispatch-pg: created from the pinned image, preloading pg_stat_statements and pg_textsearch, compression off, URL printed\n'
 fi
 
 run_case
@@ -118,27 +122,36 @@ else
   printf 'PASS: a stopped dispatch-pg on the pinned image: started, not recreated\n'
 fi
 
-# A stopped dispatch-pg on the pinned image whose server preloads pg_stat_statements among other
-# modules: started, waited for, its shared_preload_libraries read from the server, then reused.
+# An old stopped container on the same image may have been created before the launch flag was
+# required. It must not be started on the image's compression-on default.
+run_case FAKE_RUNNING=false FAKE_COMMAND='["postgres"]'
+if [ "$status" -eq 0 ] || grep -q '^start ' "$calls" || ! grep -q 'created without pg_textsearch.compress_segments=off' "$err"; then
+  fail "a stopped dispatch-pg without the compression flag: refused without starting"
+else
+  printf 'PASS: a stopped dispatch-pg without the compression flag is refused without starting\n'
+fi
+
+# A stopped dispatch-pg on the pinned image with both libraries and an extra one: start it,
+# wait for it, read its shared_preload_libraries, then reuse it.
 readonly preload_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries"
-run_case FAKE_RUNNING=false FAKE_PRELOAD=auto_explain,pg_stat_statements
+run_case FAKE_RUNNING=false FAKE_PRELOAD='pg_textsearch, auto_explain, pg_stat_statements'
 started="$(grep -nxF "start dispatch-pg" "$calls" | cut -d: -f1 || true)"
 waited="$(grep -nxF "exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres" "$calls" | cut -d: -f1 || true)"
 read_at="$(grep -nxF "$preload_read" "$calls" | cut -d: -f1 || true)"
 if [ "$status" -ne 0 ] || [ "$(cat "$out")" != "$url" ] || grep -q '^run ' "$calls" || [ -z "$started" ] \
   || [ -z "$waited" ] || [ -z "$read_at" ] || [ "$started" -ge "$waited" ] || [ "$waited" -ge "$read_at" ]; then
-  fail "a stopped dispatch-pg on the pinned image preloading pg_stat_statements: started, waited for, its preload read, reused"
+  fail "a stopped dispatch-pg on the pinned image with both libraries: started, waited for, its preload read, reused"
 else
-  printf 'PASS: a stopped dispatch-pg on the pinned image preloading pg_stat_statements: started, waited for, shared_preload_libraries read, reused\n'
+  printf 'PASS: a stopped dispatch-pg on the pinned image with both libraries: started, waited for, shared_preload_libraries read, reused\n'
 fi
 
-# The stale container this script's previous pin made: pgvector on PostgreSQL 16. Its dump goes
+# A stale container from an earlier pin: pgvector on PostgreSQL 16. Its dump goes
 # under a TMPDIR with a space in it, so the printed redirects must quote their targets to paste.
 readonly backup="dispatch-pg-${old_pin_id:7:12}"
 readonly spaced_tmp="${temporary_dir}/tmp dir"
 mkdir -p "$spaced_tmp"
 readonly dump="${spaced_tmp}/${backup}.sql"
-readonly list_databases="docker exec dispatch-pg psql -U postgres -Atc 'select datname from pg_database where not datistemplate order by 1'"
+readonly list_databases="docker exec dispatch-pg psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1'"
 readonly count_dispatch="docker exec dispatch-pg psql -U postgres -d dispatch -Atc 'select count(*), coalesce(sum((xpath('\''/row/c/text()'\'', query_to_xml(format('\''select count(*) as c from %I.%I'\'', schemaname, tablename), false, true, '\'''\'')))[1]::text::bigint), 0) from pg_tables where schemaname = '\''public'\'''"
 readonly dump_command="docker exec dispatch-pg pg_dumpall -U postgres --clean --if-exists > '$dump'"
 readonly trailer_command="grep -c -x -- '-- PostgreSQL database cluster dump complete' '$dump'"
@@ -153,7 +166,7 @@ readonly sequence=(
   "$trailer_command"
   "docker stop dispatch-pg"
   "docker rename dispatch-pg $backup"
-  "docker run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements"
+  "docker run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 $pinned -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off"
   "$wait_ready"
   "docker exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - < '$dump'"
   "$list_databases"
@@ -182,8 +195,9 @@ in_order() {
 
 run_case TMPDIR="$spaced_tmp" FAKE_IMAGE_ID="$old_pin_id" FAKE_CONFIG_IMAGE="$old_pin"
 for want in \
-  "dev-postgres: dispatch-pg runs $old_pin (image $old_pin_id), not the pinned $pinned, which is pgvector on PostgreSQL 18, the version Dispatch's tests and dev databases run." \
+  "dev-postgres: dispatch-pg runs $old_pin (image $old_pin_id), not the pinned $pinned, which is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded." \
   "Keep the output of this" \
+  "It leaves out each database that refuses connections or that a cut-off drop left invalid, which pg_dumpall does not dump: the templates the Go tests keep are such databases, and the next test run makes them again." \
   "It counts the dispatch database alone; the check after the dump covers every database." \
   "Stop anything that writes to this container (a Dispatch server, a test run) before these counts and the dump" \
   "This prints 1 when pg_dumpall finished every database; if it prints 0 (a failed, cut or empty dump), stop here: the old container is still running and untouched." \
@@ -246,9 +260,9 @@ replayed_dump="$(replay "$printed_dump" </dev/null)"
 replayed_trailer="$(replay "$printed_trailer" </dev/null)"
 replayed_run="$(replay "$printed_run" </dev/null)"
 replayed_restore="$(replay "$printed_restore" </dev/null)"
-want_list="$(printf '%s\n' exec dispatch-pg psql -U postgres -Atc 'select datname from pg_database where not datistemplate order by 1')"
+want_list="$(printf '%s\n' exec dispatch-pg psql -U postgres -Atc 'select datname from pg_database where not datistemplate and datallowconn and datconnlimit <> -2 order by 1')"
 want_dump="$(printf '%s\n' exec dispatch-pg pg_dumpall -U postgres --clean --if-exists)"
-want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements)"
+want_run="$(printf '%s\n' run -d --name dispatch-pg --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432 "$pinned" -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off)"
 want_restore="$(printf '%s\n' exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - "$want_dump")"
 if [ -z "$printed_list" ] || [ -z "$printed_dump" ] || [ -z "$printed_trailer" ] || [ -z "$printed_run" ] \
   || [ -z "$printed_restore" ] || [ "$replayed_list" != "$want_list" ] || [ -n "$replayed_dump" ] \
@@ -281,39 +295,61 @@ else
   printf 'PASS: a stopped dispatch-pg on the old pin: refused, the sequence starts it, waits for it, then lists and dumps, nothing changed\n'
 fi
 
+# A container from the previous pin also needs replacement, even though it already runs PostgreSQL 18.
+readonly previous_pin="mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
+run_case FAKE_IMAGE_ID="${previous_pin##*@}" FAKE_CONFIG_IMAGE="$previous_pin"
+if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
+  || ! grep -qF "dispatch-pg runs $previous_pin (image ${previous_pin##*@}), not the pinned $pinned" "$err"; then
+  fail "a dispatch-pg on the previous PostgreSQL 18 image: refused"
+else
+  printf 'PASS: a dispatch-pg on the previous PostgreSQL 18 image: refused naming both images, nothing changed\n'
+fi
+
 # The container an older version made from postgres:16, when the pinned image has never been
 # pulled here: still refused, with the same sequence.
 run_case FAKE_IMAGE_ID="$stale_id" FAKE_CONFIG_IMAGE=postgres:16 FAKE_PINNED_PRESENT=false
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only \
-  || ! grep -qF "dispatch-pg runs postgres:16 (image $stale_id), not the pinned $pinned, which is pgvector on PostgreSQL 18" "$err" \
+  || ! grep -qF "dispatch-pg runs postgres:16 (image $stale_id), not the pinned $pinned" "$err" \
   || ! grep -qxF "dev-postgres:   docker rename dispatch-pg dispatch-pg-${stale_id:7:12}" "$err"; then
   fail "a postgres:16 dispatch-pg with no pinned image pulled: refused"
 else
   printf 'PASS: a postgres:16 dispatch-pg with the pinned image never pulled: refused with the dump-and-restore sequence, nothing changed\n'
 fi
 
-# A running dispatch-pg on the pinned image whose server preloads nothing, as one this script made
-# before it passed server_args does: its shared_preload_libraries read from the server, refused
-# (exit 1, no URL, nothing changed), naming the missing module, with the same dump-and-restore
-# sequence, whose `docker run` passes the preload; the old container stays, stopped, as its backup.
+# Refuse reuse on the pinned image when either library is absent, without changing the container.
+# The dump-and-restore sequence starts a replacement with both libraries and keeps the old backup.
 readonly pinned_backup="dispatch-pg-${pinned_id:7:12}"
 readonly pinned_sequence=("${sequence[@]//"$backup"/"$pinned_backup"}")
-run_case TMPDIR="$spaced_tmp" FAKE_PRELOAD=
-if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only || ! grep -qxF "$preload_read" "$calls" \
-  || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server does not preload pg_stat_statements (shared_preload_libraries is ''), which the priorities read's bound test" "$err" \
-  || [ -n "$(line_of "docker start dispatch-pg")" ] || [ "$(grep -cxF -- "dev-postgres:   $wait_ready" "$err")" -ne 1 ] \
-  || [ "$(tail -n1 "$err")" != "dev-postgres: The old container stays, stopped, as $pinned_backup; once Dispatch works on the new container, \`docker rm -v $pinned_backup\` deletes it and its data." ] \
+for preload in '' pg_stat_statements pg_textsearch; do
+  run_case TMPDIR="$spaced_tmp" FAKE_PRELOAD="$preload"
+  if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only || ! grep -qxF "$preload_read" "$calls" \
+    || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload')" "$err" \
+    || [ -n "$(line_of "docker start dispatch-pg")" ] || [ "$(grep -cxF -- "dev-postgres:   $wait_ready" "$err")" -ne 1 ] \
+    || [ "$(tail -n1 "$err")" != "dev-postgres: The old container stays, stopped, as $pinned_backup; once Dispatch works on the new container, \`docker rm -v $pinned_backup\` deletes it and its data." ] \
+    || ! in_order "${pinned_sequence[@]}"; then
+    fail "a running dispatch-pg on the pinned image preloading '${preload:-nothing}': refused with the dump-and-restore sequence, nothing changed"
+  else
+    printf "PASS: a running dispatch-pg on the pinned image preloading '%s': refused with the dump-and-restore sequence in order, nothing changed\n" "${preload:-nothing}"
+  fi
+done
+
+# Refuse reuse on the pinned image whose server runs with pg_textsearch's segment compression on,
+# which a container created before the script passed the setting does, with the same sequence.
+readonly compression_read="exec dispatch-pg psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments"
+run_case TMPDIR="$spaced_tmp" FAKE_COMPRESSION=on
+if [ "$status" -ne 1 ] || [ -s "$out" ] || ! read_only || ! grep -qxF "$compression_read" "$calls" \
+  || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server runs with pg_textsearch.compress_segments 'on', not off" "$err" \
   || ! in_order "${pinned_sequence[@]}"; then
-  fail "a running dispatch-pg on the pinned image preloading nothing: refused with the dump-and-restore sequence, whose run passes the preload, nothing changed"
+  fail "a running dispatch-pg on the pinned image with compression on: refused with the dump-and-restore sequence, nothing changed"
 else
-  printf 'PASS: a running dispatch-pg on the pinned image preloading nothing: refused with the dump-and-restore sequence in order, whose run passes the preload, nothing changed\n'
+  printf 'PASS: a running dispatch-pg on the pinned image with compression on: refused with the dump-and-restore sequence in order, nothing changed\n'
 fi
 
 # The same, stopped, with another module preloaded: the script starts it, as it starts any
 # dispatch-pg on the pinned image, to read its server, so the printed sequence starts nothing.
 run_case TMPDIR="$spaced_tmp" FAKE_RUNNING=false FAKE_PRELOAD=auto_explain
 if [ "$status" -ne 1 ] || [ -s "$out" ] || ! grep -qxF "start dispatch-pg" "$calls" || grep -qE '^(run|stop|rm|rename|create) ' "$calls" \
-  || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server does not preload pg_stat_statements (shared_preload_libraries is 'auto_explain')" "$err" \
+  || ! grep -qF "dev-postgres: dispatch-pg runs the pinned $pinned, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is 'auto_explain')" "$err" \
   || [ -n "$(line_of "docker start dispatch-pg")" ] || ! in_order "${pinned_sequence[@]}"; then
   fail "a stopped dispatch-pg on the pinned image preloading another module: started to be read, refused with the dump-and-restore sequence, which starts nothing"
 else
@@ -386,7 +422,7 @@ rig="${RIG:?}"
 bin="${PG_BINDIR:?}"
 cluster_of() { cat "${rig}/names/$1" 2>/dev/null; }
 start_cluster() {
-  "${bin}/pg_ctl" -D "${rig}/$1/data" -l "${rig}/$1/log" -w -o "-k ${rig}/$1 -c listen_addresses=" start >/dev/null
+  "${bin}/pg_ctl" -D "${rig}/$1/data" -l "${rig}/$1/log" -w -o "-k ${rig}/$1 -c listen_addresses= -c pg_textsearch.compress_segments=off" start >/dev/null
 }
 case "$1" in
   exec)
@@ -448,12 +484,13 @@ esac
 EOF
   chmod +x "${temporary_dir}/bin-pg/docker"
 
-  # Builds the old cluster (a dispatch database holding 25 rows), prints the refusal and replays
-  # every line it prints, in order, with the dump $1 (whole, empty or cut) makes. Writes what the
-  # dump check printed to move-$1.trailer, what the listing and the count printed against the old
-  # container before the dump to move-$1.before and against the new one after the restore to
-  # move-$1.after, and the rows the new container's issues table holds (none: no such table) to
-  # move-$1.rows.
+  # Builds the old cluster (a dispatch database holding 25 rows, and a database that refuses
+  # connections, as each template Dispatch's Go tests keep on the server does), prints the refusal
+  # and replays every line it prints, in order, with the dump $1 (whole, empty or cut) makes.
+  # Writes what the dump check printed to move-$1.trailer, what the listing and the count printed
+  # against the old container before the dump to move-$1.before and against the new one after the
+  # restore to move-$1.after, and the rows the new container's issues table holds (none: no such
+  # table) to move-$1.rows.
   replay_move() {
     local rig="${temporary_dir}/move-$1" line output restored=false cluster
     mkdir -p "${rig}/old" "${rig}/new" "${rig}/names"
@@ -461,10 +498,14 @@ EOF
     : >"${rig}.before"
     : >"${rig}.after"
     "${pg_bindir}/initdb" -D "${rig}/old/data" -U postgres -A trust -E UTF8 --locale=C >/dev/null
-    "${pg_bindir}/pg_ctl" -D "${rig}/old/data" -l "${rig}/old/log" -w -o "-k ${rig}/old -c listen_addresses=" start >/dev/null
+    "${pg_bindir}/pg_ctl" -D "${rig}/old/data" -l "${rig}/old/log" -w -o "-k ${rig}/old -c listen_addresses= -c pg_textsearch.compress_segments=off" start >/dev/null
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -qc "create database dispatch"
     "${pg_bindir}/psql" -h "${rig}/old" -U postgres -d dispatch -qc \
       "create table issues (key text primary key); insert into issues select 'DEV-' || g from generate_series(1, 25) g"
+    # pg_dumpall dumps no database that refuses connections, so a listing that named this one
+    # before the dump would miss it after the restore of a whole dump.
+    "${pg_bindir}/psql" -h "${rig}/old" -U postgres -q -c "create database kept_test_template" \
+      -c "alter database kept_test_template with allow_connections false"
     echo old >"${rig}/names/dispatch-pg"
     run_case TMPDIR="$rig" FAKE_IMAGE_ID="$old_pin_id" FAKE_CONFIG_IMAGE="$old_pin"
     while IFS= read -r line; do

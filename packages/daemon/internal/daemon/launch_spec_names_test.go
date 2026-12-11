@@ -33,9 +33,10 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // read by running the builders with every condition that adds one turned on: SpawnSpec for each
 // of Legion's roles, for a role the deployment defines and for the controller
 // (controllerSpawnSpec), with a git identity, with the stall limits in the daemon's environment
-// (stallLimitVariables), and with a reviewer's host launch, its head, its own clone and its git
-// (reviewerGit), whose numbered GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> are read as their
-// classes; the secrets are the launch secrets (launchSecrets) with each of them configured. So a
+// (stallLimitVariables), and with a reviewer's host launch, its two commits, their preparation and
+// the compiled git it reads with (reviewerEnvironment); a numbered GIT_CONFIG_KEY_<n> or
+// GIT_CONFIG_VALUE_<n> a builder carried would be read as its class. The secrets are the launch
+// secrets (launchSecrets) with each of them configured. So a
 // name a builder starts carrying fails here until the list has its line, and then the tmux
 // runtime's table test until the guide's table has its row; and a name no builder carries any more
 // fails here until its line is out, and then that test until its row is.
@@ -67,11 +68,14 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
-		identity:          func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) { return bot, nil },
-		hostWorkspaces:    true,
-		ensureWorkspace:   func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewHead:        func(context.Context, string) (string, error) { return strings.Repeat("a", 40), nil },
-		ensureReviewClone: func(context.Context, string, ghrepo.Repository, string, string) error { return nil },
+		identity:        func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) { return bot, nil },
+		hostWorkspaces:  true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
+		reviewCommits: func(context.Context, string) (string, string, error) {
+			return strings.Repeat("a", 40), strings.Repeat("b", 40), nil
+		},
+		prepareReview: func(context.Context, string, ghrepo.Repository, string, string, string) error { return nil },
+		reviewGit:     "/usr/bin/git",
 	}
 	claims := []supervise.Claim{{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController}}
 	for _, role := range append(slices.Clone(claim.Roles), checker.Name) {

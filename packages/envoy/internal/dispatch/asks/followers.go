@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Queryer is the pgx surface shared by *pgxpool.Pool and pgx.Tx for reads.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // Followed is what one follow wrote: whether the follower row is new, and what the follow holds
 // for the event its caller appends after it (graphstore.Uncaused): the session's node, and the
 // ask node's followed_by to the session where this follow marked the follower row. A caller that
@@ -83,13 +78,13 @@ func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.A
 	if !result.marked {
 		return followed, nil
 	}
-	relation := FollowedBy(askID, sessionID, true, who, result.since, event)
+	relation := followChange(askID, sessionID, true, who, result.since, event)
 	if event == graphstore.NoEvent {
 		followed.Uncaused.Tuples = append(followed.Uncaused.Tuples, graphstore.UncausedTuple{Tuple: relation})
 		return followed, nil
 	}
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{relation}); err != nil {
-		return Followed{}, fmt.Errorf("state that %q follows ask %q: %w", sessionID, askID, err)
+		return Followed{}, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
 	}
 	return followed, nil
 }
@@ -124,6 +119,9 @@ type followResult struct {
 // dated by the row's own `since`, as the old arm dates the edge; one that finds the row marked
 // already states nothing, so a session replying on an ask it follows appends no relation at all.
 // That relation is stated after the row: its time is the row's, which the insert gives it.
+// That followed_by changes the ask's node it goes out of (graphstore.Tuple's Changes), as a
+// pointer a request appends does, so a follow made for a run of the command bar names the ask
+// as changed by that run (store.WithRun); the following session's node is never marked.
 //
 // A follow whose cause comes later states no base attribute in that statement and holds the
 // node for the caller to cause under its event (graphstore.WriteArmsUncaused): no tuple may be
@@ -147,12 +145,12 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 		arms, params, err = graphstore.WriteArms(6, nodes, nil, nil)
 	}
 	if err != nil {
-		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q as %q: %w", askID, sessionID, err)
+		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", askID, err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
 	}
-	b.Queue(fmt.Sprintf("follow ask %q as %q", askID, sessionID), `
+	b.Queue(fmt.Sprintf("follow ask %q", askID), `
 		with followed as (
 			insert into ask_followers (ask_id, session_id, node_kind, node_address, since)
 			values ($1, $2,
@@ -191,6 +189,16 @@ func FollowedBy(askID, sessionID string, asserted bool, who model.Actor, at time
 		ToKind: graphstore.KindSession, ToID: sessionID,
 		At: at, Who: who, SourceEvent: event, Asserted: asserted,
 	}
+}
+
+// followChange is FollowedBy marked as changing the ask's node (graphstore.Tuple's Changes): the
+// relation a follow or an unfollow states, which a write made for a run names the ask's node
+// changed by. CatchUpFollower states what another build's follow or unfollow did, which no run
+// made, through FollowedBy alone.
+func followChange(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
+	relation := FollowedBy(askID, sessionID, asserted, who, at, event)
+	relation.Changes = true
+	return relation
 }
 
 // PlannedFollow is the follow of an ask by a session author as PlanFollowAuthor or
@@ -247,7 +255,7 @@ func PlanFollowNewAsk(askID string, author model.Actor, at time.Time) PlannedFol
 // states nothing of it. Queue holds the statement to the plan: a row it did not mark as the plan
 // read, or marked at another since, stops the write phase, since the fact the plan states would
 // not be that row's. An ask this transaction creates is planned by PlanFollowNewAsk, with no read.
-func PlanFollowAuthor(ctx context.Context, q RowQueryer, askID string, author model.Actor, at time.Time) (PlannedFollow, error) {
+func PlanFollowAuthor(ctx context.Context, q store.Queryer, askID string, author model.Actor, at time.Time) (PlannedFollow, error) {
 	if author.Kind != "session" || author.ID == "" {
 		return PlannedFollow{}, nil
 	}
@@ -261,7 +269,7 @@ func PlanFollowAuthor(ctx context.Context, q RowQueryer, askID string, author mo
 		from (select 1) one
 		left join ask_followers f on f.ask_id = $1::uuid and f.session_id = $2
 	`, askID, author.ID, graphstore.KindAsk).Scan(&named, &held, &marked, &since, &now); err != nil {
-		return PlannedFollow{}, fmt.Errorf("read the follow of ask %q by %q: %w", askID, author.ID, err)
+		return PlannedFollow{}, fmt.Errorf("read the follow of ask %q: %w", askID, err)
 	}
 	plan.Added = !held
 	if !graphstore.AddressFits(author.ID) || !named {
@@ -293,15 +301,15 @@ func (p PlannedFollow) Queue(b *store.WriteBatch, event int64) (graphstore.Uncau
 	}
 	held, err := queueFollow(b, p.askID, p.sessionID, p.who, p.at, since, event, func(got followResult) error {
 		if got.marked != p.marks || got.marked && !got.since.Equal(p.since) {
-			return fmt.Errorf("follow ask %q as %q: the statement marked the follower row %t at %s, the plan read %t at %s",
-				p.askID, p.sessionID, got.marked, got.since, p.marks, p.since)
+			return fmt.Errorf("follow ask %q: the statement marked the follower row %t at %s, the plan read %t at %s",
+				p.askID, got.marked, got.since, p.marks, p.since)
 		}
 		return nil
 	})
 	if err != nil || !p.marks {
 		return held, err
 	}
-	relation := FollowedBy(p.askID, p.sessionID, true, p.who, p.since, event)
+	relation := followChange(p.askID, p.sessionID, true, p.who, p.since, event)
 	if event == graphstore.NoEvent {
 		held.Tuples = append(held.Tuples, graphstore.UncausedTuple{Tuple: relation})
 		return held, nil
@@ -321,8 +329,9 @@ type Unfollowed struct {
 // Unfollow removes sessionID from askID's followers in the caller's transaction and reports
 // whether a row went. Where that row was marked, the ask node's followed_by to the session is its
 // record, and the unfollow states its end: a retraction made by who at at, held in Unfollowed for
-// the event the caller appends after the delete, as a follow holds its relation. An unmarked row
-// is answered by graph_edges' old arm, which its delete takes the edge out of with nothing more.
+// the event the caller appends after the delete, as a follow holds its relation, and marked as
+// changing the ask's node (graphstore.Tuple's Changes), as a follow's is. An unmarked row is
+// answered by graph_edges' old arm, which its delete takes the edge out of with nothing more.
 func Unfollow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.Actor, at time.Time) (Unfollowed, error) {
 	var marked bool
 	err := tx.QueryRow(ctx, `
@@ -333,11 +342,12 @@ func Unfollow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model
 		return Unfollowed{}, nil
 	}
 	if err != nil {
-		return Unfollowed{}, fmt.Errorf("unfollow ask %q as %q: %w", askID, sessionID, err)
+		return Unfollowed{}, fmt.Errorf("unfollow ask %q: %w", askID, err)
 	}
 	unfollowed := Unfollowed{Removed: true}
 	if marked {
-		unfollowed.Uncaused.Tuples = []graphstore.UncausedTuple{{Tuple: FollowedBy(askID, sessionID, false, who, at, graphstore.NoEvent)}}
+		retraction := followChange(askID, sessionID, false, who, at, graphstore.NoEvent)
+		unfollowed.Uncaused.Tuples = []graphstore.UncausedTuple{{Tuple: retraction}}
 	}
 	return unfollowed, nil
 }
@@ -368,11 +378,11 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 			return false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("mark the follow of ask %q by %q: %w", askID, sessionID, err)
+			return false, fmt.Errorf("mark the follow of ask %q: %w", askID, err)
 		}
 		nodes := []graphstore.Node{graphstore.SessionNode(sessionID, who, since, event)}
 		if err := graphstore.Write(ctx, tx, nodes, []graphstore.Tuple{FollowedBy(askID, sessionID, true, who, since, event)}); err != nil {
-			return false, fmt.Errorf("state that %q follows ask %q: %w", sessionID, askID, err)
+			return false, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
 		}
 		return true, nil
 	}
@@ -384,19 +394,19 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 		                   and t.to_kind = $5 and t.to_id = $2
 		                 order by t.seq desc limit 1), false)
 	`, askID, sessionID, graphstore.KindAsk, graphstore.TupleFollowedBy, graphstore.KindSession).Scan(&gone, &asserted); err != nil {
-		return false, fmt.Errorf("read the unfollow of ask %q by %q: %w", askID, sessionID, err)
+		return false, fmt.Errorf("read the unfollow of ask %q: %w", askID, err)
 	}
 	if !gone || !asserted {
 		return false, nil
 	}
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{FollowedBy(askID, sessionID, false, who, at, event)}); err != nil {
-		return false, fmt.Errorf("state that %q no longer follows ask %q: %w", sessionID, askID, err)
+		return false, fmt.Errorf("state that a session no longer follows ask %q: %w", askID, err)
 	}
 	return true, nil
 }
 
 // Followers lists askID's followers in the order they joined.
-func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollower, error) {
+func Followers(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
 	rows, err := db.Query(ctx, `
 		select session_id, since from ask_followers
 		where ask_id = $1

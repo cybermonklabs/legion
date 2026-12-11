@@ -138,11 +138,11 @@ func gitConfigPairsOf(t *testing.T, block []string) [][2]string {
 
 // The git gh runs takes of its caller's GIT_CONFIG_COUNT pairs only those the runtime itself sets,
 // key and value alike, a key cased otherwise matching as git matches it, and then
-// ghForcedGitConfig: http.sslVerify on and submodule recursion off. Every other pair the caller
-// names, a proxy, a CA, sslVerify off, a URL rewrite, an include, another credential helper, an
-// ssh command, another hooks path, or submodule recursion on, is dropped however it is cased or
-// scoped. A count past the pairs the environment holds reads the pairs there, and a count that is
-// no count reads none.
+// ghForcedGitConfig: http.sslVerify on and submodule recursion
+// off. Every other pair the caller names, a proxy, a CA, sslVerify off, a URL rewrite, an include,
+// another credential helper, an ssh command, another hooks path, or submodule recursion on, is
+// dropped however it is cased or scoped. A count past the pairs the environment holds reads the
+// pairs there, and a count that is no count reads none.
 func TestGhChildGitConfigKeepsOnlyTheRuntimesPairs(t *testing.T) {
 	t.Parallel()
 	runtime := sandbox.GitConfigPairs()
@@ -190,6 +190,31 @@ func TestGhChildGitConfigKeepsOnlyTheRuntimesPairs(t *testing.T) {
 	}
 }
 
+// The git gh runs reads the shared clone's persisted maintenance settings, without a role-only
+// environment. A caller's maintenance pairs are not runtime pairs and do not override the clone.
+func TestGhChildGitConfigKeepsPersistedCloneMaintenance(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on this machine")
+	}
+	repo := repositoryWith(t, []string{"gc.auto", "0"}, []string{"maintenance.auto", "false"})
+	pairs := append(sandbox.GitConfigPairs(), [2]string{"gc.auto", "1"}, [2]string{"maintenance.auto", "true"})
+	caller := append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, gitConfigEnviron(pairs)...)
+	env := ghChildEnviron(caller, nil)
+	for key, want := range map[string]string{"gc.auto": "0", "maintenance.auto": "false"} {
+		cmd := exec.Command("git", "config", "--get", key)
+		cmd.Dir = repo
+		cmd.Env = env
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git config --get %s under gh's environment: %v", key, err)
+		}
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("gh's git reads %s=%s, want the persisted %s", key, got, want)
+		}
+	}
+}
+
 // isolatedGit runs git with args in dir with no configuration file but the repository's own, and
 // fails the test when it fails.
 func isolatedGit(t *testing.T, dir string, args ...string) {
@@ -217,10 +242,11 @@ func repositoryWith(t *testing.T, settings ...[]string) string {
 // The git gh runs, under the environment `legion gh` hands it, reads the repository's own
 // configuration and its command line, and nothing a caller names otherwise: not the caller's
 // ~/.gitconfig, $XDG_CONFIG_HOME/git/config or the file its GIT_CONFIG_GLOBAL names, not its
-// GIT_CONFIG_PARAMETERS, and of its GIT_CONFIG_COUNT pairs only the runtime's. Each of those
-// names a proxy here, which would be handed the token gh's credential helper answers, and turns
-// submodule recursion on, which would fetch a submodule with its own configuration; the command
-// line holds the runtime's pairs and ghForcedGitConfig alone, recursion off among them.
+// GIT_CONFIG_PARAMETERS, and of its GIT_CONFIG_COUNT pairs only the runtime's
+// (ghChildGitConfig). Each of those names a proxy here, which would be handed the token gh's
+// credential helper answers, and turns submodule recursion on, which would fetch a submodule with
+// its own configuration; the command line holds the runtime's pairs and ghForcedGitConfig alone,
+// recursion off among them.
 func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {

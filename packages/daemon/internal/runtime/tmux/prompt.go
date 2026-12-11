@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// innerCommand is the OMP command the shim runs for spec: the launch prefix and invocation,
-// `--model` on the spec's model (runtime.SpawnSpec.OhMyPiModel, which says why every launch names
-// one), `--resume` on the recorded session file when resuming, RPC mode
-// (runtime-tmux.ts:414-431), and `--append-system-prompt` on promptFile, which Oh My Pi reads and
-// appends to its own system prompt. The model is one word quoted for the pane's shell where it
-// needs to be, and `@default`, which the shell reads as it stands, bare as every pane has named it.
+// innerCommand is the Oh My Pi command the shim runs for spec. It names the model and enters
+// RPC mode with the prompt file. A resume names the recorded session file, which launch resolves
+// for a resume by the file and by the id alike, and `--resume-in-cwd`, so the session runs in the
+// directory the pane starts it in (Runtime.workspaceDir) and not in the directory it was saved in
+// while that directory still exists. The daemon's boot gate refuses a configured Oh My Pi that does
+// not take the flag (internal/daemon's checkPaneResumeInCWD), so no pane is handed a flag its Oh My
+// Pi does not know. The flag picks the directory alone. The model is quoted when necessary, and
+// @default is bare.
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
 	model := spec.OhMyPiModel()
 	if model != runtime.OhMyPiDefaultModel {
@@ -19,18 +21,19 @@ func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, pr
 	}
 	resume := ""
 	if spec.ResumeSessionFile != "" {
-		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile)
+		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile) + " --resume-in-cwd"
 	}
 	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
 // shimCommand is what one pane's shell command is made of, filled in at the launch (spawn.go's
 // launch): the absolute tmux the daemon resolved and the socket of its private server; the PATH
-// the pane gets, "" for a pane with none; the workspace the agent runs in; this daemon's own
-// binary, the worker stream address its shim dials and the pane's boot token file; the
-// daemon-held directory the shim exports provider keys from, "" for a deployment with none; the
-// sudo and the pane user the pane switches to, both "" where panes run as the daemon's own user;
-// and the inner command the shim runs, already quoted for the pane's shell.
+// the pane gets, "" for a pane with none; the workspace the pane starts its agent in
+// (Runtime.workspaceDir); this daemon's own binary, the worker stream address its shim dials and
+// the pane's boot token file; the daemon-held directory the shim exports provider keys from, ""
+// for a deployment with none; the sudo and the pane user the pane switches to, both "" where
+// panes run as the daemon's own user; and the inner command the shim runs, already quoted for the
+// pane's shell.
 type shimCommand struct {
 	tmux           string
 	socket         string

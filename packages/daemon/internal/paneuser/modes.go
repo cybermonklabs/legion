@@ -200,15 +200,14 @@ func (m Modes) MakeDir(path string, mode fs.FileMode) error {
 // is where it names none: it is MakeDir under a pane user and MakeDirIfMissing without one. It is
 // the maker of each directory a pane works or keeps its own data in that the daemon makes — a
 // pane's working directory (the controller's, and an issue's where the project names no
-// repository), the `claude` directory and a claim's own Claude Code directory in it, and the
-// reviewer's git and the directory its shim stands in — each of which a deployment with no pane
-// user has always made with os.MkdirAll alone.
+// repository), and the `claude` directory and a claim's own Claude Code directory in it — each of
+// which a deployment with no pane user has always made with os.MkdirAll alone.
 //
 // Without a pane user, then, one that stands keeps its mode and its owner: a directory an
 // operator widened on purpose stays widened, and one another user owns fails no launch with a
 // chmod the kernel refuses. Under a pane user one an earlier run without a pane user left
 // owner-only is brought to the mode a pane enters it by, since a pane that cannot enter its
-// working directory, its Claude Code directory or the reviewer's git cannot run as it must.
+// working directory or its Claude Code directory cannot run as it must.
 func (m Modes) MakeDirForPaneUser(path string, mode fs.FileMode) error {
 	if m.paneUser {
 		return m.MakeDir(path, mode)
@@ -218,8 +217,8 @@ func (m Modes) MakeDirForPaneUser(path string, mode fs.FileMode) error {
 
 // MakeDirIfMissing makes the directory at path where nothing stands there and gives what it made
 // mode and the group a pane reads it by; a directory that stands keeps its mode and its group,
-// under a pane user and without. It is the maker of the layout above a clone, a workspace and a
-// reviewer's own clone (internal/daemon's ensureLayout), which an operator may have widened on
+// under a pane user and without. It is the maker of the layout above a clone and a workspace
+// (internal/daemon's ensureLayout), which an operator may have widened on
 // purpose and which the workspace helper makes its own directories under as the pane user: a
 // chown of one that user made would be refused, and the provision with it.
 //
@@ -237,8 +236,8 @@ func (m Modes) MakeDirIfMissing(path string, mode fs.FileMode) error {
 
 // WriteFile writes content as the file at path, at mode and in the group a pane reads it by: it
 // is how the daemon writes every file a pane reads — the secret files and the Claude Code MCP
-// configuration, the gh bundle's files, the provider keys', the launcher scripts and the
-// reviewer's git shim. A file is written whole or not at all: a temporary file of this writer's
+// configuration, the gh bundle's files, the provider keys' and the launcher scripts. A file is
+// written whole or not at all: a temporary file of this writer's
 // own in path's directory takes the content, the group and the mode, and is then renamed over
 // path, so a reader of path opens the old file or the new one and never a half-written one, at
 // the mode its reader needs and never at the 0600 the temporary file is made with; and a fifo, a
@@ -247,7 +246,7 @@ func (m Modes) MakeDirIfMissing(path string, mode fs.FileMode) error {
 //
 // The content is synced before the rename, so a file that is there after a crash holds what the
 // write put in it and not a tail of zeros. A program — a file whose mode gives any execute bit:
-// the launcher's wrappers and the reviewer's git shim — is written under syscall.ForkLock from
+// the launcher's wrappers — is written under syscall.ForkLock from
 // the open of its temporary file to its close, for the reason programfile.Write holds it: a pane
 // runs it the moment the rename lands, and Linux refuses to run a file that another process
 // holds open for writing, which every fork of this one does until its own exec. The content is

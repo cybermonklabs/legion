@@ -324,13 +324,14 @@ func environmentWith(additions map[string]string) []string {
 }
 
 // workspace makes one act on a workspace as this user: the provision, the removal, the read of
-// why a workspace needs provisioning, or the making or removal of the reviewer's own clone of an
-// issue (internal/workspace). Under a pane user the clones and the workspaces belong to this user and
-// the daemon writes none of them, so the whole act runs here, while what stays the daemon's —
-// the repository's store lock, the place it bounds checkouts by and the GitHub App token — is
-// asked for on this helper's own output and answered on its input (theDaemonsOwn). The lock of
-// the shared clone across processes is this user's, on a git directory of its own, so the act
-// takes it here, after the daemon's store lock (storeAndCloneLock).
+// why a workspace needs provisioning, or the preparation of the commits a reviewer's launch reads
+// in the issue's shared clone (internal/workspace). Under a pane user the clones and the
+// workspaces belong to this user and the daemon writes none of them, so the whole act runs here,
+// while what stays the daemon's — the repository's store lock, the place it bounds checkouts by
+// and the GitHub App token — is asked for on this helper's own output and answered on its input
+// (theDaemonsOwn). The lock of the shared clone across processes is this user's, on a git
+// directory of its own, so the act takes it here, after the daemon's store lock
+// (storeAndCloneLock).
 //
 // A request this helper cannot read at all is refused on standard error; an act that ran and
 // failed answers its own words on its done line, which is the daemon's error for it.
@@ -365,21 +366,13 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
 			done.Reason, err = workspace.Unprovisioned(ctx, run, located)
 		}
-	case paneuser.ActReview:
-		var request workspace.ReviewRequest
-		if request, err = reviewRequestOf(wanted, daemons); err == nil {
-			if err = workspace.ProvisionReviewClone(ctx, run, request); err == nil {
-				err = shareDirWithTheDaemon(request.Dir)
-			}
-		}
-	case paneuser.ActRemoveReview:
-		if wanted.Review == "" {
-			err = errors.New("the remove-review request names no review clone")
-		} else {
-			err = workspace.RemoveReviewClone(wanted.Review)
+	case paneuser.ActPrepareReview:
+		var located workspace.Workspace
+		if located, err = workspaceOf(wanted.Workspace); err == nil {
+			err = prepareReview(ctx, run, wanted, located, daemons)
 		}
 	default:
-		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, state, review and remove-review", wanted.Act)
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, state and prepare-review", wanted.Act)
 	}
 	return s.finish(done, daemons.broke(), err)
 }
@@ -648,29 +641,24 @@ func provisionRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn
 	}, nil
 }
 
-// reviewRequestOf is the reviewer's own clone the daemon asked for, with everything that stays
-// the daemon's taken from it while the clone is made: the shared clone's store lock, after which
-// the lock of that clone is taken (storeAndCloneLock), the checkout place its checkout takes, the
-// token the fetch of a head only origin holds is made with, and the lines it logs. The shared
-// clone it is made from is the one field of the located workspace a review clone reads
-// (Workspace.Clone); a request that names no way to origin (OriginURL) asks for no token, and a
-// head the shared clone lacks is then refused rather than fetched.
-func reviewRequestOf(wanted paneuser.WorkspaceRequest, daemons *theDaemonsOwn) (workspace.ReviewRequest, error) {
-	repo, err := ghrepo.Parse("the review clone request's repository", wanted.Repo)
-	if err != nil {
-		return workspace.ReviewRequest{}, err
+// prepareReview fills the shared object store of located with the two commits the daemon asked
+// for, base and head, where it lacks them (workspace.PrepareReviewObjects), holding the shared
+// clone's store lock, after which the lock of that clone is taken (storeAndCloneLock), for every
+// command of it, as the daemon's own preparation holds its store lock. A request that names no
+// way to origin (OriginURL) asks for no token, and a commit the shared clone lacks is then refused
+// rather than fetched.
+func prepareReview(ctx context.Context, run workspace.Runner, wanted paneuser.WorkspaceRequest, located workspace.Workspace, daemons *theDaemonsOwn) error {
+	store := storeAndCloneLockOf(daemons, located.Clone)
+	store.Lock()
+	defer store.Unlock()
+	if err := daemons.broke(); err != nil {
+		return err
 	}
-	request := workspace.ReviewRequest{
-		Clone: wanted.Workspace.Clone, Dir: wanted.Review, Repo: repo,
-		Issue: wanted.Issue, DefaultBranch: wanted.DefaultBranch, Head: wanted.Head,
-		Log:          daemons.log,
-		StoreLock:    storeAndCloneLockOf(daemons, wanted.Workspace.Clone),
-		CheckoutSlot: daemons.slot,
-	}
+	var origin workspace.ReviewOrigin
 	if wanted.OriginURL != "" {
-		request.Origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir)
+		origin = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir)
 	}
-	return request, nil
+	return workspace.PrepareReviewObjects(ctx, run, located.Dir, wanted.Base, wanted.Head, origin)
 }
 
 // workspaceOf is the workspace the daemon named in its request, and the one place a request's
@@ -691,24 +679,16 @@ func workspaceOf(at paneuser.WorkspaceAt) (workspace.Workspace, error) {
 }
 
 // shareWithTheDaemon gives the clone and the workspace this act made the mode the daemon reads
-// them by, and shareDirWithTheDaemon one directory, which is the reviewer's own clone:
-// paneuser.DirMode, 02750, so the daemon, a member of this user's group, still stats the
+// them by: paneuser.DirMode, 02750, so the daemon, a member of this user's group, still stats the
 // workspace and the clone's .git, and no other user of the host enters either. The group is the
 // one the layout directory above them holds, which every directory made under a setgid directory
 // takes, and this user's own; the files below them stay as jj and git wrote them, which no other
 // user reaches through a directory closed to it.
 func shareWithTheDaemon(made workspace.Workspace) error {
 	for _, dir := range []string{made.Clone, made.Dir} {
-		if err := shareDirWithTheDaemon(dir); err != nil {
-			return err
+		if err := os.Chmod(dir, paneuser.DirMode); err != nil {
+			return fmt.Errorf("give %s the mode the daemon reads it by: %w", dir, err)
 		}
-	}
-	return nil
-}
-
-func shareDirWithTheDaemon(dir string) error {
-	if err := os.Chmod(dir, paneuser.DirMode); err != nil {
-		return fmt.Errorf("give %s the mode the daemon reads it by: %w", dir, err)
 	}
 	return nil
 }

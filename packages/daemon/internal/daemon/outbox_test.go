@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -148,10 +149,61 @@ type outboxDispatch struct {
 	gatedStepsErr error
 	// recordErr is what a step record's write and a plan's write answer.
 	recordErr error
+	// t is the test IssueEvent and ProjectEvent fail, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 	// acceptanceWrites is every keyed acceptance write sent (SetAcceptanceStatus), and events the
 	// issue's event log after any sequence (EventsAfter).
 	acceptanceWrites []dispatch.AcceptanceWrite
 	events           []json.RawMessage
+	// markedWrites is every marked status write sent (SetStatusMarked), beforeMarked what runs at
+	// each before it is answered (a write of someone else's that overtakes its read, or an earlier
+	// request of the row's that commits meanwhile), and markedAnswers the answer of each in turn
+	// (markedAnswer). With markedAnswers nil a marked write is answered as SetStatusAt answers;
+	// with it set, a marked write past its last answer is answered with an error naming it.
+	markedWrites  []markedWrite
+	beforeMarked  func(markedWrite)
+	markedAnswers []markedAnswer
+	// statusSeqs is the sequence each SetStatusAt was fenced on (dispatch.Issue.LastSeq).
+	statusSeqs []int64
+	// eventLog, where set, is the issue's whole event log, of which EventsAfter answers the events
+	// after the sequence it is asked for in place of events; a scripted marked write that lands
+	// appends its event to it. eventsErr is what EventsAfter fails with, and afters is each
+	// sequence it was asked for.
+	eventLog  []json.RawMessage
+	eventsErr error
+	afters    []int64
+	// issueRead runs at each issue read (IssueRow) before it answers: a change a test makes between
+	// a status row's read of its lease and its write.
+	issueRead func()
+}
+
+// markedWrite is one marked status write outboxDispatch took: the status, the UUID and the key's
+// round it carried, and the sequence it was fenced on.
+type markedWrite struct {
+	status, writeID string
+	seq             int64
+	round           int
+}
+
+// markedAnswer is one scripted answer of outboxDispatch's marked status write: err is what the
+// write answers, and landed whether Dispatch committed it, whatever err says (a reply lost after
+// the commit): the issue then shows the write's status at the sequence after the one it showed,
+// and the event log holds the write's event there, carrying its UUID.
+type markedAnswer struct {
+	err    error
+	landed bool
+}
+
+// markedStatusEvent is the event of key's Dispatch event log at seq that a write of status made, as
+// Dispatch's events route serves it: the daemon's, carrying writeID where the write was marked
+// with it, and no write_id where writeID is empty.
+func markedStatusEvent(key string, seq int64, status, writeID string) json.RawMessage {
+	payload := map[string]any{"key": key, "status": status, "changed": []string{"status"}, "last_seq": seq}
+	if writeID != "" {
+		payload["write_id"] = writeID
+	}
+	return issueEvent(key, seq, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, payload)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -161,14 +213,18 @@ func (d *outboxDispatch) ListChildren(context.Context, string) ([]dispatch.Issue
 	return nil, nil
 }
 func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
+	if d.issueRead != nil {
+		d.issueRead()
+	}
 	return d.issue, d.getErr
 }
 
 // SetStatusAt is the fenced write the outbox's status row makes, which this stand-in takes at any
 // sequence: a test that drives the sequence fence runs against the real Dispatch
 // (status_scratch_dispatch_test.go).
-func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
+func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
+	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
 	if d.statusApplied {
 		d.issue.Status = status
 	}
@@ -181,6 +237,28 @@ func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status
 func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	d.acceptanceWrites = append(d.acceptanceWrites, write)
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
+}
+
+// SetStatusMarked is the marked write a next change's status row makes, answered as markedAnswers
+// says, or as this stand-in's own SetStatusAt where it says nothing.
+func (d *outboxDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, writeID string, keyRound int) (dispatch.Issue, error) {
+	write := markedWrite{status: status, writeID: writeID, seq: issue.LastSeq, round: keyRound}
+	d.markedWrites = append(d.markedWrites, write)
+	if d.beforeMarked != nil {
+		d.beforeMarked(write)
+	}
+	if d.markedAnswers == nil {
+		return d.SetStatusAt(ctx, issue, status)
+	}
+	if len(d.markedWrites) > len(d.markedAnswers) {
+		return dispatch.Issue{}, fmt.Errorf("outboxDispatch: marked write %d of %s at sequence %d has no scripted answer", len(d.markedWrites), issue.Key, issue.LastSeq)
+	}
+	answer := d.markedAnswers[len(d.markedWrites)-1]
+	if answer.landed {
+		d.issue.Status, d.issue.LastSeq = status, d.issue.LastSeq+1
+		d.eventLog = append(d.eventLog, markedStatusEvent(d.issue.Key, d.issue.LastSeq, status, writeID))
+	}
+	return d.issue, answer.err
 }
 func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, status string) error {
 	d.handOvers = append(d.handOvers, fmt.Sprintf("%s %s %v", issue.Key, status, issue.Labels))
@@ -197,8 +275,30 @@ func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body string) e
 func (d *outboxDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return d.bodies, d.messageReadErr
 }
-func (d *outboxDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
-	return d.events, nil
+func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
+	d.afters = append(d.afters, after)
+	if d.eventsErr != nil || d.eventLog == nil {
+		return d.events, d.eventsErr
+	}
+	var events []json.RawMessage
+	for _, raw := range d.eventLog {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, err
+		}
+		if event.Seq > after {
+			events = append(events, raw)
+		}
+	}
+	return events, nil
+}
+func (d *outboxDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", key, id)
+}
+func (d *outboxDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "outboxDispatch", project, id)
 }
 func (d *outboxDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, d.approvalErr
@@ -210,8 +310,8 @@ func (d *outboxDispatch) WebhookAppInstalled(context.Context, string) (bool, err
 func (d *outboxDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *outboxDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *outboxDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *outboxDispatch) PutGatedSteps(_ context.Context, project string, steps []string) error {
 	d.gatedStepsOf = append(d.gatedStepsOf, project)
@@ -241,12 +341,20 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
-// read of an issue's children no child. It also takes every role-holder publication and keeps
-// none, and lists no parked labelled issue, so a person's approval prepared over it queues
-// nothing. Every fake of the client that no test drives through a message's document,
-// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication
-// or a person's handover by approval embeds it.
+// read of an issue's children no child. It also takes every role-holder publication and every
+// write of a step record's commits and keeps none, and lists no parked labelled issue, so a
+// person's approval prepared over it queues nothing. Every fake of the client that no test drives
+// through a message's document, close-wait.md, the results read, the children's read, an ask's
+// read, a role-holder publication, a person's handover by approval or a record's commits embeds
+// it.
 type noArtifacts struct{}
+
+func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
+}
+func (noArtifacts) ForwardMerges(_ context.Context, repo, _, _, _ string) (dispatch.ForwardMergeAnswer, error) {
+	return dispatch.ForwardMergeAnswer{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for GET /api/v2/repositories/" + repo + "/forward-merge"}
+}
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
@@ -287,6 +395,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
 func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
+}
+func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
+	return nil
 }
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
@@ -456,6 +567,7 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	if err := (&outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, log: quietLogger()}).execute(context.Background(), row); err != nil {
 		t.Fatalf("consume already-todo hand-over: %v", err)
 	}
+	drainFixtureRank(t, pool, admission, client, engine, admission)
 	var got *record.Issue
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -513,6 +625,7 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 			if err := (&outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, log: quietLogger()}).execute(context.Background(), row); err != nil {
 				t.Fatalf("write the hand-over: %v", err)
 			}
+			drainFixtureRank(t, pool, admission, client, engine, admission)
 			if len(client.handOvers) != tc.handOvers || len(client.statuses) != tc.statuses {
 				t.Fatalf("hand-over PATCHes %v and status writes %v, want %d and %d", client.handOvers, client.statuses, tc.handOvers, tc.statuses)
 			}
@@ -537,6 +650,7 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 			}, engine, admission); err != nil {
 				t.Fatalf("apply the hand-over's event: %v", err)
 			}
+			drainFixtureRank(t, pool, admission, client, engine, admission)
 			if got := read(); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
 				t.Fatalf("child after the hand-over's event = %#v, want it unchanged", got)
 			}
@@ -1504,7 +1618,8 @@ func TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds(t *testing.T) {
 		open     bool
 		told     int
 	}{
-		{name: "approved at Dispatch's version", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 9}, open: true},
+		{name: "approved at Dispatch's version", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 9,
+			By: dispatch.Actor{Kind: "user", ID: "alice"}}, open: true},
 		{name: "changes requested at Dispatch's version", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason, Seq: 9}, told: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2687,7 +2802,8 @@ func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 	handler := &outboxFactHandler{}
 	restarted := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger()}
 	persisted := supervise.Claim{
-		Token: "legion-LEGION-208-planner", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 4, State: supervise.StateReady,
+		Token: mustClaimToken(t, "LEGION-208", claim.RolePlanner), Project: "legion", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 4,
+		State: supervise.StateReady,
 	}
 
 	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
@@ -2739,6 +2855,10 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "00000",
 	})
+	// The implementer's phases row stands at entry 3, so a task of an entry below it is work a later
+	// entry of the phase has superseded (entryHolds).
+	putPhaseRow(t, pool, records, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer,
+		Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), StepTask: "p", StepPlace: 1, Entry: 3})
 	holds := (&workflowRuntime{pool: pool, records: records}).phaseHolds
 
 	for _, tc := range []struct {
@@ -2746,6 +2866,7 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		issue      string
 		queuedFor  phase.Phase
 		generation uint64
+		entry      int64
 		want       bool
 	}{
 		{name: "the issue's own phase and run", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, want: true},
@@ -2761,10 +2882,14 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		// The workflow never deletes an issue, so no record means the claim is not the workflow's:
 		// an operator spawn, whose task the workflow has no standing to drop.
 		{name: "an issue the workflow never recorded", issue: "LEGION-999", queuedFor: phase.Implementing, generation: 1, want: true},
+		// A task of an entry below the role's phases row is work a later entry of the same phase has
+		// superseded, dropped rather than sent; a task of the entry the row stands at holds.
+		{name: "a task of an entry below the role's row", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 1, want: false},
+		{name: "a task of the entry the role stands at", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 3, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
-				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation})
+				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("phaseHolds: %v", err)
 			}
@@ -3172,19 +3297,19 @@ func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string,
 }
 
 // outboxActs stands in for the daemon's acts on a workspace of its host (workspaceActs) in an
-// outbox a test builds by hand, each act the test's own. A provision and a review clone are
-// handed the workspace package's request as the acts of a daemon with no pane user hand it on:
-// its Source, or its Origin, made from the token the outbox handed over, with the one-shot
-// credential under the state directory itself, and its Log relaying to the logger the outbox
-// handed over (paneuser.Relay). The store lock takes the clone's lock across processes as a
-// daemon with no pane user takes it (ownActs.CloneLockAcross). An act the test leaves nil does
-// nothing and succeeds, and no stand-in warms a codegraph index.
+// outbox a test builds by hand, each act the test's own. A provision is handed the workspace
+// package's request as the acts of a daemon with no pane user hand it on: its Source made from the
+// token the outbox handed over, with the one-shot credential under the state directory itself,
+// and its Log relaying to the logger the outbox handed over (paneuser.Relay). The store lock takes
+// the clone's lock across processes as a daemon with no pane user takes it
+// (ownActs.CloneLockAcross). An act the test leaves nil does nothing and succeeds; no stand-in
+// prepares a reviewer's commits, which the act inventory and the bound rows drive on the
+// daemon's own acts, and none warms a codegraph index.
 type outboxActs struct {
-	provision       func(context.Context, workspace.Request) (workspace.Workspace, error)
-	provisionReview func(context.Context, workspace.ReviewRequest) error
-	remove          func(context.Context, workspace.Workspace, sync.Locker) error
-	removeReview    func(context.Context, string) error
-	unprovisioned   func(context.Context, workspace.Workspace) (string, error)
+	provision     func(context.Context, workspace.Request) (workspace.Workspace, error)
+	remove        func(context.Context, workspace.Workspace, sync.Locker) error
+	removeReview  func(context.Context, string) error
+	unprovisioned func(context.Context, workspace.Workspace) (string, error)
 }
 
 func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error), log paneuser.Lines) (workspace.Workspace, error) {
@@ -3197,17 +3322,8 @@ func (a outboxActs) Provision(ctx context.Context, request workspace.Request, to
 	return a.provision(ctx, request)
 }
 
-func (a outboxActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin, log paneuser.Lines) error {
-	if a.provisionReview == nil {
-		return nil
-	}
-	if origin.URL != "" {
-		request.Origin = workspace.OriginWithToken(origin.URL, origin.Token, stateDir)
-	}
-	relay := paneuser.NewRelay(log)
-	defer relay.End()
-	request.Log = relay.Line
-	return a.provisionReview(ctx, request)
+func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOrigin, paneuser.Lines) error {
+	return nil
 }
 
 func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
@@ -3269,6 +3385,16 @@ type outboxClaimStore struct {
 	// refused is the error every claim write answers while it is set, which is how a case drives
 	// a decision the store would not take (the stall backstop's own relaunch).
 	refused error
+	// onPut runs after each claim write while it is set, outside the store's lock, with the claim
+	// written: a case's hook into the moment a machine stores its claim (afterPut).
+	onPut func(supervise.Claim)
+}
+
+// afterPut sets, or clears, the hook every later claim write runs (onPut).
+func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onPut = hook
 }
 
 // refuse sets, or clears, the error this store answers every claim write with.
@@ -3280,14 +3406,19 @@ func (s *outboxClaimStore) refuse(err error) {
 
 func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.refused != nil {
+		defer s.mu.Unlock()
 		return s.refused
 	}
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
 	s.claims[c.Token] = c
+	hook := s.onPut
+	s.mu.Unlock()
+	if hook != nil {
+		hook(c)
+	}
 	return nil
 }
 
@@ -3328,6 +3459,24 @@ func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return nil
 }
 
+// MarkDeliveryRan sets Ran on the delivery the row holds under id and writes nothing else,
+// refused as the store refuses it (supervise.Store.MarkDeliveryRan): ErrNoSuchDelivery where the
+// row holds no delivery, ErrOtherDelivery where it holds another.
+func (s *outboxClaimStore) MarkDeliveryRan(_ context.Context, token claim.Token, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", id, token, supervise.ErrNoSuchDelivery)
+	case held.ID != id:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", id, token, held.ID, supervise.ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	return nil
+}
+
 // PutClaimStep records the step columns alone, as the store's own narrow write does; these
 // tests read none of them.
 func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
@@ -3362,7 +3511,7 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 	rt := fake.NewRuntime()
 	sup := newSupervisor(context.Background(), nil, project, stateDir, quietLogger())
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
@@ -3436,6 +3585,7 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
 		t.Fatalf("apply the todo: %v", err)
 	}
+	drainFixtureRank(t, pool, admission, runner.dispatch, engine, admission)
 	// The first run creates the re-admitted root's branch, which its architect's start waits for;
 	// the second runs that start.
 	for range 2 {

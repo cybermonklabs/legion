@@ -114,6 +114,8 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 // `<NAME>_FILE` pointer no pane carries either: the shim refuses to start over a key its own
 // environment names, an empty value included, and skips without a word a key whose pointer it
 // holds (internal/shim/config.go:59-98), so either would open panes whose Oh My Pi lacks the key.
+// A name only a pod's launcher sets (launcherOwned) is refused too: the shim would export it into
+// the agent's environment, where the pane's guard reads it.
 // A name runtime.PaneVariableRefusal refuses is refused with that function's reason first, since
 // the shim exports a provider key into the agent's environment, where it acts as the pane
 // variable of that name, and that reason says what the name does rather than who sets it. A
@@ -122,15 +124,16 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 //
 // A pane variable may not change what a pane is told by anything but the operator: a name the
 // runtime sets on a tree or controller pane itself, and under a pane user the three of that
-// user's account the runtime sets on every pane (theRuntimeSets, PaneUserEnvironment), the git
-// identity each launch sets for its role (runtime.GitIdentity.Env), a credential-shaped name,
-// since a secret reaches a pane as a file and never as a value on tmux's command line, every
-// variable runtime.PaneVariableRefusal refuses, and a provider key or its pointer, which the
-// shim would then refuse to start over or skip. It reads runtimeOwned and controllerOwned and
-// not the composed names (composed), which the operator may set because the runtime writes this
-// launch's share into the value the operator wrote rather than over it. PATH is the operator's
-// to set here: a pane's own command exports it (shimShellCommand), and boot holds it to the
-// launcher directory first (daemon's readTmux, CheckLauncherFirst).
+// user's account the runtime sets on every pane (theRuntimeSets, PaneUserEnvironment), a name
+// only a pod's launcher sets (launcherOwned), the git identity each launch sets for its role
+// (runtime.GitIdentity.Env), a credential-shaped name, since a secret reaches a pane as a file
+// and never as a value on tmux's command line, every variable runtime.PaneVariableRefusal
+// refuses, and a provider key or its pointer, which the shim would then refuse to start over or
+// skip. It reads runtimeOwned and controllerOwned and not the composed names (composed), which
+// the operator may set because the runtime writes this launch's share into the value the
+// operator wrote rather than over it. PATH is the operator's to set here: a pane's own command
+// exports it (shimShellCommand), and boot holds it to the launcher directory first (daemon's
+// readTmux, CheckLauncherFirst).
 //
 // The loader refuses what it can see without a runtime, in its own words (config's readPaneEnv
 // and checkTmuxProviderKeyNames); this refuses that again and the rest. A refusal names the
@@ -143,6 +146,8 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 			return fmt.Errorf("tmux runtime: provider key %s: %s", name, why)
 		case carries[name]:
 			return fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
+		case launcherOwned[name]:
+			return fmt.Errorf("tmux runtime: provider key %s is one only a pod's launcher sets, which no pane is told", name)
 		case carries[name+"_FILE"]:
 			return fmt.Errorf("tmux runtime: provider key %s would not reach OMP: every pane carries %s_FILE", name, name)
 		}
@@ -155,6 +160,8 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 			return fmt.Errorf("tmux runtime: pane variable %q is not an environment variable name", name)
 		case theRuntimeSets(name, account):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
+		case launcherOwned[name]:
+			return fmt.Errorf("tmux runtime: pane variable %s is one only a pod's launcher sets, which no pane is told", name)
 		case isIdentity:
 			return fmt.Errorf("tmux runtime: pane variable %s is part of the git identity each launch sets for its role", name)
 		case runtime.HoldsSecretValue(name):

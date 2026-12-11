@@ -15,40 +15,37 @@ import (
 )
 
 // A boot under a pane user refuses the state directory of a daemon that provisioned before the
-// pane user was set: those clones, workspaces and review clones belong to the daemon's own Unix
-// user, the helper that provisions now is another user, and a provision into them would fail
-// halfway through a repository. The refusal names the setting, the directory it found and the
-// one `chown -R` that puts it right, and the boot re-owns nothing itself. The same state
-// directory boots with no pane user, where every clone is the daemon's own as it always was.
+// pane user was set: those clones and workspaces belong to the daemon's own Unix user, the helper
+// that provisions now is another user, and a provision into them would fail halfway through a
+// repository. The refusal names the setting, the directory it found and the one `chown -R` that
+// puts it right, and the boot re-owns nothing itself. The same state directory boots with no pane
+// user, where every clone is the daemon's own as it always was. A retired review clone under
+// `reviews` is no part of it: the daemon removes one in its own process under either mode
+// (paneUserActs.RemoveReview), so the last row boots under the pane user with one left there.
 func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
 	for _, tc := range []struct {
 		name string
-		// make is what the daemon left on the volume: a clone of a repository, an issue's
-		// workspace with no clone beside it, or the reviewer's own clone of an issue.
-		make func(t *testing.T, located workspace.Workspace, review string)
+		// make is what the daemon left on the volume: a clone of a repository, or an issue's
+		// workspace with no clone beside it.
+		make func(t *testing.T, located workspace.Workspace)
 		// names is what the refusal must name beyond the pane user and the chown.
-		names func(located workspace.Workspace, review string) string
+		names func(located workspace.Workspace) string
 	}{
 		{
 			name: "a shared clone the daemon owns",
-			make: func(t *testing.T, located workspace.Workspace, _ string) {
+			make: func(t *testing.T, located workspace.Workspace) {
 				makeDir(t, filepath.Join(located.Clone, ".git"))
 			},
-			names: func(located workspace.Workspace, _ string) string { return located.Clone },
+			names: func(located workspace.Workspace) string { return located.Clone },
 		},
 		{
 			name: "a workspace the daemon owns",
-			make: func(t *testing.T, located workspace.Workspace, _ string) {
+			make: func(t *testing.T, located workspace.Workspace) {
 				makeDir(t, filepath.Join(located.Dir, ".jj"))
 			},
-			names: func(located workspace.Workspace, _ string) string { return located.Dir },
-		},
-		{
-			name:  "a review clone the daemon owns",
-			make:  func(t *testing.T, _ workspace.Workspace, review string) { makeDir(t, filepath.Join(review, ".jj")) },
-			names: func(_ workspace.Workspace, review string) string { return review },
+			names: func(located workspace.Workspace) string { return located.Dir },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,11 +55,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
-			if err != nil {
-				t.Fatal(err)
-			}
-			tc.make(t, located, review)
+			tc.make(t, located)
 
 			// The pane user of a deployment that set runtime.tmux.pane_user after this daemon had
 			// provisioned: another uid than the one that owns what is on the volume, which here is
@@ -73,12 +66,12 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			o.paneUser = panes
 			_, err = prepare(paneCfg, quietLogger(), o)
 			if err == nil {
-				t.Fatal("the boot took a state directory whose clones, workspaces and review clones belong to another user than the pane user")
+				t.Fatal("the boot took a state directory whose clones and workspaces belong to another user than the pane user")
 			}
 			for _, want := range []string{
 				"runtime.tmux.pane_user is legion-pane",
-				tc.names(located, review),
-				"chown -R legion-pane: " + filepath.Join(workspace.CloneRoot(cfg.StateDir), "*") + " " + filepath.Join(workspace.WorkspaceRoot(cfg.StateDir), "*") + " " + filepath.Join(workspace.ReviewRoot(cfg.StateDir), "*"),
+				tc.names(located),
+				"chown -R legion-pane: " + filepath.Join(workspace.CloneRoot(cfg.StateDir), "*") + " " + filepath.Join(workspace.WorkspaceRoot(cfg.StateDir), "*") + "`",
 			} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal is %q, and it does not name %q", err, want)
@@ -86,7 +79,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			}
 			// Nothing was walked and nothing re-owned: what the daemon found it left exactly as
 			// it was.
-			found := tc.names(located, review)
+			found := tc.names(located)
 			info, statErr := os.Stat(found)
 			if statErr != nil {
 				t.Fatalf("the refusal removed %s: %v", found, statErr)
@@ -103,11 +96,28 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a retired review clone the daemon owns", func(t *testing.T) {
+		t.Parallel()
+		cfg := testConfig(t)
+		review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		makeDir(t, filepath.Join(review, ".jj"))
+		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+		paneCfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
+		o := bootEnviron(paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
+		o.paneUser = panes
+		if _, err := prepare(paneCfg, quietLogger(), o); err != nil {
+			t.Errorf("the boot under a pane user refused a retired review clone of the daemon's own, which the daemon removes itself: %v", err)
+		}
+	})
 }
 
 // A boot after the remedy takes the volume as it stands. The `chown -R` the refusal names hands
 // the pane user what lies below the rows of the state directory's own table — the clones under
-// `repos/github.com`, the issue workspaces, the reviewers' own clones — and never a row itself:
+// `repos/github.com` and the issue workspaces — and never a row itself:
 // a row is the daemon's own directory, which it makes and gives its mode and its group at every
 // boot (paneuser.PrepareStateDir), and one handed to the pane user could take neither from a
 // daemon that no longer owns it and would be renamed aside by the next boot as an entry a pane
@@ -125,11 +135,7 @@ func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
-	if err != nil {
-		t.Fatal(err)
-	}
-	below := []string{filepath.Join(located.Clone, ".git"), located.Dir, filepath.Join(review, ".jj")}
+	below := []string{filepath.Join(located.Clone, ".git"), located.Dir}
 	for _, dir := range below {
 		makeDir(t, dir)
 	}
@@ -144,7 +150,6 @@ func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
 	for _, row := range []string{
 		workspace.CloneRoot(cfg.StateDir),
 		filepath.Join(cfg.StateDir, "workspaces"),
-		workspace.ReviewRoot(cfg.StateDir),
 		paneuser.CredentialsDir(cfg.StateDir),
 	} {
 		aside, err := filepath.Glob(row + ".pane-*")
@@ -175,22 +180,20 @@ func makeDir(t *testing.T, dir string) {
 }
 
 // `legion config check` refuses the state directory the boot refuses under a pane user, in the
-// boot's own words: a shared clone, an issue's workspace or a reviewer's own clone an earlier
-// daemon made as its own user, whose `.git` or `.jj` belongs to that user. Both make the refusal
-// in the one read they share (readTmux), before anything is written, so the check leaves the
-// state directory as it found it.
+// boot's own words: a shared clone or an issue's workspace an earlier daemon made as its own user,
+// whose `.git` or `.jj` belongs to that user. Both make the refusal in the one read they share
+// (readTmux), before anything is written, so the check leaves the state directory as it found it.
 func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
 	for _, tc := range []struct {
 		name string
 		// clone is the directory an earlier daemon left, and held the one it holds.
-		clone func(located workspace.Workspace, review string) string
+		clone func(located workspace.Workspace) string
 		held  string
 	}{
-		{name: "a shared clone the daemon owns", clone: func(located workspace.Workspace, _ string) string { return located.Clone }, held: ".git"},
-		{name: "a workspace the daemon owns", clone: func(located workspace.Workspace, _ string) string { return located.Dir }, held: ".jj"},
-		{name: "a review clone the daemon owns", clone: func(_ workspace.Workspace, review string) string { return review }, held: ".jj"},
+		{name: "a shared clone the daemon owns", clone: func(located workspace.Workspace) string { return located.Clone }, held: ".git"},
+		{name: "a workspace the daemon owns", clone: func(located workspace.Workspace) string { return located.Dir }, held: ".jj"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -199,11 +202,7 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
-			if err != nil {
-				t.Fatal(err)
-			}
-			clone := tc.clone(located, review)
+			clone := tc.clone(located)
 			makeDir(t, filepath.Join(clone, tc.held))
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 			cfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
@@ -230,10 +229,10 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 	}
 }
 
-// A pane cannot stop a boot with what it leaves below the clones, the workspaces and the review
-// clones, and `legion config check` passes the same volume. The pane user writes the layout
-// these stand in, so it may put a symlink at a shared clone's name, at an issue's workspace, at a
-// reviewer's own clone, or at the owner's directory above a clone, leading to a directory that
+// A pane cannot stop a boot with what it leaves below the clones and the workspaces, and `legion
+// config check` passes the same volume. The pane user writes the layout these stand in, so it may
+// put a symlink at a shared clone's name, at an issue's workspace, or at the owner's directory
+// above a clone, leading to a directory that
 // holds a `.git` or a `.jj` of the daemon's own user; and it may move a directory of the daemon's
 // that it writes to a clone's name, empty, or with another of them renamed `.git` inside it. None
 // of these is a clone an earlier daemon made, so the boot goes on, and each entry stays where the
@@ -275,16 +274,15 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// leave is what is left after a first boot under the pane user, given the issue's
-		// workspace, the reviewer's clone and the modes the daemon makes the layout above them
-		// with: the path of the entry, and the directory it leads to or is, which the boot must
-		// leave as it found it.
-		leave func(t *testing.T, stateDir string, located workspace.Workspace, review string, modes paneuser.Modes) (left, kept string)
+		// workspace and the modes the daemon makes the layout above it with: the path of the
+		// entry, and the directory it leads to or is, which the boot must leave as it found it.
+		leave func(t *testing.T, stateDir string, located workspace.Workspace, modes paneuser.Modes) (left, kept string)
 		// logged is whether the boot's log names the entry.
 		logged bool
 	}{
 		{
 			name: "a symlink at a shared clone",
-			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+			leave: func(t *testing.T, _ string, located workspace.Workspace, modes paneuser.Modes) (string, string) {
 				act(t, ensureLayout(located, modes))
 				target := elsewhere(t, ".git")
 				act(t, os.Symlink(target, located.Clone))
@@ -293,7 +291,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 		},
 		{
 			name: "a symlink at an issue's workspace",
-			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+			leave: func(t *testing.T, _ string, located workspace.Workspace, modes paneuser.Modes) (string, string) {
 				act(t, ensureLayout(located, modes))
 				target := elsewhere(t, ".jj")
 				act(t, os.Symlink(target, located.Dir))
@@ -301,17 +299,8 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			},
 		},
 		{
-			name: "a symlink at a reviewer's own clone",
-			leave: func(t *testing.T, _ string, _ workspace.Workspace, review string, modes paneuser.Modes) (string, string) {
-				act(t, ensureReviewLayout(review, modes))
-				target := elsewhere(t, ".jj")
-				act(t, os.Symlink(target, review))
-				return review, target
-			},
-		},
-		{
 			name: "a symlink at the owner's directory above a shared clone",
-			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, _ paneuser.Modes) (string, string) {
+			leave: func(t *testing.T, _ string, located workspace.Workspace, _ paneuser.Modes) (string, string) {
 				owner := filepath.Dir(located.Clone)
 				target := elsewhere(t, filepath.Join(filepath.Base(located.Clone), ".git"))
 				act(t, os.Symlink(target, owner))
@@ -321,7 +310,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 		},
 		{
 			name: "a directory of the daemon's moved to a shared clone's name",
-			leave: func(t *testing.T, stateDir string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+			leave: func(t *testing.T, stateDir string, located workspace.Workspace, modes paneuser.Modes) (string, string) {
 				act(t, ensureLayout(located, modes))
 				act(t, os.Rename(paneuser.CredentialsDir(stateDir), located.Clone))
 				return located.Clone, located.Clone
@@ -332,7 +321,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			// owner's, and moves the owner's to the clone's name: a directory of the daemon's
 			// holding a `.git` of the daemon's, both of the layout it makes under a pane user.
 			name: "a directory of the daemon's moved to a shared clone's name with another renamed .git in it",
-			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, modes paneuser.Modes) (string, string) {
+			leave: func(t *testing.T, _ string, located workspace.Workspace, modes paneuser.Modes) (string, string) {
 				act(t, ensureLayout(located, modes))
 				repository := filepath.Dir(located.Dir)
 				owner := filepath.Dir(repository)
@@ -343,7 +332,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 		},
 		{
 			name: "a symlink at a shared clone's name in a directory an earlier daemon made",
-			leave: func(t *testing.T, _ string, located workspace.Workspace, _ string, _ paneuser.Modes) (string, string) {
+			leave: func(t *testing.T, _ string, located workspace.Workspace, _ paneuser.Modes) (string, string) {
 				owner := filepath.Dir(located.Clone)
 				act(t, os.Mkdir(owner, 0o750))
 				act(t, os.Chmod(owner, 0o750))
@@ -361,10 +350,6 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			review, err := workspace.ReviewLocation(cfg.StateDir, repo, "WIDGETS-7")
-			if err != nil {
-				t.Fatal(err)
-			}
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 			cfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
@@ -373,7 +358,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			if _, err := prepare(cfg, quietLogger(), o); err != nil {
 				t.Fatalf("the first boot under the pane user: %v", err)
 			}
-			left, kept := tc.leave(t, cfg.StateDir, located, review, paneuser.ModesFor(account))
+			left, kept := tc.leave(t, cfg.StateDir, located, paneuser.ModesFor(account))
 			leftBefore, keptBefore := standing(t, left), standing(t, kept)
 
 			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {

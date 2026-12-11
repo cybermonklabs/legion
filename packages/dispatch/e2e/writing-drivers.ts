@@ -5,13 +5,15 @@ import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { agentRow, type FakeSession, issueOption } from "./agents";
 import {
   answerAsk,
-  createIssueArtifact,
   createPriority,
+  editArtifact,
   getArtifactText,
   listPriorities,
   publishAgentStreamFrame,
   requestApproval,
 } from "./api";
+import { pressMenuItem } from "./ask-card";
+import { doorRowsFault } from "./door-rows";
 import {
   barAction,
   composer,
@@ -21,7 +23,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { listTrigger } from "./filters";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -36,10 +38,12 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
+import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
+  AUTOSAVED_DOOR_ROWS,
   type BoxWorld,
   type BoxWorldOptions,
   type CommentRecipients,
@@ -119,8 +123,8 @@ async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): 
 /** The margin's own thread, expanded beside the document. */
 async function openMarginCard(page: Page, id: string): Promise<Locator> {
   const card = marginCard(page, id);
-  await card.getByRole("button", { expanded: false }).first().click();
-  await expect(card).toHaveAttribute("aria-expanded", "true");
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
   return card;
 }
 
@@ -140,8 +144,9 @@ function composerSend(
     .getByRole("button", { exact: true, name: "Send" });
 }
 
-/** The decision the Decisions panel's box changes: the heading of the issue's `decisions.md`,
- *  which the form the change is written in is named after (`ChangeComposer`). */
+/** The decision the Decisions panel's box changes: the heading of an agent's `decision` block in
+ *  the spec's `## Decisions` part, which the form the change is written in is named after
+ *  (`ChangeComposer`). */
 const DECISION = "Store notices in a table";
 
 const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
@@ -268,8 +273,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.pressSequentially(back);
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
+      // With no option picked the split button's action is Ask back, and it sends the text.
+      await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
       await expectSend("ask-answer", "ask-back", body, () =>
-        card.getByRole("button", { exact: true, name: "Ask back" }).click()
+        card.locator("[data-ask-action]").click()
       );
       // The question back has landed once the box is empty again: the card clears the draft as
       // the comment is taken. The answer is written only then, so that landing cannot clear it.
@@ -277,13 +284,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // One box, two writes: the reader chooses there whether it answers or asks back. The field
       // itself is handed the `ask-answer` row (`AskCard.tsx`, `writing={dispatchWritingBox(
       // "ask-answer", "ask-answer")}`), so that row's claim is the one its party list draws, and
-      // Answer is the send its delivery is held to on the bus (`expectBusSend`). The words a
-      // delivering row writes end in a question mark (`DELIVERED_WORDS`), so Answer first offers
-      // the choice a question-shaped draft gets, and the answer is sent by its "Answer with it
-      // anyway".
+      // Answer is the send its delivery is held to on the bus (`expectBusSend`). The ask offers
+      // options, so an answer in the reader's own words is Other's: picking it makes the action
+      // Answer, which sends the words.
       await expectRow(page, field, "ask-answer", "ask-answer", async () => {
+        await card.getByRole("radio", { name: "Other" }).check();
         await card.getByRole("button", { exact: true, name: "Answer" }).click();
-        await card.getByRole("button", { exact: true, name: "Answer with it anyway" }).click();
       });
     },
   },
@@ -291,7 +297,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     drive: async (page, world) => {
       await page.goto("/");
       const card = await askCard(page, world.ask);
-      await card.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+      await pressMenuItem(card, "decline");
       const dialog = page.getByRole("dialog", { name: "Decline to answer" });
       const field = dialog.getByRole("textbox", { name: "Note (optional)" });
       await expect(field).toBeVisible();
@@ -426,15 +432,22 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       );
     },
     seed: async (world) => {
-      const decisions = await createIssueArtifact(
-        world.host,
+      // An agent's decision waits for a person's review, so the panel offers its Change: the
+      // agent writes it into the host's spec as decisions are written.
+      await editArtifact(
+        world.spec,
         {
-          content: `## ${DECISION}\n\nChosen for the simplest storage.\n`,
-          name: "decisions.md",
+          ops: [
+            {
+              after: "end",
+              markdown: `## Decisions\n\n:::decision{#d-store}\n### ${DECISION}\n\nChosen for the simplest storage.\n:::\n`,
+              op: "insert",
+            },
+          ],
+          summary: "decided",
         },
         { actor: { id: SESSION.session_id, kind: "session" }, as: "agent" }
       );
-      expect(decisions.artifact.slug).toBe("decisions-md");
     },
   },
   "document-body": {
@@ -463,15 +476,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await clearLine();
       for (const door of ["[[", "@", "#"] as const) {
         await page.keyboard.type(`${door}${QUERY}`);
-        if (door === "#") {
-          // Autosave can make this document's own issue match. Keep the target first.
-          await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
-          expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
-        } else {
-          await expect
-            .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
-            .toEqual(DOOR_ROWS[door]);
-        }
+        // Autosave can make this spec and its issue match; only the complete host tail may follow.
+        await expect
+          .poll(
+            async () =>
+              doorRowsFault(await pickerRows(list), DOOR_ROWS[door], AUTOSAVED_DOOR_ROWS[door]),
+            { message: `the ${door} door's rows` }
+          )
+          .toBeUndefined();
         await clearLine();
       }
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);
@@ -533,10 +545,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(page, field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      // The box clears its draft once the reply lands, and the thread stays in the Inbox until it
-      // is dismissed. The message's row is selected only then, so no send of this box is still
-      // out when the row it belongs to is left.
+      // The box clears its draft once the reply lands, and the reply keeps the thread in the
+      // Inbox, with its row selected. The message's row is selected only then, so no send of this
+      // box is still out when the row it belongs to is left.
       await expect(field).toHaveValue("");
+      await expect(inboxRow(page, replyRowId(world.comment))).toHaveAttribute(
+        "data-inbox-selected",
+        "true"
+      );
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();

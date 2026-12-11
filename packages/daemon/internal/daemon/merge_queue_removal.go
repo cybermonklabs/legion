@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -25,7 +25,7 @@ import (
 // merge it makes, so this read is what tells the merge from a removal once GitHub reports the
 // merge. A read made before GitHub reports it answers the pull request open, and the merger is
 // told of a removal that was the merge: step 5 of its role prompt reads that removal's `merged`
-// reason as no removal, and the issue closes on the merge's own event (plan D12 of
+// reason as no removal, and the merge's own event applies the merge (plan D12 of
 // dispatch://INFRA-3274, which adds no second read for it).
 //
 // Each attempt first reads the issue, its tree's root and its pull request record, and finishes
@@ -63,7 +63,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil {
 		return errors.New("merge-queue read executor has no read of a pull request from GitHub")
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.Number, payload.Head)
+	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
@@ -105,17 +105,17 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 			append(attributes, "attempts", mergeStateLadderReads, "error", failed)...)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-queue-read:%s:%d", row.Issue, row.ID),
-		intake.MergeQueueReadDone{Issue: row.Issue, Number: payload.Number, Head: payload.Head, Unread: failed != nil}, r.handlers...); err != nil {
-		return fmt.Errorf("apply the merge-queue read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
+		intake.MergeQueueReadDone{Issue: row.Issue, Repo: pr.Repo, Number: payload.Number, Head: payload.Head, Unread: failed != nil}, r.handlers...); err != nil {
+		return fmt.Errorf("apply the merge-queue read of %s's pull request %s#%d: %w", row.Issue, pr.Repo, payload.Number, err)
 	}
 	return nil
 }
 
 // mergeQueueRemoval publishes the message of a merge-queue removal row (record.MergeQueueRemoval)
-// to the Envoy topic of the issue's merger, and to nothing else: the pull request left the merge
-// queue at the row's head, GitHub did not report it merged, and the event names no reason, so the
-// merger reads the reason on GitHub and acts on it (step 5 of its role prompt). It stops nothing
-// it reaches, as a hook prompt stops nothing.
+// to the Envoy topic of the worker on the issue's merger step (workerToken), and to nothing else:
+// the pull request left the merge queue at the row's head, GitHub did not report it merged, and
+// the event names no reason, so the merger reads the reason on GitHub and acts on it (step 5 of its
+// role prompt). It stops nothing it reaches, as a hook prompt stops nothing.
 //
 // The row is held as an architect's notice is held (notice_exceptions.go, noticeAnswered), not
 // ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the
@@ -143,11 +143,11 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if r.supervisor == nil {
 		return errors.New("merge-queue removal executor has no claim supervisor")
 	}
-	token, err := roleToken(r.project, row, claim.RoleMerger)
+	token, err := r.workerToken(ctx, row.Issue, claim.RoleMerger)
 	if err != nil {
 		return err
 	}
-	issue, pr, left, err := r.mergingAt(ctx, row.Issue, payload.Number, payload.Head)
+	issue, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
@@ -156,31 +156,32 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: claim.RoleMerger,
+	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
-// that role takes it (deliverHeld): the issue, the role's claim token and the role, what names the
-// message in the row's waits and errors ("the merge-queue removal of LEGION-208"), the text
-// published, the attributes of the row's log lines, and the two lines the delivery itself logs: the
-// row's end on a claim that failed or retired, and the delivery. Each message is for the session
-// of the role's current launch: it is published only once that launch has registered its session,
-// and while the role's claim has no launch yet the row waits for the claim's first launch to
-// register its session, whatever the listener would answer. It is delivered unless the listener
-// names a session other than the one the claim records (deliverHeld). end, where set, is the row's
-// end itself, which deletes the row: end's delivered argument says whether the row was delivered,
-// and told is the launch the delivery reached, or zero if none is known. A merge-forward ask
-// sets creditUnnamedHolder to credit the launch read before a publish whose answer names no
-// holder. A conflict notice leaves it unset so that an unconfirmed recipient can still be told.
-// A nil end leaves the row's end to its settle.
+// that role takes it (deliverHeld): the issue, the message's phase, the role's claim token and
+// role, what names the message in the row's waits and errors ("the merge-queue removal of
+// LEGION-208"), the text published, the attributes of the row's log lines, and the two lines the
+// delivery itself logs: the row's end on a claim that failed or retired, and the delivery. Each
+// message is for the session of the role's current launch: it is published only once that launch
+// has registered its session, and while the role's claim has no launch yet the row waits for the
+// claim's first launch to register its session, whatever the listener would answer. It is
+// delivered unless the listener names a session other than the one the claim records
+// (deliverHeld). end, where set, is the row's end itself, which deletes the row: end's delivered
+// argument says whether the row was delivered, and told is the launch the delivery reached, or
+// zero if none is known. A merge-forward ask sets creditUnnamedHolder to credit the launch read
+// before a publish whose answer names no holder. A conflict notice leaves it unset so that an
+// unconfirmed recipient can still be told. A nil end leaves the row's end to its settle.
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
 // Zero sets no minimum.
 type heldMessage struct {
 	issue               record.Issue
+	phase               phase.Phase
 	token               claim.Token
 	role                claim.Role
 	what                string
@@ -208,18 +209,16 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A reviewer whose issue pod is below the contract floor receives nothing there
-// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement.
-// A released reviewer goes through the design gate and wake before the row waits for replacement.
+// retired.
 // A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
 // session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
-// nothing by a process launched at another head than the one its record holds now: its clone
-// stands where that launch made it, so the row waits while its machine starts it again, on its
-// session, at the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
+// nothing by a process launched for a head other than the one its record holds now: the row waits
+// while its machine starts it again, on its session, for the record's head
+// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
 // prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
 // advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
@@ -252,13 +251,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
 	}
-	var reviewerWait error
-	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
-		if reviewerWait != nil && !held.Released() {
-			return reviewerWait
-		}
-	}
 	if held.Released() {
 		if m.role == claim.RoleMerger {
 			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
@@ -274,21 +266,13 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
 	// whichever comes first (parkedWait).
-	// A released reviewer still needs this wake: its launch can record the pod that must
-	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
 	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
-		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
-			return reviewerWait
-		}
 		return err
 	} else if !turn.IsZero() {
 		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
 			m.what, m.role, turn.UTC().Format(time.RFC3339)))
 	} else if waits {
 		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
-	}
-	if reviewerWait != nil {
-		return reviewerWait
 	}
 	launch := r.supervisedClaim(m.token)
 	if launch.Generation == 0 {
@@ -354,7 +338,7 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	case err != nil:
 		return fmt.Errorf("read which head %s's reviewer works at: %w", m.what, err)
 	case !holds:
-		return wait.Errorf("%s waits for its reviewer to be started again at the head its record holds, so its clone stands there", m.what)
+		return wait.Errorf("%s waits for its reviewer to be started again at the head its record holds, the one head that process can read", m.what)
 	}
 	return nil
 }
@@ -376,18 +360,21 @@ func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end f
 
 // mergingAt reads, in one transaction, what a merge-queue row reads of its issue before it acts:
 // the issue, the pull request the record holds for it, and why the workflow no longer works the
-// issue's merging phase at head of pull request number, "" while it does (workflow.MergingAt).
-// The read row and the delivery row read it at every attempt, as every fence of a row is read just
-// before the row acts, and through the read the fact between them judges the issue by (workflow's
-// mergeQueueReadDone), so none of the three tells a merger of an issue another of them found gone
+// issue's merging phase at head of pull request number of the repository repoOf names, "" while it
+// does (workflow.MergingAt), repoOf being the row's RepoOf (record.MergeQueueRead.RepoOf,
+// MergeQueueRemoval.RepoOf), which names the issue's own repository for a row of the release
+// before, which names none. The read row and the delivery row read it at every attempt, as every
+// fence of a row is read just before the row acts, and through the read the fact between them
+// judges the issue by (workflow's mergeQueueReadDone), so none of the three tells a merger of an
+// issue another of them found gone
 // from merging. An issue the record does not hold has left merging too.
-func (r *outbox) mergingAt(ctx context.Context, key string, number int, head string) (record.Issue, *record.PullRequest, string, error) {
+func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {
 	var issue *record.Issue
 	var pr *record.PullRequest
 	var left string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergingAt(ctx, r.records, tx, key, number, head)
+		issue, pr, left, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
 		return err
 	}); err != nil {
 		return record.Issue{}, nil, "", fmt.Errorf("read the merging phase of %s: %w", key, err)

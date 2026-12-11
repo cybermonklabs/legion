@@ -157,10 +157,9 @@ func makeDir(path string, mode fs.FileMode) error {
 
 // EarlierClone is the first directory depth levels below root that an earlier daemon made as its
 // own user and that holds a clone, with the uid that owns the clone's `.jj` or `.git`, and ""
-// where root holds none. root is a row of the state directory that every shared clone, issue
-// workspace or reviewer's own clone stands below, and depth how far below it each one stands
-// (internal/daemon's refusal of what the pane user does not own names the three); account is
-// the pane user.
+// where root holds none. root is a row of the state directory that every shared clone or issue
+// workspace stands below, and depth how far below it each one stands (internal/daemon's refusal
+// of what the pane user does not own names the two); account is the pane user.
 //
 // The pane user writes root and the layout the daemon makes in it (Modes.SharedDir), so any name
 // below root may be a pane's symlink, a file, or a directory it made, moved or swapped in. The
@@ -203,7 +202,7 @@ func EarlierClone(root string, depth int, account Account, log *slog.Logger) (st
 	}
 	passes := NewStepLog(Entries{
 		Log: log, Level: slog.LevelWarn,
-		Message: "legion daemon: the boot passed an entry below the state directory's clones, workspaces and review clones that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		Message: "legion daemon: the boot passed an entry below the state directory's clones and workspaces that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
 		Summary: "legion daemon: the boot passed more entries below the row than it names with a line each, and counts the rest here; it passed every one of them and left each where it stands. Look at the row, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
 		Attrs:   []any{"row", root},
 	})

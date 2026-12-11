@@ -48,8 +48,8 @@ func CheckLauncherFirst(path, stateDir string) error {
 }
 
 // launchPath is the PATH a launch's pane exports and tells its shim (shimShellCommand): the
-// launcher directory first, then any directories the spec adds (specDirs, such as the reviewer's
-// git shim directory), then the pane's own PATH — panePath, the operator's `runtime.tmux.pane_env`
+// launcher directory first, then any directories the spec adds (specDirs, SpawnSpec.PathDirs),
+// then the pane's own PATH — panePath, the operator's `runtime.tmux.pane_env`
 // PATH where they set one and the daemon's own as the pane environment carries it where they set
 // none — with the launcher directory removed so it leads once.
 //

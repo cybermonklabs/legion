@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "googleidentity",
+    srcs = ["googleidentity.go"],
+    importpath = "github.com/sjawhar/envoy/internal/googleidentity",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/redact",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "googleidentity_test",
+    srcs = [
+        "googleidentity_test.go",
+        "printed_test.go",
+    ],
+    embed = [":googleidentity"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
+)
