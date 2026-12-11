@@ -142,12 +142,19 @@ const storedVersionSQL = `
 //     standing at it, a compaction's fold included, so one stamp names one state.
 //   - A room of this process holds the document, standing at that head through its cursor
 //     (roomBehindHead's comparison), and holds no update it has not stored: an update a browser's
-//     keystroke left it is counted from its update observer until the room's persistence has
-//     appended it (hasPendingUpdates, hasDurableAppend), and until then the room's tree is ahead
-//     of everything durable. A document no room holds is read as it always has been, which is
-//     the read that folds its stored history: that fold is where a history that cannot load is
-//     found, and a server that served such a document from its version would never answer
-//     DOCUMENT_UNLOADABLE for it until a write failed (api's
+//     keystroke left it is counted from the moment a drain of the room's update log delivers it
+//     to the room's classifier (classifyDrained, queueUpdateClass) until the room's persistence
+//     has appended it (hasPendingUpdates, hasDurableAppend), and until then the room's tree is
+//     ahead of everything durable. The tree is ahead before the count rises, too, from the
+//     commit itself: the room's commit note gives the commit its class under the document's
+//     write lock and ygo logs it there, so every read of the room answers the edit from then on
+//     (readLive), but ygo runs the room's update observer only once that lock is released, and
+//     the observer's drain takes the commit out of the log before it hands it to the classifier
+//     (drain, takeEntries). So the room's rendering state is weighed too: every commit it has
+//     taken must be classified (roomRendering.allClassified). A document no room holds is read
+//     as it always has been, which is the read that folds its stored history: that fold is
+//     where a history that cannot load is found, and a server that served such a document from
+//     its version would never answer DOCUMENT_UNLOADABLE for it until a write failed (api's
 //     TestAHistoryThatCannotLoadReadsAsDocumentUnloadable,
 //     TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt). Such a read costs the
 //     fold once a stamp all the same: the renderings it makes are cached by that stamp
@@ -157,8 +164,11 @@ const storedVersionSQL = `
 //
 // What the room holds is weighed after the version is read, the narrower order: an update a room
 // took between the two either reached the store, which moved the stamp this read already holds,
-// or is still owed here. That the room is there at all is read first, so a document no room
-// holds costs this read nothing before it goes the way it always went.
+// or is still owed here. The rendering state is weighed before the counts: a drain that delivers
+// a commit meanwhile raises them before it lets go of deliver, where counts read first could be
+// read before the drain raised them and the log after it let go, the commit in neither. That the
+// room is there at all is read first, so a document no room holds costs this read nothing before
+// it goes the way it always went.
 func (s *Service) storedText(ctx context.Context, artifactID string, withSources bool) (*storedTextRead, error) {
 	if _, joined := txFromContext(ctx); joined {
 		return nil, nil
@@ -203,6 +213,18 @@ type storedTextRead struct {
 
 // A room evicted since the query has no instance for the live document, and so no cursor.
 func (s *Service) roomAtStoredText(artifactID string, read *storedTextRead) bool {
+	// A commit no drain has classified is in the room's log, or in the hands of the drain that
+	// holds the room's deliver until it has counted it (takeEntries). deliver is only tried: this
+	// read waits for no drain.
+	if rendering := s.renderingOf(read.live); rendering == nil || !rendering.allClassified() {
+		return false
+	}
+	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
+		(*hook)(artifactID)
+	}
+	// The counts are the room's state's, which outlives the room itself (roomState), so an
+	// update a room that has since been evicted or failed still owes keeps its document off this
+	// path.
 	if s.hasPendingUpdates(artifactID) || s.hasDurableAppend(artifactID) {
 		return false
 	}

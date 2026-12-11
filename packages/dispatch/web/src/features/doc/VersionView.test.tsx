@@ -302,22 +302,27 @@ test("the version shows no change marks without a baseline", async () => {
 test("the version draws its served tree with quote and change marks without parsing", async () => {
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
+  // Everything the test itself reads is read before the counting starts.
   const markdownTree = displayTree(markdown);
   const changeBaseline = { markdown: baseline, tree: displayTree(baseline) };
   const parses = countEngineParses();
   try {
-    renderVersionView({
+    const view = renderVersionView({
       changeBaseline,
       highlight: { by: "user:alice", id: "comment-1", quote: "canary" },
       markdown: "Different Markdown that the tree replaces.",
       markdownTree,
     });
-    const body = await drawnDocument();
-    expect(body.querySelector('[data-id="comment-1"]')).toHaveTextContent("canary");
-    expect(body.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
-    expect(body).not.toHaveTextContent("Different Markdown");
-    expect(parses.count()).toBe(0);
-    expect(readDocumentCounts().editors).toBe(0);
+    try {
+      const body = await drawnDocument();
+      expect(body.querySelector('[data-id="comment-1"]')).toHaveTextContent("canary");
+      expect(body.querySelector(`.${CHANGED_BLOCK_CLASS}`)).toHaveTextContent("canary");
+      expect(body).not.toHaveTextContent("Different Markdown");
+      expect(parses.count()).toBe(0);
+      expect(readDocumentCounts().editors).toBe(0);
+    } finally {
+      view.unmount();
+    }
   } finally {
     parses.restore();
   }

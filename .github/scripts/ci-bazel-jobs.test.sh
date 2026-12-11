@@ -769,7 +769,6 @@ def pin_inputs():
 # itself, each with that job and the file its step names: lint runs them on every change, so no
 # unit needs to.
 ALWAYS_RUN_STEPS = {
-    "//.github/scripts:ci_citations_test": ("lint", ".github/scripts/ci-citations.test.sh"),
     "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
 }

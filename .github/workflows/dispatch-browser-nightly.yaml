@@ -4,7 +4,7 @@ name: Dispatch browser nightly
 # One schedule also runs the large-document cost row in a separate job. ci.yaml calls the
 # browser suite twice: dispatch-browser-pr runs the pull-request lane, the rows a pull request
 # is held to, and dispatch-browser runs the full lane - all eight parallel projects, the three
-# `-alone` ones, the two stub ones and the two-process job - on the merge group's tree.
+# `-alone` ones, the three stub ones and the two-process job - on the merge group's tree.
 # This run covers a day with no such event and is what runs the full
 # lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step). The
 # re-record job's own head, below, says what it guards and why it is here rather than in a file
@@ -186,7 +186,7 @@ jobs:
       - name: Build dispatch dashboard
         run: bun run build:web
         working-directory: packages/dispatch
-      # Chromium alone: both stub projects launch it (`stub-phone` is an iPhone 13 on Chromium).
+      # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
         timeout-minutes: 4
         run: bunx playwright install chromium
@@ -203,7 +203,7 @@ jobs:
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
-            --config e2e/playwright.config.ts --project=stub --project=stub-phone
+            --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout
         working-directory: packages/dispatch
       # Uploaded whether or not it matches, so whoever reads a red run applies the new set by
       # replacing the committed directory with it rather than standing a harness up themselves.
@@ -230,7 +230,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget
     timeout-minutes: 63
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:874abdf916b49e8cb057dbc8ab1e0bfcc950e2123193362628ade1ef2cbccafc
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:7c4d03e468d209edf2ccbb0f685808b8e13ca1683581aa73f69f8fb359d44ad6
       options: --user 1001 --ipc=host --init
     env:
       GOPROXY: https://proxy.golang.org|direct

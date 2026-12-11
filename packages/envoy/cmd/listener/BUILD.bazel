@@ -231,6 +231,7 @@ go_test(
         "listener_durable_owner_test.go",
         "listener_durable_removed_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
         "narrowing_pending_test.go",
