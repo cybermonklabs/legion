@@ -319,8 +319,9 @@ func (l *contractProofLive) tune(r *idleWakeRig) {
 		transport.CloseIdleConnections()
 	})
 	// The Sandbox runtime tells each pane the board's Dispatch URL. The real plugins also read
-	// their identity, open asks and delivered answers there; this proof's front answers those
-	// reads with no work for the agent and delegates every other request to the strict board.
+	// their identity, open asks, delivered answers and an issue's graph and coverage there; this
+	// proof's front answers those reads as Dispatch answers them for this board and delegates
+	// every other request to the strict board.
 	dispatch := httptest.NewServer(contractProofDispatch{board: r.board})
 	t.Cleanup(dispatch.Close)
 	pinned := l.pinned
@@ -751,13 +752,18 @@ func (c contractProofCalls) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	_, _ = w.Write(answered.Body.Bytes())
 }
 
-// contractProofDispatch answers only the three background reads the real plugins make of Dispatch:
-// whoami for the rig's shared credential, and open asks and delivered answers with nothing for the
-// session. Every other request reaches the board unchanged, which still fails the test on a route
-// it does not serve. Only this proof's panes use this front; the daemon and every other test keep
-// the board's own URL.
+// contractProofDispatch answers the reads the real plugins make of Dispatch beside the work the
+// rig gives them, each as Dispatch answers it for this board, which holds no ask, answer,
+// document or reference: whoami for the rig's shared credential; open asks and delivered answers
+// with nothing for the session; and, for an issue the board holds, the three reads `dispatch read
+// --issue` makes beside the issue and its events, which the capability report's
+// dispatch-envoy-tools check runs (packages/pi-legion/src/capability-report.ts): the issue's
+// references and its graph with no row, and its coverage with no spec. Every other request, a
+// read of an issue the board does not hold included, reaches the board unchanged, which still
+// fails the test on a route it does not serve. Only this proof's panes use this front; the daemon
+// and every other test keep the board's own URL.
 type contractProofDispatch struct {
-	board http.Handler
+	board *liveDispatch
 }
 
 func (d contractProofDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -766,28 +772,29 @@ func (d contractProofDispatch) ServeHTTP(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	var answer any
-	switch req.URL.Path {
-	case "/api/v1/whoami":
+	path, key := req.URL.Path, issueOfDispatchPath(req.URL.Path)
+	session, agents := strings.CutPrefix(path, "/api/v1/agents/")
+	session, answers := strings.CutSuffix(session, "/answers")
+	var referenced string
+	if path == "/api/v1/references" {
+		referenced = d.referencedIssue(req.URL.Query())
+	}
+	switch {
+	case path == "/api/v1/whoami":
 		// A shared token proves no person, service, session, project or historical cut and has no
 		// scopes (Dispatch's whoamiAgent); no origins are configured for this stand-in.
 		answer = map[string]any{
 			"kind": "agent", "owner": nil, "service": nil, "session": nil, "project": nil,
 			"scopes": []string{}, "cut": nil, "sign_in_required": false,
 		}
-	case "/api/v1/asks/open":
+	case path == "/api/v1/asks/open":
 		answer = map[string]any{
 			"session_id": req.URL.Query().Get("author_session"),
 			"as_of":      time.Now().UTC().Format(time.RFC3339Nano),
 			"asks":       []any{}, "count": 0, "opened_since": false,
 			"waiting_on_agent": 0, "waiting_on_human": 0,
 		}
-	default:
-		session, matched := strings.CutPrefix(req.URL.Path, "/api/v1/agents/")
-		session, answers := strings.CutSuffix(session, "/answers")
-		if !matched || !answers || session == "" || strings.Contains(session, "/") {
-			d.board.ServeHTTP(w, req)
-			return
-		}
+	case agents && answers && session != "" && !strings.Contains(session, "/"):
 		since := req.URL.Query().Get("since")
 		if since == "" {
 			since = time.Now().UTC().Add(-72 * time.Hour).Format(time.RFC3339Nano)
@@ -795,9 +802,54 @@ func (d contractProofDispatch) ServeHTTP(w http.ResponseWriter, req *http.Reques
 		answer = map[string]any{
 			"session_id": session, "since": since, "items": []any{}, "total": 0,
 		}
+	case key != "" && path == "/api/v1/issues/"+key+"/references" && d.holds(key):
+		// One hop each way, which is never cut (Dispatch's getIssueReferences).
+		answer = map[string]any{"members": []any{}, "truncated": false, "links": []any{}, "linked_from": []any{}}
+	case key != "" && path == "/api/v1/issues/"+key+"/coverage" && d.holds(key):
+		// An issue with no spec answers no requirements and the one gap line (Dispatch's
+		// issueCoverage, noRequirementsGap).
+		answer = map[string]any{
+			"issue": key, "spec_artifact_id": "", "has_plan": false,
+			"requirements": []any{}, "gaps": []string{"the spec marks no requirements"},
+		}
+	case referenced != "":
+		// The issue's node, as Dispatch's loadIssueNodes names it, with no edge either way. The
+		// board records no maker, change or parent of an issue.
+		answer = map[string]any{
+			"node": map[string]any{
+				"kind": "issue", "id": referenced, "issue_key": referenced, "project": d.board.project,
+				"ref": "dispatch://" + referenced, "parent": nil, "parent_version": nil,
+				"made_by": nil, "made_at": nil, "changed_by": nil, "changed_at": nil,
+			},
+			"edges": []any{},
+		}
+	default:
+		d.board.ServeHTTP(w, req)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// holds is whether the board holds the issue key.
+func (d contractProofDispatch) holds(key string) bool {
+	d.board.mu.Lock()
+	defer d.board.mu.Unlock()
+	_, held := d.board.issues[key]
+	return held
+}
+
+// referencedIssue is the issue a graph read's query names, where it names exactly one node, in
+// one direction, and that node is an issue the board holds; "" otherwise.
+func (d contractProofDispatch) referencedIssue(query url.Values) string {
+	if query.Has("to") == query.Has("from") {
+		return ""
+	}
+	key, ok := strings.CutPrefix(query.Get("to")+query.Get("from"), "dispatch://")
+	if !ok || key == "" || strings.Contains(key, "/") || !d.holds(key) {
+		return ""
+	}
+	return key
 }
 
 // heardRegistration counts a registration the daemon took from a real pane, which the rig's
