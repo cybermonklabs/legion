@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -103,21 +102,17 @@ func requireDeliveryRankMigrationRecords(t *testing.T, database *store.Store, fo
 // pinning, version reconciliation and transactional apply. EXCLUSIVE conflicts with every table
 // lock above ACCESS SHARE. Only RetryBudget is shortened: production's Timeout lets the watch
 // capture the relation, and a bad migration returns its typed lock timeout without a three-minute
-// retry. The holder is checked again before it releases its lock, even when the runner fails.
+// retry. The holder is checked again before it releases its lock, even when the runner fails; a
+// failed check leaves the release to holdInTransaction's cleanup.
 func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Store, set fs.FS) error {
 	t.Helper()
 	database.SetLockingRetryBudgetForTest(time.Second)
-	hold := &lockstep.Hold{Name: "projects in EXCLUSIVE mode"}
-	lockstep.Begin(t, database, hold)
-	defer hold.Release()
+	holder := holdInTransaction(t, database, "lock table projects in exclusive mode")
+	pid := holder.Conn().PgConn().PID()
 	ctx := testwait.Context(t)
-	if _, err := hold.Tx.Exec(ctx, "lock table projects in exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
-	pid := hold.Tx.Conn().PgConn().PID()
 	err := database.MigrateSet(ctx, set)
 	var held bool
-	if read := hold.Tx.QueryRow(ctx, `select exists (
+	if read := holder.QueryRow(ctx, `select exists (
 		select from pg_locks where pid = pg_backend_pid() and locktype = 'relation'
 			and relation = 'projects'::regclass and mode = 'ExclusiveLock' and granted
 			and database = (select oid from pg_database where datname = current_database())
@@ -128,6 +123,7 @@ func runDeliveryRankMigrationsHoldingProjects(t *testing.T, database *store.Stor
 		t.Fatalf("session %d no longer holds projects EXCLUSIVE after the migration runner returned", pid)
 	}
 	t.Logf("the store migration runner returned while session %d still held projects EXCLUSIVE: %v", pid, err)
+	release(t, holder)
 	return err
 }
 
@@ -183,6 +179,26 @@ func deliveryRankProjectsLockRisks(ctx context.Context, q pgmigrate.Querier, cat
 	return slices.Compact(risks), nil
 }
 
+// deliveryRankForwardRisks judges each forward file, in order, with deliveryRankProjectsLockRisks,
+// and fails the test on a read it cannot make. It reads the catalog once, before the forward files
+// apply, and judges every file on it: FirstLockTables reads the database as it stands then, so its
+// callers call it before the migration runner.
+func deliveryRankForwardRisks(t *testing.T, q pgmigrate.Querier, forward []pgmigrate.Migration) [][]string {
+	t.Helper()
+	ctx := t.Context()
+	catalog, err := readProjectsLockCatalog(ctx, q)
+	if err != nil {
+		t.Fatalf("read the tables whose foreign keys reference projects: %v", err)
+	}
+	risks := make([][]string, len(forward))
+	for i, migration := range forward {
+		if risks[i], err = deliveryRankProjectsLockRisks(ctx, q, catalog, migration.SQL); err != nil {
+			t.Fatalf("read the forward file %s and its catalog dependencies: %v", migration.Name, err)
+		}
+	}
+	return risks
+}
+
 // proveDeliveryRankMigrationLocks is the two-build row's measurement before its normal roll and
 // rollback, on a database of its own. The earlier binary migrates a template first, just as
 // laneDatabase does, and this tree's runner then applies every other migration that release lacks
@@ -200,17 +216,7 @@ func proveDeliveryRankMigrationLocks(t *testing.T, earlier previousBuild) {
 	})
 	forward := deliveryRankForwardMigrations(t, loadStoreMigrations(t))
 	requireDeliveryRankMigrationRecords(t, database, forward, false)
-	ctx := t.Context()
-	catalog, err := readProjectsLockCatalog(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("read the tables whose foreign keys reference projects: %v", err)
-	}
-	risks := make([][]string, len(forward))
-	for i, migration := range forward {
-		if risks[i], err = deliveryRankProjectsLockRisks(ctx, database.Pool, catalog, migration.SQL); err != nil {
-			t.Fatalf("read the forward file %s and its catalog dependencies: %v", migration.Name, err)
-		}
-	}
+	risks := deliveryRankForwardRisks(t, database.Pool, forward)
 	if err := runDeliveryRankMigrationsHoldingProjects(t, database, deliveryRankMigrationFiles(t)); err != nil {
 		t.Fatalf("a pending delivery-rank migration waited on projects EXCLUSIVE: %v", err)
 	}
@@ -296,28 +302,21 @@ insert into project_controllers (project_key) select key from projects where fal
 `, "project_controllers")
 }
 
-// checkDeliveryRankForwardReadControl reads the control's forward file on the catalog as it stands
-// before the migrations apply, as proveDeliveryRankMigrationLocks does, then applies the pending
+// checkDeliveryRankForwardReadControl reads the control's forward file through
+// deliveryRankForwardRisks, the helper proveDeliveryRankMigrationLocks reads its forward files
+// through, on the catalog as it stands before the migrations apply. It then applies the pending
 // migrations under projects EXCLUSIVE, which an empty fixture lets the control pass, and requires
 // the read to have found wantRisk.
 func checkDeliveryRankForwardReadControl(t *testing.T, added, wantRisk string) {
 	t.Helper()
 	database, set, forward := deliveryRankControl(t, added)
-	ctx := t.Context()
-	catalog, err := readProjectsLockCatalog(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("read the tables whose foreign keys reference projects: %v", err)
-	}
-	risks, err := deliveryRankProjectsLockRisks(ctx, database.Pool, catalog, forward[0].SQL)
-	if err != nil {
-		t.Fatalf("read the control's forward file and catalog dependencies: %v", err)
-	}
+	risks := deliveryRankForwardRisks(t, database.Pool, forward[:1])
 	if err := runDeliveryRankMigrationsHoldingProjects(t, database, set); err != nil {
 		t.Fatalf("the empty-fixture runner caught the %s control (%v); it must pass so the forward-file read is needed", wantRisk, err)
 	}
 	requireDeliveryRankMigrationRecords(t, database, forward, true)
-	if !slices.Contains(risks, wantRisk) {
-		t.Fatalf("the runner applied the %s control on an empty fixture, but the forward-file read before it found %v, want %s", wantRisk, risks, wantRisk)
+	if !slices.Contains(risks[0], wantRisk) {
+		t.Fatalf("the runner applied the %s control on an empty fixture, but the forward-file read before it found %v, want %s", wantRisk, risks[0], wantRisk)
 	}
 	t.Logf("the runner applied the control on an empty fixture, but the forward-file read before it found its possible projects lock through %s", wantRisk)
 }
