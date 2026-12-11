@@ -31,6 +31,23 @@ func (r causeReads) Changes(ctx context.Context, repo string, number int, head s
 
 func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 	t.Parallel()
+	t.Run("named members obey the verdict constraint", func(t *testing.T) {
+		t.Parallel()
+		rows := []storetest.CheckRow{
+			{Name: "lands without named members", Values: map[string]any{"verdict": "lands", "named": []int{}}, Go: true},
+			{Name: "lands with named members", Values: map[string]any{"verdict": "lands", "named": []int{1}}, Go: false},
+			{Name: "leaves without named members", Values: map[string]any{"verdict": "leaves", "named": []int{}}, Go: true},
+			{Name: "leaves with named members", Values: map[string]any{"verdict": "leaves", "named": []int{1}}, Go: true},
+			{Name: "splits without named members", Values: map[string]any{"verdict": "splits", "named": []int{}}, Go: true},
+			{Name: "splits with named members", Values: map[string]any{"verdict": "splits", "named": []int{1, 2}}, Go: true},
+			{Name: "runs again without named members", Values: map[string]any{"verdict": "runs_again", "named": []int{}}, Go: true},
+			{Name: "runs again with named members", Values: map[string]any{"verdict": "runs_again", "named": []int{1}}, Go: false},
+			{Name: "unknown without named members", Values: map[string]any{"verdict": "unknown", "named": []int{}}, Go: true},
+			{Name: "unknown with named members", Values: map[string]any{"verdict": "unknown", "named": []int{1}}, Go: false},
+		}
+		database := storetest.Open(t)
+		storetest.HoldCheckRows(t, database, "merge_bot_run_causes_check", rows)
+	})
 	for _, row := range []struct {
 		name, path, verdict                       string
 		shared, cancelled, truncated, unexplained bool
