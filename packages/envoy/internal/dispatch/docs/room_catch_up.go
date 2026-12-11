@@ -59,18 +59,33 @@ const (
 // history - its lowest version and its head (a prune's checkpoint ceiling while one stands, as
 // headVersion has it) - and every row past $2, the version the room's instance holds every update
 // through, up to that head. The bounds come back on every row, and on a row of their own with no
-// version when there is nothing past $2. Each row carries, from the same snapshot, the guarded
-// ranges whose smallest retained row at or above their version it is (rowMarkersSQL).
+// version when there is nothing past $2. Each row carries, from the same snapshot, the JSON array
+// of the [client, clock, length] triples of the guarded ranges that name it, null for none
+// (splitGuardedBlob). The guarded part resolves each of room $1's guarded ranges once, to the
+// smallest retained row at or above its version, as readGuardedCuts does, keeps those whose row is
+// past $2 and groups them by that row, rather than looking ranges up once per stored row as
+// rowMarkersSQL does: a catch-up of a room with no guarded range does no per-row marker work.
 const catchUpStatement = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
 		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
 		from doc_updates where artifact_id = $1
+	), guarded as (
+		select retained.version, jsonb_agg(array[g.client, g.clock, g.length]) as markers
+		from doc_guarded_ranges g
+		cross join lateral (
+			select version from doc_updates
+			where artifact_id = g.artifact_id and version >= g.version
+			order by version limit 1
+		) retained
+		where g.artifact_id = $1 and retained.version > $2
+		group by retained.version
 	)
-	select bounds.low, bounds.high, stored.version, stored.update, ` + rowMarkersSQL + `
+	select bounds.low, bounds.high, stored.version, stored.update, guarded.markers
 	from bounds
 	left join doc_updates stored
 		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
+	left join guarded on guarded.version = stored.version
 	order by stored.version`
 
 // storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names.
