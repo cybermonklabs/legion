@@ -108,7 +108,7 @@ It must still cover the longest step plus 15 per cent, without exceeding the bou
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
 
-The alone row is chromium-alone's, whose browser step runs `background-read-budget.e2e.ts`, `conversation-large.e2e.ts` and `block-places.e2e.ts` among its clock specs.
+The alone row is chromium-alone's, whose browser step runs `background-read-budget.e2e.ts` and `conversation-large.e2e.ts` among its clock specs, and `block-places.e2e.ts` too.
 No run has measured `block-places.e2e.ts` beside `background-read-budget.e2e.ts`, so its 444 s adds two readings.
 The first is chromium-alone's 396 s browser step (job 149883506140) on run 48749834018, which held every clock spec but `block-places.e2e.ts`.
 The second is the 48 s by which main's 224 s reading with `block-places.e2e.ts` (attempt 2 of run 48695701924) exceeds run 47943619221's 176 s without it.

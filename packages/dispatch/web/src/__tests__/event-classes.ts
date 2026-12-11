@@ -127,6 +127,7 @@ export const EVENT_TYPE_CLASSES: Readonly<
   "project.controller_changed": ["access change"],
   "project.created": ["access change"],
   "project.updated": ["access change"],
+  "references.published": ["access change"],
   "result.recorded": ["access change"],
   "result.retracted": ["access change"],
   "role.undelivered": ["access change"],
