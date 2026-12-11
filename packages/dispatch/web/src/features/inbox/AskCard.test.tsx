@@ -1830,28 +1830,22 @@ test("Define is not offered over a reply in an open ask's thread, and is over it
   }
 });
 
-// Under Oldest first an open ask's thread stands between its question and its options, and with
-// no replies it holds nothing. A selection from the question into the first option crosses it but
-// takes no reply's words, so Define is offered over it.
-test("Define is offered over a selection from an open ask's question into its first option when its thread has no replies", async () => {
+/** Selects from the start of `from` to `offset` in `to`, as a drag of the mouse would, and reads
+ *  whether Define takes it: the card's menu offers its item, and `d` asks for the words. */
+async function expectDefineOffered(
+  view: RenderResult,
+  from: Node,
+  to: Node,
+  offset: number
+): Promise<void> {
   const user = userEvent.setup();
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
-  const { view } = renderCard(
-    <KeymapProvider>
-      <AskCard ask={openQuestion} initialThread={thread(openQuestion, [])} />
-    </KeymapProvider>
-  );
   try {
-    const question = await view.findByText(openQuestion.question);
-    const option = view.getByText("Ship");
-    expect(view.getByTestId("thread-ask-1").compareDocumentPosition(option)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING
-    );
     const chevron = view.getByRole("button", { name: "More actions" });
     act(() => chevron.focus());
     const range = document.createRange();
-    range.setStart(question, 0);
-    range.setEnd(option, option.childNodes.length);
+    range.setStart(from, 0);
+    range.setEnd(to, offset);
     window.getSelection()?.removeAllRanges();
     window.getSelection()?.addRange(range);
     await user.click(chevron);
@@ -1862,9 +1856,56 @@ test("Define is offered over a selection from an open ask's question into its fi
     await user.keyboard("d");
     expect(defineWords).toHaveBeenCalledTimes(1);
   } finally {
-    view.unmount();
     window.getSelection()?.removeAllRanges();
     defineWords.mockRestore();
+  }
+}
+
+// Under Oldest first an open ask's thread stands between its question and its options. A
+// selection that crosses the thread or touches a reply without taking a reply's words is the
+// ask's own, so Define is offered over it: one from the question into the first option over a
+// thread with no replies, and Chromium's triple-click on the question, whose range ends at offset
+// 0 of the first reply drawn under it.
+test("Define is offered over a selection from an open ask's question into its first option when its thread has no replies", async () => {
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard ask={openQuestion} initialThread={thread(openQuestion, [])} />
+    </KeymapProvider>
+  );
+  try {
+    const question = await view.findByText(openQuestion.question);
+    const threadElement = view.getByTestId("thread-ask-1");
+    const option = view.getByText("Ship");
+    expect(precedes(question, threadElement)).toBe(true);
+    expect(precedes(threadElement, option)).toBe(true);
+    await expectDefineOffered(view, question, option, option.childNodes.length);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Define is offered over a triple-click on an open ask's question that ends at the start of its first reply", async () => {
+  const replies = [
+    askReply("reply-1", "2026-10-08T01:00:00Z"),
+    askReply("reply-2", "2026-10-08T02:00:00Z"),
+  ];
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard ask={openQuestion} initialThread={{ ...thread(openQuestion), replies }} />
+    </KeymapProvider>
+  );
+  try {
+    const question = await view.findByText(openQuestion.question);
+    const threadElement = view.getByTestId("thread-ask-1");
+    const firstReply = (await view.findByText("Reply reply-1")).closest("[data-reply]");
+    if (firstReply === null) throw new Error("the card drew no reply");
+    // Nothing folded: the first element drawn under the question's thread is the reply.
+    expect(view.queryByRole("button", { name: /earlier repl/ })).toBeNull();
+    expect(precedes(question, threadElement)).toBe(true);
+    expect(precedes(threadElement, firstReply)).toBe(true);
+    await expectDefineOffered(view, question, firstReply, 0);
+  } finally {
+    view.unmount();
   }
 });
 

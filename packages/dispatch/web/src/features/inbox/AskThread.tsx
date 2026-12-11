@@ -665,8 +665,7 @@ export function AskThread({
     <section
       aria-label="Replies"
       className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
-      // The handle the card holding this thread tells its replies' words from the question's by:
-      // Define is offered over the question and the options alone (`AskBody`).
+      // The handle the browser rows find the ask's thread by (`e2e/ask-card-quote.e2e.ts`).
       data-ask-thread=""
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}

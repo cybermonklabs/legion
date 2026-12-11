@@ -844,9 +844,9 @@ export function AskBody({
       )}
     </form>
   );
-  // The caller's thread, kept off the question and the form above it. Its block hides while no
-  // element in it holds anything (every one `:empty`), as an open ask's thread with no replies
-  // holds nothing, so no gap stands under the form.
+  // The caller's thread, in a block of its own beside the form. The block hides while no element
+  // in it holds anything (every one `:empty`), as an open ask's thread with no replies holds
+  // nothing, so the hidden block leaves no gap where it stands.
   const threadBlock =
     thread === undefined ? null : (
       <div className="mt-3 [&:not(:has(:not(:empty)))]:hidden" key="thread">

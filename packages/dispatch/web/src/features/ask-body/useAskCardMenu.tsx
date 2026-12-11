@@ -19,8 +19,7 @@ import type { AskRewrite } from "./useAskRewrite";
 /** The parts of an ask's body whose words are not the ask's own, which Define is not offered
  *  over: the anchor's quote and its document link (`AskAnchorHeader`), the words of the document
  *  the ask is anchored in, and, in the thread the body draws among its parts
- *  (`AskBodyProps.thread`), each reply, another author's words, and the reply the reader did not
- *  send (`UnsentReply`), theirs. */
+ *  (`AskBodyProps.thread`), each reply and the reply the reader did not send (`UnsentReply`). */
 const NOT_THE_ASKS = "[data-ask-anchor], [data-reply], [data-ask-unsent-reply]";
 
 /** The card's split button and the actions its menu holds, as `useAskCardMenu` answers them. */
@@ -165,15 +164,22 @@ export function useAskCardMenu({
     return selectedWordsIn(root);
   };
   /** Those words where Define takes them, which are the ask's own: none where the selection takes
-   *  words of `NOT_THE_ASKS`. A selection that crosses the thread's block or its controls alone,
-   *  as one from the question into the options crosses an open ask's thread with no replies under
-   *  Oldest first, takes none of them. */
+   *  words of `NOT_THE_ASKS`, starting before such an element's end and ending after its start. A
+   *  selection that crosses the thread's block or its controls alone, as one from the question
+   *  into the options crosses an open ask's thread with no replies under Oldest first, or whose
+   *  boundary only touches a reply, as Chromium's triple-click on the question ends at offset 0 of
+   *  the reply drawn under it, takes none of them. */
   const selectionInCard = () => {
     const selected = wordsInCard();
     if (selected === null || root === null) return selected;
-    const takesOthers = Array.from(root.querySelectorAll(NOT_THE_ASKS)).some((element) =>
-      selected.range.intersectsNode(element)
-    );
+    const takesOthers = Array.from(root.querySelectorAll(NOT_THE_ASKS)).some((element) => {
+      const words = document.createRange();
+      words.selectNodeContents(element);
+      return (
+        selected.range.compareBoundaryPoints(Range.END_TO_START, words) < 0 &&
+        selected.range.compareBoundaryPoints(Range.START_TO_END, words) > 0
+      );
+    });
     return takesOthers ? null : selected;
   };
   const canDefine = () => selectionInCard() !== null;
