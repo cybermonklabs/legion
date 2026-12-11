@@ -29,8 +29,8 @@ line to the output it is about.
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; EVERY_JOB, the scope step's
 every_job; PULL_REQUEST and LABELS, the event step's pull_request and labels outputs, whether this
 run selects as a pull request and with which labels (bazel/bazel-select.sh event-fields, which reads
-a pull request's labels or a dispatch's as-pull-request-labels); SELECT,
-`toJSON(steps.select.outputs)`; ANSWER_FILE, the answer step's answer.json. The job each output
+a pull request's labels). Named branch-job dispatches ignore as-pull-request-labels; main rejects it.
+SELECT, `toJSON(steps.select.outputs)`; ANSWER_FILE, the answer step's answer.json. The job each output
 selects is read off ci.yaml's own jobs (ci_ok_classes.py, the reading ci-ok makes).
 
 Run from anywhere: .github/scripts/lane-verdicts.py"""
@@ -81,8 +81,8 @@ def reached_text(jobs, whole):
 
 def line(job, name, runs, event, pull_request, every_job, reached, why, carried):
     """The line for one suite, and whether it is an error: what the output decided, with the fact
-    that decided it. `pull_request` says whether the run selects as a pull request, which a
-    dispatch naming as-pull-request-labels does too."""
+    that decided it. `pull_request` says whether the run selects as a pull request.
+    Named branch-job dispatches ignore as-pull-request-labels; main rejects it."""
     what = "the pull request" if event == "pull_request" else "the pull request this run selects as"
     if runs:
         if every_job:

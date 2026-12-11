@@ -65,9 +65,9 @@
 #     term this check has not read decides reaches the job narrower than its answer, and
 #     crediting the job with the answer's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.select.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
-#     steps.scope.outputs.every_job && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can
-#     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
+#     disjunct of its own — `${{ steps.select.outputs.x }}` or a widening form such as `${{
+#     <term> && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can only hand the
+#     job the string 'true' — and the NARROWED one, where the reference is the last
 #     `&&` conjunct of its disjunct, `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape
 #     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
 #     answer selects, so it is admitted only for a job whose every `docker/build-push-action`
@@ -161,9 +161,8 @@
 # triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
 # called workflow sees its caller's event. Any other use of github.event_name is refused.
 # A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
-# output is the changes job's statement that the run selects as a pull request, which only a
-# `pull_request` event and a `workflow_dispatch` naming as-pull-request-labels make
-# (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), so of the events coverage is
+# output is the changes job's statement that the run selects as a pull request. Named branch-job
+# dispatches ignore as-pull-request-labels, and main rejects it, so of the events coverage is
 # owed on it admits `pull_request` alone. It is read so only where that output is exactly the
 # `pull_request` output of a step that runs `bazel/bazel-select.sh event-fields`; any other is refused.
 # `!github.event.pull_request.draft` as a top-level `&&` conjunct of neutral terms skips only a
@@ -1405,12 +1404,11 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     shapes are read:
 
       * PLAIN, the reference being the whole disjunct: `${{ steps.select.outputs.x }}`, and
-        `${{ <term> && 'true' || steps.select.outputs.x }}`, the shape ci.yaml's
-        every-job term writes. An earlier disjunct may only widen, which `widening`
-        holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
-        the literal `'true'` either falls through to the reference or hands the job 'true',
-        and the answer reaches the job's `if:` unnarrowed either way, whatever the
-        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
+        `${{ <term> && 'true' || steps.select.outputs.x }}`. An earlier disjunct may only widen,
+        which `widening` holds it to: `||` yields the first truthy operand, so one whose own last
+        conjunct is the literal `'true'` either falls through to the reference or hands the job
+        'true', and the answer reaches the job's `if:` unnarrowed either way, whatever the
+        <term> reads.
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
         `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape of a held-back
@@ -1449,7 +1447,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
 def widening(disjunct: str) -> bool:
     """True when a `||` disjunct before the reference can only widen the output: its value,
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
-    (ci.yaml's every-job term) and a bare `'true'` are the two."""
+    and a bare `'true'` are the two supported forms."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 

@@ -1055,12 +1055,13 @@ published to your deploy role, with no reply awaited), reads whether production 
 and ends one of three ways:
 `pass`, once the agent drove the change in production through a user's own access path, drove each
 requirement of the issue only the deploy can show as the requirement names it, and recorded a
-result of each check the look's task names, naming what woke the look, with each result's line on
-the pull request;
+result in Dispatch of each check the look's task names, naming what woke the look;
 `pending`, when production does not carry the merge yet, or an observation a requirement names has
 not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull
 request, the merge commit, what it drove and what failed.
+A look reporting `pass` or `fail` updates the pull request body's single `Checks` reference once at its handoff, naming `dispatch results --issue <KEY>`, the full commit and the reading role.
+A `pending` look leaves the body unchanged.
 A `fail` starts the next change of the issue ([the close](#the-close)) and goes to no controller.
 A defect with a clear fix that the look finds outside the issue goes to the controller, which files
 an issue.

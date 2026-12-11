@@ -5,16 +5,9 @@ tool (bazel/bazel-select.sh's outputs), read as GitHub Actions evaluates an expr
 harness, ci-router-outputs.test.sh, holds the outputs' label terms to what they promise: a
 `lane:<output>` label turns on that one output, and every other label, `full-ci` among them,
 turns on nothing
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); it holds a
-dispatched run's selection and the workflow's cancel key to what they promise: a dispatch of
-main selects every job, a dispatch of a branch selects what a merge group with the same answer
-selects and its answer is measured against its merge base with main as a merge group's is
-against its base, and a newer dispatch of a branch cancels that branch's older one
-(.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
-while a dispatch naming as-pull-request-labels selects as a pull request with those labels and
-never runs a slow suite the same dispatch without them would not
-(.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request);
-it holds a scheduled run to selecting every job, in a group keyed on its own run id
+(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+A named branch-job dispatch ignores as-pull-request-labels; a dispatch of main rejects it.
+The harness holds a scheduled run to selecting every job, in a group keyed on its own run id
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip); it
 reads, with --steps, whether each step a called workflow gates on what the changes job hands it
 runs (the step gates go_notices and dispatch_two_builds_go), and, with --jobs, whether each job of

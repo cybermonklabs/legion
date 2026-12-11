@@ -9,9 +9,9 @@
 # ci-ok-classes.sh reads off ci.yaml's jobs, shrunk to five selected jobs in the shapes ci.yaml
 # gives them: typecheck, envoy-client and docs, each selected by its own output, worker-image,
 # which also runs only on a merge group, and dispatch-browser-pr, which also runs only on a pull
-# request. The always-run list is ci.yaml's own `changes` and lint, and a third job,
-# smoke-gate, for the cases that prove the list is read rather than hard-coded. Some cases pass
-# another event than pull_request, which is what PULL_REQUEST_ONLY and MERGE_GROUP_ONLY turn on;
+# request. The fixture's always-run list contains changes and lint; ci.yaml's contains changes
+# alone. A third fixture job, smoke-gate, proves the list is read rather than hard-coded. Some cases
+# pass another event than pull_request, which is what PULL_REQUEST_ONLY and MERGE_GROUP_ONLY turn on;
 # the script takes the event as a string and knows no workflow's
 # triggers. docs also stands for one of the slow suites, whose output a pull request
 # without the job's own `lane:<output>` label holds false whatever the tool
@@ -20,8 +20,7 @@
 # reached, and to naming such a job as not run at this head, with its own lane label, in its log
 # and its job summary, only where the pull request held it back. One case hands it a `changes`
 # that wrote selector_failed=true, which fails the run on that output alone, and one a `changes`
-# that wrote it false. One case evaluates the EVENT ci.yaml's verdict step hands the script and
-# holds a dispatch naming as-pull-request-labels to the verdict a pull request gets.
+# that wrote it false.
 #
 # A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
 # tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
@@ -148,7 +147,7 @@ gated_selects=$(with_units "$selects" typecheck worker-image docs)
 unmatched_selects=$(with_units "$selects" typecheck worker-image)
 
 # run_ci_ok <needs> [<event>] [<always run>]: sets out, status and step_summary. The event
-# defaults to pull_request and the always-run list to ci.yaml's own two jobs. MERGE_GROUP_ONLY is
+# defaults to pull_request and the always-run list to the fixture's changes and lint. MERGE_GROUP_ONLY is
 # $merge_group_only, and is left out of the environment while merge_group_only is unset. The
 # GitHub half of the environment is the ci-ok job's own, pointed at the stand-in above: the head
 # its check runs are on, the run they must belong to, and gh-read.sh's retry delay turned off.

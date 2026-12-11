@@ -8,7 +8,7 @@ paths: [.github/workflows, .github/scripts, .github/ci-images.yaml, .github/acti
 
 `.github/workflows/ci.yaml` reads the existing Bazel selector's `dispatch_browser_pr` output to admit the pull-request browser lane.
 The full `dispatch-browser` lane replaces it when that lane is selected on the same pull-request head.
-Scheduled and explicit every-job runs retain their whole-job selection.
+Scheduled runs and dispatches of main retain their whole-job selection.
 
 `.github/workflows/dispatch-browser.yaml` declares `dispatch-browser-pr/ask-card` against `//packages/dispatch:e2e_ask_card`.
 The selected unit keeps its native `bun run e2e:ask-card:run` execution and failure artifacts.
@@ -26,7 +26,7 @@ An ask-card, embedder, visual, or multiprocess failure still fails its caller ev
 ## CI image input closure
 
 The router reads the existing selector's `browser_image` and `pgvector_textsearch_image` outputs before either caller starts `ci-image-build.yaml`'s `prepare` job.
-Both callers retain fail-open admission when `changes` fails and whole-job admission on every-job runs.
+Both callers retain fail-open admission on non-dispatch runs when `changes` fails and whole-job admission on scheduled runs and dispatches of main.
 Direct dispatches of the reusable image workflow keep their existing build and publication rules.
 
 Each image declares its own image target and `//.github/ci/jobs:<job>_steps` target in `prepare.env`.

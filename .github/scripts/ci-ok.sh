@@ -64,9 +64,9 @@
 #                      which targets the change reaches: it then starts every job whole, so
 #                      every other rule here passes, and this verdict fails the run on that
 #                      output alone.
-#   EVENT              the event the run is judged as: `pull_request` where the changes job's
-#                      pull_request output says the run selects as a pull request (a dispatch
-#                      naming as-pull-request-labels does too), else `github.event_name`.
+#   EVENT              the event the run is judged as: `pull_request` when the changes job's
+#                      pull_request output is true, else `github.event_name`. Named branch-job
+#                      dispatches ignore as-pull-request-labels; main rejects it.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
 #                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.

@@ -154,8 +154,8 @@ read_head 1
 sleep 10
 read_head 2
 list_live "$work/later" || failed=1
-since=$(date -u -d "@$((started - 60))" +%Y-%m-%dT%H:%M:%SZ)
-created=$(date -u -d "@$((started - 86400))" +%Y-%m-%dT%H:%M:%SZ)
+since=$(_gh_read_utc "$((started - 60))")
+created=$(_gh_read_utc "$((started - 86400))")
 if ! gh_runs_list --since "$created" "$runs_route?event=pull_request&branch=$branch_query&status=completed&per_page=100" > "$work/completed"; then
   echo "::error::GitHub refused the list of the branch's completed runs at every attempt"
   : > "$work/completed"

@@ -43,7 +43,7 @@
 #                      so bazelisk's download of the base's fails, and with it the query.
 #         workflow     a merge group that changes any file under .github/workflows/, in its own
 #                      entry or in one ahead of it (the diff runs from BASE), or a pull request
-#                      (and its pull_request_review run, and a dispatch of a branch) that
+#                      (and its pull_request_review run) that
 #                      changes .github/workflows/ci.yaml: every job, whole, no query.
 #         query        bazel-diff between the base and the head (bazel/affected.sh).
 #                      On a pull-request-like run, each job whose own workflow (the file it

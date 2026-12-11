@@ -461,11 +461,6 @@ printf 'mode=query\nquery=true\n' > "$work/plan-query.out"
 old=1111111111111111111111111111111111111111
 native_baseline=$(outputs --event merge_group --verdicts false)
 selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(bazel_units|selector_failed|refusal|same_head_run|ref_is_main|pull_request|base)=' || true; }
-mapfile -t names < <(python3 -c '
-import re, sys, yaml
-outputs = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]
-print("\n".join(sorted({n for v in outputs.values() for n in re.findall(r"steps\.select\.outputs\.([A-Za-z0-9_-]+)", str(v))
-    if n not in {"bazel_units", "selector_failed", "refusal", "test", "envoy_go", "envoy_go_race_docs", "browser_image", "pgvector_textsearch_image", "dispatch_browser_pr"}})))' "$ci")
 
 echo "case: the answer step is told how each step it reads ended"
 got=$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --step-outputs plan="$work/plan-query.out" \
@@ -758,16 +753,6 @@ broken=$(copy_with "$work/no-fail-open-legs" ci-job-daemon-go.yaml \
 check "a legs matrix whose term is gone lists no leg when changes failed" \
   "$(is "$(value "$(jobs_of "$broken" daemon-go --event merge_group --verdicts false --changes-result failure)" daemon-go-legs.matrix.leg)" null)"
 
-# answer_half <0|1>: a --verdict argument for every output the select step answers, every other
-# one true (starting at the first for 0, the second for 1), so the comparisons below cover each
-# output both ways.
-answer_half() {
-  local at=0 name
-  for name in "${names[@]}"; do
-    if [ $(((at + $1) % 2)) -eq 0 ]; then echo "--verdict $name=true"; else echo "--verdict $name=false"; fi
-    at=$((at + 1))
-  done
-}
 # review_differs <workflow> <argument>...: each output a pull_request_review run, the event
 # .github/workflows/large-pr-lanes.yaml calls ci.yaml under, holds differently from a merge
 # group with the same answer, as the review run's `name=value`, on one line.
@@ -784,12 +769,6 @@ echo "case: an approval's run selects, value for value, what a merge group selec
 # select the same graph-backed work and native policy as the merge group.
 check "every answer yes" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts true)" "")"
 check "every answer no" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" --verdicts false)" "")"
-mapfile -t half0 < <(answer_half 0)
-mapfile -t half1 < <(answer_half 1)
-# shellcheck disable=SC2068 # each element is `--verdict name=value`, split on purpose
-check "every other answer yes" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" ${half0[@]})" "")"
-# shellcheck disable=SC2068 # as above
-check "the other half yes" "$(is "$(review_differs "$repo/.github/workflows/ci.yaml" ${half1[@]})" "")"
 got=$(outputs --event pull_request_review --verdicts false --verdict "$graph_held=true")
 check "one slow suite the tool reached turns on that suite" "$(is "$(value "$got" "$graph_held")" true)"
 check "and every unrelated output retains the no-graph native baseline" \

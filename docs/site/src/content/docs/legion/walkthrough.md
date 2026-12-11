@@ -91,10 +91,12 @@ carries it with a requirement only the deploy can show still unobserved, it repo
 check's last look, such a requirement still unobserved is `pending`, which closes the check as not
 run and leaves the issue open. A requirement observed as not met is a `fail`, which starts the
 next change of the issue by itself. Nothing else wakes an open check. The look that finds the
-merge in production drives the change and records a result of each check of the issue that runs
+merge in production drives the change and records a result in Dispatch of each check of the issue that runs
 after the merge (for a check with `subject` `production` or `graph`, at the commit
 `dispatch results` names as its program's deploy, which holds the merge), naming what woke the
-look, with each result's line on the pull request.
+look.
+A look reporting `pass` or `fail` updates the pull request body's single `Checks` reference once at its handoff, naming `dispatch results --issue <KEY>`, the full commit and the reading role.
+A `pending` look leaves the body unchanged.
 
 When each check of the issue passes and the production check passes, the daemon closes the issue:
 its status becomes `done`.
