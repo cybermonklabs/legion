@@ -353,7 +353,7 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 			case "aws:index/getRegion:getRegion":
 				return resource.PropertyMap{"region": resource.NewProperty(oracleRegion), "name": resource.NewProperty(oracleRegion)}, nil
 			case "aws:index/getCallerIdentity:getCallerIdentity":
-				return resource.PropertyMap{"accountId": resource.NewProperty(account)}, nil
+				return resource.PropertyMap{"accountId": resource.NewProperty(account), "arn": resource.NewProperty("arn:aws:iam::" + account + ":user/example-deployer")}, nil
 			}
 			return args.Args, nil
 		},

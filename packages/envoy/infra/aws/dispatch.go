@@ -92,6 +92,8 @@ type DispatchArgs struct {
 	DatabaseMaxCapacity    *float64                    `pulumi:"databaseMaxCapacity,optional"`
 	// DatabaseTls verifies RDS endpoints by default; require keeps encrypted, unverified connections.
 	DatabaseTls string `pulumi:"databaseTls,optional"`
+	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
+	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
 
 	// The way in: exactly one.
 	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
@@ -289,6 +291,13 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
 		return dispatchSettings{}, core.InputErrorf("databaseTls", "databaseTls must be verify or require")
+	}
+	if args.DatabaseMasterSecretProtection != "" && args.DatabaseMasterSecretProtection != "key-and-policy" &&
+		args.DatabaseMasterSecretProtection != "policy" && args.DatabaseMasterSecretProtection != "none" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection must be key-and-policy, policy, or none")
+	}
+	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return dispatchSettings{}, core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running Dispatch", args.Image)

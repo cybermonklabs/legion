@@ -155,17 +155,21 @@ func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 // keyPolicy is a key's policy: the administrators hold kms:*, then grants, then the metadata reads,
 // then a Deny of every use and change to everyone who is neither an administrator nor a grantee.
 func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
+	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid)
+}
+
+func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string) string {
 	root := core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}
 	statements := []core.Object{{
 		{Key: "Sid", Value: "AgentSecretsAdministrators"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
 		{Key: "Action", Value: "kms:*"}, {Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", id.admins)},
 	}}
 	statements = append(statements, grants...)
-	if len(b.args.MetadataReaders) > 0 {
+	if len(metadataReaders) > 0 {
 		statements = append(statements, core.Object{
-			{Key: "Sid", Value: b.s.metadataSid}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
+			{Key: "Sid", Value: metadataSid}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
 			{Key: "Action", Value: []string{"kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"}},
-			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", b.args.MetadataReaders)},
+			{Key: "Resource", Value: "*"}, {Key: "Condition", Value: arnCondition("ArnLike", metadataReaders)},
 		})
 	}
 	statements = append(statements, core.Object{
@@ -248,6 +252,10 @@ var rdsRotationActions = []string{
 // execution role reads it, only administrators change it, and RDS keeps its routine writes.
 func (b *brokerBuild) masterSecretPolicy(id brokerIDs) string {
 	readers := b.patterns(id, brokerBootstrapRole)
+	return masterSecretPolicy(id, readers)
+}
+
+func masterSecretPolicy(id brokerIDs, readers []string) string {
 	deny := func(sid string, action any, allowed []string) core.Object {
 		return core.Object{
 			{Key: "Sid", Value: sid}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
