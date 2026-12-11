@@ -10,34 +10,34 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// staleTodoKeptLine is the line the workflow logs when a controller turn's todo reading of a
-// closed member names the issue's own next change's todo write, which ended before the close, and
-// the record keeps its close (keepClosedReadings).
-const staleTodoKeptLine = "workflow: a controller turn's todo of a closed member is its own next change's stale todo write; the record keeps its close"
+// staleTodoKeptLine is the line the workflow logs when a todo reading of a closed member names the
+// issue's own next change's todo write, which ended before the close, and the record keeps its
+// close (keepClosedReading).
+const staleTodoKeptLine = "workflow: a todo reading of a closed member is its own next change's stale todo write; the record keeps its close"
 
-// consumedTodoKeptLine is the line the workflow logs when a controller turn's todo reading of a
-// closed member carries no status change past the record's applied sequence, and the record keeps
-// its close (keepClosedReadings).
-const consumedTodoKeptLine = "workflow: a controller turn's todo of a closed member carries no status change past its record; the record keeps its close"
+// consumedTodoKeptLine is the line the workflow logs when a todo reading of a closed member carries
+// no status change past the record's applied sequence, and the record keeps its close
+// (keepClosedReading).
+const consumedTodoKeptLine = "workflow: a todo reading of a closed member carries no status change past its record; the record keeps its close"
 
-// unprovenTodoLine is the line the workflow logs when a controller turn's todo reading of a closed
-// member proves nothing, so the mirror's todo holds the member's parent (keepClosedReadings).
-const unprovenTodoLine = "workflow: a controller turn's todo of a closed member proves no stale write; the mirror's todo holds its parent"
+// unprovenTodoLine is the line the workflow logs when a todo reading of a closed member proves
+// nothing, so the mirror's todo holds the member's parent (keepClosedReading).
+const unprovenTodoLine = "workflow: a todo reading of a closed member proves no stale write; the mirror's todo holds its parent"
 
 // staleReadingLine reports a reading that the current mirror has already passed.
-const staleReadingLine = "workflow: a controller turn's reading of a closed member is older than its mirror. The reading is not recorded"
+const staleReadingLine = "workflow: a reading of a closed member is older than its mirror. The reading is not recorded"
 
 // unprovenReadingLine reports a reading whose bounded log proves no actual status change.
-const unprovenReadingLine = "workflow: a controller turn's reading of a closed member has inconclusive status proof. The reading is not recorded"
+const unprovenReadingLine = "workflow: a reading of a closed member has inconclusive status proof. The reading is not recorded"
 
 // consumedReadingKeptLine reports a non-todo reading whose status change the record already took.
-const consumedReadingKeptLine = "workflow: a controller turn's reading of a closed member carries no status change past its record. The record keeps its close"
+const consumedReadingKeptLine = "workflow: a reading of a closed member carries no status change past its record. The record keeps its close"
 
 // phaseEchoReadingKeptLine reports a non-todo reading of the daemon's own phase echo.
-const phaseEchoReadingKeptLine = "workflow: a controller turn's reading of a closed member is the daemon's own phase echo. The record keeps its close"
+const phaseEchoReadingKeptLine = "workflow: a reading of a closed member is the daemon's own phase echo. The record keeps its close"
 
 // reopenedReadingLine reports a newer non-todo status that the record must leave open.
-const reopenedReadingLine = "workflow: a controller turn's newer status of a closed member is a reopen that holds its parent"
+const reopenedReadingLine = "workflow: a newer status of a closed member is a reopen that holds its parent"
 
 // keepClosedReadings records each of observed whose source proves no reopen of the closed member
 // it shows, with committed done kept (keepClosedReading). The mirror wrote every reading first.
@@ -56,7 +56,28 @@ func (e *Engine) keepClosedReadings(ctx context.Context, tx pgx.Tx, observed []i
 	return nil
 }
 
-// keepClosedReading judges source against the record and mirror read in this transaction.
+// KeepListedClosedReadings judges each of sources with keepClosedReading, in listing order. Each
+// is the source of a boot or retry listing's newer reading of a closed member, which the listing
+// built from its own read of the member's event log after the record's sequence (the daemon's
+// listedWrite). The listing calls it in its own transaction, after the mirror has taken every
+// summary and while the Dispatch consumer is behind the stream, when admission holds each summary
+// its record is behind; admission's pass in that same transaction then judges each member's parent
+// from the mirror. A reading the source proves is recorded first, with committed done kept, so the
+// pass reads the member closed, and the reading's own event, once the consumer applies it, is
+// outdated by the recorded observation. A source that proves nothing records nothing, and its
+// newer reading holds the parent.
+func (e *Engine) KeepListedClosedReadings(ctx context.Context, tx pgx.Tx, sources []intake.ReadingSource) error {
+	for _, source := range sources {
+		if err := e.keepClosedReading(ctx, tx, source.Reading.Key, source); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepClosedReading judges source against the record and mirror read in this transaction. The
+// source is a controller turn's (keepClosedReadings), a close's own prepared one (consumeClose) or
+// a held listing's (KeepListedClosedReadings), so its lines name no route.
 // The reading stands at V and its newest status change at S. The record must still be a closed
 // member behind V (record.ClosedMemberReading), with no gap in prepared link coverage.
 // A mirror past V makes the reading stale. An absent, unchanged, zero or future change is
@@ -90,11 +111,9 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 	if err != nil {
 		return err
 	}
-	for _, mirror := range mirrors {
-		if mirror.Key == key && mirror.Seq > reading.Seq {
-			e.warnOnCommit(ctx, staleReadingLine, "issue", key, "seq", reading.Seq, "mirror_seq", mirror.Seq)
-			return nil
-		}
+	if mirror := ownMirror(mirrors, key); mirror.Seq > reading.Seq {
+		e.warnOnCommit(ctx, staleReadingLine, "issue", key, "seq", reading.Seq, "mirror_seq", mirror.Seq)
+		return nil
 	}
 	if change == nil || !change.Changed || change.Seq <= 0 || change.Seq > reading.Seq {
 		line := unprovenReadingLine

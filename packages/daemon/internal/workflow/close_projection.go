@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -24,7 +25,6 @@ import (
 type closeProjection struct {
 	record.Store
 	engine      Engine
-	original    *Engine
 	issues      map[string]record.Issue
 	prs         map[PullRequestKey]*record.PullRequest
 	links       map[PullRequestKey]*record.PullRequestLink
@@ -47,7 +47,7 @@ type closeAction struct {
 }
 
 func newCloseProjection(e *Engine) *closeProjection {
-	p := &closeProjection{Store: e.store, original: e, issues: map[string]record.Issue{},
+	p := &closeProjection{Store: e.store, issues: map[string]record.Issue{},
 		prs: map[PullRequestKey]*record.PullRequest{}, links: map[PullRequestKey]*record.PullRequestLink{},
 		reads: map[string]*record.CheckRead{}, checks: map[string][]record.ProductionCheck{},
 		defects: map[string][]record.Defect{}, closed: map[string]record.Issue{},
@@ -82,8 +82,8 @@ func (p *closeProjection) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx,
 		if pr == nil {
 			return nil, nil
 		}
-		copy := *pr
-		return &copy, nil
+		projected := *pr
+		return &projected, nil
 	}
 	return p.Store.PullRequestRowByNumber(ctx, tx, repo, number)
 }
@@ -106,8 +106,8 @@ func (p *closeProjection) PullRequestLinkOf(ctx context.Context, tx pgx.Tx, repo
 		if link == nil {
 			return nil, nil
 		}
-		copy := *link
-		return &copy, nil
+		projected := *link
+		return &projected, nil
 	}
 	return p.Store.PullRequestLinkOf(ctx, tx, repo, number)
 }
@@ -126,12 +126,7 @@ func (p *closeProjection) PullRequestLinksOf(ctx context.Context, tx pgx.Tx, iss
 			links = append(links, *link)
 		}
 	}
-	slices.SortFunc(links, func(a, b record.PullRequestLink) int {
-		if order := strings.Compare(strings.ToLower(a.Repo), strings.ToLower(b.Repo)); order != 0 {
-			return order
-		}
-		return a.Number - b.Number
-	})
+	slices.SortFunc(links, func(a, b record.PullRequestLink) int { return pullRequestOrder(a.Repo, a.Number, b.Repo, b.Number) })
 	return links, nil
 }
 
@@ -156,50 +151,50 @@ func (p *closeProjection) PullRequestSetsOf(ctx context.Context, tx pgx.Tx, keys
 		if err != nil {
 			return nil, err
 		}
+		// linked says whether a link of the issue's set names the pull request at repo and number.
+		linked := func(repo string, number int) bool {
+			return slices.ContainsFunc(links, func(link record.PullRequestLink) bool {
+				return link.Number == number && p.engine.sameRepository(link.Repo, repo) && !link.Refused.OutOfSet()
+			})
+		}
 		rows := sets[key]
 		for at := range rows {
 			if changed, ok := p.prs[projectionPR(rows[at].Repo, rows[at].Number)]; ok && changed != nil {
 				rows[at] = *changed
 			}
-			rows[at].Linked = slices.ContainsFunc(links, func(link record.PullRequestLink) bool {
-				return link.Number == rows[at].Number && p.engine.sameRepository(link.Repo, rows[at].Repo) && !link.Refused.OutOfSet()
-			})
+			rows[at].Linked = linked(rows[at].Repo, rows[at].Number)
 			if plan != nil {
 				rows[at].Task, _ = plan.TaskOfBranch(*issue, rows[at].Repo, rows[at].Branch)
 			}
 		}
 		rows = slices.DeleteFunc(rows, func(pr record.PullRequest) bool {
 			changed, ok := p.prs[projectionPR(pr.Repo, pr.Number)]
-			return ok && changed == nil || !plan.HoldsBranch(*issue, pr.Repo, pr.Branch) &&
-				!slices.ContainsFunc(links, func(link record.PullRequestLink) bool {
-					return link.Number == pr.Number && p.engine.sameRepository(link.Repo, pr.Repo) && !link.Refused.OutOfSet()
-				})
+			return ok && changed == nil || !plan.HoldsBranch(*issue, pr.Repo, pr.Branch) && !pr.Linked
 		})
 		for _, pr := range p.prs {
 			if pr == nil || pr.Issue != key || slices.ContainsFunc(rows, func(row record.PullRequest) bool { return p.engine.samePullRequest(row, *pr) }) {
 				continue
 			}
-			linked := slices.ContainsFunc(links, func(link record.PullRequestLink) bool {
-				return link.Number == pr.Number && p.engine.sameRepository(link.Repo, pr.Repo) && !link.Refused.OutOfSet()
-			})
-			if plan.HoldsBranch(*issue, pr.Repo, pr.Branch) || linked {
-				copy := *pr
-				copy.Linked = linked
+			inSet := linked(pr.Repo, pr.Number)
+			if plan.HoldsBranch(*issue, pr.Repo, pr.Branch) || inSet {
+				row := *pr
+				row.Linked = inSet
 				if plan != nil {
-					copy.Task, _ = plan.TaskOfBranch(*issue, copy.Repo, copy.Branch)
+					row.Task, _ = plan.TaskOfBranch(*issue, row.Repo, row.Branch)
 				}
-				rows = append(rows, copy)
+				rows = append(rows, row)
 			}
 		}
-		slices.SortFunc(rows, func(a, b record.PullRequest) int {
-			if order := strings.Compare(strings.ToLower(a.Repo), strings.ToLower(b.Repo)); order != 0 {
-				return order
-			}
-			return a.Number - b.Number
-		})
+		slices.SortFunc(rows, func(a, b record.PullRequest) int { return pullRequestOrder(a.Repo, a.Number, b.Repo, b.Number) })
 		sets[key] = rows
 	}
 	return sets, nil
+}
+
+// pullRequestOrder orders pull requests, and the links that name them, by repository whatever its
+// case, then by number.
+func pullRequestOrder(aRepo string, aNumber int, bRepo string, bNumber int) int {
+	return cmp.Or(strings.Compare(strings.ToLower(aRepo), strings.ToLower(bRepo)), cmp.Compare(aNumber, bNumber))
 }
 
 func (p *closeProjection) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
@@ -251,12 +246,12 @@ func (p *closeProjection) judge(ctx context.Context, tx pgx.Tx, key string) erro
 	if err != nil || issue == nil || issue.Phase != phase.Verifying {
 		return err
 	}
-	if !p.boot {
-		waits, err := p.original.awaitsBoot(ctx, tx)
-		if err != nil || waits {
-			return err
-		}
-	}
+	// The real close also waits for this process's boot (judgeCloseNoting, awaitsBoot), but it
+	// reads that under the fact lock when the fact applies, after this preparation, and the boot
+	// only ever goes from waiting to applied. A fact prepared just before the boot's fact commits
+	// and applied just after it would close a member nothing prepared, so selection ignores the
+	// boot. In the boot's window that costs only the source read of a fact that then does not
+	// close, and the boot's own sweep prepares the member again.
 	view, err := p.engine.closeWait(ctx, tx, *issue)
 	if err != nil || !view.wait.Done() {
 		return err
@@ -344,7 +339,7 @@ func (p *closeProjection) sourceLinks(ctx context.Context, tx pgx.Tx, prepared p
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(mirrors, func(row record.DispatchIssueRow) bool { return row.Seq > reading.Seq }) {
+	if ownMirror(mirrors, issue.Key).Seq > reading.Seq {
 		return nil
 	}
 	if !consumedSource(*issue, *change) {
@@ -490,6 +485,14 @@ func (p *closeProjection) sweep(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	// current is a listed issue as the projection stands: the record projected for it, where one
+	// is, and otherwise the row this transaction listed.
+	current := func(listed record.Issue) record.Issue {
+		if issue, ok := p.issues[listed.Key]; ok {
+			return issue
+		}
+		return listed
+	}
 	if p.boot {
 		for _, issue := range issues {
 			if awaitsMerge(issue) {
@@ -499,33 +502,26 @@ func (p *closeProjection) sweep(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		for _, listed := range issues {
-			issue, err := p.Issue(ctx, tx, listed.Key)
-			if err != nil {
-				return err
-			}
-			if issue == nil || issue.Phase != phase.Verifying || issue.Merge.Complete() {
+			issue := current(listed)
+			if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 				continue
 			}
 			pr, err := p.MergePullRequestRow(ctx, tx, issue.Key)
 			if err != nil {
 				return err
 			}
-			if merge, eligible := p.engine.snapshotCompletion(*issue, pr); eligible {
+			if merge, eligible := p.engine.snapshotCompletion(issue, pr); eligible {
 				issue.Merge = merge
-				p.issues[issue.Key] = *issue
+				p.issues[issue.Key] = issue
 			}
 		}
 	}
 	// Existing close continuations run before the sweep. Each sweep judgement then completes
 	// its own source consumption and ancestor ladder before the next member is judged.
 	actions := make([]closeAction, 0, len(issues)+len(p.actions))
-	for _, issue := range slices.Backward(issues) {
-		current, err := p.Issue(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if current != nil && current.Phase == phase.Verifying {
-			actions = append(actions, closeAction{key: current.Key})
+	for _, listed := range slices.Backward(issues) {
+		if current(listed).Phase == phase.Verifying {
+			actions = append(actions, closeAction{key: listed.Key})
 		}
 	}
 	p.actions = append(actions, p.actions...)
@@ -765,12 +761,7 @@ func (p *closeProjection) judgeMerge(ctx context.Context, tx pgx.Tx, issue recor
 	if len(holds) != 0 {
 		return nil
 	}
-	if !p.boot {
-		waits, err := p.original.awaitsBoot(ctx, tx)
-		if err != nil || waits {
-			return err
-		}
-	}
+	// As in judge, selection ignores the boot the real merge close waits for (closeMerged).
 	pr, err := p.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || !record.IssueMerged(pr) {
 		return err
@@ -959,14 +950,14 @@ func (p *closeProjection) opened(ctx context.Context, tx pgx.Tx, fact intake.Pul
 			recorded.State == record.PullRequestOpen && !fact.UpdatedAt.After(recorded.HeadUpdatedAt) {
 			return nil
 		}
-		copy := *recorded
-		copy.State = record.PullRequestOpen
-		copy.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
-		copy.HeadSHA, copy.Branch = classify.Reopen(*recorded, fact.HeadSHA).HeadSHA, fact.Branch
+		reopened := *recorded
+		reopened.State = record.PullRequestOpen
+		reopened.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
+		reopened.HeadSHA, reopened.Branch = classify.Reopen(*recorded, fact.HeadSHA).HeadSHA, fact.Branch
 		if fact.Base != "" {
-			copy.Base = fact.Base
+			reopened.Base = fact.Base
 		}
-		p.prs[projectionPR(copy.Repo, copy.Number)] = &copy
+		p.prs[projectionPR(reopened.Repo, reopened.Number)] = &reopened
 		return nil
 	}
 	cleared, err := ghrepo.Under(p.engine.cfg.RepositoryRenames, fact.Repo, func(name string) (time.Time, error) {

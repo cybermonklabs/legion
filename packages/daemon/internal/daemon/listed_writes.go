@@ -80,24 +80,31 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
 // retry. A page the client cannot read, or an event the daemon cannot decode at or below
 // the listing's sequence, is a *dispatch.EventLogError; listedWriteLeftOut says what the
 // listing does with each failure.
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
+//
+// Where recorded is a closed member and listed a newer reading of it (record.ClosedMemberReading),
+// listedWrite also builds that reading's source from the same events (readingSource), with no
+// further read: the change above, and the newest links those events name. reconcileListing hands
+// the workflow that source while admission holds the listing's summary, before admission's pass
+// judges the member's parent (workflow.Engine.KeepListedClosedReadings). Events that prove no
+// source give none, with a Warn naming the issue, and the listing goes on with the change alone.
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, *intake.ReadingSource, error) {
 	if !recorded.Behind(listed.Seq) {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if source, err, selected := workflow.PreparedCloseSource(ctx, recorded.Key); selected {
+	if source, selected, err := workflow.PreparedCloseSource(ctx, recorded.Key); selected {
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// A from-zero proof can find an already applied status source. It supplies coverage for
 		// the close, not new movement or another match of a marked write.
-		if source != nil && source.Change != nil && source.Change.Seq > recorded.LastDispatchSeq {
-			return source.Change, nil
+		if source != nil && source.Change != nil && recorded.Behind(source.Change.Seq) {
+			return source.Change, nil, nil
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	inWorkflow := record.InWorkflow(recorded)
 	if !inWorkflow && listed.Status == recorded.Status {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if !inWorkflow && (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) {
 		var open bool
@@ -106,25 +113,35 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
 			return err
 		}); err != nil {
-			return nil, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
+			return nil, nil, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
 		}
 		if !open {
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
 	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
+		return nil, nil, fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
 			recorded.Key, recorded.LastDispatchSeq, err)
 	}
-	return intake.NewestStatusChange(events, listed.Seq)
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	if err != nil || !record.ClosedMemberReading(recorded, listed.Status, listed.Seq) {
+		return change, nil, err
+	}
+	source, err := w.readingSource(listed, recorded.LastDispatchSeq, events)
+	if err != nil {
+		w.log.Warn("workflow: the listing's read of a closed member's event log proves no source of its newer reading; the reading holds its parent until a later one is proven",
+			"issue", recorded.Key, "seq", listed.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
+	}
+	return change, source, nil
 }
 
-// listedWriteFact adds only the authority the newest unapplied status change supplies.
-func (w *workflowRuntime) listedWriteFact(ctx context.Context, recorded record.Issue, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
-	change, err := w.listedWrite(ctx, recorded, fact)
+// listedWriteFact adds only the authority the newest unapplied status change supplies, and
+// answers the source listedWrite built of a closed member's newer reading, nil for none.
+func (w *workflowRuntime) listedWriteFact(ctx context.Context, recorded record.Issue, fact intake.DispatchIssue) (intake.DispatchIssue, *intake.ReadingSource, error) {
+	change, source, err := w.listedWrite(ctx, recorded, fact)
 	if err != nil {
-		return fact, err
+		return fact, nil, err
 	}
 	if change != nil {
 		fact.DaemonActor = change.DaemonActor
@@ -135,17 +152,7 @@ func (w *workflowRuntime) listedWriteFact(ctx context.Context, recorded record.I
 			fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 		}
 	}
-	return fact, nil
-}
-
-// listedDeparture must have ordinary provenance before prospective ancestor closes are selected.
-// Its own terminal or parked reading cannot be a pending non-done close-source candidate.
-func listedDeparture(status string) bool {
-	switch status {
-	case record.DoneStatus, "backlog", "triage", "icebox":
-		return true
-	}
-	return false
+	return fact, source, nil
 }
 
 // listedWriteOwed is what the retry after the boot owes a recorded issue a listing left out

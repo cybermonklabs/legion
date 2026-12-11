@@ -229,10 +229,12 @@ type Config struct {
 	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
-	// ReadCloseSource prepares the source of a complete Dispatch reading only for a member this
-	// fact can close. ReadFact calls it outside transactions, independently of ReadTotals.
-	// Nil prepares no source; a genuine close still commits and its unproved newer mirror holds
-	// the parent until the normal controller read recovers it.
+	// ReadCloseSource prepares the source of a complete Dispatch reading only for a member a fact,
+	// or a listed or held batch of summaries, can close. ReadFact and PrepareCloseSummaries call it
+	// outside transactions, independently of ReadTotals. With nil the preparation records "no close
+	// source reader is configured" as each selected member's read error; a genuine close still
+	// commits, and its unproved newer mirror holds the parent until the normal controller read
+	// recovers it.
 	ReadCloseSource CloseSourceReader
 	// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
 	// it works repo, that role's working copy: the reviewer's own clone of the issue for the

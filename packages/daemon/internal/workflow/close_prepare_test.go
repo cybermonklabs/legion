@@ -98,11 +98,13 @@ func closeReadingOpen(t *testing.T, rig *waitRig, key string) bool {
 		rows, err = rig.engine.store.DispatchIssuesOf(t.Context(), tx, []string{key})
 		return err
 	})
-	if len(rows) != 1 {
-		t.Fatalf("%s has %d mirror rows, want its one newer observation", key, len(rows))
+	// The read also holds the row of each issue key's row lists as a blocker.
+	row := ownMirror(rows, key)
+	if row.Key != key {
+		t.Fatalf("%s has no mirror row, want its newer observation", key)
 	}
 	issue := rig.issue(key)
-	return record.ChildOpen(rows[0], &issue)
+	return record.ChildOpen(row, &issue)
 }
 
 func TestProspectiveCloseConsumesItsPhaseReading(t *testing.T) {
@@ -131,6 +133,46 @@ func TestProspectiveCloseConsumesItsPhaseReading(t *testing.T) {
 	rig.fact(intake.ControllerTick{})
 	if reads != 1 || closeReadingOpen(t, rig, waitChild) {
 		t.Fatalf("the consumed reading was read again or held the parent: reads %d", reads)
+	}
+	if after := rig.issue(waitRoot); after.Phase != root.Phase || after.Status != root.Status || after.Generation != root.Generation {
+		t.Fatalf("consuming a child's phase source moved the parent: before %+v, after %+v", root, after)
+	}
+}
+
+// DispatchIssuesOf reads, with a key's own mirror row, the row of each issue that row lists as a
+// blocker. The closing child's row lists a blocker whose own row shows in_progress at a sequence
+// past the child's reading. That row is the blocker's reading, not the child's, so the checks close
+// still consumes the child's phase reading as TestProspectiveCloseConsumesItsPhaseReading requires,
+// and logs no unprepared-close Warn.
+func TestProspectiveCloseConsumesItsPhaseReadingBesideANewerBlockerRow(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	reading, events := closeHistory(t, waitChild, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+	const blocker = "LEGION-299"
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		if err := rig.engine.store.PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: blocker, Project: "LEGION", Seq: reading.Seq + 10,
+			Status: record.Carry("in_progress")}); err != nil {
+			return err
+		}
+		return rig.engine.store.PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: reading.Key, Project: "LEGION", Seq: reading.Seq,
+			Status: record.Carry(reading.Status), Parent: record.Carry(reading.Parent), Blockers: record.Carry([]string{blocker})})
+	})
+	var logged testlog.Buffer
+	rig.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
+	reads := 0
+	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		reads++
+		return closeSourceOf(t, recorded, reading, events), nil
+	}
+	root := rig.issue(waitRoot)
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	closed := rig.issue(waitChild)
+	if reads != 1 || closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.LastDispatchSeq != reading.Seq ||
+		closed.DispatchStatus != reading.Status || closeReadingOpen(t, rig, waitChild) {
+		t.Fatalf("the checks close took its blocker's newer row for the child's own and consumed nothing: reads %d, child %+v", reads, closed)
+	}
+	if line := logged.String(); strings.Contains(line, unpreparedCloseLine) {
+		t.Fatalf("the close with a valid prepared source logged the unprepared-close Warn: %s", line)
 	}
 	if after := rig.issue(waitRoot); after.Phase != root.Phase || after.Status != root.Status || after.Generation != root.Generation {
 		t.Fatalf("consuming a child's phase source moved the parent: before %+v, after %+v", root, after)
@@ -264,6 +306,49 @@ func TestPreparedCloseRechecksGenerationMirrorAndLinkScope(t *testing.T) {
 				t.Fatalf("%s invalidation consumed the reading or undid the real close: %+v", race, closed)
 			}
 		})
+	}
+}
+
+// The real close waits for this process's boot (judgeCloseNoting, awaitsBoot), which it reads under
+// the fact lock when the fact applies, after the fact's preparation. Here the boot's fact commits
+// between the two: the preparation must still select the closing child and read its source, so
+// the close the fact makes once the boot has applied consumes the child's phase reading.
+func TestAClosePreparedBeforeTheBootCommitsConsumesItsPhaseReading(t *testing.T) {
+	t.Parallel()
+	rig := pendingCloseRig(t, "")
+	reading, events := closeHistory(t, waitChild, "retro", "testing", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(waitChild)}, nil)
+	mirrorCloseReading(t, rig, reading)
+	const bootEvent = "the-boot-after-the-close-preparation"
+	rig.engine.AwaitBoot("api", bootEvent)
+	var logged testlog.Buffer
+	rig.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
+	reads := 0
+	rig.engine.cfg.ReadCloseSource = func(ctx context.Context, recorded record.Issue, original *intake.DispatchIssue) (*intake.ReadingSource, error) {
+		reads++
+		return closeSourceOf(t, recorded, reading, events), nil
+	}
+	root := rig.issue(waitRoot)
+	reader := closeRace{Engine: rig.engine, after: func() {
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			_, err := rig.engine.store.MarkProcessed(t.Context(), tx, "api", bootEvent)
+			return err
+		})
+	}}
+	answer := answerOf(waitChild, nil, passing("c-after", waitChildMerge))
+	fact := intake.CloseChecksRead{Issue: waitChild, Generation: waitGeneration, ReadAt: rig.now.AddDate(0, 0, 1), Answer: &answer}
+	if _, err := intake.ApplyFact(t.Context(), rig.pool, "api", "the-close-across-the-boot", fact, reader, admissionStub{}); err != nil {
+		t.Fatal(err)
+	}
+	closed := rig.issue(waitChild)
+	if reads != 1 || closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.LastDispatchSeq != reading.Seq ||
+		closed.DispatchStatus != reading.Status || closeReadingOpen(t, rig, waitChild) {
+		t.Fatalf("the close prepared before the boot committed did not consume its phase source once: reads %d, child %+v", reads, closed)
+	}
+	if line := logged.String(); strings.Contains(line, unpreparedCloseLine) {
+		t.Fatalf("the close prepared before the boot committed logged the unprepared-close Warn: %s", line)
+	}
+	if after := rig.issue(waitRoot); after.Phase != root.Phase || after.Status != root.Status || after.Generation != root.Generation {
+		t.Fatalf("consuming a child's phase source moved the parent: before %+v, after %+v", root, after)
 	}
 }
 

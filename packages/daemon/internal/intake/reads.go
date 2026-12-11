@@ -22,9 +22,11 @@ type Reader interface {
 	ReadFact(ctx context.Context, pool store.TxPool, fact Fact) context.Context
 }
 
-// readFact runs ReadFact of each of handlers that is a Reader, in their order. Each runs on the
-// context the one before it answered, and readFact answers the last.
-func readFact(ctx context.Context, pool store.TxPool, fact Fact, handlers []Handler) context.Context {
+// ReadHandlers runs ReadFact of each of handlers that is a Reader, in their order. Each runs on the
+// context the one before it answered, and ReadHandlers answers the last. It is ApplyFact's one
+// preparation of its handlers, which a handler made of handlers (the daemon's test seam that drops
+// a consumed event) prepares with as well.
+func ReadHandlers(ctx context.Context, pool store.TxPool, fact Fact, handlers []Handler) context.Context {
 	for _, handler := range handlers {
 		if reader, ok := handler.(Reader); ok {
 			ctx = reader.ReadFact(ctx, pool, fact)

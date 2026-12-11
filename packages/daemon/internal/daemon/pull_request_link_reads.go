@@ -407,12 +407,11 @@ func (w *workflowRuntime) readIssueLinksAtBoot(ctx, bounded context.Context, iss
 		return issueLinksAtBoot{}
 	}
 	reading := intake.ObservedIssue(detail)
-	given, known := intake.DetailLinks(detail)
-	if !known {
+	if !reading.LinksKnown {
 		return issueLinksAtBoot{reading: &reading}
 	}
-	links := issueLinksAtBoot{known: true, links: intake.IssueLinks{Seq: detail.LastSeq, Links: given}, reading: &reading}
-	for _, link := range given {
+	links := issueLinksAtBoot{known: true, links: intake.IssueLinks{Seq: detail.LastSeq, Links: reading.Links}, reading: &reading}
+	for _, link := range reading.Links {
 		read, err := w.readLink(bounded, issue, link.Repo, link.Number, unserved)
 		if err != nil {
 			if ctx.Err() == nil {

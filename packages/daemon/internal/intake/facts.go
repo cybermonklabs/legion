@@ -1116,10 +1116,14 @@ type IssueStatus struct {
 	Source *ReadingSource
 }
 
-// ReadingSource is the event-log read behind a controller turn's qualifying reading of a closed
-// member (IssueStatus.Source, record.ClosedMemberReading). Reading.Seq is the observation's
-// sequence. Change.Seq is the status change's sequence, which a later comment or edit leaves below
-// the reading's, so the workflow never takes the one for the other.
+// ReadingSource is the event-log read behind a qualifying newer reading of a closed member
+// (record.ClosedMemberReading): a controller turn's (IssueStatus.Source), a prospective close's
+// prepared one (the workflow's CloseSourceReader and PreparedCloseSource), or a held boot or retry
+// listing's (the daemon's listedWrite). It lives in the daemon's memory between its read and the
+// transaction that judges it, and is never decoded from a client field or serialized.
+// Reading.Seq is the observation's sequence. Change.Seq is the status change's sequence, which a
+// later comment or edit leaves below the reading's, so the workflow never takes the one for the
+// other.
 type ReadingSource struct {
 	// Reading is the whole reading the status was taken from, as a fact at the reading's sequence:
 	// a listing's summary (ListedIssue) or a single read of the issue (ObservedIssue). It holds
@@ -1129,10 +1133,12 @@ type ReadingSource struct {
 	// newest known links in the fetched events in (LinksAfter, Reading.Seq], so recording the
 	// reading cannot fence out an unseen links-only edit. A single read keeps its own links.
 	LinksAfter int64
-	// Change is the newest status change of the issue's whole event log at or below Reading.Seq
-	// (NewestStatusChange over dispatch.Client.EventsAfter from sequence 0), nil where the log
-	// holds none there. It can stand at or below the record's applied sequence, which a read after
-	// that sequence would never see.
+	// Change is the newest status change at or below Reading.Seq of the events read, nil where
+	// they hold none there (NewestStatusChange). A controller turn and a prospective close read
+	// the issue's whole event log, from sequence 0 (dispatch.Client.EventsAfter), so their change
+	// can stand at or below the record's applied sequence, which a read after that sequence would
+	// never see. A held listing builds its source from its own read after LinksAfter, so its
+	// change stands above that sequence.
 	Change *StatusChange
 }
 
@@ -3689,7 +3695,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	joins := store.CommitScoped(ctx)
 	timing := applyTiming(ctx, joins)
 	if !joins {
-		ctx = readFact(ctx, pool, fact, handlers)
+		ctx = ReadHandlers(ctx, pool, fact, handlers)
 	}
 	timing.mark(preparedStage)
 	turn := func() {}

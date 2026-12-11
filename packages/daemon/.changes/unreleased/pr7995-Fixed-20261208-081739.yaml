@@ -5,30 +5,42 @@ body: |-
     status write among them. The echo of that earlier write, when it reaches the child's record
     after the close, no longer replaces the close. A boot whose Dispatch listing shows such a
     status, after the echo's own event was lost from the stream, reads who made the status from
-    the child's Dispatch event log and keeps the close too. Boot and retry listings recover that
-    source while the child is still in the workflow, even when the listed status matches or no
-    marked write is open, so an independent checks close stays committed while the prepared
-    listing waits for stream delivery. The read pages from the record's sequence to the log's
-    current end in 200-event pages, then selects no status change above the listing's sequence.
+    the child's Dispatch event log and keeps the close too. When a boot or retry listing of a
+    closed child shows a status that read proves is no reopen, such as the daemon's own earlier
+    status, while the stream still holds events the daemon has not applied, the daemon records
+    the listed status with the close kept before admission judges the parent, so the parent no
+    longer waits on the child until the echo arrives.
+    Boot and retry listings recover that source while the child is still in the workflow, even
+    when the listed status matches or no marked write is open, so an independent checks close
+    stays committed while the prepared listing waits for stream delivery. The read pages from the
+    record's sequence to the log's current end in 200-event pages, then selects no status change
+    above the listing's sequence.
     Comments, messages and claims can also leave an in-workflow record behind, so each such issue
     can require that paged walk at boot or retry. A person's proven status move still applies after
     the wait, including a move away from and back to the last observed Dispatch status; a later
-    comment, ordinary edit or same-status write alone does not replace the close. Once the child's
-    record has applied Dispatch's echo of the close, a newer phase-status reopen in the Dispatch
-    mirror holds the parent, even before the reopen's event reaches the child's record. A person's
-    move of a closed child back to an active status still holds its parent once the daemon has
-    applied it. A move to backlog or triage parks the child and holds nothing. A child that runs as
-    a tree of its own is still read by its own record. A child list that carries no sequence keeps
-    its existing rules.
-    A newer mirror-only todo of a closed member holds its parent unless the controller's event-log
-    read proves no unapplied status change or the exact marked todo of the member's own ended or
+    comment, ordinary edit or same-status write alone does not replace the close. A newer
+    in-workflow or unknown status of a closed member in the Dispatch mirror holds its parent, before
+    and after the record applies Dispatch's echo of the close, and before the status's own event
+    reaches the child's record. A person's move of a closed child back to an active status still
+    holds its parent once the daemon has applied it. A move to backlog or triage parks the child and
+    holds nothing. A child that runs as a tree of its own is still read by its own record. A child
+    list that carries no sequence keeps its existing rules.
+    Such a reading stops holding the parent only where the member's Dispatch event log proves that
+    its newest status change is one the record already applied, the daemon's own phase status
+    written before the close, or, for todo, the exact marked todo of the member's own ended or
     superseded next change. The read pages the whole event log from sequence zero and selects the
-    newest actual status change at or below the observation. The deciding transaction rechecks the
-    committed close and source, records the actual observation and its known links with done kept,
-    and leaves later admission passes unchanged, including after the native identity sweep.
-    A later comment cannot renew a consumed status change. A person's newer todo, including a move
-    away and back to the already observed todo, and rerun_child's unmarked todo before its apply
-    still hold. Mirror status grants no movement, person-confirmation or readmission authority.
+    newest actual status change at or below the observation. Before a fact that can close a member
+    whose mirror is ahead of its record, the daemon makes this read outside the fact's transaction,
+    only for members that fact can close, their ancestors and the link holders the close affects.
+    The deciding transaction rechecks the committed close, the member's generation and tree, the
+    mirror and the links, then records the actual observation and its known links with done kept,
+    so the parent's next admission pass reads the child closed. A read that fails, or a proof that a
+    concurrent change makes stale, keeps the close, holds the parent with a Warn line that names the
+    child, and the controller's next turn reads the log again. Later admission passes make no new
+    read, including after the native identity sweep. A later comment cannot renew a consumed status
+    change. A person's newer status, including a move away and back to the already observed status,
+    and rerun_child's unmarked todo before its apply still hold. Mirror status grants no movement,
+    person-confirmation or readmission authority.
     An equal-sequence todo listing can refresh observation data without re-admitting a closed root
     or changing its generation. A genuinely newer todo still re-admits a root when the workflow
     leaves it to admission, and unsequenced listings keep their existing re-admission rules.

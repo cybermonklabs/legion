@@ -2484,6 +2484,29 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
 	// once the listing commits.
 	leftOut := map[string]listedWriteOwed{}
+	// sources is the source of each closed member's newer reading that the listing keeps, in
+	// listing order: the one listedWrite builds from its own read of the member's event log after
+	// the record's sequence. The transaction below hands them to the workflow.
+	var sources []intake.ReadingSource
+	// listedWriteOf gives fact, the listing's fact of recorded, the status change it shows
+	// (listedWriteFact), keeps the source that read built, and answers whether the listing keeps
+	// fact. A read that failed on Dispatch's side leaves the issue out of admission's decision, its
+	// record and identity as they stand, and owes it to the retry after the boot; every other
+	// failed read fails the listing (listedWriteLeftOut says which is which).
+	listedWriteOf := func(recorded record.Issue, fact intake.DispatchIssue) (intake.DispatchIssue, bool, error) {
+		fact, source, err := w.listedWriteFact(ctx, recorded, fact)
+		if w.listedWriteLeftOut(fact.Key, err) {
+			leftOut[fact.Key] = listedWriteOwed{seq: fact.Seq, inWorkflow: record.InWorkflow(recorded)}
+			return fact, false, nil
+		}
+		if err != nil {
+			return fact, false, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", fact.Key, err)
+		}
+		if source != nil {
+			sources = append(sources, *source)
+		}
+		return fact, true, nil
+	}
 	for _, summary := range issues {
 		if keep != nil && !keep(records, summary) {
 			continue
@@ -2530,17 +2553,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// carries that change's sequence (intake.DispatchIssue.StatusMoveSeq), so it bypasses the
 			// edit test when it returns to the last observed Dispatch status only while the record
 			// has not applied that change when the fact applies (workflow's statusMoved).
-			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
-			// its record and identity as they stand, and owes it to the retry after the boot;
-			// every other failed read fails the listing (listedWriteLeftOut says which is which).
-			if recorded := records[summary.Key]; recorded != nil && (boot || listedDeparture(fact.Status)) {
-				fact, err = w.listedWriteFact(ctx, *recorded, fact)
-				if w.listedWriteLeftOut(summary.Key, err) {
-					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
-					continue
+			// Outside the boot, only a departure (record.OutOfWorkflow) takes them here, before the
+			// prospective closes below are selected: its own terminal or parked reading is no
+			// pending close-source candidate. Every other recorded issue takes them below.
+			if recorded := records[summary.Key]; recorded != nil && (boot || record.OutOfWorkflow(fact.Status)) {
+				var kept bool
+				if fact, kept, err = listedWriteOf(*recorded, fact); err != nil {
+					return nil, nil, err
 				}
-				if err != nil {
-					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
+				if !kept {
+					continue
 				}
 			}
 		case labelledTriageRoot:
@@ -2584,14 +2606,13 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		ctx = w.engine.PrepareCloseSummaries(ctx, w.pool, admit.ParentsFirst(listed), readings)
 		prepared := listed[:0]
 		for _, fact := range listed {
-			if recorded := records[fact.Key]; recorded != nil && !listedDeparture(fact.Status) {
-				fact, err = w.listedWriteFact(ctx, *recorded, fact)
-				if w.listedWriteLeftOut(fact.Key, err) {
-					leftOut[fact.Key] = listedWriteOwed{seq: fact.Seq, inWorkflow: record.InWorkflow(*recorded)}
-					continue
+			if recorded := records[fact.Key]; recorded != nil && !record.OutOfWorkflow(fact.Status) {
+				var kept bool
+				if fact, kept, err = listedWriteOf(*recorded, fact); err != nil {
+					return nil, nil, err
 				}
-				if err != nil {
-					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", fact.Key, err)
+				if !kept {
+					continue
 				}
 			}
 			prepared = append(prepared, fact)
@@ -2660,6 +2681,19 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		// the rows the refill emptied are filled from this listing alone.
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
+		}
+		// Admission's reconcile below holds each summary behind Dispatch's event log while the
+		// consumer has not reached target, and its pass judges each parent from the mirror the
+		// summaries were just written to, held ones among them. So a closed member's newer
+		// reading whose source the listing's own read after the record proved (listedWrite) is
+		// recorded here first, with committed done kept, and that pass reads the member closed;
+		// the source's event, once the consumer applies it, is outdated by the recorded
+		// observation. A caught-up listing holds nothing, and each summary applies through the
+		// engine with the author its preparation read.
+		if !position.Reached(target) {
+			if err := w.engine.KeepListedClosedReadings(ctx, tx, sources); err != nil {
+				return err
+			}
 		}
 		// Every root the boot's catch-up will read is held out of the decision whether it waits on
 		// a person before admission's pass here, until its catch-up has applied what Dispatch
@@ -3442,12 +3476,7 @@ type droppingHandlers struct {
 
 // ReadFact forwards preparation without asking drop: its decision belongs to Apply's transaction.
 func (h droppingHandlers) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
-	for _, handler := range h.handlers {
-		if reader, ok := handler.(intake.Reader); ok {
-			ctx = reader.ReadFact(ctx, pool, fact)
-		}
-	}
-	return ctx
+	return intake.ReadHandlers(ctx, pool, fact, h.handlers)
 }
 
 func (h droppingHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {

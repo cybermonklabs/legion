@@ -234,8 +234,8 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 //	| done                               | any                                                                | no    |
 //	| icebox                             | any                                                                | no    |
 //	| any                                | a tree of its own that has left the workflow                       | no    |
-//	| newer in-workflow or unknown        | a member with committed done (ClosedMemberReading)                 | yes   |
-//	| backlog, triage, or not newer       | committed done, with a sequenced reading                            | no    |
+//	| newer in-workflow or unknown       | a member with committed done (ClosedMemberReading)                 | yes   |
+//	| backlog, triage, or not newer      | committed done, with a sequenced reading                           | no    |
 //	| backlog                            | none                                                               | yes   |
 //	| backlog                            | one whose phase is done or whose status left the workflow          | no    |
 //	| triage                             | none                                                               | yes   |

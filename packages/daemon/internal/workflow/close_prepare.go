@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -44,11 +43,7 @@ type closeScope struct {
 }
 
 func closeScopeOf(issue record.Issue) closeScope {
-	parent := ""
-	if issue.Parent != nil {
-		parent = *issue.Parent
-	}
-	return closeScope{tree: issue.Tree, parent: parent, handedOver: issue.HandedOverFrom, repo: issue.Repo,
+	return closeScope{tree: issue.Tree, parent: intake.ParentKey(issue.Parent), handedOver: issue.HandedOverFrom, repo: issue.Repo,
 		generation: issue.Generation, treeGeneration: issue.TreeRun()}
 }
 
@@ -96,21 +91,31 @@ func WithoutSummaryClosePreparation(ctx context.Context) context.Context {
 // listing reuses it instead of walking history a second time after L. found remains true on a
 // failed read; err retains the original wrapped Dispatch error for the listing's omission and
 // retry rules. The returned source and its slices must not be modified.
-func PreparedCloseSource(ctx context.Context, key string) (source *intake.ReadingSource, err error, found bool) {
-	prepared, _, ok := closePreparedFor(ctx, key)
-	return prepared.source, prepared.err, ok
+func PreparedCloseSource(ctx context.Context, key string) (source *intake.ReadingSource, found bool, err error) {
+	prepared, found := closePreparedFor(ctx, key)
+	return prepared.source, found, prepared.err
 }
 
-func closePreparedFor(ctx context.Context, key string) (preparedClose, *closePreparation, bool) {
+// closePreparations is each close preparation the context carries that prepared anything: a listed
+// or held batch's (PrepareCloseSummaries) before the fact's own (ReadFact).
+func closePreparations(ctx context.Context) []*closePreparation {
+	preparations := make([]*closePreparation, 0, 2)
 	for _, value := range []any{ctx.Value(summaryClosePreparationKey{}), ctx.Value(factClosePreparationKey{})} {
-		preparation, _ := value.(*closePreparation)
-		if preparation != nil {
-			if prepared, ok := preparation.issues[key]; ok {
-				return prepared, preparation, true
-			}
+		if preparation, _ := value.(*closePreparation); preparation != nil {
+			preparations = append(preparations, preparation)
 		}
 	}
-	return preparedClose{}, nil, false
+	return preparations
+}
+
+// closePreparedFor is key's prepared close in the first of closePreparations that holds one.
+func closePreparedFor(ctx context.Context, key string) (preparedClose, bool) {
+	for _, preparation := range closePreparations(ctx) {
+		if prepared, ok := preparation.issues[key]; ok {
+			return prepared, true
+		}
+	}
+	return preparedClose{}, false
 }
 
 func (e *Engine) prepareCloses(ctx context.Context, pool store.TxPool, facts []intake.Fact,
@@ -213,24 +218,19 @@ func closePreparingFact(fact intake.Fact) bool {
 
 const unpreparedCloseLine = "workflow: a closed member's newer reading has no valid prepared source; the reading holds its parent"
 
-// consumeClose runs only at an actual done write (putStanding), before leave can judge the
-// ancestors and before Admission runs. Missing or invalid preparation does not undo that
-// independent close. Only a closed member can have a pending reading (record.ClosedMemberReading),
-// so a root, a handed-over issue or a record short of done/done reads no mirror row here.
+// consumeClose runs only at an actual done write: putStanding calls it only for a non-root,
+// non-handed-over member's committed done, before leave can judge the ancestors and before
+// Admission runs. Missing or invalid preparation does not undo that independent close. Only the
+// member's own mirror row can hold a pending reading of it (ownMirror, record.ClosedMemberReading).
 func (e *Engine) consumeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, error) {
-	if issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.HandedOverFrom != "" || claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return issue, nil
-	}
 	mirrors, err := e.store.DispatchIssuesOf(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return issue, err
 	}
-	if !slices.ContainsFunc(mirrors, func(row record.DispatchIssueRow) bool {
-		return record.ClosedMemberReading(issue, row.Status, row.Seq)
-	}) {
+	if mirror := ownMirror(mirrors, issue.Key); !record.ClosedMemberReading(issue, mirror.Status, mirror.Seq) {
 		return issue, nil
 	}
-	prepared, _, ok := closePreparedFor(ctx, issue.Key)
+	prepared, ok := closePreparedFor(ctx, issue.Key)
 	if !ok || prepared.source == nil || closeScopeOf(issue) != closeScopeOf(prepared.before) ||
 		issue.LastDispatchSeq < prepared.before.LastDispatchSeq {
 		e.warnOnCommit(ctx, unpreparedCloseLine, "issue", issue.Key)
@@ -272,7 +272,7 @@ func (e *Engine) consumeClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.Issue, source intake.ReadingSource) (bool, error) {
 	p := newCloseProjection(e)
 	projected := preparedClose{before: issue, source: &source}
-	if prepared, _, ok := closePreparedFor(ctx, issue.Key); ok {
+	if prepared, ok := closePreparedFor(ctx, issue.Key); ok {
 		projected.before = prepared.before
 	}
 	if err := p.sourceLinks(ctx, tx, projected); err != nil {
@@ -291,13 +291,11 @@ func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.I
 				continue
 			}
 			covered := false
-			for _, value := range []any{ctx.Value(summaryClosePreparationKey{}), ctx.Value(factClosePreparationKey{})} {
-				if preparation, _ := value.(*closePreparation); preparation != nil {
-					kept, ok := preparation.scopes[key]
-					covered = covered || ok && kept == scope
-				}
+			for _, preparation := range closePreparations(ctx) {
+				kept, ok := preparation.scopes[key]
+				covered = covered || ok && kept == scope
 			}
-			if prepared, _, ok := closePreparedFor(ctx, key); ok {
+			if prepared, ok := closePreparedFor(ctx, key); ok {
 				covered = covered || closeScopeOf(prepared.before) == scope
 			}
 			if !covered {
@@ -310,7 +308,7 @@ func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.I
 				continue
 			}
 			visited[key], more = true, true
-			prepared, _, ok := closePreparedFor(ctx, key)
+			prepared, ok := closePreparedFor(ctx, key)
 			if !ok || prepared.source == nil {
 				return false, nil
 			}
@@ -361,7 +359,21 @@ func (e *Engine) validCloseSource(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return false, err
 	}
-	return !slices.ContainsFunc(mirrors, func(row record.DispatchIssueRow) bool { return row.Seq > reading.Seq }), nil
+	return ownMirror(mirrors, issue.Key).Seq <= reading.Seq, nil
+}
+
+// ownMirror is key's own row of rows, a read of the mirror for key (record.Store.DispatchIssuesOf,
+// closeProjection.closeMirrors), and the zero row where the read holds none. That read also holds
+// the row of each issue key's row lists as a blocker, whose status and sequence are no reading of
+// key. The zero row's sequence 0 passes no reading and stands behind no record, so it holds no
+// pending reading (record.ClosedMemberReading).
+func ownMirror(rows []record.DispatchIssueRow, key string) record.DispatchIssueRow {
+	for _, row := range rows {
+		if row.Key == key {
+			return row
+		}
+	}
+	return record.DispatchIssueRow{}
 }
 
 // recordClosedSource is the one source-consumption door into recordOwnWrite. Its ownership
@@ -369,15 +381,13 @@ func (e *Engine) validCloseSource(ctx context.Context, tx pgx.Tx, issue record.I
 func (e *Engine) recordClosedSource(ctx context.Context, tx pgx.Tx, issue record.Issue, source intake.ReadingSource) (bool, error) {
 	known, identityMatches := false, false
 	current := closeScopeOf(issue)
-	for _, value := range []any{ctx.Value(summaryClosePreparationKey{}), ctx.Value(factClosePreparationKey{})} {
-		if preparation, _ := value.(*closePreparation); preparation != nil {
-			if scope, ok := preparation.scopes[issue.Key]; ok {
-				known = true
-				// The source itself can update the observed parent. Its ancestor and link
-				// effects are recomputed below; its generation and tree cannot change.
-				scope.parent = current.parent
-				identityMatches = identityMatches || scope == current
-			}
+	for _, preparation := range closePreparations(ctx) {
+		if scope, ok := preparation.scopes[issue.Key]; ok {
+			known = true
+			// The source itself can update the observed parent. Its ancestor and link
+			// effects are recomputed below; its generation and tree cannot change.
+			scope.parent = current.parent
+			identityMatches = identityMatches || scope == current
 		}
 	}
 	if known && !identityMatches || source.Reading.ResolvedRepo != "" && !e.sameRepository(issue.Repo, source.Reading.ResolvedRepo) {
@@ -434,7 +444,7 @@ func (e *Engine) closeLinksMatch(ctx context.Context, tx pgx.Tx, current, expect
 		if err != nil || holder == nil {
 			return false, err
 		}
-		prepared, _, ok := closePreparedFor(ctx, holder.Issue)
+		prepared, ok := closePreparedFor(ctx, holder.Issue)
 		if !ok || prepared.source == nil || !prepared.source.Reading.LinksKnown {
 			return false, nil
 		}
