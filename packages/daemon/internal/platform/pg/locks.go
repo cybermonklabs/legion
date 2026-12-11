@@ -30,7 +30,7 @@ const (
 	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
 )
 
-func TakeLock(ctx context.Context, q Querier, key Key, params ...any) error {
+func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	var sql string
 	switch key {
 	case KeyApplyFact:
@@ -56,7 +56,7 @@ func TakeLock(ctx context.Context, q Querier, key Key, params ...any) error {
 	return err
 }
 
-func TakeLockEach(ctx context.Context, q Querier, key Key, column, from string, args ...any) error {
+func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, column, from string, args ...any) error {
 	var sql string
 	switch {
 	case key == KeyOutboxLifecycle && column == "issue" && from == "outbox where id = $1 and kind = any($2::text[])":
@@ -94,7 +94,7 @@ func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error
 	return unlocked, err
 }
 
-func TryLockDaemon(ctx context.Context, q Querier, project string) (int64, bool, int32, error) {
+func TryLockDaemon(ctx context.Context, q pgx.Tx, project string) (int64, bool, int32, error) {
 	var key int64
 	var took bool
 	var pid int32

@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_SOURCE_WALK = ["TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock"]
 
 go_library(
     name = "pg",
@@ -22,14 +24,27 @@ go_test(
         "keys_test.go",
         "lock_boundary_test.go",
     ],
-    data = [
-        "//packages/daemon:tree",  # keep
-    ],
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
     embed = [":pg"],
-    tags = ["no-sandbox"],  # keep
     deps = [
         "//packages/daemon/internal/testpg/testdb",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# The git scan reads tracked daemon sources from the checkout.
+# keep
+go_test_part(
+    name = "pg_source_walk_test",
+    of = "pg_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = ["//packages/daemon:tree"],
+    tags = ["no-sandbox"],
 )

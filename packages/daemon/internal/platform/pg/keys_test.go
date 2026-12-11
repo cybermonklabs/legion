@@ -192,9 +192,16 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		}
 	})
 	t.Run("daemon", func(t *testing.T) {
-		key, took, _, err := TryLockDaemon(ctx, first, "INFRA")
+		tx, err := first.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, took, _, err := TryLockDaemon(ctx, tx, "INFRA")
 		if err != nil || !took {
 			t.Fatalf("take registry lock: took %t, error %v", took, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
 		}
 		var expected int64
 		if err := second.QueryRow(ctx, `select hashtextextended('legion.daemon:' || $1::text, 0)`, "INFRA").Scan(&expected); err != nil {

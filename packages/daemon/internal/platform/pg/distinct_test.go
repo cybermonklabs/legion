@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,6 +12,92 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
+func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key) []string {
+	t.Helper()
+	if len(keys) == 0 {
+		t.Fatal("UNKNOWN: the key registry is empty")
+	}
+	fixed, namespaces, names, ids := map[int64]string{}, map[int64]string{}, map[string]bool{}, map[uint8]bool{}
+	var texts []string
+	var problems []string
+	literal := regexp.MustCompile(`'([^']*)'`)
+	for _, key := range keys {
+		if key.keyData == nil {
+			problems = append(problems, "key has no metadata")
+			continue
+		}
+		if key.id == 0 || key.name == "" || key.label == "" ||
+			(key.scope != transaction && key.scope != session) ||
+			(key.mode != exclusive && key.mode != sharedAndExclusive) {
+			problems = append(problems, fmt.Sprintf("key %q has incomplete metadata", key.name))
+			continue
+		}
+		if names[key.name] {
+			problems = append(problems, "duplicate key name "+key.name)
+		}
+		names[key.name] = true
+		if ids[key.id] {
+			problems = append(problems, fmt.Sprintf("duplicate key id %d", key.id))
+		}
+		ids[key.id] = true
+		if key.name == "leader" && key.namespace != strconv.FormatInt(int64(NamespaceLeader), 10) {
+			problems = append(problems, "leader namespace differs from NamespaceLeader")
+		}
+		switch key.form {
+		case oneFixed:
+			prefix := "select pg_advisory_xact_lock("
+			if key.scope == session {
+				prefix = "select pg_try_advisory_lock("
+			}
+			if key.sql != prefix+key.namespace+")" {
+				problems = append(problems, key.name+" fixed expression differs from its SQL")
+				continue
+			}
+			var value int64
+			if err := conn.QueryRow(ctx, "select ("+key.namespace+")::bigint").Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			if other, exists := fixed[value]; exists {
+				problems = append(problems, fmt.Sprintf("%s and %s share %d", other, key.name, value))
+			}
+			fixed[value] = key.name
+			if match := literal.FindStringSubmatch(key.namespace); len(match) == 2 {
+				texts = append(texts, match[1])
+			}
+		case oneText:
+			match := literal.FindStringSubmatch(key.sql)
+			if len(match) != 2 || match[1] == "" || match[1] != key.namespace {
+				problems = append(problems, key.name+" prefix differs from its SQL")
+				continue
+			}
+			texts = append(texts, key.namespace)
+		case twoKey:
+			if !strings.HasPrefix(key.sql, "select pg_advisory_xact_lock("+key.namespace+",") {
+				problems = append(problems, key.name+" namespace differs from its SQL")
+				continue
+			}
+			var namespace int64
+			if err := conn.QueryRow(ctx, "select ("+key.namespace+")::bigint").Scan(&namespace); err != nil {
+				t.Fatal(err)
+			}
+			if other, exists := namespaces[namespace]; exists {
+				problems = append(problems, fmt.Sprintf("%s and %s share namespace %d", other, key.name, namespace))
+			}
+			namespaces[namespace] = key.name
+		default:
+			problems = append(problems, fmt.Sprintf("key %q has unknown form", key.name))
+		}
+	}
+	for i, a := range texts {
+		for _, b := range texts[i+1:] {
+			if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
+				problems = append(problems, fmt.Sprintf("key texts %q and %q overlap", a, b))
+			}
+		}
+	}
+	return problems
+}
+
 func TestEveryAdvisoryLockKeyIsDistinct(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -19,59 +106,26 @@ func TestEveryAdvisoryLockKeyIsDistinct(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	fixed := []struct{ name, sql string }{
-		{"apply_fact", "select " + strings.TrimSuffix(strings.TrimPrefix(takeApplyFact, "select pg_advisory_xact_lock("), ")") + "::bigint"},
-		{"merge_read", "select " + strings.TrimSuffix(strings.TrimPrefix(tryMergeRead, "select pg_try_advisory_lock("), ")") + "::bigint"},
-		{"migrate", "select " + strings.TrimSuffix(strings.TrimPrefix(takeMigrate, "select pg_advisory_xact_lock("), ")") + "::bigint"},
+	keys := Keys()
+	if problems := keyCollisions(t, ctx, conn, keys); len(problems) != 0 {
+		t.Fatalf("registry collisions: %s", strings.Join(problems, "; "))
 	}
-	seen := map[int64]string{}
-	for _, row := range fixed {
-		var value int64
-		if err := conn.QueryRow(ctx, row.sql).Scan(&value); err != nil {
-			t.Fatal(err)
-		}
-		if other, exists := seen[value]; exists {
-			t.Errorf("%s and %s share %d", other, row.name, value)
-		}
-		seen[value] = row.name
+	engine := Key{&keyData{id: 255, name: "engine", label: "engine", form: twoKey, namespace: "1208002", scope: transaction, mode: exclusive, sql: `select pg_advisory_xact_lock(1208002, hashtext($1::text))`}}
+	problems := keyCollisions(t, ctx, conn, append(keys, engine))
+	if len(problems) != 1 || !strings.Contains(problems[0], "leader and engine share namespace 1208002") {
+		t.Fatalf("duplicate namespace control: %v", problems)
 	}
-	var pauseNamespace int32
-	pauseText := regexp.MustCompile(`hashtext\('([^']+)'\)`).FindStringSubmatch(takePause)
-	if len(pauseText) != 2 {
-		t.Fatal("pause lock has no namespace text")
-	}
-	if err := conn.QueryRow(ctx, `select hashtext($1::text)`, pauseText[1]).Scan(&pauseNamespace); err != nil {
-		t.Fatal(err)
-	}
-	leaderText := regexp.MustCompile(`pg_advisory_xact_lock\(([0-9]+),`).FindStringSubmatch(takeLeader)
-	if len(leaderText) != 2 {
-		t.Fatal("leader lock has no namespace number")
-	}
-	leader, err := strconv.ParseInt(leaderText[1], 10, 32)
-	if err != nil || int32(leader) != NamespaceLeader {
-		t.Fatalf("leader lock namespace %q does not match %d: %v", leaderText[1], NamespaceLeader, err)
-	}
-	if pauseNamespace == int32(leader) {
-		t.Fatal("pause and leader share a namespace")
-	}
-	if len(Keys()) != 10 {
-		t.Fatalf("got %d registry keys, want 10", len(Keys()))
-	}
-	literal := regexp.MustCompile(`'([^']*)'`)
-	statements := []string{takeApplyFact, takeGiveUp, takeLifecycle, takeCatchUp, takeHookPrompts, tryMergeRead, tryDaemon}
-	prefixes := make([]string, 0, len(statements))
-	for _, statement := range statements {
-		match := literal.FindStringSubmatch(statement)
-		if len(match) != 2 || match[1] == "" {
-			t.Fatalf("no key text in %q", statement)
-		}
-		prefixes = append(prefixes, match[1])
-	}
-	for i, a := range prefixes {
-		for _, b := range prefixes[i+1:] {
-			if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
-				t.Errorf("key texts %q and %q overlap", a, b)
-			}
+	for _, mutate := range []func(*keyData){
+		func(k *keyData) { k.id = 0 },
+		func(k *keyData) { k.scope = keyScope(255) },
+		func(k *keyData) { k.mode = keyMode(255) },
+	} {
+		invalid := Keys()
+		data := *invalid[0].keyData
+		mutate(&data)
+		invalid[0] = Key{&data}
+		if problems := keyCollisions(t, ctx, conn, invalid); len(problems) == 0 {
+			t.Fatal("invalid key metadata was accepted")
 		}
 	}
 }
