@@ -219,6 +219,12 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/intake/discard":                reads("reason"),
 		"POST /legion/v1/operator/project/pause":                 reads("reason"),
 		"POST /legion/v1/operator/project/resume":                noString,
+		// The confirmation of the release of an issue pod that no path can read, and the reads of an
+		// issue's records, which take their issue in the query.
+		"POST /legion/v1/issues/pod-release-confirmation":          reads("podUid"),
+		"GET /legion/v1/issues/pod-release-records":                noBody,
+		"POST /legion/v1/operator/issues/pod-release-confirmation": reads("reason"),
+		"GET /legion/v1/operator/issues/pod-release-records":       noBody,
 	}
 
 	served := (&server{}).routes()

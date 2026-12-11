@@ -681,8 +681,8 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 			t.Errorf("the failure %q does not say %q", err, want)
 		}
 	}
-	if got := stopBound(t, err); got > 2 {
-		t.Errorf("gh was stopped by a bound of %d s, want the caller's deadline of 2 s", got)
+	if got := stopBound(t, err); got > 2*time.Second {
+		t.Errorf("gh was stopped by a bound of %s, want the caller's deadline of 2 s", spoken(got))
 	}
 	if calls := readCalls(t, record); len(calls) != 0 {
 		t.Errorf("git ran %d times, want none: the caller's bound is spent", len(calls))

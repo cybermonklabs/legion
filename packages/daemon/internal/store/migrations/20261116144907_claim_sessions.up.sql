@@ -71,6 +71,9 @@
 -- A session id or a file name longer than 255 bytes (claim.MaxSessionNameBytes) is held by no row:
 -- the primary key's btree holds at most 2,704 bytes, so one such name would stop this migration,
 -- and a registration of one is refused.
+--
+-- It carries no way back: a rollback leaves the table standing, which the earlier release names in
+-- no statement.
 create table claim_sessions (
   project text not null,
   kind text not null check (kind in ('session', 'file-name', 'file-id')),

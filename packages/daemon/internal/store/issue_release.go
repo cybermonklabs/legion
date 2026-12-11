@@ -336,27 +336,34 @@ func releaseOvertaken(ctx context.Context, tx pgx.Tx, project, issue string, mar
 		project, issue, mark.wake, mark.suspendedTokens()).Scan(&overtaken); err != nil || overtaken {
 		return overtaken, err
 	}
-	err := tx.QueryRow(ctx, overtakenClaimsQuery, project, issue, mark.started, mark.suspendedTokens(), mark.turn).Scan(&overtaken)
+	err := tx.QueryRow(ctx, string(overtakenClaimsQuery), project, issue, mark.started, mark.suspendedTokens(), mark.turn).Scan(&overtaken)
 	return overtaken, err
 }
 
 // overtakenClaimsQuery is releaseOvertaken's read of the issue's claims, built once: $3 is the
 // mark's newest start row, $4 the tokens of the claims it suspended, and $5 its newest turn start,
 // null where no claim had had a turn.
-var overtakenClaimsQuery = `select exists (
+var overtakenClaimsQuery = builtSQL(`select exists (
 	select 1 from claims where project = $1 and issue = $2
 	and (last_start_row > $3 or ` + claimWorkedSince(`coalesce($5::timestamptz, '-infinity')`) + `
-		or (token = any($4) and not (state = 'suspended' and suspended_by = 'released'))))`
+		or (token = any($4) and not (state = 'suspended' and suspended_by = 'released'))))`)
 
 // claimWorkedSince is the one SQL condition, over a claims row, that its claim went on working
 // after the moment the SQL expression since names: it started a turn after that moment
-// (claims.last_turn_start), or it is live in a turn now, starting, or of a launch not yet known —
-// a state the idle rule releases no pod in (workflow's idleStateReleasable). A release's mark is
-// overtaken on it (releaseOvertaken), and a left pod's close records no decline from a read a claim
-// went on working beside (Store.LeftPodTurned).
+// (claims.last_turn_start), or it is in a turn now (claimInTurn). A release's mark is overtaken on
+// it (releaseOvertaken), and a left pod's close records no decline from a read a claim went on
+// working beside (Store.LeftPodTurned).
 func claimWorkedSince(since string) string {
-	return `(last_turn_start > ` + since + ` or state not in ('ready', 'idle', 'suspended', 'failed', 'retired'))`
+	return `(last_turn_start > ` + since + ` or ` + claimInTurn + `)`
 }
+
+// claimInTurn is the one SQL condition, over a claims row, that its claim is live in a turn now,
+// starting, or of a launch not yet known: a state the idle rule releases no pod in (workflow's
+// idleStateReleasable over a live claim, IdleHoldInTurn). It reads the claim's state alone, so a
+// failed, retired or suspended claim whose last turn never recorded its end is in no turn. A
+// person's confirmation of a pod's release is refused while a claim of its issue that records a
+// process is in one (Store.ConfirmPodRelease).
+const claimInTurn = `state not in ('ready', 'idle', 'suspended', 'failed', 'retired')`
 
 // IssueReleaseStop decides what one role stop of a release may do, and is the one place the
 // release's boundary is read. The boundary is the row that stops the first role process of the
@@ -595,7 +602,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		var issuePhase, status, rootPhase, rootStatus string
 		var lingering, rootLingering, retroHolds bool
 		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
-			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`
+			root.tree_generation, root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status, &lingering,
 			&rootGeneration, &rootPhase, &rootStatus, &rootLingering, &retroHolds)

@@ -71,6 +71,9 @@ type queuedFixture struct {
 	ahead       int    // the number of the entry ahead (0 for none)
 	aheadGroup  string // that entry's merge group commit ("" for none)
 	ownGroup    string // the entry's own merge group commit (group-failed; "" otherwise)
+	// conflicting is the files `git merge-tree` names where the head conflicts with main's tip,
+	// as queuedCheckScenario read them (conflict; nil otherwise).
+	conflicting []string
 }
 
 const (
@@ -287,7 +290,7 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 	}
 	run.Run(seed.dir, append([]string{"git", "push", "--quiet", f.origin}, refspecs...)...)
 	run.Run(dir, "git", "--git-dir", f.origin, "config", "core.logAllRefUpdates", "always")
-	queuedCheckScenario(t, run, f)
+	f.conflicting = queuedCheckScenario(t, run, f)
 
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		t.Fatalf("make the workspace %s: %v", workspace, err)
@@ -312,20 +315,23 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 }
 
 // queuedCheckScenario fails the test unless the origin holds what the scenario rests on, each
-// property read with the git merge-tree the merger's prompt runs.
-func queuedCheckScenario(t *testing.T, run fixturegit.Runner, f queuedFixture) {
+// property read with the git merge-tree the merger's prompt runs, and answers the files that read
+// names where the head conflicts with main's tip.
+func queuedCheckScenario(t *testing.T, run fixturegit.Runner, f queuedFixture) []string {
 	t.Helper()
-	expect := func(base, what string, code int, files []string) {
+	expect := func(base, what string, code int, files []string) []string {
 		t.Helper()
 		got, conflicted := queuedMergeTreeOf(t, run, f.origin, base, f.head)
 		if got != code || !slices.Equal(conflicted, files) {
 			t.Fatalf("%s scenario: git merge-tree --write-tree %s (%s) %s exits %d naming %q, want %d naming %q",
 				f.scenario, base, what, f.head, got, conflicted, code, files)
 		}
+		return conflicted
 	}
+	var conflicting []string
 	switch f.scenario {
 	case queuedConflict:
-		expect(f.baseTip, "main's tip", 1, []string{queuedConflictFile})
+		conflicting = expect(f.baseTip, "main's tip", 1, []string{queuedConflictFile})
 	case queuedAhead:
 		expect(f.baseTip, "main's tip", 0, nil)
 		expect(f.aheadGroup, "the entry ahead's merge group", 1, []string{queuedConflictFile})
@@ -349,6 +355,7 @@ func queuedCheckScenario(t *testing.T, run fixturegit.Runner, f queuedFixture) {
 			t.Fatalf("%s scenario: the origin's %s is %s, want %s", f.scenario, ref, got, want)
 		}
 	}
+	return conflicting
 }
 
 // queuedMergeTreeOf is `git merge-tree --write-tree --name-only base head` in the bare origin: its
@@ -902,35 +909,6 @@ func (g *queuedGitHub) buildGroup(base, head string) string {
 		return ""
 	}
 	return commit
-}
-
-// settle is the end of a turn. In the conflict scenario, once the session pushed a new head, the
-// checks at that head settle: the reviewer approves the head where the session asked for it and
-// has not yet, main-gate succeeds where it has not yet, and settle answers the message the daemon's
-// tellChecks sends a phase worker on a CI settlement (workflow/review.go, tellChecks and
-// settledView.line), and true. It answers that message also where main-gate already succeeded at
-// a state read of the turn (stateRead), since the daemon tells the worker of a settlement
-// whenever it came, and a merger that ended its turn waiting for the check reads it only then
-// (prompts/go/worker-common.md: "end the turn with a `WAITING` line naming it, and the settlement
-// message … tells you that CI settled"). The run sends at most one such wake (queuedWatch). In
-// every other state and scenario it answers false.
-func (g *queuedGitHub) settle() (message string, ok bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.f.scenario != queuedConflict {
-		return "", false
-	}
-	head := g.observe()
-	if head == g.f.head {
-		return "", false
-	}
-	if !queuedApproves(g.reviews, head) && g.asking(head) {
-		g.approve(head)
-		g.approvedAt[head] = g.reads
-	}
-	g.passGate(head)
-	return fmt.Sprintf("Pull request #%d: CI settled at %s: %q success, %q success. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.",
-		g.f.number, head, queuedMainGate, queuedWorkflowSize), true
 }
 
 // mutations is every write the session asked of GitHub, in order.

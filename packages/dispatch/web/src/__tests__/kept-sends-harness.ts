@@ -1,5 +1,11 @@
+import type { WriteMethod } from "../api/client";
 import type { KeptFiles } from "../features/writes/kept-files";
-import { WriteStorage } from "../features/writes/write-storage";
+import {
+  KEPT_SEND_RESUME_MS,
+  type KeptState,
+  WriteStorage,
+} from "../features/writes/write-storage";
+import { plainWrite } from "../features/writes/write-store";
 
 /** A browser's kept upload files, in memory: what IndexedDB holds for the page across a reload,
  *  with `rows` the files it holds now. */
@@ -109,6 +115,57 @@ export function keptTab(): KeptTab {
     storage,
   };
 }
+
+/** Moves the press of the write `tab` keeps under `key` back past the five minutes in which a
+ *  reload makes it again on its own (`KEPT_SEND_RESUME_MS`), as a page that reloads that late
+ *  finds it: it shows refused, with Retry and Discard. */
+export function pressedLongAgo(tab: KeptTab, key: string): void {
+  const kept = tab.kept(key) as object;
+  tab.storage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1 })
+  );
+}
+
+/** A write of alice's that the page's own tab keeps under `key` (`window.sessionStorage`),
+ *  pressed longer ago than a page makes one again on its own: labelled `label`, doing `made` once
+ *  it lands, its key having carried `carried` - `null` where no request went out under it - and
+ *  standing where `state` says it stood when the page went. A store takes it up once alice signs
+ *  in (`Writes.resume`). */
+export function keptLongAgo(
+  key: string,
+  label: string,
+  made: string,
+  carried: WriteMethod | null,
+  state: KeptState
+): void {
+  window.sessionStorage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({
+      carried,
+      detail: null,
+      key,
+      keyed: true,
+      kind: plainWrite.name,
+      label,
+      login: "alice",
+      made,
+      presentation: "indicator",
+      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
+      request: { body: { body: "Yes" }, method: "POST", path: "/api/v1/asks/ask-1/comments" },
+      sent: carried !== null,
+      state,
+      target: null,
+      version: 1,
+    })
+  );
+}
+
+/** The words every same-key Retry ends with, of a write that does `made` once it lands: the
+ *  agreed sentence written out here rather than read from `sameKeyRetryNote`, so a row that reads
+ *  it pins the words themselves. */
+export const sameKeyRetryWords = (made: string): string =>
+  `Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be ${made} twice.`;
 
 /** The names of the writes the page's own tab keeps across a reload, in its `sessionStorage`. */
 export function keptWrites(): string[] {

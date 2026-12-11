@@ -11,5 +11,7 @@
 -- Every existing row takes null for both: no claim that ran before this release recorded a turn,
 -- and a backfill would have to invent a time it does not know. Null is how a reader tells "no
 -- turn is recorded" from a turn that happened, which a zero timestamp reading as 1970 would hide.
+--
+-- It carries no way back.
 alter table claims add column last_turn_start timestamptz;
 alter table claims add column last_turn_end timestamptz;

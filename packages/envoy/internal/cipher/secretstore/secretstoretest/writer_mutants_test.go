@@ -196,9 +196,17 @@ func (w *refWriter) Set(_ context.Context, id, value string) error {
 	e.value, e.version = value, w.serial
 	if lost != nil {
 		lost.Store(true)
-		return errors.New("answer lost")
+		return w.lostWrite()
 	}
 	return nil
+}
+
+func (w *refWriter) lostWrite() error {
+	err := errors.New("answer lost")
+	if w.mutant == "lost-write-raw" {
+		return err
+	}
+	return secretstore.OutcomeUnknown{Err: err}
 }
 
 func etagOf(tags map[string]string) string {
@@ -232,7 +240,7 @@ func (w *refWriter) writeTags(id string, held secretstore.HeldTags, change func(
 	change(e.tags)
 	if lost != nil {
 		lost.Store(true)
-		return secretstore.TagsUnknown{Err: errors.New("answer lost")}
+		return secretstore.OutcomeUnknown{Err: errors.New("answer lost")}
 	}
 	return nil
 }
@@ -252,7 +260,8 @@ func (w *refWriter) RemoveTags(_ context.Context, id string, held secretstore.He
 func (w *refWriter) Delete(_ context.Context, id string) (time.Time, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, err := w.start("delete"); err != nil {
+	lost, err := w.start("delete")
+	if err != nil {
 		return time.Time{}, err
 	}
 	e := w.entry(id, false)
@@ -260,13 +269,18 @@ func (w *refWriter) Delete(_ context.Context, id string) (time.Time, error) {
 		return time.Time{}, secretstore.ErrNotFound
 	}
 	e.deleted = true
+	if lost != nil {
+		lost.Store(true)
+		return time.Time{}, w.lostWrite()
+	}
 	return time.Now().Add(7 * 24 * time.Hour), nil
 }
 
 func (w *refWriter) Restore(_ context.Context, id string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, err := w.start("restore"); err != nil {
+	lost, err := w.start("restore")
+	if err != nil {
 		return err
 	}
 	e := w.entry(id, true)
@@ -275,6 +289,10 @@ func (w *refWriter) Restore(_ context.Context, id string) error {
 	}
 	if w.mutant != "restore-noop" {
 		e.deleted = false
+	}
+	if lost != nil {
+		lost.Store(true)
+		return w.lostWrite()
 	}
 	return nil
 }
@@ -310,20 +328,21 @@ func TestWriterContractOnMutant(t *testing.T) {
 // TestWriterContractOnMutants: each mutant of the reference writer fails the contract case whose
 // property it breaks, and the writer with no mutant passes every case.
 func TestWriterContractOnMutants(t *testing.T) {
-	for mutant, breaks := range map[string]string{
-		"none":                "",
-		"create-twice":        "a create of a held name is refused and changes nothing",
-		"lost-create-twice":   "a create whose answer is lost makes no second secret",
-		"loss-never-fires":    "a create whose answer is lost makes no second secret",
-		"race-silent":         "a raced tag write says so",
-		"prints-service-text": "an access denial prints no service text",
-		"restore-noop":        "a delete hides the secret and a restore brings it back",
+	for mutant, breaks := range map[string][]string{
+		"none":                nil,
+		"create-twice":        {"a create of a held name is refused and changes nothing"},
+		"lost-create-twice":   {"a create whose answer is lost makes no second secret"},
+		"loss-never-fires":    {"a create whose answer is lost makes no second secret"},
+		"lost-write-raw":      {"a set whose answer is lost is unknown", "a delete whose answer is lost is unknown", "a restore whose answer is lost is unknown"},
+		"race-silent":         {"a raced tag write says so"},
+		"prints-service-text": {"an access denial prints no service text"},
+		"restore-noop":        {"a delete hides the secret and a restore brings it back"},
 	} {
 		t.Run(mutant, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run", "^TestWriterContractOnMutant$", "-test.count=1")
 			cmd.Env = append(os.Environ(), writerMutantVariable+"="+mutant)
 			out, err := cmd.CombinedOutput()
-			if breaks == "" {
+			if len(breaks) == 0 {
 				if err != nil {
 					t.Fatalf("the reference writer with no mutant failed the contract: %v\n%s", err, out)
 				}
@@ -332,8 +351,10 @@ func TestWriterContractOnMutants(t *testing.T) {
 			if err == nil {
 				t.Fatalf("the reference writer with mutant %s passed the contract; want it to fail %q\n%s", mutant, breaks, out)
 			}
-			if want := "--- FAIL: TestWriterContractOnMutant/ref/" + strings.ReplaceAll(breaks, " ", "_"); !strings.Contains(string(out), want) {
-				t.Fatalf("mutant %s: the output does not hold %q\n%s", mutant, want, out)
+			for _, broken := range breaks {
+				if want := "--- FAIL: TestWriterContractOnMutant/ref/" + strings.ReplaceAll(broken, " ", "_"); !strings.Contains(string(out), want) {
+					t.Errorf("mutant %s: the output does not hold %q\n%s", mutant, want, out)
+				}
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -23,14 +24,16 @@ type liveStateProof struct {
 	liveProof
 	// roots is every root handed to Legion so far, in that order.
 	roots []string
+	// The registered controller's identity and secret mint the grants its routes take.
+	controllerSession, controllerSecret string
 }
 
 // handOver is a person handing root number n, a new root of the project, to Legion in Dispatch:
 // the board shows it todo with Legion's label under parent ("" for none) at priority, and
-// Dispatch's issue.updated event of that move is published for the daemon's consumer, which reads
-// it as it reads any issue event. The event's issue has the keys of the hand-written events of
-// internal/intake/testdata/dispatch-resolved, with the title and the repository a real event
-// carries too. It answers the root's key.
+// Dispatch's issue.updated event of that move is stored on the board and published for the
+// daemon's consumer (publishDispatch), which reads it as it reads any issue event. The event's
+// issue has the keys of the hand-written events of internal/intake/testdata/dispatch-resolved,
+// with the title and the repository a real event carries too. It answers the root's key.
 func (r *liveStateProof) handOver(n int, parent string, priority liveDispatchPriority) string {
 	t := r.t
 	t.Helper()
@@ -50,14 +53,10 @@ func (r *liveStateProof) handOver(n int, parent string, priority liveDispatchPri
 		"created_at": at, "updated_at": at,
 	}
 	maps.Copy(issue, priority.fields())
-	payload, err := json.Marshal(map[string]any{
-		"id": n, "issue_key": key, "artifact_id": nil, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "artifact_id": nil, "project": r.cfg.Project, "seq": 2, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "human"}, "notify": true, "created_at": at, "payload": issue,
 	})
-	if err != nil {
-		t.Fatalf("encode the Dispatch event of %s: %v", key, err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", key+"-handed-over", string(payload))
 	r.roots = append(r.roots, key)
 	fields, err := json.Marshal(priority.fields())
 	if err != nil {
@@ -131,4 +130,53 @@ func priorityText(priority *api.PriorityView) string {
 		return "none"
 	}
 	return record.Priority(*priority).String()
+}
+
+// registerController registers a controller session for the project, as `legion controller start`
+// registers the operator's own: the operator's bearer buys a capability and a session registers
+// with it, and its registration secret mints the grants the controller's routes take
+// (controllerGrant). No controller process runs: its routes are driven as its plugin drives them.
+func (r *liveStateProof) registerController() {
+	t := r.t
+	t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/controller/secret",
+		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+	if status != http.StatusOK {
+		t.Fatalf("the controller's boot secret = %d %s, want 200", status, body)
+	}
+	var capability api.ControllerSecretResponse
+	if err := json.Unmarshal(body, &capability); err != nil {
+		t.Fatalf("decode the controller's boot secret %s: %v", body, err)
+	}
+	r.controllerSession = "ses_controller_" + randomSuffix(t)
+	status, body = r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: capability.Secret, SessionID: r.controllerSession, OmpSessionFile: "/sessions/" + r.controllerSession + ".jsonl",
+		AgentID: r.controllerSession, PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register the controller = %d %s, want 200", status, body)
+	}
+	var registered api.ControllerRegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the controller's registration %s: %v", body, err)
+	}
+	r.controllerSecret = registered.Secret
+	r.note("the project's controller is registered as %s, whose grants the controller's routes take", r.controllerSession)
+}
+
+// controllerGrant mints one controller grant over the daemon's own route, the controller-session
+// form, as the `legion` tool mints one per operation.
+func (r *liveStateProof) controllerGrant() string {
+	t := r.t
+	t.Helper()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
+		api.GrantRequest{SessionID: r.controllerSession, Secret: r.controllerSecret}, false)
+	if status != http.StatusOK {
+		t.Fatalf("mint the controller's grant = %d %s, want 200", status, body)
+	}
+	var minted api.GrantResponse
+	if err := json.Unmarshal(body, &minted); err != nil {
+		t.Fatalf("decode the controller's grant %s: %v", body, err)
+	}
+	return minted.GrantID
 }
