@@ -201,7 +201,9 @@ Only a build that declares `ENVOY_MAILBOXES` with republish from `notifications.
 No broader wildcard, other prefix, placeholder, function or headers-only republish is admitted.
 The mailbox stays protected: sources, mirrors, subject transforms, schedules, subject delete-marker TTL and a sealed mailbox remain refused, and `allow_msg_ttl` needs its declaration.
 A stream named `ENVOY_MAILBOXES` that the build does not declare stops the census; the census does not delete it as an undeclared stream.
-This build has no production mailbox row.
+`topology.MailboxFixedSettings` declares the production mailbox settings, and `topology.TransfersFixedSettings` declares the transfer bucket's fixed settings.
+Neither supplies capacity or appears in `topology.Declared` or `DeclaredFor`, so production provisioning creates neither store.
+Their owner must supply capacity in table rows derived from these declarations.
 
 The declaration is not the safety proof.
 The preflight, the census, a held command's reading before its change and its postcheck compare the whole destination language against every protected subject, every declared subject and every subject of every listed stream, including the mailbox itself.
@@ -210,7 +212,7 @@ A proof that fails before a held command's change stops the command before its c
 A proof that fails at the postcheck fails the command, which writes its stop, and the hold stays held.
 The streams census reuses the same complete inventory inside its existing meta barrier and decides nothing until that barrier succeeds.
 The make, raise and lower paths also require the complete inventory before changing any row when their rows include the mailbox.
-They keep the exact republish and declared message TTL.
+They keep the exact republish, declared message TTL, atomic publishes, 72-hour duplicate window, purge denial and disabled direct reads.
 Every create of a declared store carries its row's `allow_atomic` and every update keeps the deployed one (`topology.WireConfig`), which the legacy client configuration does not represent.
 Every other stream keeps its existing repair and refusal rules.
 
@@ -220,9 +222,11 @@ Kept streams gain no expiry tolerance or new scan: their identity, sequence and 
 Restored streams keep the existing archive verifier and its terminal failure rules.
 
 `TestMailboxRepublishHoldContract` runs in `writerhold_test` linked to nats-server 2.15.3 and in `run_2151_race.sh` linked to 2.15.1.
-It uses a test-only row and per-fixture permissions; it declares no production byte limit or account layout, and a different linked version fails rather than skips.
+It uses `topology.MailboxFixedSettings` with only a fixture byte capacity and one replica, and per-fixture permissions; it declares no production capacity or account layout, and a different linked version fails rather than skips.
+It publishes session and role mail, checks the live frame, and proves an admin purge is refused without losing either stored message.
+The streams make, raise, lower and census tests read the same fixed declaration and check that its settings survive each command.
 The production prepare grant still lacks the mailbox's info and the complete listings that its preflight needs; it cannot prove this exception.
-The production topology row, which states `allow_atomic` (`topology.Store.AllowAtomic`), and the corresponding grants are prerequisites for the full command route.
+Owner-supplied capacity, a provisionable topology row derived from the fixed declaration and the corresponding grants remain prerequisites for the full command route.
 Account blocks remain refused.
 
 ### Every exit after an intent writes its stop

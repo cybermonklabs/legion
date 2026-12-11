@@ -15,15 +15,11 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// mailboxRow is an explicit test profile, not a production store or sizing row.
+// mailboxRow uses the production fixed settings with only fixture capacity and copies.
 func mailboxRow() streamset.Stream {
-	return streamset.Stream{Name: streamset.MailboxStream, AllowAtomicPublish: true, Config: nats.StreamConfig{
-		Name: streamset.MailboxStream, Subjects: []string{"notifications.envoy.mailbox.session.>"},
-		Storage: nats.FileStorage, Retention: nats.LimitsPolicy, Discard: nats.DiscardNew,
-		MaxBytes: 1 << 20, Replicas: 1, AllowMsgTTL: true,
-		RePublish: &nats.RePublish{Source: "notifications.envoy.mailbox.session.>", Destination: "envoy.live.session.>"},
-		Metadata:  map[string]string{topology.VersionMetadataKey: "test-mailbox-profile"},
-	}}
+	store := topology.MailboxFixedSettings()
+	store.Stream.MaxBytes = 1 << 20
+	return streamset.Row(store, streamset.Settings{Replicas: 1})
 }
 
 func mailboxGrant() natsgrant.Permissions {
@@ -38,11 +34,22 @@ func requireMailboxConfig(t *testing.T, ctx context.Context, nc *nats.Conn, byte
 	info, found, err := streams.StreamInfo(ctx, nc, streamset.MailboxStream)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, mailboxRow().Config.RePublish, info.Config.RePublish)
-	require.True(t, info.Config.AllowMsgTTL)
-	require.True(t, info.AllowAtomicPublish)
-	require.Zero(t, info.Config.MaxAge)
-	require.Zero(t, info.Config.SubjectDeleteMarkerTTL)
+	want := topology.MailboxFixedSettings().CreateConfig()
+	require.Equal(t, want.Subjects, info.Config.Subjects)
+	require.Equal(t, want.Retention, info.Config.Retention)
+	require.Equal(t, want.Discard, info.Config.Discard)
+	require.Equal(t, want.Storage, info.Config.Storage)
+	require.Equal(t, 1, info.Config.Replicas)
+	require.Equal(t, want.RePublish, info.Config.RePublish)
+	require.Equal(t, want.AllowMsgTTL, info.Config.AllowMsgTTL)
+	require.Equal(t, want.AllowAtomicPublish, info.AllowAtomicPublish)
+	require.Equal(t, want.MaxAge, info.Config.MaxAge)
+	require.Equal(t, want.Duplicates, info.Config.Duplicates)
+	require.Equal(t, want.AllowRollup, info.Config.AllowRollup)
+	require.Equal(t, want.AllowDirect, info.Config.AllowDirect)
+	require.Equal(t, want.DenyPurge, info.Config.DenyPurge)
+	require.Equal(t, want.DenyDelete, info.Config.DenyDelete)
+	require.Equal(t, want.SubjectDeleteMarkerTTL, info.Config.SubjectDeleteMarkerTTL)
 	require.Equal(t, bytes, info.Config.MaxBytes)
 	return info
 }
@@ -53,11 +60,13 @@ func TestStreamsMailboxMakeRaiseLowerPreserveDeclaredSettings(t *testing.T) {
 	ctx := t.Context()
 	nc := h.connect(t, operatorInbox, nil)
 	row := mailboxRow()
+	row.Config.Metadata = map[string]string{topology.VersionMetadataKey: "test-mailbox-profile"}
 	held := phase(natsgrant.OperatorPhaseHeld)
 	report, err := streams.UpdateRows(ctx, nc, []streamset.Stream{row}, held)
 	require.NoError(t, err)
 	require.Zero(t, report.ExitCode(), "%v", report.Lines())
 	made := requireMailboxConfig(t, ctx, nc, row.Config.MaxBytes)
+	require.Equal(t, row.Config.Metadata[topology.VersionMetadataKey], made.Config.Metadata[topology.VersionMetadataKey])
 	made.Config.MaxBytes /= 2
 	made.Config.Metadata = map[string]string{"fixture": "kept"}
 	require.NoError(t, streams.Request(ctx, h.admin, "$JS.API.STREAM.UPDATE."+row.Name, made.UpdateConfig(made.Config), nil))
@@ -74,10 +83,14 @@ func TestStreamsMailboxMakeRaiseLowerPreserveDeclaredSettings(t *testing.T) {
 	require.True(t, lowered.Readings[0].Changed)
 	after := requireMailboxConfig(t, ctx, nc, row.Config.MaxBytes)
 	require.Equal(t, raised.Config.Metadata, after.Config.Metadata)
+	require.Equal(t, row.Config.Metadata[topology.VersionMetadataKey], after.Config.Metadata[topology.VersionMetadataKey])
 	report, err = streams.UpdateRows(ctx, nc, []streamset.Stream{row}, held)
 	require.NoError(t, err)
 	require.Zero(t, report.ExitCode(), "%v", report.Lines())
 	require.Empty(t, report.Changes)
+	final := requireMailboxConfig(t, ctx, nc, row.Config.MaxBytes)
+	require.Equal(t, after.Config.Metadata, final.Config.Metadata)
+	require.Equal(t, row.Config.Metadata[topology.VersionMetadataKey], final.Config.Metadata[topology.VersionMetadataKey])
 }
 
 func TestStreamsMailboxCensusPreservesDeclaredRepublishAndTTL(t *testing.T) {

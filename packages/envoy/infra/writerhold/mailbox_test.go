@@ -21,18 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// mailboxTestRow is the test-only ENVOY_MAILBOXES row: the admitted republish, allow_msg_ttl,
-// max_age 0, allow_atomic, no subject_delete_marker_ttl and a test byte limit. It proves the
-// hold's logic only: its byte limit is no sizing value, and the build declares no such row.
+// mailboxTestRow uses the production fixed settings with only fixture capacity and copies.
 func mailboxTestRow() streamset.Stream {
-	return streamset.Stream{Name: streamset.MailboxStream, Protected: true, AllowAtomicPublish: true, Config: nats.StreamConfig{
-		Name: streamset.MailboxStream, Subjects: []string{"notifications.envoy.mailbox.session.>"},
-		Storage: nats.FileStorage, Retention: nats.LimitsPolicy, Discard: nats.DiscardNew,
-		MaxBytes: 1 << 20, MaxAge: 0, Replicas: 1, AllowMsgTTL: true,
-		RePublish: &nats.RePublish{Source: "notifications.envoy.mailbox.session.>", Destination: "envoy.live.session.>"},
-	}}
+	store := topology.MailboxFixedSettings()
+	store.Stream.MaxBytes = 1 << 20
+	return streamset.Row(store, streamset.Settings{Replicas: 1})
 }
 
 // mailboxTestContext carries the build's declared set and mailboxTestRow on this test's own
@@ -48,7 +44,7 @@ func mailboxTestContext(t *testing.T) context.Context {
 // mailbox's subjects. The production grants are unchanged; they hold none of the mailbox's calls.
 func mailboxTestGrant() natsgrant.Permissions {
 	return natsgrant.Permissions{
-		Publish: []string{"$JS.API.STREAM.INFO." + streamset.MailboxStream, "$JS.API.STREAM.LIST", "$JS.API.STREAM.NAMES", "notifications.envoy.mailbox.session.>"},
+		Publish: []string{"$JS.API.STREAM.INFO." + streamset.MailboxStream, "$JS.API.STREAM.LIST", "$JS.API.STREAM.NAMES", "notifications.envoy.mailbox.>"},
 	}
 }
 
@@ -99,8 +95,8 @@ func mailboxCraftedReadings(ctx context.Context) []StreamReading {
 
 // TestMailboxRepublishHoldContract is the hold side of the ENVOY_MAILBOXES exception, on the
 // server this binary links: writerhold_test links nats-server 2.15.3, and run_2151_race.sh runs the
-// same package linked to 2.15.1. Any other linked version fails rather than skips. The mailbox row
-// comes only from the test's own context (mailboxTestRow). Rows:
+// same package linked to 2.15.1. Any other linked version fails rather than skips. The production
+// fixed declaration reaches the test through mailboxTestContext, with fixture capacity and copies. Rows:
 //
 //   - the exact declared republish passes the preflight, the census and the postcheck; a held
 //     operator's publish on a mailbox subject, its Nats-TTL taken through the declared
@@ -159,7 +155,18 @@ func mailboxLiveFrame(t *testing.T) {
 	require.Equal(t, "envoy.live.session.ses_a.deep.tail", frame.Subject)
 	require.Equal(t, message.Data, frame.Data)
 
-	_, err = Postcheck(ctx, held, before, map[string]Change{streamset.MailboxStream: {Kind: ChangeKept, Writes: 1}})
+	// Role mail is outside the republished session lane but inside the same production stream.
+	role := nats.NewMsg("notifications.envoy.mailbox.role.role_a")
+	role.Header.Set("Nats-TTL", "never")
+	role.Data = []byte("held operator role-mail write")
+	_, err = js.PublishMsg(role, nats.Context(ctx))
+	require.NoError(t, err, "the mailbox does not capture the full declared subject family")
+	var purgeRefusal *nats.APIError
+	err = legacy.PurgeStream(streamset.MailboxStream, nats.Context(ctx))
+	require.ErrorAs(t, err, &purgeRefusal, "the admin's purge must reach the stream and be refused")
+	require.ErrorContains(t, err, "purge")
+
+	_, err = Postcheck(ctx, held, before, map[string]Change{streamset.MailboxStream: {Kind: ChangeKept, Writes: 2}})
 	require.NoError(t, err, "the postcheck refused the exact declared republish")
 	for _, was := range inventory.Streams {
 		now, found, err := StreamInfo(ctx, held, was.Config.Name)
@@ -167,12 +174,23 @@ func mailboxLiveFrame(t *testing.T) {
 		require.True(t, found, "%s is gone", was.Config.Name)
 		writes := uint64(0)
 		if was.Config.Name == streamset.MailboxStream {
-			writes = 1
-			require.Equal(t, mailboxTestRow().Config.RePublish, now.Config.RePublish)
-			require.True(t, now.Config.AllowMsgTTL)
-			require.True(t, now.AllowAtomicPublish)
-			require.Zero(t, now.Config.MaxAge)
-			require.Zero(t, now.Config.SubjectDeleteMarkerTTL)
+			writes = 2
+			want := topology.MailboxFixedSettings().CreateConfig()
+			require.Equal(t, want.Subjects, now.Config.Subjects)
+			require.Equal(t, want.Retention, now.Config.Retention)
+			require.Equal(t, want.Discard, now.Config.Discard)
+			require.Equal(t, want.Storage, now.Config.Storage)
+			require.Equal(t, 1, now.Config.Replicas)
+			require.Equal(t, want.RePublish, now.Config.RePublish)
+			require.Equal(t, want.AllowMsgTTL, now.Config.AllowMsgTTL)
+			require.Equal(t, want.AllowAtomicPublish, now.AllowAtomicPublish)
+			require.Equal(t, want.MaxAge, now.Config.MaxAge)
+			require.Equal(t, want.Duplicates, now.Config.Duplicates)
+			require.Equal(t, want.AllowRollup, now.Config.AllowRollup)
+			require.Equal(t, want.AllowDirect, now.Config.AllowDirect)
+			require.Equal(t, want.DenyPurge, now.Config.DenyPurge)
+			require.Equal(t, want.DenyDelete, now.Config.DenyDelete)
+			require.Equal(t, want.SubjectDeleteMarkerTTL, now.Config.SubjectDeleteMarkerTTL)
 		}
 		require.Equal(t, was.State.Msgs+writes, now.State.Msgs, "%s stored a copy of the live frame", was.Config.Name)
 		require.Equal(t, was.State.LastSeq+writes, now.State.LastSeq, "%s took a stored write nothing accounts for", was.Config.Name)

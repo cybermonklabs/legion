@@ -23,6 +23,7 @@ go_library(
 go_test(
     name = "topology_test",
     srcs = [
+        "fixed_infra-7053_test.go",
         "inventory_test.go",
         "limits_test.go",
         "session_consumers_test.go",

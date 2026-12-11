@@ -10,6 +10,54 @@ import (
 // (internal/bus.KnownSessionBucketMaxAge).
 const knownSessionRetention = 30 * 24 * time.Hour
 
+// MailboxFixedSettings declares ENVOY_MAILBOXES without capacity. It is not a row of Declared or
+// DeclaredFor: its owner must supply capacity before adding a row derived from this value.
+// Each call returns independently mutable settings.
+func MailboxFixedSettings() Store {
+	return Store{
+		Stream: &nats.StreamConfig{
+			Name:        "ENVOY_MAILBOXES",
+			Subjects:    []string{"notifications.envoy.mailbox.>"},
+			Retention:   nats.LimitsPolicy,
+			Discard:     nats.DiscardNew,
+			Storage:     nats.FileStorage,
+			Replicas:    3,
+			Duplicates:  72 * time.Hour,
+			AllowMsgTTL: true,
+			DenyPurge:   true,
+			RePublish: &nats.RePublish{
+				Source:      "notifications.envoy.mailbox.session.>",
+				Destination: "envoy.live.session.>",
+			},
+		},
+		AllowAtomic: true,
+		Owner:       "INFRA-7053",
+		Writer:      "native fan-out and role-mail services",
+		WriteRule:   "session and role mailbox copies and writer fences; Nats-TTL controls expiry, the role service deletes settled or compacted role copies and old writer-fence versions, and fan-out deletes older mailbox-fence versions",
+		BackedUp:    true,
+		Source:      "dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); dispatch://INFRA-7052/artifact/plan-md@v129 Decision 76; duplicate window, direct reads, purge and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8",
+	}
+}
+
+// TransfersFixedSettings declares envoy_transfers without byte or value-size capacity. It stays
+// outside Declared and DeclaredFor until its owner supplies capacity in a row derived from it.
+// Each call returns independently mutable settings.
+func TransfersFixedSettings() Store {
+	return Store{
+		Bucket: &nats.KeyValueConfig{
+			Bucket:   "envoy_transfers",
+			History:  1,
+			Storage:  nats.FileStorage,
+			Replicas: 3,
+		},
+		Owner:     "INFRA-7053",
+		Writer:    "the session move tool",
+		WriteRule: "one key per moved session holding its transfer state, with no age limit",
+		BackedUp:  true,
+		Source:    "dispatch://INFRA-7053/spec v39 (Cohorts and rollback); dispatch://INFRA-7052/artifact/plan-md@v129 Decision 76; backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8",
+	}
+}
+
 // rowsINFRA7053 are INFRA-7053's rows, the delivery state's buckets, the session bucket's age
 // from inputs. Each byte limit is ⌈10 × the 7-day maximum ÷ 0.7⌉, rounded up to a MiB.
 func rowsINFRA7053(inputs Inputs) []Store {
