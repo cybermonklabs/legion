@@ -44,6 +44,15 @@ function backspace(history: TextHistory, box: TextSnapshot, time: number): TextS
   return after;
 }
 
+/** Presses Delete in `box` at `time`: deletes its selection, or the character after its caret. */
+function forwardDelete(history: TextHistory, box: TextSnapshot, time: number): TextSnapshot {
+  const { start } = box;
+  const to = start === box.end ? start + 1 : box.end;
+  const after = { text: box.text.slice(0, start) + box.text.slice(to), start, end: start };
+  history.input(box, after, { time });
+  return after;
+}
+
 test("a run typed with no pause over 500 ms is one undo, back to the text and caret before it", () => {
   const [history, box] = open("Hello", 5);
   typeRun(history, box, " world", START);
@@ -202,6 +211,59 @@ test("newlines in the text keep its offsets", () => {
   type(history, { ...typed, start: 3, end: 8 }, "X", START + 2000);
   expect(history.text).toBe("firXw\nsecond");
   expect(history.undo()).toEqual({ text: "first\nnew\nsecond", start: 3, end: 8 });
+});
+
+test("Delete and Backspace in a run of one character undo to the text and caret before them, wherever the caret stands", () => {
+  const presses = [
+    [0, forwardDelete],
+    [2, forwardDelete],
+    [2, backspace],
+    [4, backspace],
+  ] as const;
+  for (const [caret, press] of presses) {
+    const [history, box] = open("aaaa", caret);
+    const pressed = press(history, press(history, box, START), START + 100);
+    expect(history.text).toBe("aa");
+    expect(history.undo()).toEqual({ text: "aaaa", start: caret, end: caret });
+    expect(history.canUndo).toBe(false);
+    expect(history.redo()).toEqual(pressed);
+  }
+});
+
+// 😀 and 😁 are two UTF-16 code units each, and their first code unit is the same.
+test("emoji typed, deleted and typed over a selection keep their UTF-16 offsets", () => {
+  const [history, box] = open("😁", 0);
+  const typed = typeRun(history, box, "😀😀", START);
+  expect(typed).toEqual({ text: "😀😀😁", start: 4, end: 4 });
+  expect(history.undo()).toEqual({ text: "😁", start: 0, end: 0 });
+  expect(history.redo()).toEqual(typed);
+  history.input(typed, { text: "😀😁", start: 2, end: 2 }, { time: START + 1000 });
+  expect(history.text).toBe("😀😁");
+  expect(history.undo()).toEqual(typed);
+
+  // A selection that ends in the emoji typed over it.
+  const [over, selected] = open("a😀b", 0, 3);
+  const typedOver = type(over, selected, "😀", START);
+  expect(typedOver).toEqual({ text: "😀b", start: 2, end: 2 });
+  expect(over.undo()).toEqual({ text: "a😀b", start: 0, end: 3 });
+  expect(over.redo()).toEqual(typedOver);
+});
+
+// A script's write in the same input as a key, where no selection of the input reaches it.
+test("an input that also changed text outside its selections is one undo of all it changed", () => {
+  const inputs: [number, TextSnapshot][] = [
+    // "X" typed after "abc", and "def" written as "deg".
+    [3, { text: "abcX deg", start: 4, end: 4 }],
+    // "X" typed at the end, and "abc" written as "abd".
+    [7, { text: "abd defX", start: 8, end: 8 }],
+  ];
+  for (const [caret, after] of inputs) {
+    const [history, box] = open("abc def", caret);
+    history.input(box, after, { time: START });
+    expect(history.text).toBe(after.text);
+    expect(history.undo()).toEqual({ text: "abc def", start: caret, end: caret });
+    expect(history.redo()).toEqual(after);
+  }
 });
 
 /** Each platform's user agent, as `hasMod` reads it, its command key and the other platform's. */

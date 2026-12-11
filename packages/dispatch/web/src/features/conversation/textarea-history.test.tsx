@@ -317,6 +317,30 @@ test("a focus that comes back to the box from another control in the task of its
   expect(field.value).toBe("");
 });
 
+// The box's blur and its focus back name no other element, and the box holds the focus again
+// before its task ends: only the other control's own focus shows that the focus left the box.
+test("a focus that passes through another control and back to the box in one task ends the typed run", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  const field = box();
+  const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+  await user.click(field);
+  await user.keyboard("ab");
+  act(() => {
+    field.blur();
+    elsewhere.focus();
+    elsewhere.blur();
+    field.focus();
+  });
+  await user.keyboard("cd");
+  expect(field.value).toBe("abcd");
+
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("ab");
+  await user.keyboard(UNDO);
+  expect(field.value).toBe("");
+});
+
 test("a paste is one undo step of its own between two typed runs", async () => {
   const user = userEvent.setup();
   render(<Page />);

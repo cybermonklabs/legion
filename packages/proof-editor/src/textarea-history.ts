@@ -82,6 +82,57 @@ function stateOf(text: string, selection: TextRange): EditorState {
   return EditorState.create({ doc, plugins, selection: selectionAt(doc, selection) });
 }
 
+/** How much of a text an input kept as it was, as two lengths: at the text's start, reaching no
+ *  further than either caret, so text typed into a run of one character goes where it was typed,
+ *  and at its end, as far as the old text and the new agree. */
+type Kept = readonly [start: number, end: number];
+
+/**
+ * `Kept` from `old` to `next`, found between the two selections of the input that made `next`
+ * where the text outside them is as it was: from the start of the earlier selection to the end
+ * of the later one, `before` read in `old` and `after` in `next`. A key changes text only there,
+ * so the characters compared one by one are those it changed, and the text outside is compared
+ * as two strings by the engine. Undefined where the input changed text outside them, as a write
+ * of the host's or a composition's rewrite of its word can.
+ */
+function keptAround(
+  old: string,
+  next: string,
+  before: TextRange,
+  after: TextRange
+): Kept | undefined {
+  const grown = next.length - old.length;
+  const start = Math.min(before.start, after.start);
+  const end = Math.max(before.end, after.end - grown);
+  const nextEnd = end + grown;
+  const fits = start >= 0 && start <= end && end <= old.length && start <= nextEnd;
+  if (!fits || old.slice(0, start) !== next.slice(0, start)) return undefined;
+  if (old.slice(end) !== next.slice(nextEnd)) return undefined;
+  // The stretch can end in characters it put back as they were: text typed over a selection
+  // that ends in that same text.
+  const room = Math.min(end, nextEnd) - start;
+  let back = 0;
+  while (back < room && old.charCodeAt(end - 1 - back) === next.charCodeAt(nextEnd - 1 - back)) {
+    back++;
+  }
+  return [start, old.length - end + back];
+}
+
+/** `Kept` from `old` to `next` for any input, compared from either end of the two texts. */
+function keptCompared(old: string, next: string, before: TextRange, after: TextRange): Kept {
+  const limit = Math.min(before.start, after.start);
+  let prefix = 0;
+  while (prefix < limit && old.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
+  const room = Math.min(old.length, next.length) - prefix;
+  let suffix = 0;
+  while (
+    suffix < room &&
+    old.charCodeAt(old.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)
+  )
+    suffix++;
+  return [prefix, suffix];
+}
+
 /** One box's undo history, fed each of the box's `input` events. */
 export class TextHistory {
   private state: EditorState;
@@ -105,9 +156,11 @@ export class TextHistory {
 
   /** Records one `input` event: the box's selection `before` it, and its text and selection
    *  `after` it. The step replaces the shortest stretch whose start is no later than either
-   *  caret, so text typed into a run of one character goes where it was typed. An undo of the
-   *  step puts back the selection `before` it, in its direction; an input that leaves the text as
-   *  it was records no step. */
+   *  caret, so text typed into a run of one character goes where it was typed. Where the text
+   *  outside the two selections is as it was, as after a key, the stretch is found between them
+   *  (`keptAround`), and any other change by comparing the two texts from either end; both find
+   *  the same stretch. An undo of the step puts back the selection `before` it, in its
+   *  direction; an input that leaves the text as it was records no step. */
   input(before: TextRange, after: TextSnapshot, options: InputOptions = {}): void {
     const old = this.text;
     const next = after.text;
@@ -118,16 +171,8 @@ export class TextHistory {
     // prosemirror-history saves the selection of the state an undo step starts from, and a
     // transaction with no steps leaves the history as it was.
     this.select(before);
-    const limit = Math.min(before.start, after.start);
-    let prefix = 0;
-    while (prefix < limit && old.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
-    const room = Math.min(old.length, next.length) - prefix;
-    let suffix = 0;
-    while (
-      suffix < room &&
-      old.charCodeAt(old.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)
-    )
-      suffix++;
+    const [prefix, suffix] =
+      keptAround(old, next, before, after) ?? keptCompared(old, next, before, after);
     const from = prefix + 1;
     const to = old.length - suffix + 1;
     const inserted = next.slice(prefix, next.length - suffix);

@@ -21,9 +21,10 @@
  *   as the host's change handler rewrites it (`normalize`), so the history already holds what the
  *   host draws next, and a paste whose line breaks the host rewrites stays one step.
  * - The run ends at an arrow key, Home, End, Page Up or Page Down that is no input method's key
- *   (`inputMethodKey`), at a pointer press, at a change of focus, and before an input whose
- *   selection differs from where the box's last change left it, as after Select All, except
- *   while an input method composes.
+ *   (`inputMethodKey`), at a pointer press, at a change of focus - another element taking the
+ *   focus, though the box takes it back in the same task - and before an input whose selection
+ *   differs from where the box's last change left it, as after Select All, except while an input
+ *   method composes.
  * - A programmatic edit is a step of its own, closed before and after: every edit the app makes
  *   through `insertTextCommand` (a pick, a list key, a Quote reply, an attachment's reference),
  *   and a paste, a cut, a drag's deletion of text that leaves the box and a spelling replacement.
@@ -204,6 +205,11 @@ class BoxHistory {
   readonly node: HTMLTextAreaElement;
   private readonly host: BoxHost;
   private readonly model: Model;
+  /** The document the box is in, whose `focusin` the binding hears (`focusElsewhere`). */
+  private readonly page: Document;
+  /** The box's text, as its `value` read, and the history's text, as strings, when the binding
+   *  last found the two the same (`holds`). */
+  private agreed: { readonly box: string; readonly history: string } | undefined;
   /** The selection the browser's `beforeinput` found, for the `input` it announces. */
   private before: TextRange | undefined;
   /** Where the box's last change left its selection. */
@@ -216,8 +222,8 @@ class BoxHistory {
   private composition: number | undefined;
   /** The drop under way in the box, from its `drop` to the next event that is none of its own. */
   private drop: Drop | undefined;
-  /** The box holds the reader's focus: it took the focus, and no blur since has left the focus
-   *  elsewhere (`blurred`, `focus`). */
+  /** The box holds the reader's focus: it took the focus, no blur since has left the focus
+   *  elsewhere, and no other element has taken it (`blurred`, `focus`, `focusElsewhere`). */
   private focused: boolean;
   /** Where the reader last left the selection, read at each key, pointer release and focus and
    *  after each change: what the undo of a host's write that came with no `input` puts back, and
@@ -230,6 +236,7 @@ class BoxHistory {
     this.draft = draft;
     this.host = host;
     this.node = node;
+    this.page = node.ownerDocument;
     const at = selectionOf(node);
     this.changed = at;
     this.rest = at;
@@ -239,12 +246,14 @@ class BoxHistory {
     if (draft !== undefined && shared === undefined) sharedModels.set(draft, this.model);
     this.model.boxes.add(this);
     for (const [type, listener] of this.listeners) node.addEventListener(type, listener, true);
+    this.page.addEventListener("focusin", this.focusElsewhere, true);
   }
 
   unbind(): void {
     for (const [type, listener] of this.listeners) {
       this.node.removeEventListener(type, listener, true);
     }
+    this.page.removeEventListener("focusin", this.focusElsewhere, true);
     this.model.boxes.delete(this);
     if (
       this.draft !== undefined &&
@@ -265,8 +274,11 @@ class BoxHistory {
   look(drop?: Drop): void {
     const { history } = this.model;
     const text = this.node.value;
-    if (this.writing || text === history.text) return;
-    const edits = takeHostEdits(Array.from(this.model.boxes, (box) => box.node), history.text);
+    if (this.writing || this.holds(text)) return;
+    const edits = takeHostEdits(
+      Array.from(this.model.boxes, (box) => box.node),
+      history.text
+    );
     const at = selectionOf(this.node);
     if (edits.at(-1) === text) {
       // Each edit leaves the selection where the box's write left it, as far as its text reaches.
@@ -288,6 +300,19 @@ class BoxHistory {
     }
     this.changed = at;
     this.rest = at;
+  }
+
+  /** Whether the box's text, `text` as its `value` read, is the history's. The two are first held
+   *  against the strings the binding last found the same (`agreed`): a string equals itself at
+   *  once, and engines give back the same string while a text has not changed, where two strings
+   *  that are not the same string are compared character by character. */
+  private holds(text: string): boolean {
+    const held = this.model.history.text;
+    const agreed = this.agreed;
+    if (agreed !== undefined && text === agreed.box && held === agreed.history) return true;
+    if (text !== held) return false;
+    this.agreed = { box: text, history: held };
+    return true;
   }
 
   /** Records a change of `drop`'s, from `before` to `after` and `text`: the drop's first change
@@ -425,7 +450,8 @@ class BoxHistory {
     const drop = DROP_INPUTS[type] === true ? this.drop : undefined;
     const announced = this.before;
     this.before = undefined;
-    const text = this.host.normalize(this.node.value);
+    const value = this.node.value;
+    const text = this.host.normalize(value);
     const after = within(selectionOf(this.node), text.length);
     if (drop !== undefined) {
       this.composition = undefined;
@@ -455,6 +481,8 @@ class BoxHistory {
       { composition: this.composition }
     );
     if (ownStep) history.close();
+    // The box holds what the history now holds, unless the host rewrites it.
+    if (text === value) this.agreed = { box: value, history: history.text };
     this.changed = after;
     this.rest = after;
   };
@@ -489,7 +517,8 @@ class BoxHistory {
    *  a change of focus once its task ends with the focus elsewhere: a commit that moves or
    *  re-inserts the box's node blurs it so, and React focuses it again before the commit ends
    *  (`restoreSelection`), so the reader's focus never left the box and the typed run goes on.
-   *  The check runs before any later event the box hears. */
+   *  The check runs before any later event the box hears. Another element's focus before the
+   *  box takes the focus back is a change of focus at once (`focusElsewhere`). */
   private readonly blurred = (event: Event) => {
     if (event instanceof FocusEvent && event.relatedTarget !== null) {
       this.focused = false;
@@ -503,12 +532,23 @@ class BoxHistory {
     });
   };
 
+  /** Another element taking the focus while the box holds it is a change of focus, though the box
+   *  takes the focus back in the same task, where the check at the end of the task of a blur that
+   *  names no element finds the box focused again (`blurred`). The box's own focus is none, also
+   *  one an engine gives it again with no blur before it when a commit moves it (`focus`). */
+  private readonly focusElsewhere = (event: Event) => {
+    if (event.target === this.node || !this.focused) return;
+    this.focused = false;
+    this.focusMoved();
+  };
+
   /** The focus a drop gives a box can come after the browser changed its text and before the
    *  change's `input`, so a change seen here while a drop is under way joins the drop's step. A
    *  focus is a change of focus where the box had left the focus, or where it names the element
    *  the focus comes from. A focus that comes while the box still holds the focus and names no
-   *  such element is none: the one React gives the box back in the task of its blur (`blurred`),
-   *  or one an engine gives a box a commit re-inserted with no blur before it. */
+   *  such element is none: the one React gives the box back in the task of its blur, with no
+   *  other element's focus between (`blurred`, `focusElsewhere`), or one an engine gives a box a
+   *  commit re-inserted with no blur before it. */
   private readonly focus = (event: Event) => {
     this.look(this.drop);
     if (!this.focused || (event instanceof FocusEvent && event.relatedTarget !== null)) {
