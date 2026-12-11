@@ -838,10 +838,7 @@ test("watched workflows: a stream-refused subscription reports 409 until it is a
   try {
     await run.controller.handleSessionStart(run.context);
     for (const [index, wait] of [1_000, 2_000].entries()) {
-      await turnsUntil(
-        `the stream refusal's wait ${index + 1}`,
-        () => run.lines.length > index
-      );
+      await turnsUntil(`the stream refusal's wait ${index + 1}`, () => run.lines.length > index);
       const waiting = toldWatched(run);
       expect(waiting).toHaveLength(1);
       expect(waiting[0]).toContain("409");

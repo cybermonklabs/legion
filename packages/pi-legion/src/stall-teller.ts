@@ -637,18 +637,14 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       resend: (onTold) => {
         // Never awaited: the ladder has its answer. A wait or a log line that throws ends the
         // re-sends with a line of their own, never an unhandled rejection.
-        resendNotice(
-          send,
-          where,
-          { stop: stopDecision, stopped },
-          first,
-          onTold
-        ).catch((error: unknown) => {
-          deps.log.warn("legion: the stall notice's re-sends stopped", {
-            ...where,
-            error: messageFor(error),
-          });
-        });
+        resendNotice(send, where, { stop: stopDecision, stopped }, first, onTold).catch(
+          (error: unknown) => {
+            deps.log.warn("legion: the stall notice's re-sends stopped", {
+              ...where,
+              error: messageFor(error),
+            });
+          }
+        );
       },
     };
   };
