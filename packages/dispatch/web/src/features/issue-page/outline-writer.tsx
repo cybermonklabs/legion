@@ -12,7 +12,7 @@ import {
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
-import { abortOnReaderAct } from "../../lib/reader-acts";
+import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
@@ -74,7 +74,8 @@ export interface OutlineWriter {
   /** Where the page is asked to take the reader after a write, and which part of it takes them
    *  there; undefined once it has. */
   readonly landing: HeldLanding | undefined;
-  /** Puts the caret in the line, once it is drawn, unless the reader acts first (`READER_ACTS`). */
+  /** Puts the caret in the line once it is drawn, unless a reader act or unrelated focus move ends
+   *  the pending landing first. */
   readonly focus: () => void;
   /** What the line writes with no reply set: a comment, or a question. */
   readonly kind: WriterKind;
@@ -85,6 +86,9 @@ export interface OutlineWriter {
   // `statement` states for a refused send's target, its reply or its statement.
   /** The entry the line replies to; null while it replies to none. */
   readonly reply: ReplyTarget | null;
+  /** That reply is the one a held send kept, drawn again as the line mounted, with no aim of the
+   *  reader's since (`useHeldReplyTo`): the line's composer takes no focus for it. */
+  readonly replyKept: boolean;
   /** Sets the line to reply to `node` and puts the caret in it. An open question's Reply is a
    *  question back, which hands the turn to whoever asked it; an answered or resolved one's is a
    *  word under it that carries no turn, so a reader can answer the thread they are reading. */
@@ -129,13 +133,10 @@ export interface OutlineWriter {
  *  have, and the line draws no chip that writes nothing. */
 export type WriterKind = "ask" | "comment";
 
-/**
- * Where the page takes the reader once a write from the line has landed (R16): the row of what
- * they wrote, its branch unfolded, inside the viewport and focused, so their own new words are
- * never behind a fold and the focus never falls to the page with nothing on it, which would send
- * the next `j` back to the first row - as the prototype's send jumps to the node it made.
- */
+/** A line's target for the outline or history, with a send's focus watch where given;
+ *  the module doc of `components/focus-place.ts` states the rule. */
 export interface Landing {
+  readonly mayFocus?: () => boolean;
   /** `newest`: the reader's newest node under `under` - the reply, the comment or the question
    *  they just wrote; `self`: `under`'s own row - the statement a comment on its text was
    *  written on, which draws no row for it, and the comment they edited. */
@@ -292,13 +293,18 @@ export function OutlineWriterProvider({
 }): ReactNode {
   const sendKey = useMemo<MutationKey>(() => ["issue-composer", issueKey], [issueKey]);
   const store = useHeldSends();
-  const [reply, setReply] = useHeldReplyTo(sendKey);
+  const [reply, setReply, replyKept] = useHeldReplyTo(sendKey);
   const [kind, setKind] = useState<WriterKind>(() =>
     store.get(sendKey)?.request.kind === "ask" ? "ask" : "comment"
   );
   const [answer, setAnswer] = useState<AnswerTarget | undefined>(undefined);
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
+  const detailsAct = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const act = detailsAct.current;
+    return () => act?.abort();
+  }, [landing]);
   // The reader's own comment the line is editing, if it is: its id and its words as they stand.
   const [editing, setEditing] = useState<{ readonly body: string; readonly id: string }>();
   // The statement the line comments on, if it does: set by a Reply on a statement's row, and
@@ -317,24 +323,16 @@ export function OutlineWriterProvider({
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
-  // Which part of the page takes a landing (`HeldLanding.in`): the history where it draws what
-  // the landing goes to, by the rule the outline leaves those threads out by and the history
-  // draws them by (`agents-only.ts`), over the same reads under the same keys and the same asks
-  // (`issueAsks`), so while the asks read is out or has failed the writer takes the same asks for
-  // questions as they do, and lands no turn where neither draws it. A `newest` landing goes to the
-  // reader's new turn under `under`, which these reads do not hold yet: it is drawn where the rule
-  // puts it once they do (`historyHoldsReply`), so a reply that takes an agents' comment thread
-  // out of the history goes to the outline, which draws it under the comment it answers, and says
-  // so (`HeldLanding.leavesHistory`), since the outline draws that comment only from the read that
-  // brings the reply. A `self` landing goes to `under` itself, where the reads put it now. A
-  // landing in the history needs Details drawn, and on a phone Details is a sheet over the page
-  // that a turn's Reply shuts so that the line at the foot can take the focus
-  // (`history-entries.tsx`): a landing there asked for while Details is shut opens it, by the
-  // drawer's own `setOpen`, as `t v` opens it (`details-more.tsx`), and Details draws the history
-  // whenever it is open (`DetailsHistory`). Wider than a phone a turn's Reply leaves Details open,
-  // and a reader who shut it keeps it shut (decision 581).
+  // Routes the landing by the reads both trees share and opens the phone's sheet where needed;
+  // the module doc of `components/focus-place.ts` states the rule.
   const land = useCallback(
     (asked: Landing) => {
+      detailsAct.current?.abort();
+      detailsAct.current = undefined;
+      if (asked.mayFocus?.() === false) {
+        setLanding(undefined);
+        return;
+      }
       const { under } = asked;
       const everyAsk = issueAsks(openAsks, asks.data);
       const heldNow =
@@ -345,47 +343,56 @@ export function OutlineWriterProvider({
           : heldNow;
       const opensDetails =
         history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
+      // The sheet takes focus itself as it opens; its next reader act ends the landing's
+      // hold instead of that automatic focus, per the module doc of `components/focus-place.ts`.
+      const act = opensDetails ? abortOnReaderAct() : undefined;
+      detailsAct.current = act;
       setLanding({
         ...asked,
         in: history ? "history" : "outline",
         leavesHistory: heldNow && !history,
+        mayFocus: act === undefined ? asked.mayFocus : () => !act.signal.aborted,
         opensDetails,
       });
-      if (opensDetails) drawer.setOpen(true);
+      if (opensDetails) drawer.setOpen(true, "reader");
     },
     [asks.data, comments.data, drawer, messages.data, openAsks]
   );
-  // The wait `focus()` is on for the line's field to draw, if one is on; aborting it cancels the
-  // animation frame it waits on. A new `focus()` aborts the earlier wait before it starts its
-  // own, and unmounting the provider aborts it, so no frame of an unmounted writer moves the
-  // focus; the reader's own act aborts it too (below).
-  const focusWait = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => focusWait.current?.abort(), []);
+  // The animation frame `focus()` is waiting on, if any: a new `focus()` cancels the earlier one
+  // before scheduling its own, and unmounting the provider cancels it so no frame of an unmounted
+  // writer moves the focus. The grant ends on a reader act or unrelated focus move too.
+  const focusFrame = useRef<number | undefined>(undefined);
+  const watchFocus = useDelayedFocus();
+  useEffect(
+    () => () => {
+      if (focusFrame.current !== undefined) {
+        cancelAnimationFrame(focusFrame.current);
+        focusFrame.current = undefined;
+      }
+    },
+    []
+  );
   const focus = useCallback(() => {
-    focusWait.current?.abort();
-    // A reader who acts before the line takes the focus (`READER_ACTS`) - a key the outline's
-    // keymap reads, or a press in another field and words typed there - has put the focus where
-    // they want it, so the wait ends then and its frames do nothing.
-    const acted = abortOnReaderAct();
-    focusWait.current = acted;
-    let frame = 0;
-    acted.signal.addEventListener("abort", () => cancelAnimationFrame(frame), { once: true });
+    if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
+    const landing = watchFocus((into) => into instanceof Element && into.matches(COMPOSER_FIELD));
     // The field that is drawn: the line keeps its write field mounted, hidden, while it edits a
     // comment (`IssueComposer.tsx`), and a hidden field takes no caret.
     const place = (left: number) => {
+      focusFrame.current = undefined;
+      if (landing.signal.aborted) return;
       const field = [...document.querySelectorAll<HTMLTextAreaElement>(COMPOSER_FIELD)].find(
         (one) => one.closest("[hidden]") === null
       );
       if (field !== undefined) {
-        acted.abort();
+        landing.abort();
         field.focus({ preventScroll: true });
         return;
       }
-      if (left > 0) frame = requestAnimationFrame(() => place(left - 1));
-      else acted.abort();
+      if (left > 0) focusFrame.current = requestAnimationFrame(() => place(left - 1));
+      else landing.abort();
     };
-    frame = requestAnimationFrame(() => place(DRAWING_FRAMES));
-  }, []);
+    focusFrame.current = requestAnimationFrame(() => place(DRAWING_FRAMES));
+  }, [watchFocus]);
   const replyTo = useCallback(
     (item: ReplyItem | StatementItem) => {
       // While a send of the line's own is out, a Reply is refused: the reply it was sent with is
@@ -495,7 +502,6 @@ export function OutlineWriterProvider({
     setEditing(undefined);
     setStatement(undefined);
   }, [sendKey, setReply, store]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `setReply` is the setter `useHeldReplyTo` hands back from `useState`, one function for the provider's life, which the rule cannot see through the hook
   const writeOnIssue = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
     const line = { setAnswer, setEditing, setReply, setStatement };
@@ -537,6 +543,7 @@ export function OutlineWriterProvider({
       landing,
       pick,
       reply,
+      replyKept,
       replyTo,
       sendKey,
       setKind,
@@ -558,6 +565,7 @@ export function OutlineWriterProvider({
       landing,
       pick,
       reply,
+      replyKept,
       replyTo,
       sendKey,
       setReply,

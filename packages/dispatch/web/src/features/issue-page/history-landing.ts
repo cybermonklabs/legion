@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { abortOnReaderAct } from "../../lib/reader-acts";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";

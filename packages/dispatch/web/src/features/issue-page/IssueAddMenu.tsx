@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import type { IssueDetails } from "../../api/types";
-import { abortOnReaderAct, claimUnacted } from "../../lib/reader-acts";
+import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
@@ -316,8 +316,10 @@ export function IssueAddMenu({
           };
           const inHeader = control?.closest(ISSUE_HEADER) != null;
           const shut = control?.closest("[hidden]") != null;
+          // The reader's own press opens or closes Details here, so an opening of the page's own
+          // after it reverses no close of theirs (`useMarginDrawerState`).
           if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
-            drawer.setOpen(!inHeader);
+            drawer.setOpen(!inHeader, "reader");
             // A reader who acts before the two frames below have run (`READER_ACTS`) - a key, or
             // a press in another field and words typed there - has put the focus where they want
             // it, so the frames reach nothing then.

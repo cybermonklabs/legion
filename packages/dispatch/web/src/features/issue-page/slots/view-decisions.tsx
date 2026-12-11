@@ -75,8 +75,6 @@ export function ViewDecisionsSlot({
   return (
     <NoTooltips>
       <DecisionsFilterBody
-        // The reader's acts since the address was followed, which the stage watches and the
-        // body's address row reads: a reader who acted keeps the focus where they put it.
         {...(acts === undefined ? {} : { addressActs: acts })}
         artifacts={artifacts}
         emptyLine={

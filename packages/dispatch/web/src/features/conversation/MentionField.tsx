@@ -17,9 +17,9 @@ import {
   useState,
 } from "react";
 
+import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { abortOnReaderAct, claimUnacted } from "../../lib/reader-acts";
 import {
   focusBorder,
   pageHairBorder,
