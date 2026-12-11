@@ -769,7 +769,7 @@ func acceptanceSettled(fact intake.PullRequestChecks, number int, issue string) 
 // rather than closing the one around it. The failed and cancelled names, and the failed commit
 // status contexts, stay unquoted in a worker's task, as they were before the daemon read the
 // skipped group, so a settlement with no skipped or neutral run gives the task it gave before,
-// word for word (dispatch://INFRA-4135 R3), whatever other word GitHub gave each run: the word of a
+// word for word, whatever other word GitHub gave each run: the word of a
 // check that passed adds nothing to `passed every check`, and the CI message is where each check
 // is named by its word. An architect's task quotes them too (acceptanceSettled).
 func settlementDetail(fact intake.PullRequestChecks) string {
