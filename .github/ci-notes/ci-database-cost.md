@@ -417,7 +417,7 @@ The repository-wide setter search still covers the default variable, selector, a
 Only source validity facts are cached, never an execution's selector choice or service.
 
 The third reading also has a separate caller-scoped variant; it does not change the legacy predicates or their entries (`.github/scripts/database_cost.py#caller_variable_holds`).
-The table's caller entries name the independent caller, emitter and constant packages, the exact variable, constant, key, kinds, binary roots and recorded identities.
+The table's caller entries name the independent caller, emitter and constant packages, the exact variable, constant, key, kinds, binary roots and recorded database identities.
 The qualifier must resolve through the caller file's actual import to the bound constant declaration and value, not merely have the expected spelling or package basename.
 Whole-file bindings freeze the compiled context, while individual bound declarations and reviewed flow accounts prove URL transformations, pool choice, aliases, the captured cleanup connection, recorder identities and database-name construction.
 Every bound declaration has an exact environment-read list, and a selector-reading path cannot pass as independent.
@@ -426,22 +426,76 @@ Unknown callbacks, injected connections, foreign caches, unbound competing calle
 
 The compiled-context classifier reads the binary root's source and test files and transitive repository dependencies' non-test source (`.github/scripts/database_cost.py#span_caller_supplied`).
 Dependency-only tests are excluded, and unknown roots, unreadable source or malformed imports fail closed.
-It discovers span starts, migration callbacks and forwarded dynamic keys from pinned code, not a key allowlist, table membership or the presence of a selector package.
+It discovers every recorder call and recorder function value, including closures, local inputs and package initializers, from pinned code rather than a key allowlist, table membership or a selector import (`.github/scripts/database_cost.py#caller_emitter_sites`).
+Key and kind alternatives must be complete before a path can be excluded (`.github/scripts/database_cost.py#caller_emitter_values`).
+An unresolved key, kind, field, call result, closure input, alias or function-value path remains a possible matching emitter and refuses both caller-proof modes unless source proves its key or kind disjoint (`.github/scripts/database_cost.py#caller_matching_sites`).
+A partial literal resolution, shadowed import qualifier or missing `caller_emitters` result is not proof of independence.
 Where the timed work takes its URL, connection, pool, store, receiver or callback from a caller, an unresolved occurrence cannot take the sole-service shortcut.
 An unresolved classification also remains a gap.
 Exact legacy direct-variable entries still apply first.
 Spans that are neither selector-dependent nor caller-supplied or unresolved retain their existing service reading.
 
 Caller matching is per occurrence, never a key-wide exemption (`.github/scripts/database_cost.py#caller_variable_server`).
-The recorded package, non-empty execution-row id, integer PID, full test name, kind, key and complete source-proven database identity must match this execution.
+The recorded package, non-empty execution-row id, integer PID, kind, key and complete source-proven database identity must match this execution.
+Per-test mode additionally selects by the exact full test name; its input restrictions and cache rejection are unchanged.
 A source-bound literal database name or a bound constructor's full prefix-and-random-suffix structure may distinguish paths inside the same test.
 A bare test prefix, key, target or timing window cannot.
-Every compiled competing root-test call site and wrapper must be body-bound and accounted for; indistinguishable paths stay ambiguous.
+In per-test mode every compiled competing root-test call site and wrapper must be body-bound and accounted for; indistinguishable paths stay ambiguous.
 Repeated `init` functions and blank-variable initializers are checked individually rather than overwriting earlier declarations.
 Create and cleanup drop are checked independently.
 Only this occurrence's own row can supply the variable's uniquely established service, and conflicting matching proofs give none (`.github/scripts/database_cost.py#variable_service`).
 Only pinned source facts are cached, never an occurrence match or selected service.
 These accounts are reviewed source evidence tied to exact bound declarations, not flow facts inferred from prose.
+
+An entry with `mode: "closed-wrapper"` uses a separate all-path origin proof instead of per-test and per-call-site origin selectors (`.github/scripts/database_cost.py#caller_closed_holds`).
+Its `match` items have database identity and bound `evidence`, but no `test`, `file` or `name` selector.
+Each pin's `closed` object maps every listed binary-root directory to its own certificate.
+The certificate's `files` is the exact sorted compiled-file membership, checked alongside the ordinary file hashes.
+An added root test, helper, import or other compiled file invalidates an incomplete binding.
+Dependency-only test files remain excluded, while root initialization and repeated `init` or blank-variable declarations remain in discovery.
+No package name, import, wrapper list or whole-file hash establishes exclusivity.
+
+Each certificate has `wrappers`, `connections`, `operations` and `pools`, plus optional `fields`.
+Every protected `wrappers` item names its bound `file` and `name`, gives `connection`, `no_redirect` and declaration `evidence`, and accounts for its complete non-plumbing `parameters`.
+Each parameter account has its exact parsed `name` and `type`, `scope` (`operation-independent` or `returned-dsn-only`), `use`, `not_connection`, `no_redirect` and bound `evidence`.
+Connection-supplying or unresolved types and callbacks refuse.
+No caller input may influence the proved operation's connection expressions.
+The reader derives reverse references from every matching emitter and stops only at these individually proved functions.
+A direct bypass, alternate emitter or unresolved reference must independently prove the same origin or refuse; a root-test name cannot bypass this walk.
+
+The `connections` array is a source-positioned value graph, not a package-to-variable map (`.github/scripts/database_cost.py#caller_closed_connections`).
+Each node has a unique `id`, bound `file` and `name`, actual `value`, exact `expression`, source-character `offset`, `role`, upstream `inputs`, `no_redirect` and declaration `evidence`.
+A value is an assigned name, `return` for a returned expression, or the exact inline expression.
+The supported roles are `variable`, `parameter`, `derive`, `connection`, `capture`, `call` and `once`.
+A `variable` root must actually read the resolved environment variable through the standard-library `os` import.
+Every other node must use its upstream values or a bound factory's actual return; every repository factory and transformation needs that return path.
+A `parameter` node's `bindings` enumerate all actual references as `file`, `name`, source-character `offset` and upstream `input`.
+The actual argument or receiver must equal that upstream value in its own caller.
+Missing arguments, function-value escape, cycles, unaccounted writes and address-taking refuse.
+An accompanying variable-derived URL cannot establish the origin of an unrelated pool.
+
+Optional `fields` accounts name the bound carrier type by `file` and `name`, its unexported `field`, permitted returned-construction `initializers` by graph node id, and bound `evidence`.
+They exactly cover dotted connection values.
+The compiled-context scan refuses every field write, composite initializer or address-taking occurrence outside those bound returned constructions.
+Each `pools` item names its `once` graph `node` and gives bound `evidence` and `lifetime`, `captured` and `no_escape` accounts.
+Only a private package variable actually initialized with the resolved `sync.OnceValues` zero-argument closure can use this lifetime proof.
+Every returned construction alternative must lead to the proved variable, and every compiled reference must invoke that same private closure directly from bound source.
+Aliases, assignments, configurators, function-value escapes and foreign actual pool origins refuse.
+The complete setter search still applies throughout the process.
+Cache presence alone grants nothing and does not relax per-test cache rejection.
+
+Each `operations` item has bound `file` and `name`, recorder source-character `offset`, exact `kind`, a `connection` graph node, statement-receiver `uses` offsets, boolean `ownerless`, `statements`, `cleanup`, `no_redirect` and declaration `evidence`.
+The list must cover every matching recorder site and kind, and its `uses` must cover every statement or acquisition receiver in each emitter.
+Create and captured cleanup DROP need their own operation accounts.
+Returned-DSN options may be harmless for these admin operations only when the bound connection graph and operation order establish that fact.
+They grant no attribution to later store or migration work on the returned DSN.
+An empty recorded test is permitted only where every possible operation of that kind has a legitimately absent owner, proved by a literal `nil` through all actual arguments (`.github/scripts/database_cost.py#caller_ownerless`).
+A nonempty test retains its full recorded value without selecting a root-test origin.
+The ordinary execution, package, PID, `exec_row`, database-identity, request and lifetime rules still apply.
+The reader resolves `variable_service` on that occurrence's own row only; conflicting or unestablished matching proofs stay ambiguous.
+Explicit and established own-server identities retain precedence.
+The schema admits no source entry, zero or measuring-tool self-test, and the table's caller array remains empty.
+
 Fourth, a Go target of a listed package that a job runs with no test database and no wrapper, in a job that keeps no go test events, reads its package's row of that job from its Bazel result's `test.xml` ("unset job"), when an `unset_jobs` entry naming the job and the target shows three things at the run's pin.
 The job's workflow sets none of the variables of the pinned wrapper's list (`.github/scripts/go-cpu-exec.py#PG_VARS`), the binary's database helpers skip without them, and the binary starts no PostgreSQL of its own.
 The entry names the job as the jobs API names it, the Bazel target and the package directory, gives each reading in words, and binds by SHA-256, for each pin, the job's workflow file and each test file (`files`) and helper body (`bodies`) a reading cites (`.github/scripts/database_cost.py#unset_differs`).

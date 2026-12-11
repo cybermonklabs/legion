@@ -31,6 +31,10 @@ body: |-
   The pi-legion package reader accepts the kept helper's optional `-tags` compile flag, and selector source checks preserve every import spec, decode interpreted and raw import paths, and allow only the standard-library `embed` blank import.
   Database cost reports classify caller-supplied span forms from each pinned binary's compiled source, including root tests but not dependency tests, and keep unresolved callers ambiguous even when the row has one service.
   A separate caller-scoped direct-variable proof binds actual constant imports, the connection and cleanup path, competing callers and source-proven database identities, then matches each occurrence's execution row, PID, package, full test, kind, key and database before resolving its own row's service; explicit and own-server identities keep precedence, legacy entries remain unchanged, and the new table admits no entries.
+  Caller proofs also support a separate closed-wrapper mode that derives every listed binary's emitter and reference closure and stops only at individually source-bound, connection-independent wrappers, without root-test origin selectors.
+  Its source-positioned graph binds actual variable reads, arguments, factories, transformations, acquisition and cleanup connections; a private `sync.OnceValues` pool needs a complete immutable-lifetime proof rather than a cache exemption.
+  Both caller-proof modes refuse unresolved possible recorder keys, kinds, closures, fields, call results and function values unless bound source establishes disjointness.
+  Closed-wrapper resolution keeps each occurrence's full recorded test, permits an empty test only for a proved ownerless emitter, and retains execution-row, PID, package, database, request and lifetime checks before resolving that row's uniquely established service; returned-DSN options grant no attribution to later operations, and no source entry is admitted.
 time: 2026-12-08T18:00:00Z
 custom:
   Issue: pr7215
