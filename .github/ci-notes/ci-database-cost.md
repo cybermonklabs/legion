@@ -413,6 +413,8 @@ Every key's `operations` evidence names its bound span-start body and explains w
 Callback accounts explicitly cover the bound URL supplied to `OpenFrom`'s migrate callback and the separate keys of its own work.
 They do not admit connection replacement through setters or connection-field writes.
 Connection fields must be unexported, and unresolved flow, mutable escape, aliases, getters, constructors and cached connection history remain gaps.
+The repository-wide setter search still covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
+Only source validity facts are cached, never an execution's selector choice or service.
 
 The third reading also has a separate caller-scoped variant; it does not change the legacy predicates or their entries (`.github/scripts/database_cost.py#caller_variable_holds`).
 The table's caller entries name the independent caller, emitter and constant packages, the exact variable, constant, key, kinds, binary roots and recorded identities.
@@ -435,13 +437,11 @@ The recorded package, non-empty execution-row id, integer PID, full test name, k
 A source-bound literal database name or a bound constructor's full prefix-and-random-suffix structure may distinguish paths inside the same test.
 A bare test prefix, key, target or timing window cannot.
 Every compiled competing root-test call site and wrapper must be body-bound and accounted for; indistinguishable paths stay ambiguous.
+Repeated `init` functions and blank-variable initializers are checked individually rather than overwriting earlier declarations.
 Create and cleanup drop are checked independently.
 Only this occurrence's own row can supply the variable's uniquely established service, and conflicting matching proofs give none (`.github/scripts/database_cost.py#variable_service`).
-Explicit server identities and established own-server windows keep precedence.
 Only pinned source facts are cached, never an occurrence match or selected service.
 These accounts are reviewed source evidence tied to exact bound declarations, not flow facts inferred from prose.
-The repository-wide setter search still covers the default variable, selector, admitted selected variables and unresolved setters/function values (`.github/scripts/database_cost.py#setter_hits`).
-Only source validity facts are cached, never an execution's selector choice or service.
 Fourth, a Go target of a listed package that a job runs with no test database and no wrapper, in a job that keeps no go test events, reads its package's row of that job from its Bazel result's `test.xml` ("unset job"), when an `unset_jobs` entry naming the job and the target shows three things at the run's pin.
 The job's workflow sets none of the variables of the pinned wrapper's list (`.github/scripts/go-cpu-exec.py#PG_VARS`), the binary's database helpers skip without them, and the binary starts no PostgreSQL of its own.
 The entry names the job as the jobs API names it, the Bazel target and the package directory, gives each reading in words, and binds by SHA-256, for each pin, the job's workflow file and each test file (`files`) and helper body (`bodies`) a reading cites (`.github/scripts/database_cost.py#unset_differs`).
