@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -307,7 +308,7 @@ func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Tim
 		r.tell(r.token(issue, role), schedulingPlan{Report: true})
 	}
 	final := r.effectiveBound(issue, opened)
-	holds, err := r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, opened, time.Now(), nil, []string{issue})
+	holds, err := r.pausePodHolds(opened, time.Now(), issue)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -328,7 +329,7 @@ func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Tim
 }
 func (r *schedulingRig) effectiveBound(issue string, opened time.Time) time.Time {
 	now := time.Now()
-	holds, err := r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, opened, now, nil, []string{issue})
+	holds, err := r.pausePodHolds(opened, now, issue)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -351,4 +352,9 @@ func (r *schedulingRig) effectiveBound(issue string, opened time.Time) time.Time
 		}
 	}
 	return bound
+}
+
+// pausePodHolds reads issue's pause holds from since to now through the store's own read.
+func (r *schedulingRig) pausePodHolds(since, now time.Time, issue string) ([]store.PausePodHold, error) {
+	return r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})
 }

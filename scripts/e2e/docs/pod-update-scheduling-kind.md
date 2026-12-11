@@ -140,6 +140,7 @@ The script builds four static e2e-tagged test binaries, one at a time.
 - `head`: the checkout's working source.
 
 - `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its three nil-default boot seams, not a scheduler fix.
+  The copied fixture's one pause-hold read is also adapted to the base store's older `PausePodHoldsSince`, which still takes a reviewer floor-wait list, passed `nil`.
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 

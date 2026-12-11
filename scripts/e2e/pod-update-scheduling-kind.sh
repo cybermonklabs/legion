@@ -88,9 +88,11 @@ tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_
 # Mutations are restricted to scratch trees. Base/partial receive only three nil-default test
 # seams the historical daemon lacks: the Sandbox agent options, the post-probe runtime wrapper,
 # and the image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already
-# has. The partial-fix loop deliberately leaves runtime replacements inline in unchanged
-# reconcilePodUpdates. The H mutant bypasses the preserved suspension gate shared by the new
-# scheduling entry point; the runtime's final check stays real.
+# has. Their copied holds fixture's one pause-hold read is adapted to the base store's older
+# PausePodHoldsSince, which still takes a reviewer floor-wait list (passed nil). The partial-fix
+# loop deliberately leaves runtime replacements inline in unchanged reconcilePodUpdates. The H
+# mutant bypasses the preserved suspension gate shared by the new scheduling entry point; the
+# runtime's final check stays real.
 bun - "$work/base" "$work/partial" "$work/holdgate" <<'JS'
 import {readFileSync,writeFileSync} from "node:fs";
 const [base,partial,holdgate]=process.argv.slice(2);
@@ -121,6 +123,10 @@ for(const tree of [base,partial]){
 \treturn nil
 }`,"image probe stand-in seam");
   writeFileSync(kube,source);
+  const fixture=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_holds_test.go";
+  source=readFileSync(fixture,"utf8");
+  source=replaceOne(source,"r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})","r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, nil, []string{issue})","base store read signature");
+  writeFileSync(fixture,source);
 }
 const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
 let source=readFileSync(daemon,"utf8");
