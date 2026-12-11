@@ -27,8 +27,8 @@ import (
 //     MarkVerified dropped Ext, is a display against a run the series knows: it commits nothing, and
 //     the run stays whole and in the next revision.
 //   - A display of a run the series does not know is a held queued lower bound: one version, its
-//     bridge version kept apart from the run's Seq, and no revision carries it until a read
-//     confirms it; its display again commits nothing.
+//     bridge version kept apart from the run's Seq, and no revision carries it until a source
+//     observation or read confirms it; its display again commits nothing.
 func TestACarriedRevisionRunStaysInSubsequentRevisionsUntilAFullRead(t *testing.T) {
 	t.Run("a sparse completion of a carried run", func(t *testing.T) {
 		c := newCarriedRig(t)
@@ -40,6 +40,7 @@ func TestACarriedRevisionRunStaysInSubsequentRevisionsUntilAFullRead(t *testing.
 			t.Fatalf("the first revision carries %+v, want the run in progress whole, with its output", carried)
 		}
 		before := c.value(t)
+		metadataRead := cievidence.ReadPoint{Boundary: before.Seq, ReadAt: evidenceReadTime()}
 
 		completed := running
 		completed.Status, completed.Conclusion = "completed", "success"
@@ -54,6 +55,10 @@ func TestACarriedRevisionRunStaysInSubsequentRevisionsUntilAFullRead(t *testing.
 		working := runIn(t, advanced, running)
 		if working.Status != cievidence.RunCompleted || working.Conclusion != cievidence.ConclusionSuccess || !working.Held || advanced.Ledger.Changes != before.Ledger.Changes+1 {
 			t.Fatalf("the sparse completion left %+v at %d changes (was %d), want the run held completed at one version", working, advanced.Ledger.Changes, before.Ledger.Changes)
+		}
+		if advanced.hasLiveGuard() || len(advanced.LowerBounds) != 0 || len(advanced.LastFull) != 1 ||
+			!reflect.DeepEqual(advanced.LastFull[working.ID], carried) {
+			t.Fatalf("the sparse source has guards %+v, bounds %+v, retained rows %+v; want no guard or display provenance and the prior full row", advanced.Guards, advanced.LowerBounds, advanced.LastFull)
 		}
 		if advanced.AskReason == "" {
 			t.Fatal("the head owes no read for the held run")
@@ -75,30 +80,64 @@ func TestACarriedRevisionRunStaysInSubsequentRevisionsUntilAFullRead(t *testing.
 			t.Fatalf("bridging the unchanged sparse fact committed %d changes (was %d) or published", again.Ledger.Changes, advanced.Ledger.Changes)
 		}
 
-		heldBefore := c.value(t)
-		observeEvidence(t, c.r.store, completed)
-		equal := c.value(t)
-		if equal.Seq != heldBefore.Seq || !reflect.DeepEqual(equal.Ledger, heldBefore.Ledger) || c.r.streamLastSeq(t) != published {
-			t.Fatalf("the equal full webhook changed Seq %d to %d, ledger %+v to %+v, or published a revision; want zero versions and revisions",
-				heldBefore.Seq, equal.Seq, heldBefore.Ledger, equal.Ledger)
+		heldSnapshot := c.r.snapshot(t, c.head)
+		heldBefore := heldSnapshot.source
+		if !heldSnapshot.activatedBy(heldSnapshot.sent) || len(heldSnapshot.owed()) != 0 {
+			t.Fatal("the metadata schedule needs an activated head with prior revisions drained")
 		}
-		if run := runIn(t, equal, completed); !run.Held || !reflect.DeepEqual(run, runIn(t, heldBefore, completed)) ||
-			!reflect.DeepEqual(equal.LastFull, heldBefore.LastFull) {
-			t.Fatalf("the equal full webhook changed the held source or its entire last-full row: run %+v, retained %+v", run, equal.LastFull)
+		full := evidenceRun(completed)
+		if full.ID != working.ID || full.Status != working.Status || full.Conclusion != working.Conclusion ||
+			!full.StartedAt.Equal(working.StartedAt) || !full.CompletedAt.Equal(working.CompletedAt) {
+			t.Fatalf("the full webhook differs in ordering fields: held %+v, incoming %+v", working, full)
 		}
-		if equal.AskReason == "" || equal.AskReason != heldBefore.AskReason {
-			t.Fatalf("the equal full webhook changed the read owed from %q to %q", heldBefore.AskReason, equal.AskReason)
+		if order := cievidence.CompareRun(working, full); order != cievidence.Equal {
+			t.Fatalf("the full webhook compares %s, want Equal before metadata fill", order)
 		}
-		assertEvidenceAsk(t, c.r.store, completed, true)
+		for _, what := range []string{"the equal full webhook", "its duplicate"} {
+			observeEvidence(t, c.r.store, completed)
+			snapshot := c.r.snapshot(t, c.head)
+			equal := snapshot.source
+			if snapshot.sourceSeq() != heldSnapshot.sourceSeq() || equal.Seq != heldBefore.Seq ||
+				!reflect.DeepEqual(equal.Ledger, heldBefore.Ledger) || len(snapshot.owed()) != 0 || c.r.streamLastSeq(t) != published {
+				t.Fatalf("%s changed source sequence %d to %d, ledger %+v to %+v, or revisions; want zero versions and revisions",
+					what, heldSnapshot.sourceSeq(), snapshot.sourceSeq(), heldBefore.Ledger, equal.Ledger)
+			}
+			if run := runIn(t, equal, completed); !run.Held || !reflect.DeepEqual(run, working) ||
+				!reflect.DeepEqual(equal.LastFull, heldBefore.LastFull) || equal.hasLiveGuard() || len(equal.LowerBounds) != 0 {
+				t.Fatalf("%s changed the held source or retained row: run %+v, retained %+v, guards %+v, bounds %+v",
+					what, run, equal.LastFull, equal.Guards, equal.LowerBounds)
+			}
+			if equal.AskReason == "" || equal.AskReason != heldBefore.AskReason {
+				t.Fatalf("%s changed the read owed from %q to %q", what, heldBefore.AskReason, equal.AskReason)
+			}
+			if record := equal.revisionRecord(); equal.Complete || len(record.CheckRuns) != 1 || !reflect.DeepEqual(record.CheckRuns[0], carried) {
+				t.Fatalf("%s changed the incomplete carried record: %+v", what, record)
+			}
+			assertEvidenceAsk(t, c.r.store, completed, true)
+		}
 
-		if _, _, err := c.r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: c.head, Read: cievidence.ReadPoint{Boundary: advanced.Seq, ReadAt: evidenceReadTime()},
-			CheckRuns: []cievidence.CheckRun{evidenceRun(completed)}}); err != nil {
+		if metadataRead.Boundary >= working.Seq || metadataRead.Boundary >= advanced.Seq ||
+			heldBefore.Read != nil && metadataRead.ReadAt.Before(heldBefore.Read.ReadAt) {
+			t.Fatalf("the metadata read %+v must precede the sparse commit %d and meet recency %+v", metadataRead, advanced.Seq, heldBefore.Read)
+		}
+		full.Read = &metadataRead
+		if order := cievidence.CompareRun(working, full); order != cievidence.Equal {
+			t.Fatalf("the below-boundary metadata read compares %s, want Equal", order)
+		}
+
+		if _, _, err := c.r.writer.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: c.head, Read: metadataRead,
+			CheckRuns: []cievidence.CheckRun{full}}); err != nil {
 			t.Fatal(err)
 		}
 		third := c.next(t, "the revision of the full read")
 		whole := revisionRun(t, third, running)
 		if whole.Status != cievidence.RunCompleted || whole.Conclusion != cievidence.ConclusionSuccess || whole.Held || !third.Complete {
 			t.Fatalf("the full read's revision carries %+v, complete %t; want the run completed whole and the revision complete", whole, third.Complete)
+		}
+		want := evidenceRun(completed)
+		want.Seq = working.Seq
+		if !reflect.DeepEqual(whole, want) || c.r.streamLastSeq(t) != published+1 {
+			t.Fatalf("the full read carries %+v instead of %+v, or published other than one revision", whole, want)
 		}
 		if repaired := c.value(t); len(repaired.LastFull) != 0 || runIn(t, repaired, running).Held || repaired.Ledger.Changes != advanced.Ledger.Changes+1 {
 			t.Fatalf("the full read left kept rows %+v at %d changes after %d; want cleared rows at exactly one version", repaired.LastFull, repaired.Ledger.Changes, advanced.Ledger.Changes)
@@ -130,6 +169,76 @@ func TestACarriedRevisionRunStaysInSubsequentRevisionsUntilAFullRead(t *testing.
 	})
 
 	t.Run("a display of a run the series does not know", func(t *testing.T) {
+		t.Run("webhook confirmation", func(t *testing.T) {
+			c := newCarriedRig(t)
+			running := c.running(t)
+			observeEvidence(t, c.r.store, running)
+			c.next(t, "the revision of the known run")
+			before := c.value(t)
+			display := running
+			display.CheckRunID, display.CheckName = running.CheckRunID+1, "unknown"
+			if err := c.main.Record(t.Context(), display); err != nil {
+				t.Fatal(err)
+			}
+			if rewritten, err := c.r.store.bridgeBeforeClaim(c.key); err != nil || !rewritten {
+				t.Fatalf("the bridge of the unknown display answered %t, %v", rewritten, err)
+			}
+			imported := c.value(t)
+			bound := runIn(t, imported, display)
+			if b, ok := imported.LowerBounds[bound.ID]; !ok || b != imported.Seq || len(imported.LowerBounds) != 1 ||
+				bound.Seq != 0 || !bound.Held || bound.Status != cievidence.RunQueued || !bound.StartedAt.IsZero() || !bound.CompletedAt.IsZero() ||
+				imported.Ledger.Changes != before.Ledger.Changes+1 || imported.hasLiveGuard() || len(imported.LastFull) != 0 {
+				t.Fatalf("the display did not establish a distinct held queued lower bound at one version: run %+v, source %+v", bound, imported)
+			}
+			revision := c.next(t, "the revision of the display import")
+			if revision.Complete || len(revision.Record.CheckRuns) != 1 {
+				t.Fatalf("the display revision carries %+v, want only the known run, not complete", revision)
+			}
+			known := revisionRun(t, revision, running)
+			assertEvidenceAsk(t, c.r.store, display, true)
+
+			snapshot := c.r.snapshot(t, c.head)
+			if !snapshot.activatedBy(snapshot.sent) || len(snapshot.owed()) != 0 {
+				t.Fatal("source confirmation needs an activated head with prior revisions drained")
+			}
+			published := c.r.streamLastSeq(t)
+			queued := display
+			queued.Status = "queued"
+			full := evidenceRun(queued)
+			if order := cievidence.CompareRun(bound, full); order != cievidence.Equal {
+				t.Fatalf("the queued confirmation compares %s, want Equal at the display's visible rank", order)
+			}
+			observeEvidence(t, c.r.store, queued)
+			confirmed := c.next(t, "the revision of the first source confirmation")
+			source := c.value(t)
+			if source.Seq <= imported.Seq || source.Ledger.Changes != imported.Ledger.Changes+1 || c.r.streamLastSeq(t) != published+1 {
+				t.Fatalf("source confirmation changed sequence %d to %d, changes %d to %d; want exactly one version and revision",
+					imported.Seq, source.Seq, imported.Ledger.Changes, source.Ledger.Changes)
+			}
+			if run := revisionRun(t, confirmed, queued); !reflect.DeepEqual(run, full) || !reflect.DeepEqual(runIn(t, source, queued), full) {
+				t.Fatalf("source confirmation carries %+v, want the full queued source %+v", run, full)
+			}
+			if len(source.LowerBounds) != 0 || !reflect.DeepEqual(source.Guards, imported.Guards) ||
+				!reflect.DeepEqual(source.LastFull, imported.LastFull) || !reflect.DeepEqual(revisionRun(t, confirmed, running), known) {
+				t.Fatalf("source confirmation changed more than the display's provenance and row: bounds %+v, guards %+v, retained %+v",
+					source.LowerBounds, source.Guards, source.LastFull)
+			}
+			if confirmed.Complete || source.AskReason == "" || source.AskReason != imported.AskReason {
+				t.Fatalf("a webhook discharged the read: complete %t, ask %q (was %q)", confirmed.Complete, source.AskReason, imported.AskReason)
+			}
+			assertEvidenceAsk(t, c.r.store, queued, true)
+
+			for _, what := range []string{"the first source duplicate", "the second source duplicate"} {
+				observeEvidence(t, c.r.store, queued)
+				after := c.r.snapshot(t, c.head)
+				if after.sourceSeq() != source.Seq || !reflect.DeepEqual(after.source, source) ||
+					len(after.owed()) != 0 || c.r.streamLastSeq(t) != published+1 {
+					t.Fatalf("%s changed the source or revisions; want zero versions and revisions: before %+v, after %+v", what, source, after.source)
+				}
+				assertEvidenceAsk(t, c.r.store, queued, true)
+			}
+		})
+
 		c := newCarriedRig(t)
 		running := c.running(t)
 		observeEvidence(t, c.r.store, running)
