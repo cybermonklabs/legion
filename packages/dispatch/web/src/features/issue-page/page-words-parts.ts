@@ -64,6 +64,7 @@ export const TABLE_NAMES = [
   "AUTHOR_KIND_WORDS",
   "FILE_WORDS",
   "GLYPH_TOKENS",
+  "OUTLINE_GLYPH_NAMES",
 ] as const;
 
 /** One table of `page-words.ts`, by its name. */

@@ -255,6 +255,7 @@ function OneNodeEditor({
           ref={box}
           role="textbox"
           spellCheck
+          tabIndex={0}
           {...authorText}
         />
       ) : (
@@ -450,7 +451,7 @@ function editorActions({
       }
       if (now.mode !== "editing" && now.mode !== "opening") return;
       const element = box.current;
-      const focused = element !== null && element.contains(element.ownerDocument.activeElement);
+      const focused = element?.contains(element.ownerDocument.activeElement);
       commit(closeEditor(now));
       if (focused) props.current.onReturnToRow();
     },

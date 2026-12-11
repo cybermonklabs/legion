@@ -185,7 +185,6 @@ export function IssueThreeThings({
                 className={`relative break-words ${pageInkText} ${
                   spec ? "pl-5 text-[15px] leading-6" : "mb-1 pl-3 text-sm leading-5"
                 }`}
-                // biome-ignore lint/suspicious/noArrayIndexKey: a summary may say one sentence twice, and its place is what tells the two apart.
                 key={`${index}:${sentence}`}
               >
                 {/* The Spec filter's group is one statement of three lines, one bullet (the

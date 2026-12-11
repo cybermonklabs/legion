@@ -27,7 +27,8 @@ export function MemoSurface({
 }): ReactNode {
   const [focused, setFocused] = useState(false);
   return (
-    <div
+    <section
+      aria-label="In short"
       className={`min-w-0 rounded-sm ${focusVisibleRing}`}
       data-memo-node-id={nodeId}
       data-memo-surface=""
@@ -48,6 +49,6 @@ export function MemoSurface({
           {focusedActs}
         </div>
       ) : null}
-    </div>
+    </section>
   );
 }

@@ -10,7 +10,7 @@ import {
   stateAtCommit,
   statementState,
 } from "../statement-rules";
-import type { VerificationCheckItem } from "./verification-items";
+import type { VerificationCheckItem, VerificationStatementKind } from "./verification-items";
 
 /**
  * How each statement of the issue stands, and the one commit the page names for its results.
@@ -94,6 +94,9 @@ export interface CheckReading {
 
 /** One statement of the issue, with the checks that serve it. */
 export interface StatementReading {
+  /** The statement's own kind, where a canonical source supplies it: a criterion stays a
+   *  criterion (R15.4), though the legacy tree types it as a requirement. */
+  readonly canonicalKind?: VerificationStatementKind;
   readonly checks: readonly CheckReading[];
   readonly node: TreeNode;
   readonly state: StatementState;

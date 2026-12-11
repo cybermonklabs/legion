@@ -350,23 +350,11 @@ function decisionRecord(
         }
       : null;
   const shaped = tuples.filter((tie) => tie.kind === "shaped");
+  const fromBlock = string(raw.block_id) ?? "";
   const links =
     shaped.length === 0
       ? ((raw.links ?? []) as DecisionLink[])
-      : (shaped.map((tie) => ({
-          ...tie,
-          changed_since_tie: tie.changed_since_tie === true,
-          stale: tie.stale === true,
-          created_at: string(tie.created_at) ?? "",
-          created_version: Number(tie.created_version ?? 0),
-          from_block: string(raw.block_id) ?? "",
-          to: {
-            ...tie.to,
-            ref: string(tie.to.ref) ?? `dispatch://${tie.to.id}`,
-            block_id: string(source.nodes.get(tie.to.id)?.block_id),
-            text: source.nodes.get(tie.to.id)?.text,
-          },
-        })) as DecisionLink[]);
+      : shaped.flatMap((tie) => shapedLink(tie, source, fromBlock));
   const kept = (raw.kept ?? null) as ReadDecision["kept"];
   return {
     ...raw,
@@ -413,4 +401,64 @@ function decisionRecord(
     urgency: null,
     waiting_review: raw.waiting_review === true,
   };
+}
+
+type GraphNodeKind = DecisionLink["to"]["kind"];
+
+/** Every kind a graph read names a node by (`GraphNode.kind`). */
+const GRAPH_NODE_KINDS: Readonly<Record<GraphNodeKind, true>> = {
+  artifact: true,
+  ask: true,
+  ask_block: true,
+  block: true,
+  comment: true,
+  comment_block: true,
+  component: true,
+  constraint: true,
+  interaction: true,
+  issue: true,
+  lens: true,
+  lens_block: true,
+  lens_kind: true,
+  message: true,
+  message_block: true,
+  page: true,
+  person: true,
+  risk: true,
+  role: true,
+  session: true,
+};
+
+function isGraphNodeKind(kind: string): kind is GraphNodeKind {
+  return Object.hasOwn(GRAPH_NODE_KINDS, kind);
+}
+
+/** A `shaped` tuple as the decision read's link. Its far end holds only what the tree read gives
+ *  of that node; a far end of a kind no graph read names is no link. */
+function shapedLink(tie: OutlineTuple, source: OutlineSource, fromBlock: string): DecisionLink[] {
+  const kind = tie.to.kind;
+  if (!isGraphNodeKind(kind)) return [];
+  const target = source.nodes.get(tie.to.id);
+  return [
+    {
+      changed_since_tie: tie.changed_since_tie === true,
+      created_at: string(tie.created_at) ?? "",
+      created_version: Number(tie.created_version ?? 0),
+      from_block: fromBlock,
+      stale: tie.stale === true,
+      to: {
+        block_id: string(target?.block_id),
+        changed_at: null,
+        changed_by: null,
+        id: tie.to.id,
+        kind,
+        made_at: target?.made_at ?? null,
+        made_by: null,
+        parent: null,
+        parent_version: null,
+        ref: string(tie.to.ref) ?? `dispatch://${tie.to.id}`,
+        text: target?.text,
+      },
+    },
+  ];
 }

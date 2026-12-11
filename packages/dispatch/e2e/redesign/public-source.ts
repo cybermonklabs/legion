@@ -767,8 +767,7 @@ async function withThreads(fixture: ScenarioFixture, paging: boolean): Promise<S
   fixture = await withPlan(fixture);
   const document = await seedThreads(fixture.key);
   const deep = await seedDeepThread(fixture.key, fixture.spec.id, fixture.anchored.quote);
-  const deepWords =
-    "Amber thread level 1. [Synthetic notes](/issues/" + `${fixture.key}/documents).`;
+  const deepWords = `Amber thread level 1. [Synthetic notes](/issues/${fixture.key}/documents).`;
   await editComment(deep.root.id, { body: deepWords });
   const asNode = (item: { id: string; body: string; created_at: string }): ExpectedNode => ({
     id: item.id,

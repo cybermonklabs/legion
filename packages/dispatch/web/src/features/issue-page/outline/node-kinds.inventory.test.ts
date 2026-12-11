@@ -62,7 +62,7 @@ const servedKinds = [
   ...(schema.store_types ?? []).map((kind) => kind.name),
 ];
 
-const tables = {
+const tables: Record<string, Readonly<Record<string, unknown>>> = {
   renderer: nodeRenderers,
   "Lens eligibility": lensEligibility,
   "comment-on-text target": commentTargets,

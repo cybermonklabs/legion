@@ -75,7 +75,6 @@ export function ChildrenSection({
   const listId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each following of the address gives the focus once more.
   useEffect(() => {
     const control = toggle.current;
     if (control !== null && takesFocus?.(control) === true) control.focus();

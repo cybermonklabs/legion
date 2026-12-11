@@ -326,9 +326,11 @@ export function verificationItemsReading(model: VerificationItemsModel): Verific
     loose: model.loose.map(check),
     others: [],
     statements: model.statements.map((item) => ({
+      canonicalKind: item.kind,
       checks: item.checks.map(check),
       node: {
-        ...canonicalNode(item.node, item.kind),
+        // The legacy tree types a criterion as a requirement; `canonicalKind` keeps it distinct.
+        ...canonicalNode(item.node, item.kind === "criterion" ? "requirement" : item.kind),
         counts: { checks: item.checkCount, planTasks: 0 },
         statement: true,
       },

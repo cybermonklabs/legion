@@ -662,7 +662,7 @@ export function receiveOutlinePage(
   const source = projectOutline(pages, state.view);
   if (state.restore !== undefined) {
     const windows = pages.filter(
-      (page, index) =>
+      (_page, index) =>
         index === 0 || (pages[index - 1]?.next_cursor ?? pages[index - 1]?.cursor ?? null) === null
     ).length;
     const needsExtent = source.nodes.size < state.restore.loadedNodes;

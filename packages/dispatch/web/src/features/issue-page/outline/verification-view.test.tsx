@@ -175,9 +175,12 @@ describe("Verification's canonical items", () => {
       [extra.id, "criterion"],
     ]);
     for (const item of model.statements) {
-      expect(item.node).toBe(source.nodes.get(item.nodeId));
+      expect(item.node).toBe(required(source.nodes.get(item.nodeId)));
       expect(item.kindMark).toEqual(neutralKindMark(item.kind));
     }
+    expect(verificationItemsReading(model).statements.map((item) => item.canonicalKind)).toEqual(
+      model.statements.map((item) => item.kind)
+    );
     expect(model.statements.at(-1)?.checks[0]?.nodeId).toBe(OWN);
   });
 
@@ -197,7 +200,7 @@ describe("Verification's canonical items", () => {
     expect(new Set(placements.map((item) => item.nodeId)).size).toBe(1);
     expect(new Set(placements.map((item) => item.placementKey)).size).toBe(2);
     for (const item of placements) {
-      expect(item.node).toBe(source.nodes.get(CHILD));
+      expect(item.node).toBe(required(source.nodes.get(CHILD)));
       expect(item.node.parent?.id).toBe("WIRE-2");
       expect(item.childIssue).toEqual({ issueKey: "WIRE-2", href: "/issues/WIRE-2" });
       expect(item.otherParents.map((parent) => parent.name)).toContain("Child with its own spec");
@@ -289,9 +292,10 @@ describe("Verification's one nested flow", () => {
         );
         expect(context.querySelector("[data-node-words]")).toHaveTextContent(words);
         expect(context).toHaveAttribute("aria-level", "1");
-        expect(
-          within(context).getByRole("link", { name: "Open in Spec", exact: true })
-        ).toHaveAttribute("href", "/issues/CORE-1/spec#b-r1");
+        expect(within(context).getByRole("link", { name: /^Open in Spec$/ })).toHaveAttribute(
+          "href",
+          "/issues/CORE-1/spec#b-r1"
+        );
         expect(
           within(context).queryByRole("button", { name: /^(Edit statement|Keep|Change)$/ })
         ).toBeNull();
@@ -399,7 +403,7 @@ describe("Verification's one nested flow", () => {
     });
     try {
       expect(failed.container.querySelectorAll('[data-node-state="passed"]')).toHaveLength(0);
-      const retry = failed.getByRole("button", { name: "Retry", exact: true });
+      const retry = failed.getByRole("button", { name: /^Retry$/ });
       act(() => retry.click());
       expect(retried).toBe(1);
     } finally {
@@ -426,8 +430,7 @@ describe("Verification's one nested flow", () => {
         while (shown < count) {
           const remaining = count - shown;
           const more = view.getAllByRole("button", {
-            name: `Show the next 50 · ${remaining} left`,
-            exact: true,
+            name: new RegExp(`^Show the next 50 · ${remaining} left$`),
           });
           expect(more).toHaveLength(2);
           await user.click(required(more[0]));
@@ -461,7 +464,7 @@ describe("Verification's one nested flow", () => {
       );
       await userEvent
         .setup()
-        .click(view.getByRole("button", { name: "Show the next 50 · 3 left", exact: true }));
+        .click(view.getByRole("button", { name: /^Show the next 50 · 3 left$/ }));
       expect(view.container.querySelectorAll("[data-verification-check]")).toHaveLength(53);
       expect(view.queryByRole("button", { name: /Show the next 50/ })).toBeNull();
       expect(verificationWindow(113)).toEqual({ shown: 50, remaining: 63 });
@@ -519,11 +522,16 @@ describe("Verification's one nested flow", () => {
       new Error("This body already holds the node names.")
     );
     stubs.push(referenceReads);
-    const source = projectOutline([captured()], "verification");
+    const page = captured();
+    const extra = criterion(page);
+    const source = projectOutline([{ ...page, nodes: [...page.nodes, extra] }], "verification");
     const model = projectVerificationItems(source);
     const view = draw([], [], { source });
     try {
       await act(async () => undefined);
+      const criterionRow = view.container.querySelector(`[data-node-id="${extra.id}"]`);
+      expect(criterionRow).toHaveAttribute("data-node-type", "criterion");
+      expect(criterionRow?.querySelector("[data-node-kind]")).toHaveTextContent("Criterion");
       expect(
         referenceReads.mock.calls,
         "canonical words read a reference the page already names"
@@ -531,9 +539,10 @@ describe("Verification's one nested flow", () => {
       const checks = view.container.querySelectorAll(`[data-node-row][data-node-id="${CHILD}"]`);
       expect(checks).toHaveLength(2);
       for (const check of checks) {
-        expect(
-          within(check as HTMLElement).getByRole("link", { name: "WIRE-2", exact: true })
-        ).toHaveAttribute("href", "/issues/WIRE-2");
+        expect(within(check as HTMLElement).getByRole("link", { name: /^WIRE-2$/ })).toHaveAttribute(
+          "href",
+          "/issues/WIRE-2"
+        );
         expect(check.querySelector("[data-node-parent-line]")).toHaveTextContent(
           "Child with its own spec"
         );

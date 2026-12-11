@@ -39,17 +39,32 @@ const responses = provenance.files.filter(
   (entry) => entry.kind === "response" && entry.path.startsWith("answers/")
 );
 
-function capture(path: string): { status: number; body: Record<string, unknown> } {
+interface CapturedFailure {
+  readonly code: string;
+  readonly error: string;
+  readonly cursor?: string;
+}
+
+type CapturedResponse =
+  | { readonly ok: true; readonly status: 200; readonly body: CanonicalTreeRead }
+  | { readonly ok: false; readonly status: number; readonly body: CapturedFailure };
+
+function capture(path: string): CapturedResponse {
   const bytes = readFileSync(join(FIXTURES, path));
   const http = (path.endsWith(".gz") ? gunzipSync(bytes) : bytes).toString("utf8");
   const separator = /\r?\n\r?\n/.exec(http);
   if (separator === null) throw new Error(`Missing HTTP body: ${path}`);
-  return {
-    status: Number(/^HTTP\/1\.1 (\d+)/.exec(http)?.[1]),
-    body: z
-      .record(z.string(), z.unknown())
-      .parse(JSON.parse(http.slice(separator.index + separator[0].length))),
-  };
+  const status = Number(/^HTTP\/1\.1 (\d+)/.exec(http)?.[1]);
+  const json = http.slice(separator.index + separator[0].length);
+  if (status === 200) {
+    // These committed captures are the decoder's independent, typed expectations.
+    const body: CanonicalTreeRead = JSON.parse(json);
+    return { ok: true, status, body };
+  }
+  const body = z
+    .looseObject({ code: z.string(), error: z.string(), cursor: z.string().optional() })
+    .parse(JSON.parse(json));
+  return { ok: false, status, body };
 }
 
 function retryRecorder() {
@@ -158,13 +173,13 @@ describe("UT-02 complete real-server legacy response catalog", () => {
         },
         answer.status
       );
-      if (answer.status === 200) {
+      if (answer.ok) {
         expect(result.kind).toBe("loaded");
         if (result.kind !== "loaded") throw new Error(result.message);
         expect(result.read).toBe(answer.body);
         expect(result.read.nodes).toBe(answer.body.nodes);
         expect(result.read.tuples).toBe(answer.body.tuples);
-        expect(result.nextCursor).toBe(answer.body.cursor);
+        expect(result.nextCursor).toBe(answer.body.next_cursor ?? answer.body.cursor ?? null);
         const source = projectOutline([result.read]);
         expect([...source.nodes.keys()]).toEqual(result.read.nodes.map((node) => node.id));
         for (const node of result.read.nodes) expect(source.nodes.get(node.id)).toBe(node);
@@ -514,7 +529,7 @@ describe("UT-02 page/count arithmetic and read state", () => {
     expect(pending.request?.cursor).toBe(state.source?.nextCursor);
     expect(pending.request?.commentsBefore).toBeNull();
     state = receive(pending, read(required(CHAIN[1])));
-    expect(state.source?.placements.slice(0, held.length)).toEqual(held);
+    expect(state.source?.placements.slice(0, held.length)).toEqual([...held]);
     expect(state.request).toBeUndefined();
   });
 
@@ -561,7 +576,7 @@ describe("UT-02 page/count arithmetic and read state", () => {
     // The same reply cannot be applied twice after its outstanding request has settled.
     expect(receiveOutlinePage(state, request, loaded(read(required(CHAIN[1]))))).toBe(state);
     expect(new Set(state.source?.placements.map((row) => row.placementKey)).size).toBe(
-      state.source?.placements.length
+      required(state.source).placements.length
     );
   });
 

@@ -89,8 +89,9 @@ function read(path: string): CanonicalTreeRead {
   return decoded.read;
 }
 
-function required<T>(value: T | undefined): T {
-  if (value === undefined) throw new Error("Required Graph test input is absent.");
+function required<T>(value: T | null | undefined): T {
+  expect(value).not.toBeNull();
+  if (value == null) throw new Error("Required Graph test input is absent.");
   return value;
 }
 
@@ -619,13 +620,29 @@ function parentDrawn(view: RenderResult, row: HTMLElement): string | null {
   return null;
 }
 
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T | PromiseLike<T>) => void;
+  readonly reject: (reason?: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
 /** A settle transport the test answers by hand. */
 function heldTransport() {
   const calls: SettleRequest[] = [];
-  const answers: PromiseWithResolvers<unknown>[] = [];
+  const answers: Deferred<unknown>[] = [];
   const transport: SettleTransport = (request) => {
     calls.push(request);
-    const answer = Promise.withResolvers<unknown>();
+    const answer = deferred<unknown>();
     answers.push(answer);
     return answer.promise;
   };

@@ -15,6 +15,7 @@ import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
 import { issueDetails, issueTree } from "../decisions-filter/decisions-fixtures";
 import {
   DECISIONS_PAGE_SIZE,
+  decisionQuestion,
   decisionsWindow,
   projectDecisionsItems,
 } from "../decisions-filter/decisions-items";
@@ -165,8 +166,10 @@ async function draw(canonical: OutlineSource, reveal?: string) {
     ...model.parts.yours,
     ...model.parts.others,
   ]) {
-    if (entry.kind !== "ask" || entry.ask === undefined) continue;
-    client.setQueryData(["ask-thread", entry.ask.id], thread(entry.ask));
+    if (entry.kind !== "ask") continue;
+    // The card reads the thread of the ask it draws: the shared record, else the adapted node.
+    const ask = decisionQuestion(entry);
+    client.setQueryData(["ask-thread", ask.id], thread(ask));
   }
   const getDecisions = spyOn(api, "getIssueDecisions").mockRejectedValue(
     new Error("unexpected legacy decisions read")
@@ -397,14 +400,10 @@ describe("Decisions whole shared entries", () => {
         "bg-page-decision"
       );
       expect(
-        within(target)
-          .getByRole("button", { name: "Keep", exact: true })
-          .closest("[data-decision-card]")
+        within(target).getByRole("button", { name: /^Keep$/ }).closest("[data-decision-card]")
       ).toBeNull();
       expect(
-        within(target)
-          .getByRole("button", { name: "Change", exact: true })
-          .closest("[data-decision-card]")
+        within(target).getByRole("button", { name: /^Change$/ }).closest("[data-decision-card]")
       ).toBeNull();
       expect(view.getDecisions).not.toHaveBeenCalled();
     } finally {
@@ -492,8 +491,8 @@ describe("Decisions whole shared entries", () => {
     const view = await draw(source([statement, entry], [shaped(entry)]));
     try {
       const target = row(view.container, entry.id);
-      expect(within(target).queryByRole("button", { name: "Keep", exact: true })).toBeNull();
-      expect(within(target).getByRole("button", { name: "Change", exact: true })).toBeDefined();
+      expect(within(target).queryByRole("button", { name: /^Keep$/ })).toBeNull();
+      expect(within(target).getByRole("button", { name: /^Change$/ })).toBeDefined();
     } finally {
       cleanup();
     }
@@ -511,9 +510,7 @@ describe("Decisions whole shared entries", () => {
     const view = await draw(source([statement, entry], [shaped(entry)]));
     try {
       const target = row(view.container, entry.id);
-      await userEvent
-        .setup()
-        .click(within(target).getByRole("button", { name: "Keep", exact: true }));
+      await userEvent.setup().click(within(target).getByRole("button", { name: /^Keep$/ }));
       await waitFor(() =>
         expect(within(target).getByRole("alert").textContent).toContain("changed since you read it")
       );

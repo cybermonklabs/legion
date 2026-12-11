@@ -82,7 +82,7 @@ export function DecisionsRow({
   const personal = card?.kind === "person";
   const author = card?.decided_by ?? node.author;
   const kind = neutralKindMark(
-    entry.kind === "ask" ? "ask" : entry.kind === "decision" ? "decision" : "prose"
+    entry.kind === "ask" ? "ask" : entry.kind === "decision" ? "decision" : "block"
   );
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   const reviewable = review && waiting && !personal;

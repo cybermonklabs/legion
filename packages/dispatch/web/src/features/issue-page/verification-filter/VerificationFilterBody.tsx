@@ -48,7 +48,7 @@ import { NodeGlyph } from "../NodeGlyph";
 import { NODE_EDITED_MARKS, NodeMarks } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
-import { isOutlineKind } from "../outline/node-kind-tables";
+import { isOutlineKind, type OutlineKind } from "../outline/node-kind-tables";
 import { neutralKindMark } from "../outline/node-marks";
 import type { OutlineSource } from "../outline/outline-source";
 import type { OutlineReads } from "../outline-reads";
@@ -1094,7 +1094,7 @@ function Statement({
       data-node-context={context ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
-      data-node-type={node.type}
+      data-node-type={statement.canonicalKind ?? node.type}
       data-statement-state={statement.state}
       data-verification-card=""
       data-verification-row={node.id}
@@ -1111,7 +1111,7 @@ function Statement({
         <div className={`text-[15px] leading-6 break-words ${pageWordsText}`} data-node-words="">
           <RowText markdown={node.text} source={node.source} tabStops tree={node.tree} />
         </div>
-        <Attribution node={node} />
+        <Attribution canonicalKind={statement.canonicalKind} node={node} />
         {node.parentLine === undefined ? null : (
           <NodeParentLine line={node.parentLine} spaced tabStops />
         )}
@@ -1452,9 +1452,17 @@ function Result({
   );
 }
 
-/** Kind is a neutral word and shape; the author and time stay directly with their own words. */
-function Attribution({ node }: { node: TreeNode }): ReactNode {
-  const kind = isOutlineKind(node.type) ? neutralKindMark(node.type) : neutralKindMark("block");
+/** Kind is a neutral word and shape; the author and time stay directly with their own words. A
+ *  canonical node's own kind (`canonicalKind`) outranks the legacy tree's type of it. */
+function Attribution({
+  canonicalKind,
+  node,
+}: {
+  canonicalKind?: OutlineKind;
+  node: TreeNode;
+}): ReactNode {
+  const type = canonicalKind ?? node.type;
+  const kind = isOutlineKind(type) ? neutralKindMark(type) : neutralKindMark("block");
   return (
     <p
       className={`mt-0.5 flex flex-wrap items-center gap-x-2 text-xs leading-5 ${pageQuietText}`}
