@@ -18,11 +18,11 @@ import (
 // probe resource. AddStream sends once; CreateCopiedBucket retries unanswered
 // requests, and CreateKeyValue can turn an already-in-use refusal into an update.
 func (s *stack) qualifyBootstrapPlacement(ctx context.Context, js nats.JetStreamContext) error {
-	bucket := streamset.BucketConfig(bus.InterestBucket, streamset.Settings{Replicas: 3})
-	if bucket == nil {
+	stream, ok := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 3}), "KV_"+bus.InterestBucket)
+	if !ok {
 		return fmt.Errorf("the table declares no bucket %s", bus.InterestBucket)
 	}
-	config := streamset.BucketStreamConfig(bucket)
+	config := stream.Config
 	condition := "first required R3 copied bucket " + config.Name + " placement"
 	// Preserve the copied-bucket open's existing 36-second hang guard as one
 	// stage limit, not a fresh allowance for each typed refusal.

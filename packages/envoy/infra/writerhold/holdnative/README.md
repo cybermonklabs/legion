@@ -132,7 +132,7 @@ Time spent starting the issuer, generating the signing key, starting brokers, bo
 
 Inside the real signed setup hold, the existing `STREAM.NAMES` check first qualifies the actual `Operator(held)` grant on a `NoReconnect` connection.
 The driver then creates the first required copied bucket, `envoy_interests`, with its existing shared configuration and three replicas.
-It uses `bus.CopiedBucketConfig`, `streamset.BucketStreamConfig` and a one-shot legacy `AddStream`, not an open that can retry unanswered requests or turn an already-in-use refusal into an update.
+It uses the canonical `Stream.Config` selected from `streamset.Declared` by `streamset.Find` and a one-shot legacy `AddStream`, not an open that can retry unanswered requests or turn an already-in-use refusal into an update.
 Only that create's success qualifies actual placement; monitor membership or online flags do not.
 The remaining copied buckets and streams keep their seed order and configuration, and the post-seed leader checks include `KV_envoy_interests`.
 No dummy resource is created, and the undeclared peer still starts only after seeding.
