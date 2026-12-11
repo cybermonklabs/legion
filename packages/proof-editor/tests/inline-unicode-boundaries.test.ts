@@ -27,6 +27,27 @@
  * that decode as U+FFFD are written raw` holds this writer to writing no reference that either
  * reader decodes as U+FFFD, and the browser row of the same name reads its Markdown, and the live
  * editor's, with Go's reader too.
+ *
+ * That row, `touching underscore marks keep both marks` and `astral symbol run edges keep their
+ * marks` take their paragraphs from `tests/fixtures/inline-writer-trees.json`, each the tree the
+ * editor holds and the reading both readers must give back, which Go's
+ * `TestRenderWritesNoReplacementReference` and the browser rows of
+ * `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` read too; the inventory's row reads its
+ * `unicode` set, a tab under strong before an emphasis nested in the strong. A paragraph a row
+ * marks `"block": "list_item"` stands in a bullet list's one list item, and one it marks
+ * `"block": "blockquote"` in a quote.
+ *
+ * `touching and nested marks keep their marks at any junction` reads
+ * `tests/fixtures/inline-touching-edges.json`: two marks of strong, emphasis held with `*` or `_`,
+ * and strikethrough, of two kinds, touching or one nested in the other, with an edge character
+ * (none, `!`, U+00A0, a tab, U+1F600 or U+3000) at the start or end of the second mark's words; and
+ * a mark whose only text is `*`, `_`, `~`, `**`, a backslash or a backtick, touching another mark,
+ * alone between letters, or in a list item; and marks that differ only in their stored marker,
+ * with a space or a tab in a mark that also holds words, each in a paragraph, a quote and a list
+ * item. Where two runs of `*` touch, the readers join them, and the writer must write the
+ * characters beside the joined run so that it closes the first mark and opens the second for both
+ * readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose mark
+ * holds one there reads back with the space outside it.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -69,6 +90,52 @@ const { fixtures }: { readonly fixtures: readonly Fixture[] } = JSON.parse(
   readFileSync(new URL("./fixtures/inline-unicode-boundaries.json", import.meta.url), "utf8")
 );
 
+/** A run of a paragraph of `tests/fixtures/inline-writer-trees.json` or
+ *  `tests/fixtures/inline-touching-edges.json`: its text, and its marks, each by its schema type
+ *  and, for strong and emphasis, the marker it is held with. */
+interface TreeRun {
+  readonly text: string;
+  readonly marks: readonly { readonly type: string; readonly marker?: string }[];
+}
+
+/** The block a fixture's paragraph stands in where it is not the document's own: a bullet list's
+ *  one list item, or a quote. */
+type Block = "list_item" | "blockquote";
+
+/** The nodes around a `Block`'s paragraph, outermost first. */
+const BLOCK_PATH: Readonly<Record<Block, readonly string[]>> = {
+  list_item: ["bullet_list", "list_item"],
+  blockquote: ["blockquote"],
+};
+
+/** A paragraph of `tests/fixtures/inline-writer-trees.json` or
+ *  `tests/fixtures/inline-touching-edges.json`: its name, the block it stands in where that is not
+ *  the document, its runs as the editor holds them, in order, and the reading both readers must
+ *  give back. */
+interface WriterTree {
+  readonly name: string;
+  readonly block?: Block;
+  readonly runs: readonly TreeRun[];
+  readonly reading: Reading;
+}
+
+/** The shared trees this file reads: the paragraphs of `characters that decode as U+FFFD are
+ *  written raw`, each with the character it must hold once, of `touching underscore marks keep
+ *  both marks`, of `astral symbol run edges keep their marks`, and of the inventory's row. */
+const trees: {
+  readonly replaced: readonly (WriterTree & { readonly character: string })[];
+  readonly touching: readonly WriterTree[];
+  readonly astral: readonly WriterTree[];
+  readonly unicode: readonly WriterTree[];
+} = JSON.parse(
+  readFileSync(new URL("./fixtures/inline-writer-trees.json", import.meta.url), "utf8")
+);
+
+/** The paragraphs of `touching and nested marks keep their marks at any junction`. */
+const touchingEdges: readonly WriterTree[] = JSON.parse(
+  readFileSync(new URL("./fixtures/inline-touching-edges.json", import.meta.url), "utf8")
+);
+
 /** Each mark's schema mark, the word its trailing case marks, and its delimiter. */
 const MARKS: Record<
   MarkName,
@@ -107,15 +174,27 @@ function plainNodes(text: string): DocumentJSON[] {
     ]);
 }
 
-/** A text node of `text` with no mark. */
-const plain = (text: string): DocumentJSON => ({ type: "text", text });
-
-/** A text node of `text` under strong or emphasis held with `marker`. */
-const marked = (text: string, type: "strong" | "emphasis", marker: string): DocumentJSON => ({
-  type: "text",
-  text,
-  marks: [{ type, attrs: { marker } }],
-});
+/** `runs` as a document of one paragraph, standing in `block` where one is given: each run a text
+ *  node under its marks, a strong or emphasis mark held with its marker. */
+function paragraphDocument(runs: readonly TreeRun[], block?: Block): DocumentJSON {
+  const content = runs.map(
+    ({ text, marks }): DocumentJSON =>
+      marks.length === 0
+        ? { type: "text", text }
+        : {
+            type: "text",
+            text,
+            marks: marks.map(({ type, marker }) =>
+              marker === undefined ? { type } : { type, attrs: { marker } }
+            ),
+          }
+  );
+  const wrapped = (block === undefined ? [] : BLOCK_PATH[block]).reduceRight(
+    (inner: DocumentJSON, type): DocumentJSON => ({ type, content: [inner] }),
+    { type: "paragraph", content }
+  );
+  return { type: "doc", content: [wrapped] };
+}
 
 /** Each code point of `text` as its hexadecimal numeric character reference, and each line feed,
  *  a hard break, as a backslash before a line feed. */
@@ -172,15 +251,29 @@ function declared(fixture: Fixture): Reading {
   };
 }
 
-/** `doc`'s reading where it is one paragraph, else what it holds instead. A hard break reads as
- *  one line feed. */
-function readingOf(doc: ProseMirrorNode): Reading | string {
-  if (doc.childCount !== 1 || doc.firstChild?.type.name !== "paragraph") {
+/** The paragraph `doc` holds as its one block, or as the one paragraph of `block` where one is
+ *  given; undefined where it holds anything else. */
+function paragraphIn(doc: ProseMirrorNode, block?: Block): ProseMirrorNode | undefined {
+  const path = [...(block === undefined ? [] : BLOCK_PATH[block]), "paragraph"];
+  let node: ProseMirrorNode | null = doc;
+  for (const type of path) {
+    node = node?.childCount === 1 ? node.firstChild : null;
+    if (node?.type.name !== type) return undefined;
+  }
+  return node ?? undefined;
+}
+
+/** `doc`'s reading where it is one paragraph, or `block`'s paragraph where one is given, else what
+ *  it holds instead. A hard break reads as one line feed, and the marks are ordered by start and
+ *  then by name. */
+function readingOf(doc: ProseMirrorNode, block?: Block): Reading | string {
+  const paragraph = paragraphIn(doc, block);
+  if (paragraph === undefined) {
     return `${doc.childCount} blocks: ${doc.content.content.map((child) => child.type.name)}`;
   }
   let text = "";
   const marks: [string, number, number][] = [];
-  doc.firstChild.forEach((child) => {
+  paragraph.forEach((child) => {
     const value = child.type.name === "hardbreak" ? "\n" : (child.text ?? "");
     const from = [...text].length;
     const to = from + [...value].length;
@@ -191,6 +284,7 @@ function readingOf(doc: ProseMirrorNode): Reading | string {
     }
     text += value;
   });
+  marks.sort(([one, from], [other, start]) => from - start || one.localeCompare(other));
   return { text, marks };
 }
 
@@ -198,6 +292,62 @@ let engine: HeadlessProofEditor;
 beforeAll(async () => {
   engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
 });
+
+/** The marks Milkdown's writer moves the spaces at the edges of out of them, before it writes the
+ *  mark as a delimiter run. */
+const DELIMITED: readonly string[] = ["strong", "emphasis", "strike_through"];
+
+/** `runs` with the ASCII spaces at the edges of each run under strong, emphasis or strikethrough
+ *  standing outside its marks, as Milkdown's writer moves a mark's edge spaces out of it: a
+ *  paragraph whose mark holds such a space reads back with the space outside the mark. */
+function spacesOutsideMarks(runs: readonly TreeRun[]): TreeRun[] {
+  return runs.flatMap((run): TreeRun[] => {
+    if (!run.marks.some(({ type }) => DELIMITED.includes(type))) return [run];
+    const [, lead = "", words = "", trail = ""] = /^( *)(.*?)( *)$/su.exec(run.text) ?? [];
+    return [
+      ...(lead ? [{ text: lead, marks: [] }] : []),
+      ...(words ? [{ text: words, marks: run.marks }] : []),
+      ...(trail ? [{ text: trail, marks: [] }] : []),
+    ];
+  });
+}
+
+/** Holds each of `rows`, the paragraphs of `set`, each built as its tree, to its reading: the tree
+ *  itself first, or the tree with the spaces at its marks' edges outside them
+ *  (`spacesOutsideMarks`), so the writer is held only to the paragraph it is given, then the
+ *  engine's reading of the headless writer's Markdown. Each failure names its row, with the
+ *  writing and the reading. */
+function expectRowsReadBack(rows: readonly WriterTree[], set: string): void {
+  const built = rows.map(({ name, block, runs, reading }) => ({
+    name,
+    block,
+    runs,
+    declared: reading,
+    doc: documentFromJSON(engine.schema, paragraphDocument(runs, block)),
+  }));
+
+  const inputs = built.flatMap(({ name, block, runs, doc, declared }) => {
+    const reading = readingOf(doc, block);
+    const moved = readingOf(
+      documentFromJSON(engine.schema, paragraphDocument(spacesOutsideMarks(runs), block)),
+      block
+    );
+    return Bun.deepEquals(reading, declared, true) || Bun.deepEquals(moved, declared, true)
+      ? []
+      : [{ name, reading }];
+  });
+  expect(inputs, `the input trees of ${set} that are not their declared paragraphs`).toEqual([]);
+
+  const misread = built.flatMap(({ name, block, doc, declared }) => {
+    const written = engine.serializeMarkdown(doc);
+    const reading = readingOf(engine.parseMarkdown(written), block);
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, written, reading }];
+  });
+  expect(
+    misread,
+    `the headless writings of ${set} the engine reads otherwise than their rows`
+  ).toEqual([]);
+}
 
 test("headless Unicode boundary fixtures retain text and marks", () => {
   expect(fixtures, "the inventory of every mark, character, edge and context").toEqual(inventory());
@@ -222,12 +372,12 @@ test("headless Unicode boundary fixtures retain text and marks", () => {
   expect(misread, "the headless writings the engine reads otherwise than their fixtures").toEqual(
     []
   );
-});
 
-/** The characters whose numeric character reference both readers decode as U+FFFD
- *  (micromark-util-decode-numeric-character-reference, and Go's reader alike): a vertical tab and
- *  the next-line control. */
-const REPLACED = [0xb, 0x85];
+  // The shared trees' `unicode` set: plain `Zed`, then strong over a tab and `Mid`, with emphasis
+  // over `Mid` alone: the strong's opening run stands before the tab, which is written as a
+  // reference, and the emphasis's closing run joins the strong's.
+  expectRowsReadBack(trees.unicode, "the unicode set");
+});
 
 /** `point` as `U+` and at least four upper-case hexadecimal digits. */
 function codePointName(point: number): string {
@@ -245,82 +395,19 @@ function holdsReplacedReference(markdown: string): boolean {
 }
 
 test("characters that decode as U+FFFD are written raw", () => {
-  // Plain `Alpha`, the mark over the character and `text` (leading) or over the mark's word and
-  // the character (trailing), and plain `Omega`, built as the document: no Markdown spelling of
-  // such a run reads as this tree in both readers.
-  const inside = (Object.keys(MARKS) as MarkName[]).flatMap((mark) =>
-    REPLACED.flatMap((point) =>
-      (["leading", "trailing"] as const).map((edge) => {
-        const char = String.fromCodePoint(point);
-        const words = MARKED[edge](char, MARKS[mark].leftWord);
-        return {
-          name: `${mark} ${codePointName(point)} ${edge}`,
-          char,
-          content: [
-            plain("Alpha"),
-            { type: "text", text: words, marks: [MARKS[mark].mark] },
-            plain("Omega"),
-          ],
-          declared: {
-            text: `Alpha${words}Omega`,
-            marks: [[MARKS[mark].mark.type, 5, 5 + [...words].length]],
-          } satisfies Reading,
-        };
-      })
-    )
-  );
-  // The character right outside a strong run whose words start or end with punctuation, where a
-  // letter would be written as a reference: each of `REPLACED`, and U+1FFFE, which the writer
-  // meets one half of its surrogate pair at a time. And U+10FFFF right before a run whose words
-  // start with a no-break space, where both would be written as references.
-  const outside = [
-    ...REPLACED.flatMap((point) => {
-      const char = String.fromCodePoint(point);
-      return [
-        {
-          name: `${codePointName(point)} before strong`,
-          char,
-          content: [plain(`x${char}`), marked("!Zed", "strong", "*"), plain(" y")],
-          declared: { text: `x${char}!Zed y`, marks: [["strong", 2, 6]] } satisfies Reading,
-        },
-        {
-          name: `${codePointName(point)} after strong`,
-          char,
-          content: [plain("y "), marked("Zed!", "strong", "*"), plain(`${char}x`)],
-          declared: { text: `y Zed!${char}x`, marks: [["strong", 2, 6]] } satisfies Reading,
-        },
-      ];
-    }),
-    {
-      name: "U+1FFFE before strong",
-      char: "\u{1FFFE}",
-      content: [plain("a\u{1FFFE}"), marked("!x", "strong", "*"), plain("b")],
-      declared: { text: "a\u{1FFFE}!xb", marks: [["strong", 2, 4]] } satisfies Reading,
-    },
-    {
-      name: "U+1FFFE after strong",
-      char: "\u{1FFFE}",
-      content: [plain("a"), marked("x!", "strong", "*"), plain("\u{1FFFE}b")],
-      declared: { text: "ax!\u{1FFFE}b", marks: [["strong", 1, 3]] } satisfies Reading,
-    },
-    {
-      name: "U+10FFFF before strong U+00A0 leading",
-      char: "\u{10FFFF}",
-      content: [plain("Alpha\u{10FFFF}"), marked("\u00A0text", "strong", "*"), plain("Omega")],
-      declared: {
-        text: "Alpha\u{10FFFF}\u00A0textOmega",
-        marks: [["strong", 6, 11]],
-      } satisfies Reading,
-    },
-  ];
-  const rows = [...inside, ...outside].map(({ name, char, content, declared }) => ({
+  // The paragraphs of the shared trees' `replaced` set, each built as the document: no Markdown
+  // spelling of such a run reads as its tree in both readers. Twelve hold plain `Alpha`, the mark
+  // over U+000B or U+0085 and `text` (leading) or over the mark's word and the character
+  // (trailing), and plain `Omega`. Six hold the character right outside a strong run whose words
+  // start or end with punctuation, where a letter would be written as a reference: U+000B, U+0085,
+  // and U+1FFFE, which the writer meets one half of its surrogate pair at a time. And one holds
+  // U+10FFFF right before a run whose words start with a no-break space, where both would be
+  // written as references.
+  const rows = trees.replaced.map(({ name, character, runs, reading }) => ({
     name,
-    char,
-    declared,
-    doc: documentFromJSON(engine.schema, {
-      type: "doc",
-      content: [{ type: "paragraph", content }],
-    }),
+    char: character,
+    declared: reading,
+    doc: documentFromJSON(engine.schema, paragraphDocument(runs)),
   }));
 
   // Each input tree first reads as declared, so the writer is held only to the paragraph it is
@@ -353,122 +440,35 @@ test("characters that decode as U+FFFD are written raw", () => {
 });
 
 test("touching underscore marks keep both marks", () => {
-  // Words under strong or emphasis held with the marker `_` or `*`, built as the document: `Zed`
-  // under a first mark directly followed by `More` under a second, two marks of one kind and one
-  // marker being one mark over `ZedMore`; `b` alone under a mark held with `_`, between the
-  // letters `a` and `c`; and a mark held with `_` whose run cannot open or close where it stands,
-  // beside a literal `*` or a mark whose marker is `*`. The writer writes each mark with the
-  // marker it holds, and with `*` where a run of `_` could not open or close where it stands,
-  // save beside a mark of its own kind whose marker is `*`.
-  type Kind = "strong" | "emphasis";
-  const touching: [Kind, string, Kind, string][] = [
-    ["strong", "_", "emphasis", "_"],
-    ["emphasis", "_", "strong", "_"],
-    ["strong", "_", "strong", "_"],
-    ["emphasis", "_", "emphasis", "_"],
-    ["strong", "_", "strong", "*"],
-    ["strong", "*", "strong", "_"],
-    ["emphasis", "_", "emphasis", "*"],
-    ["emphasis", "*", "emphasis", "_"],
-  ];
-  const rows = [
-    ...touching.map(([first, firstMarker, second, secondMarker]) => ({
-      name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
-      content: [marked("Zed", first, firstMarker), marked("More", second, secondMarker)],
-      declared: {
-        text: "ZedMore",
-        marks:
-          first === second
-            ? [[first, 0, 7]]
-            : [
-                [first, 0, 3],
-                [second, 3, 7],
-              ],
-      } satisfies Reading,
-    })),
-    ...(["strong", "emphasis"] as const).map((kind) => ({
-      name: `${kind} _ alone`,
-      content: [plain("a"), marked("b", kind, "_"), plain("c")],
-      declared: { text: "abc", marks: [[kind, 1, 2]] } satisfies Reading,
-    })),
-    {
-      name: "emphasis _ after a literal *",
-      content: [plain("a*"), marked("b", "emphasis", "_"), plain("c")],
-      declared: { text: "a*bc", marks: [["emphasis", 2, 3]] } satisfies Reading,
-    },
-    {
-      name: "emphasis _ before strong *",
-      content: [plain("a"), marked("b", "emphasis", "_"), marked("c", "strong", "*")],
-      declared: {
-        text: "abc",
-        marks: [
-          ["emphasis", 1, 2],
-          ["strong", 2, 3],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "emphasis _ after strong * before a letter",
-      content: [marked("Zed", "strong", "*"), marked("More", "emphasis", "_"), plain("x")],
-      declared: {
-        text: "ZedMorex",
-        marks: [
-          ["strong", 0, 3],
-          ["emphasis", 3, 7],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "emphasis _ after a letter before strong *",
-      content: [plain("x"), marked("Zed", "emphasis", "_"), marked("More", "strong", "*")],
-      declared: {
-        text: "xZedMore",
-        marks: [
-          ["emphasis", 1, 4],
-          ["strong", 4, 8],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "strong _ after emphasis _ before a letter",
-      content: [marked("Zed", "emphasis", "_"), marked("More", "strong", "_"), plain("x")],
-      declared: {
-        text: "ZedMorex",
-        marks: [
-          ["emphasis", 0, 3],
-          ["strong", 3, 7],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "emphasis _ after emphasis * before a letter",
-      content: [marked("Zed", "emphasis", "*"), marked("More", "emphasis", "_"), plain("x")],
-      declared: { text: "ZedMorex", marks: [["emphasis", 0, 7]] } satisfies Reading,
-    },
-    {
-      name: "strong _ after a literal * before a letter",
-      content: [plain("see a*"), marked("Zed", "strong", "_"), plain("b here")],
-      declared: { text: "see a*Zedb here", marks: [["strong", 6, 9]] } satisfies Reading,
-    },
-  ].map(({ name, content, declared }) => ({
-    name,
-    declared,
-    doc: documentFromJSON(engine.schema, {
-      type: "doc",
-      content: [{ type: "paragraph", content }],
-    }),
-  }));
+  // The paragraphs of the shared trees' `touching` set, each built as the document: words under
+  // strong or emphasis held with the marker `_` or `*`, `Zed` under a first mark directly
+  // followed by `More` under a second, two marks of one kind and one marker being one mark over
+  // `ZedMore`; `b` alone under a mark held with `_`, between the letters `a` and `c`; a mark held
+  // with `_` whose run cannot open or close where it stands, beside a literal `*` or a mark whose
+  // marker is `*`; a mark held with `_` over `!More` or U+00A0 and `More` after `Zed` under a mark
+  // of the other kind; and two list items holding a mark held with `_` beside a mark held with `*`
+  // over delimiter characters and spaces. The writer writes each mark with the marker it holds,
+  // and with `*` where a run of `_` could not open or close where it stands, save where a strong
+  // or emphasis written with `*` touches it.
+  expectRowsReadBack(trees.touching, "the touching set");
+});
 
-  const inputs = rows.flatMap(({ name, doc, declared }) => {
-    const reading = readingOf(doc);
-    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, reading }];
-  });
-  expect(inputs, "the input trees that are not their declared paragraphs").toEqual([]);
+test("astral symbol run edges keep their marks", () => {
+  // The paragraphs of the shared trees' `astral` set, each built as the document: a symbol outside
+  // the Basic Multilingual Plane, a flag of two regional indicators or a ZWJ sequence alone under
+  // strong, emphasis or strikethrough, or under strong and emphasis after a space or a strong
+  // space; and an emphasis over U+1F600 or U+1D11E alone, or over U+1F600 and `Zed`, right after
+  // a strong. Goldmark takes U+1F600 and U+1D11E for punctuation and the engine for a letter, so
+  // the run of `*` that joins the strong's to the emphasis's is written between two references.
+  expectRowsReadBack(trees.astral, "the astral set");
+});
 
-  const misread = rows.flatMap(({ name, doc, declared }) => {
-    const written = engine.serializeMarkdown(doc);
-    const reading = readingOf(engine.parseMarkdown(written));
-    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, written, reading }];
-  });
-  expect(misread, "the headless writings the engine reads otherwise than their rows").toEqual([]);
+test("touching and nested marks keep their marks at any junction", () => {
+  // Each tree of `tests/fixtures/inline-touching-edges.json`, built as the document: two marks of
+  // different kinds from strong and emphasis held with `*` or `_` and strikethrough, touching in
+  // either order or one nested in the other, with an edge character at the start or the end of
+  // the second mark's words; and a mark whose only text is a delimiter character, touching another
+  // mark, alone between letters, or a list item's only text. Where two runs of `*` touch, the
+  // readers join them into one, which must close the first mark and open the second.
+  expectRowsReadBack(touchingEdges, "the touching and nested marks");
 });
