@@ -956,6 +956,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.workingOnATask("implement the plan")
 				started := h.clock.Now()
 				h.advance(backstopBound + time.Minute)
+				h.reportActivity()
 				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 				return h.handle(h.backstop(started))
 			},

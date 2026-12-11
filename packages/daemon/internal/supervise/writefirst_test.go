@@ -398,6 +398,10 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recordFirstHarness(t, tc.claim())
 			tc.before(r)
+			// This case checks the refused record and its actions, with no background loss.
+			if r.claim().Locator != nil {
+				r.reportActivity()
+			}
 			r.s.failWith(checkRefusal())
 			before, memory, row := r.acted(), r.state(), r.store.load(r.token).State
 			r.s.refuseWhere(tc.record)
@@ -595,6 +599,7 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		}
 		h.openUpdate(testRound, testReasons)
 		ask := h.unsentAsk(testRound)
+		h.reportActivity()
 		h.store.fail("RetireDelivery", fail)
 		err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator})
 		return h, broker, ask, err
