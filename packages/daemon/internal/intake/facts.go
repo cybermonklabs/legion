@@ -1274,6 +1274,11 @@ type PullRequestSynchronized struct {
 	Base      string
 	Body      string
 	UpdatedAt time.Time
+	// ReadHeadSHA and ReadHeadUpdatedAt fence a read-origin synchronize against the record it
+	// looked up. When ReadHeadSHA is set, both must still match in the apply transaction.
+	// Webhooks leave them empty and keep the lifecycle-clock rule alone.
+	ReadHeadSHA       string
+	ReadHeadUpdatedAt time.Time
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }

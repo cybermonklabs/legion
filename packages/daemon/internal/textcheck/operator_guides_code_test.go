@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Nine cases of the operator guides each hold a few sentences that say what the code does, and
+// Eight cases of the operator guides each hold a few sentences that say what the code does, and
 // the sentences they replaced gone from their text. Each text is read as prose (onOneLine, every
 // marker), so a line break or a comment's `#` decides nothing. Each case names the code its
 // sentences state:
@@ -29,9 +29,6 @@ import (
 //     makes it again and the check's close ends it (workflow's leave, endLookPending, closeCheck);
 //   - a wake of a suspended agent: it starts a released one, and a retro after a close starts its
 //     agent and the closed root's architect (workflow's retroWake);
-//   - a repository with no webhook App: the daemon's own read of the issue's pull request brings in
-//     an opened pull request, a head, its mergeability and a deciding review, and never a merge or
-//     a CI settlement (daemon's readIssuePullRequest);
 //   - drift that drains: an owner an issue pod lacks and a role's overlays open no update round,
 //     and the issue's next pod carries them (runtime's DriftGhOwner, DriftRoleOverlays).
 func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
@@ -178,17 +175,6 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 				path: kubernetes,
 				want: []string{"a wake starts again only one suspended as `released` ([Idle release](#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended"},
 				gone: []string{"No wake acts on an agent that the daemon, the operator or the controller suspended"},
-			}},
-		},
-		{
-			name: "the daemon's own read of a pull request brings in no merge and no CI settlement",
-			texts: []text{{
-				path: "docs/site/src/content/docs/legion/troubleshooting.md",
-				want: []string{
-					"still brings in an opened pull request, a new head, the head's mergeability and merge state, and a deciding review.",
-					"Nothing brings in a merge or a CI settlement, so an issue that waits on one of those does not move.",
-				},
-				gone: []string{"and nothing brings its pull requests' changes in, so its issues stand still"},
 			}},
 		},
 	} {

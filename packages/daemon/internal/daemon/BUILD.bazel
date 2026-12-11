@@ -511,6 +511,8 @@ go_test(
         "merge_forward_move_into_merging_test.go",
         "merge_forward_relaunch_test.go",
         "merge_forward_test.go",
+        "merge_observation_crash_test.go",
+        "merge_observation_test.go",
         "merge_queue_removal_github_test.go",
         "merge_queue_removal_listener_test.go",
         "merge_queue_removal_test.go",

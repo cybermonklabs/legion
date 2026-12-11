@@ -223,9 +223,13 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   is recorded, and a linked pull request that merged meanwhile is applied as its merge. An issue
   already done is not read, so its links reopen nothing.
 
-- **A close or a merge.** These reads apply neither for the task's own pull request; the read of
-  the links above applies a linked pull request's merge. If the merge webhook never arrives, only
-  the read after GitHub reports the pull request out of the merge queue can apply the merge.
+- **A merge, but not an unmerged close.** The task's start and handoff reads record GitHub's merge,
+  as do the merge-state ladder, the base's batch and the conflict confirm.
+  They record GitHub's actual merged head, merge commit, base and merge time, even when the record
+  holds an older head or a whole GraphQL answer reports a merge after an open REST answer.
+  A merged answer ends that reader without a head follow, mergeability fact or review read.
+  The merge-queue read and the read of linked pull requests also record merges.
+  The task's start and handoff reads still apply no close without merging; that close needs its webhook.
   A merge into a non-default branch that the daemon records as the head of another Legion
   issue's pull request in the same project and repository closes nothing and tells the
   architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
@@ -242,11 +246,15 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   moves the issue on.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
-- **A head that moved.** When GitHub shows the pull request open at a head the record does not
-  hold, the read applies the synchronize its webhook would have carried, under GitHub's
-  `updated_at` as its clock, so the same fence decides it: a read older than the record's clock
-  moves nothing. Every push that took the branch there is left to its own webhook, since any push
-  may change code.
+- **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
+  confirm follow a head GitHub shows open but the record does not hold.
+  They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
+  first, then the synchronize its webhook would have carried, under GitHub's `updated_at` clock.
+  A read older than the record's clock moves nothing.
+  The synchronize also applies nothing if the recorded head or its clock changed after the read's
+  lookup, checked inside the synchronize's transaction.
+  A push the read cannot rebuild is left to its own webhook.
+  The merge-queue read remains bound to its head and applies no synchronize.
 - **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
@@ -256,9 +264,10 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   `pull-request-missing`, once per handoff commit
   ([Troubleshooting](/legion/legion/troubleshooting/#an-architect-is-told-pull-request-missing)).
 
-Each fact the read applies carries an id built from what GitHub showed, never from the time, so
-one observation is applied once however many reads see it, and the webhook arriving after it
-changes nothing. These reads share the implement App's hourly limit with the `gh` of each
+Each read's facts have event ids of their own.
+Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another
+read or by its webhook.
+These reads share the implement App's hourly limit with the `gh` of each
 implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
 next handoff reads it. The
 implementer's completion of implementing reads its branch's open pull request with the implement
