@@ -307,9 +307,9 @@ func TestRepositoryContentsWriteTokenAsksForContentsWriteAlone(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/web/installation":
-			fmt.Fprint(w, `{"id":7,"permissions":{"contents":"write","checks":"write","actions":"write","metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"write","checks":"write","actions":"write","metadata":"read"}}`)
 		case "/repos/acme/web":
-			fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
+			_, _ = fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
 		case "/app/installations/7/access_tokens":
 			permissions, scoped := scopedMintRequest(t, w, r)
 			if !scoped {
@@ -319,7 +319,7 @@ func TestRepositoryContentsWriteTokenAsksForContentsWriteAlone(t *testing.T) {
 				t.Errorf("staging token grant = %v, want Contents write alone", permissions)
 			}
 			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"token":"ghs_staging","expires_at":%q,"permissions":{"contents":"write","metadata":"read"},"repositories":[{"id":11,"full_name":"acme/web"}]}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_staging","expires_at":%q,"permissions":{"contents":"write","metadata":"read"},"repositories":[{"id":11,"full_name":"acme/web"}]}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		default:
 			t.Errorf("unexpected GitHub path: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -338,7 +338,7 @@ func TestRepositoryContentsWriteTokenRefusesAnInstallationWithoutContentsWrite(t
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+		_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
 	})
 	token, expires, err := client.RepositoryContentsWriteToken(t.Context(), "acme", "web")
 	if !errors.Is(err, ErrNoContentsWrite) || token != "" || !expires.IsZero() {
