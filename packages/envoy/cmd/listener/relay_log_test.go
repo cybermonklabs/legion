@@ -135,8 +135,9 @@ func serverNow(t *testing.T, client *bus.Client) time.Time {
 // machine, the process, the session, the relay and the run, its cause and its payload, and a
 // reconnect's new pass writes none. Two sessions' events interleave and split by their ids. The
 // causes of a relay start (binding, registration, cache) and of a run replacement (new_epoch,
-// resumed_after_end, returning) each write theirs, a gain's start with its bind's id and its
-// judgment. Each relay end of the run-end inventory writes one relay_end, with its cause and the
+// resumed_after_end, returning) each write theirs, every start with the kind of the move it
+// counted, none where it counted none, and a gain's start with its bind's id and its judgment.
+// Each relay end of the run-end inventory writes one relay_end, with its cause and the
 // open receipts its counts agree with, and a run end that leaves the relay writes none; a pull
 // that itself ended forgets its frames as pull_end; and a cause outside an event's fixed list is
 // written as other.
@@ -210,6 +211,9 @@ func interleavedRelayRecords(t *testing.T) {
 		}
 		if _, gain := start["bind_id"]; gain {
 			t.Fatalf("a relay a registration made names a bind: %v", start)
+		}
+		if start["move_kind"] != relayMoveNone {
+			t.Fatalf("the first relay of %s, which no other machine or process relayed, names move kind %v, want none: %v", sessionID, start["move_kind"], start)
 		}
 	}
 
@@ -370,6 +374,9 @@ func relayCauseRecords(t *testing.T) {
 		t.Fatalf("the gain's relay start %v, want cause binding, bind %s, the consumer's creation %s and %d deliveries, and a counted move", start, bind.bindID, info.Created, info.Delivered.Consumer)
 	}
 	awaitCounts(t, rig.met, outcomeCounts{moveSeries(moveBinding): 1})
+	if start["move_kind"] != moveBinding {
+		t.Fatalf("the gain's relay start %v names move kind %v, want binding: the binding series counted its consumer, older than the process's start", start, start["move_kind"])
+	}
 	binds := relayRecordsIn(lines.String(), relayEventBind, nil)
 	if len(binds) != 1 || binds[0]["bind_id"] != bind.bindID {
 		t.Fatalf("bind records %v, want the one bind %s", binds, bind.bindID)
@@ -386,6 +393,9 @@ func relayCauseRecords(t *testing.T) {
 	start = awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": cached}, 1)[0]
 	if start["cause"] != string(relayStartCache) {
 		t.Fatalf("the cache's relay start %v, want cause cache", start)
+	}
+	if start["move_kind"] != relayMoveNone {
+		t.Fatalf("the cache's relay start %v, of a session no other machine or process relayed, names move kind %v, want none", start, start["move_kind"])
 	}
 	if _, gain := start["bind_id"]; gain {
 		t.Fatalf("a relay the cache made names a bind: %v", start)
@@ -404,6 +414,9 @@ func relayCauseRecords(t *testing.T) {
 	}
 	if starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": resumed}); len(starts) != 1 || starts[0]["cause"] != string(relayStartRegistration) {
 		t.Fatalf("%s's relay starts %v, want its one, made by its registration", resumed, starts)
+	}
+	if got := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": resumed})[0]; got["move_kind"] != relayMoveNone {
+		t.Fatalf("%s's relay start %v names move kind %v, want none: no other machine or process relayed it", resumed, got, got["move_kind"])
 	}
 }
 
@@ -801,13 +814,13 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 }
 
 // A relay start a gain made judges its move once, under the bind of that gain, and its record
-// keeps that bind whatever binds after it: the record is held after its judgment while the
-// process loses the binding and binds again, the second gain's start of the same session writes
-// its own record, with the second bind's id and no move, and the held record, released after it,
-// still names the first bind, its consumer's creation and delivered count and its counted move.
-// The binding series counts the first judgment once, before either record is written, and the
-// old relay ends with binding_lost after its record. An unchanged ownership notice writes no bind
-// record.
+// keeps that bind and that judgment's kind whatever binds after it: the record is held after its
+// judgment while the process loses the binding and binds again, the second gain's start of the
+// same session writes its own record, with the second bind's id, no move and move kind none, and
+// the held record, released after it, still names the first bind, its consumer's creation and
+// delivered count, its counted move and move kind binding. The binding series counts the first
+// judgment once, before either record is written, and the old relay ends with binding_lost after
+// its record. An unchanged ownership notice writes no bind record.
 func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
@@ -864,6 +877,9 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	if next["bind_id"] != second.bindID || next["relay_id"] == held.RelayID || next["move_counted"] != false || next["cause"] != string(relayStartBinding) {
 		t.Fatalf("the second gain's start %v, want bind %s, a relay other than %s, and no move", next, second.bindID, held.RelayID)
 	}
+	if next["move_kind"] != relayMoveNone {
+		t.Fatalf("the second gain's start %v names move kind %v, want none: the second bind is this process's own rebind (same)", next, next["move_kind"])
+	}
 	requireCounts(t, rig.met, outcomeCounts{moveSeries(moveBinding): 1})
 
 	close(release)
@@ -871,6 +887,9 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	if old["bind_id"] != first.bindID || old["run_id"] != held.RunID || old["move_counted"] != true || old["cause"] != string(relayStartBinding) ||
 		!recordTime(t, old, "consumer_created").Equal(info.Created) || recordNumber(t, old, "consumer_delivered") != info.Delivered.Consumer {
 		t.Fatalf("the held start %v, want bind %s, run %s, the consumer's creation %s and %d deliveries, and its counted move", old, first.bindID, held.RunID, info.Created, info.Delivered.Consumer)
+	}
+	if old["move_kind"] != moveBinding {
+		t.Fatalf("the held start %v names move kind %v, want the binding move its judgment counted under the first bind, which the second bind changes nothing of", old, old["move_kind"])
 	}
 	end := awaitRelayRecords(t, lines, relayEventEnd, map[string]any{"relay_id": held.RelayID}, 1)[0]
 	if end["cause"] != "binding_lost" || recordNumber(t, end, "open_receipts") != 0 {
