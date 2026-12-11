@@ -75,6 +75,7 @@ import {
   createUserTurnRouter,
   modelNotSet,
   modelPicked,
+  recoverCommandReplies,
   recoveryEndedLine,
   recoveryQueuedLine,
   STOP_WITHDREW_SEND,
@@ -5999,3 +6000,54 @@ test("a restart's recovery records the take of Codex's refusal and of an interru
   expect(warnings).toEqual([])
   expect(claude.warnings).toEqual([])
 })
+
+// The recovery of command replies records a reply's take only once Dispatch has the reply
+// (`postThenRecordTake`): a post Dispatch refused proves no take, so the answers reader keeps the
+// message out of the list, and the next pass, which posts the reply again, records it once that
+// reply posted or landed.
+for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
+  test(`a restart's recovered command reply records no take while its post fails, and one once it landed (${kind})`, async () => {
+    const directory = receiptDirectories()
+    const file = userTurnStateFile(directory, SESSION)
+    const died = userTurnState(file, await readUserTurnState(file))
+    await died.handle(`${MESSAGE}#1`)
+    await died.queueCommand(`${MESSAGE}#1`)
+    if (kind === "the interrupted answer") {
+      await died.startCommand(
+        `${MESSAGE}#1`,
+        () => true,
+        () => undefined,
+      )
+    }
+    const posts: string[] = []
+    const takes: { readonly sessionId: string; readonly messageId: string }[] = []
+    const warnings: string[] = []
+    let failure: Error = new Error("Dispatch refused the reply")
+    const options = {
+      state: userTurnState(file, await readUserTurnState(file)),
+      dispatch: async () =>
+        ({
+          deliveryReply: async (_resource: string, id: string) => {
+            posts.push(id)
+            throw failure
+          },
+        }) as unknown as DispatchClient,
+      taken: (take: { readonly sessionId: string; readonly messageId: string }) => {
+        takes.push(take)
+      },
+      warn: (text: string) => {
+        warnings.push(text)
+      },
+      log: () => undefined,
+    }
+    const refusal = kind === "Codex's refusal" ? codexCommandRefusal() : undefined
+    await recoverCommandReplies(options, refusal, SESSION)
+    expect(posts).toEqual([MESSAGE])
+    expect(warnings).toHaveLength(1)
+    expect(takes).toEqual([])
+    failure = REPLY_LANDED
+    await recoverCommandReplies(options, refusal, SESSION)
+    expect(posts).toEqual([MESSAGE, MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+  })
+}

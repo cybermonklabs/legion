@@ -21714,6 +21714,81 @@ console.log(JSON.stringify(args));
       expect(inputs).toEqual([]);
     });
 
+    // The recovered reply records its take only once Dispatch has it (`recoverCommandReply`):
+    // a reply Dispatch refused and stored nothing of proves no take, so the list keeps the
+    // message out, and a reply Dispatch made and gave no copy of its answer for landed, so its
+    // take is recorded as a posted reply's is.
+    for (const reply of ["refused", "landed"] as const) {
+      test(`a resumed Pi command's recovered reply that names no outcome records its take only once Dispatch has it (${reply})`, async () => {
+        const entries = [
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "spent",
+            },
+          },
+        ];
+        // The refused reply's recovery ends in this warning (`recoverInterruptedCommands`): every
+        // take it could record is in the entries by then.
+        let warned = false;
+        const stopSink = logger.registerLogSink((entry) => {
+          if (entry.message === "envoy: could not recover a command reply") warned = true;
+        });
+        try {
+          const { fixture, replied, replies } = await bootDirectSession(
+            `resume-command-reply-take-${reply}`,
+            {
+              entries,
+              sendUserInput: async () => {
+                throw new Error("a restored command ran");
+              },
+              replyRefusal: () =>
+                reply === "refused"
+                  ? Response.json(
+                      { code: "INVALID_REPLY", error: "the reply was not stored" },
+                      { status: 400 }
+                    )
+                  : Response.json(
+                      { code: IDEMPOTENCY_KEY_COMMITTED, error: "this request already ran" },
+                      { status: 409 }
+                    ),
+            }
+          );
+          await replied(1);
+          expect(replies.map(({ body }) => body)).toEqual([
+            {
+              actor: { kind: "session", id: "ses_delivery" },
+              attempt: 1,
+              body: INTERRUPTED_COMMAND_REPLY,
+            },
+          ]);
+          const takes = () =>
+            fixture.entries
+              .filter((entry) => entry.customType === MESSAGE_TAKEN_ENTRY)
+              .map((entry) => entry.data);
+          if (reply === "refused") {
+            await until(
+              "the refused reply's recovery to end, with its warning or a take",
+              () => warned || takes().length > 0
+            );
+            expect(takes()).toEqual([]);
+            expect(sessionTakes([...entries, ...fixture.entries], "ses_delivery").taken).toEqual(
+              new Set()
+            );
+          } else {
+            await until("the landed reply's take", () => takes().length === 1);
+            expect(takes()).toEqual([messageTaken("ses_delivery", DIRECT_MESSAGE_ID)]);
+          }
+        } finally {
+          stopSink();
+        }
+      });
+    }
+
     test("recovers a genuinely interrupted slash handoff even with a native tagged row", async () => {
       const body = "/force:read example";
       const restored = await bootDirectSession("interrupted-slash-native-row", {

@@ -12,6 +12,7 @@ import type {
   DispatchDelivery,
 } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
+import { DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { ENVOY_INBOUND_VAR } from "@legion/envoy-client/envoy-settings"
 import { NATS_AUTH_VAR } from "@legion/envoy-client/nats-credential"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
@@ -1229,6 +1230,80 @@ test("a returned command frame after a restart records the take of Codex's refus
   expect(await recordedTakes(stateDirectory, "ses_claude")).toEqual(new Set([SECOND_SEND]))
   expect(stderr).toEqual([])
 })
+
+// A returned command frame records its answer's take only once Dispatch has that answer
+// (`movedReply`): an answer Dispatch refused proves no take and naks the frame, and the frame
+// that comes back records the take once its answer posted or landed.
+for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
+  test(`a returned command frame after a restart records no take while its answer's post fails, and one once it landed (${kind})`, async () => {
+    const stateDirectory = scratchState()
+    const recipient = kind === "Codex's refusal" ? "ses_codex" : "ses_claude"
+    const key = handledAttemptKey(FIRST_SEND, 1)
+    const file = userTurnStateFile(stateDirectory, recipient)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        handled: [key],
+        commands: [[key, kind === "Codex's refusal" ? "queued" : "started"]],
+        rows: [],
+      }),
+    )
+    const state = userTurnState(file, await readUserTurnState(file))
+    const takes: { readonly sessionId: string; readonly messageId: string }[] = []
+    let posts = 0
+    let failure: Error = new Error("Dispatch refused the reply")
+    const channel = createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: {
+        notification: async () => {
+          throw new Error("a returned command is no card")
+        },
+      },
+      routing: () => ({
+        router: {
+          prepare: async () => {
+            throw new Error("a returned command is prepared no more")
+          },
+          observe: () => undefined,
+          recover: async () => undefined,
+          commandRefusal: kind === "Codex's refusal" ? codexCommandRefusal() : undefined,
+          holdsAttempt: () => false,
+        },
+        state,
+      }),
+      taken: (take) => {
+        takes.push(take)
+      },
+      reply: async () => {
+        posts += 1
+        throw failure
+      },
+      stderr: () => undefined,
+    })
+    const raw = listenerSend("returned", { messageId: FIRST_SEND, recipient, body: "/compact" })
+    const returned = async () => {
+      const outcome = await channel.enqueue(
+        { subject: legacyAgentSubject(recipient), raw },
+        openDelivery,
+      )
+      if (typeof outcome !== "object") throw new Error(`the returned command settled ${outcome}`)
+      return outcome.settlement
+    }
+    expect(await returned()).toBe("nak")
+    expect(posts).toBe(1)
+    expect(takes).toEqual([])
+    failure = new DispatchWriteLandedError(
+      IDEMPOTENCY_KEY_COMMITTED,
+      409,
+      "POST",
+      `https://dispatch.test/api/v1/messages/${FIRST_SEND}/reply`,
+    )
+    expect(await returned()).toBe("done")
+    expect(posts).toBe(2)
+    expect(takes).toEqual([{ sessionId: recipient, messageId: FIRST_SEND }])
+  })
+}
 
 test("a held slash command replay refusal does not delay the next Claude Code host write", async () => {
   const recipient = "ses_claude"
