@@ -2,12 +2,9 @@ package shim
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -209,19 +206,6 @@ func describedArgs(jj, dir string) []string {
 // which name the command and its exit or its timeout, with jj's standard error: the daemon decides
 // what a failed adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and
 // refuses; a PATH without jj refuses naming jj and the PATH searched (openWorkspace).
-//
-// A reviewer whose review clone could not be provisioned (workspace.ReviewCloneErrorEnv) starts in
-// what stands at its LEGION_WORKSPACE: an empty directory, or an old clone that jj may fail to
-// adopt. The daemon sends no phase task whose adoption failed (internal/supervise's adopt), and it
-// adopts before each send of a phase task, a task it sends again included. The note that tells the
-// reviewer its clone could not be provisioned goes before its prompts (reviewCloneNote). So, with
-// that variable set, an adoption in LEGION_WORKSPACE itself answers ok where it can adopt nothing,
-// for the shim's whole life, and logs one line why. That clone is the reviewer's own, so an
-// adoption that does nothing there harms no other role. With no .jj there, it runs no jj. Where its
-// jj commands fail there, the line names the directory and jj's error, cut as the answer cuts it
-// (shimwire.CutAnswerError). An adoption there that succeeds runs as any other. Every other failure
-// is answered as above: with that variable unset, in a task's working copy, which other roles
-// share, and before jj runs (openWorkspace, adoptionDir).
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
@@ -235,26 +219,16 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	if err != nil {
 		return err
 	}
-	inFailedClone := dir == opened.dir && shimwire.EnvValue(s.cfg.Env, workspace.ReviewCloneErrorEnv) != ""
-	if inFailedClone {
-		if _, err := os.Lstat(filepath.Join(dir, ".jj")); errors.Is(err, fs.ErrNotExist) {
-			s.log.Printf("[worker-shim] adopted nothing: %s holds no review clone to adopt in, since its provision failed, and the reviewer is told so with its first task", dir)
-			return nil
-		}
-	}
 	run := func(stdin []byte, args ...string) (string, error) { return opened.runIn(dir, stdin, args...) }
 	described, err := run(nil, describedArgs(jj, dir)...)
-	if err == nil {
-		change := adoptionArgs(jj, dir)
-		if described != "" {
-			change = []string{jj, "new", "-R", dir}
-		}
-		_, err = run(nil, change...)
+	if err != nil {
+		return err
 	}
-	if err != nil && inFailedClone {
-		s.log.Printf("[worker-shim] adopted nothing: the adoption in %s failed, and the reviewer is told with its first task that its review clone could not be provisioned: %q", dir, shimwire.CutAnswerError(err.Error()))
-		return nil
+	change := adoptionArgs(jj, dir)
+	if described != "" {
+		change = []string{jj, "new", "-R", dir}
 	}
+	_, err = run(nil, change...)
 	return err
 }
 
