@@ -1,19 +1,23 @@
 # Check results
 
-Read this whole before deciding, qualifying, recording or carrying results, making tester/reviewer cleanup, or authoring live checks.
+Read this whole before you decide, qualify, record or carry results, make tester or reviewer cleanup, or author live checks.
 
 1. **Decide from the ordinary read:** `dispatch results --issue <issue>`, without `--at`.
    Use `--json` for recording sessions and original controls.
    `--at` substitutes one named commit for the issue's required heads, including its supported repository scope.
    Use it only for diagnosis, then return to the ordinary read for decisions.
-   While parts remain open, use the approved check-to-part/head mapping. Claim no issue-wide aggregate pass.
-   Judge assigned checks at each actual part head. Wait for no writable `branches` attribute.
+   While parts remain open, use the approved check-to-part/head mapping.
+   Claim no issue-wide aggregate pass.
+   Judge assigned checks at each actual part head.
+   Wait for no writable `branches` attribute.
    Before the last merge, every before-merge obligation needs a qualifying pass at its own final head.
    With none open, the final head decides the issue's standing answer and close.
    Without approved allocation, use all applicable open heads, else the last merged PR's final head.
-   `ci_repo` limits a CI check to that repository. No pull request is not a pass.
-   An unordered merge set or failed read leaves the answer unknown. Other heads decide nothing.
-   Apply branch scope only after its code is enabled, as the scope reference below says.
+   `ci_repo` limits a CI check to that repository.
+   No pull request is not a pass.
+   An unordered merge set or failed read leaves the answer unknown.
+   Other heads decide nothing.
+   Apply branch scope only after its code is enabled, as `skill://legion-pr-state/references/check-scope.md` says.
    `after_merge` and `default_branch` checks run at their own times, not in a testing round.
    Copy each head's printed `Pull request line` into that head's own pull request body.
 
@@ -36,13 +40,16 @@ Read this whole before deciding, qualifying, recording or carrying results, maki
 3. **Record what the run observed.**
    Run each non-CI check on its named real surface with its negative control.
    A unit test is no result for that surface.
-   Record with `dispatch result --issue <issue> --check <id> --commit <head>`. Pass no `--role`: the command does not send it.
-   Capture output. A run without it confirms or clears nothing.
-   Run checks from one fixed-path clone for your role under `$TMPDIR`, and check out each head there.
-   If the check needs the workspace itself, run it there instead; the reviewer's own clone already isolates it.
-   Without `-trimpath`, Go's build-cache key includes the package's directory, so a new checkout path recompiles it even with a shared `GOCACHE`.
-   Before recording a result, run `git diff --quiet <head> -- <files the check reads>` in the tree that the check used.
-   If no surface reaches the changed path, reuse an existing rig before asking the architect to have one built.
+   Record with `dispatch result --issue <issue> --check <id> --commit <head>`.
+   Pass no `--role`: the command does not send it.
+   Capture output.
+   A run without it confirms or clears nothing.
+   Run checks in one fixed-path clone of your role under `$TMPDIR`, and check out each head there.
+   A check that needs the workspace itself runs there instead.
+   The reviewer's own clone already isolates it.
+   Without `-trimpath`, Go's build-cache key includes the package directory, so a new path recompiles it even with a shared `GOCACHE`.
+   Before you record a result, run `git diff --quiet <head> -- <files the check reads>` in the tree the check used.
+   If no surface reaches the changed path, reuse an existing rig before you ask the architect for one.
    Read observations from that head's output, never an external expected list.
    Expected values may come from outside the head.
    The control breaks the proved behaviour: remove its rule/property, or supply input that the rule must refuse.
@@ -53,16 +60,16 @@ Read this whole before deciding, qualifying, recording or carrying results, maki
    With no qualifying prior pass, run the check.
    Carry only an unaffected pass to the new head.
    In `--observed`, identify the earlier pass, its head and why the change cannot affect it.
-   A parent's carry also names the tested base SHA of that earlier pass, read from its result, never from the base's tip.
+   A parent's carry also names that pass's tested base SHA, read from its result, never from the base's tip.
    Preserve that pass's exact `negative_control` from the ordinary JSON read in `--negative-control`.
    Do not rerun an unaffected carried check, its control, or its work inside another run.
    A quick or sanity run is still a new run, not a carry.
    For a base merge, follow the impact procedure in `skill://legion-pr-state/references/merge-the-base.md`.
-   A pass whose record alone is missing at the new head, such as a carry that left out its tested base SHA, is a missing record.
-   The deciding worker records it again from the earlier result, with no new run and no new round.
+   A pass missing only its record at the new head, such as a carry without its tested base SHA, is a missing record.
+   The deciding worker records it from the earlier result, with no new run or round.
 
 5. **Use this neutral-cleanup procedure for tester and reviewer fixes.**
-   Any proven behaviour-neutral cleanup is eligible, including a misspelled code identifier, a comment, wording, formatting or a document.
+   Any proven behaviour-neutral cleanup is eligible, such as a misspelled identifier, a comment, wording, formatting or a document.
    Put all cleanup of the round in one commit.
    The tester first runs its checks at the original head.
    Before passing the cleanup head, give an independent subagent the SHA, `git show <sha>` and every applicable non-CI `before_merge` check.
@@ -75,7 +82,7 @@ Read this whole before deciding, qualifying, recording or carrying results, maki
    After independent neutrality and impact review, record your own valid carries at the cleanup head.
    Each `--observed` identifies the earlier qualifying pass, cleanup SHA and independent report.
    Preserve each original negative control, and read CI at the new head.
-   With no preceding tester, the reviewer runs its non-CI checks at the resulting head instead of borrowing implementation passes.
+   With no preceding tester, the reviewer runs its non-CI checks at the resulting head, borrowing no implementation pass.
    The next deciding role that did not create the cleanup head assesses the carries.
    This is the reviewer after tester cleanup, or the architect after reviewer cleanup or when no reviewer precedes acceptance.
    The subagent's neutrality review does not replace that decision.
@@ -84,10 +91,7 @@ Read this whole before deciding, qualifying, recording or carrying results, maki
    Keep each repository's workflow-file, protection and last-push-approval restrictions.
 
 6. **Mark live checks only where compatible.**
-   Write both `subject` and `program` only when `dispatch deploys --repo <repo>` lists the applicable program.
-   Use `subject=production`, or `subject=graph` for Dispatch's stored graph.
-   If no program is listed, or either attribute is refused, write neither mark.
-   Unmarked checks keep ordinary branch semantics.
+   Read `skill://dispatch-writing-specs` before marking live `after_merge` or `default_branch` checks.
 
 7. **Record a live observation at the current program deploy commit shown by `dispatch results`.**
    A live pass requires that deploy to contain the merge.
@@ -102,8 +106,3 @@ Read this whole before deciding, qualifying, recording or carrying results, maki
    Other `after_merge` results need a commit containing the merge on a compared branch.
    A new deployment or changed observation input requires a new live observation.
    Unchanged pre-merge inputs retain the unaffected-carry rule of step 4.
-
-## Enabled branch scope
-
-After branch scoping is enabled, read `skill://legion-pr-state/references/check-scope.md`.
-It defines branch/repository matching, final merged heads and whole-issue deferral.
