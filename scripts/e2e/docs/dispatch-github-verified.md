@@ -33,7 +33,8 @@ Needs:
 
 - 8 CPUs, 24 GiB of memory, 45 GiB of disk under `TMPDIR` and a 2 GiB `/dev/shm` (or `--ipc=host`, as CI's container jobs run).
   CI makes these builds and runs its browser suite on GitHub-hosted `ubuntu-24.04` runners of 4 CPUs and 16 GB, split over several jobs.
-  Bound the run at an hour; each step is bounded at 30 minutes.
+  Bound the run at an hour.
+  A step still running after 30 minutes gets a TERM and fails with exit 124, and the run goes on to its next step once no process of that step runs ([How it fails](#how-it-fails)).
   A run of this driver at a commit carrying the change, in a container limited to 8 CPUs and 24 GiB, took 532 s, about 9 minutes.
   Keep `TMPDIR` short: the browser harness puts each stack's PostgreSQL socket under it
 
@@ -209,12 +210,21 @@ It then prints `this run is no evidence: the driver is not at a merged commit of
 
 A run that an INT, a TERM or a HUP ends (a Ctrl-C at its terminal, a `kill`, a closed terminal) exits 130, 143 or 129, and its last line says FAIL.
 Each step runs under `timeout`, which leads a process group of its own that a Ctrl-C at the run's terminal never reaches, so the run starts each step in the background and waits for it, and the trap of those three signals runs at once.
-The trap sends one TERM to the running step's `timeout` alone, which passes it to its child and to its process group, so each process of the step, Playwright's runner among them, gets one TERM.
+The trap sends one TERM to the running step's `timeout` alone, which passes it to its child, the step's shell, and then to its process group: the step's shell gets two TERMs, and every other process of the step, Playwright's runner among them, gets one.
+That is why the runner must never be `timeout`'s direct child: the step's shell runs it from a function of the driver, so the shell stands between them.
 On that TERM the runner stops its stacks, as the browser harness does on its first TERM; a second TERM during that stop would end it at once and leave the stacks, whose processes it starts detached in sessions of their own, running.
-`timeout` waits only for the step's shell, which the TERM ends at once, so the trap then waits up to 120 seconds until no process of the step's group runs: longer than the harness's own stop, which its 15-second grace for a start in flight, its supervisor's KILL 10 seconds after its TERM and `pg_ctl stop` bound.
+`timeout` waits only for the step's shell, which the TERM ends at once, so the trap then prints on its error output that it waits, with the step's log and the bound, and waits up to 120 seconds until no process of the step's group runs: longer than the harness's own stop, which its 15-second grace for a start in flight, its supervisor's KILL 10 seconds after its TERM and `pg_ctl stop` bound.
 What still runs after those 120 seconds gets a KILL, and the run says so on its error output: a harness KILLed that way leaves its detached stacks running.
 So the run goes on to no later step, and nothing of the step still writes in the work directory.
 Then that trap, as the `EXIT` trap of a run that ends otherwise, stops the file store and the Go tests' PostgreSQL, removes the worktrees and the work directory, then prunes the worktrees' entries from the repository, and prints the last line through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), so a run that did not reach its end never reads as a pass.
+While that teardown runs, the driver ignores every INT, TERM or HUP, and prints a line on its error output for each: that the teardown is running, and how long it can take.
+A second Ctrl-C during the wait above would otherwise end the driver before it stopped the file store and PostgreSQL, so the next run would find their ports taken and refuse to start, and the run would print no last line.
+A KILL to the driver is the way to stop it at once; it leaves the step's processes, the file store and PostgreSQL running and the work directory in place.
+
+A step still running after 30 minutes gets the same TERM from its `timeout` itself: the step's shell gets two and every other process of its group one, and `timeout` exits 124 as soon as the shell has ended, which is at once, while the rest of the group may still be stopping.
+The run then waits for that group as the trap does, up to 120 seconds, and KILLs what still runs, with a line on its error output when it starts to wait and when it KILLs, and records the step's exit as 124.
+Only then does it start the next step, or tear down after the last one, so no process of an expired step still runs beside the next step or in the work directory the teardown removes.
+The run waits so only for a step that exited 124: the file store's `weed`, which its step leaves running, stays in that step's process group until the teardown stops it.
 
 ## The negative control
 

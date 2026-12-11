@@ -38,8 +38,10 @@
 # Playwright caches are named by path, and HOME is a directory of the run's own, so no step reads
 # a credential of the caller's. A step's output goes to its log, and the run prints the log's last
 # lines, the step's exit and its seconds. A step that fails does not keep the next one from
-# running, except the fetch and the Dispatch commit's worktree, which every later step needs.
-# Every step is bounded at 30 minutes. In order:
+# running, except the fetch and the Dispatch commit's worktree, which every later step needs. A
+# step still running after 30 minutes gets timeout's TERM, to its shell and its process group; the
+# run then waits up to 2 minutes until no process of that group runs, KILLs what still does, and
+# goes on to the next step with the step's exit at 124. In order:
 #
 #   fetch, dispatch-tree   the commits, and the Dispatch commit's worktree
 #   listener-tree          the listener commit's worktree, when it is another commit
@@ -70,9 +72,9 @@
 # its steps did; 1 when a step missed its wanted exit; 2 when it refused to start (an argument, a
 # tool, root, a port, the checkout, the evidence directory), before it fetched or built anything;
 # 130, 143 or 129 when an INT, a TERM or a HUP ended it, once it has stopped the step it was
-# running and torn down. A run with commits from before the change as its inputs is c-production's
-# negative control: its steps for the specs and the Go packages the change added fail, and it
-# exits 1.
+# running and torn down. A run with a commit of main that holds none of the change as both inputs,
+# the parent of the earliest commit by which a part of the change merged, is c-production's
+# negative control: none of the five checks passes, and it exits 1.
 # scripts/e2e/docs/dispatch-github-verified.md says what each step runs and why.
 set -euo pipefail
 
@@ -187,6 +189,7 @@ step_seconds=1800
 stop_seconds=120
 dgv_step_log=''
 step_pid=''
+step_expired=''
 last_rc=0
 final_status=1
 merged='not read'
@@ -213,29 +216,44 @@ group_runs() {
   return 1
 }
 
-# stop_step ends the step that was running when a signal ended the run, with every process of its
-# group. It sends TERM to the step's timeout alone, which passes one TERM to its child and to its
-# process group, so each process of the step gets one; before timeout has made its group, right
-# after the step starts, the TERM still ends it. One TERM is what the browser harness answers by
-# stopping its stacks, whose processes it starts detached, in sessions of their own: it takes a
-# second SIGTERM during that stop as stop now (packages/dispatch/e2e/harness-pool.ts) and leaves
-# them running. timeout waits only for its child, the step's bash, which the TERM ends at once, so
-# stop_step then waits until no process of the step's group runs, up to stop_seconds: longer than
-# the harness's own stop, which its 15 s grace for a start in flight, its supervisor's KILL 10 s
-# after its TERM and pg_ctl's stop bound. What still runs then gets a KILL, which leaves a browser
-# harness's stacks running.
-stop_step() {
-  local deadline
-  kill -TERM "$step_pid" 2>/dev/null
-  wait "$step_pid" 2>/dev/null
-  deadline=$((SECONDS + stop_seconds))
-  while group_runs "$step_pid" && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
-  if group_runs "$step_pid"; then
-    echo "teardown: the step whose log is $dgv_step_log still ran ${stop_seconds}s after its TERM, so its process group gets a KILL, which leaves a browser harness's stacks running" >&2
-    kill -KILL -- "-$step_pid" 2>/dev/null
+# wait_group PGID WHO waits until no process of the process group PGID runs, up to stop_seconds,
+# then KILLs what still runs and waits up to 5 s more. PGID is the group a step's timeout leads,
+# once it has had its TERM: timeout's own at step_seconds (step), or the one stop_step sends
+# through timeout. It prints a line on the error output, led by WHO, when it starts to wait and
+# when it KILLs. It returns 0, so step, which runs under set -e, goes on.
+wait_group() {
+  local deadline=$((SECONDS + stop_seconds))
+  echo "$2: waiting up to ${stop_seconds}s until no process of the step whose log is $dgv_step_log runs" >&2
+  while group_runs "$1" && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
+  if group_runs "$1"; then
+    echo "$2: the step whose log is $dgv_step_log still ran ${stop_seconds}s after its TERM, so its process group gets a KILL, which leaves a browser harness's stacks running" >&2
+    kill -KILL -- "-$1" 2>/dev/null || :
     deadline=$((SECONDS + 5))
-    while group_runs "$step_pid" && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
+    while group_runs "$1" && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
   fi
+  return 0
+}
+
+# stop_step ends the step that was running when a signal ended the run, with every process of its
+# group. It sends one TERM to the step's timeout alone, which passes it to its child, the step's
+# bash, and then to its process group, as timeout does at step_seconds: the step's bash gets two
+# TERMs and every other process of the group one. Before timeout has made its group, right after
+# the step starts, the TERM still ends it. One TERM is what the browser harness answers by stopping
+# its stacks, whose processes it starts detached, in sessions of their own: it takes a second
+# SIGTERM during that stop as stop now (packages/dispatch/e2e/harness-pool.ts) and leaves them
+# running. That is why the Playwright runner must never be timeout's direct child: the step's bash
+# runs it from a function of this file (step's `bash -c`), so that bash stands between them.
+# timeout waits only for its child, which the TERM ends at once, so stop_step then waits for the
+# group (wait_group), up to stop_seconds: longer than the harness's own stop, which its 15 s grace
+# for a start in flight, its supervisor's KILL 10 s after its TERM and pg_ctl's stop bound. What
+# still runs then gets a KILL, which leaves a browser harness's stacks running. A step that had
+# expired (step_expired) has had timeout's TERM already, so stop_step sends none and only waits.
+stop_step() {
+  if [ -z "$step_expired" ]; then
+    kill -TERM "$step_pid" 2>/dev/null
+    wait "$step_pid" 2>/dev/null
+  fi
+  wait_group "$step_pid" teardown
   step_pid=''
 }
 
@@ -265,13 +283,28 @@ teardown() {
   repo_git worktree prune >/dev/null 2>&1
 }
 
+# ignored SIGNAL is the trap of INT, TERM and HUP once cleanup runs. It says on the error output
+# that SIGNAL is ignored and how long the teardown can take: stop_step's stop_seconds and 5 s
+# after its KILL, the file store's 10 s and pg_ctl's 60 s, then the work directory's removal.
+ignored() {
+  echo "teardown: $1 ignored, since the teardown is running: it takes up to $((stop_seconds + 75))s to stop the step, the file store and the Go tests' PostgreSQL, then removes the work directory; a KILL ends the driver at once and leaves them running" >&2
+}
+
 # cleanup is the trap of EXIT, INT, TERM and HUP: the teardown, then the run's last line through
 # lib/run-verdict.sh, which exits with rc: the script's own status for EXIT, 128 plus the signal's
 # number for INT, TERM and HUP. The run waits on each step in the background (step), so a signal's
 # trap runs at once rather than once the step is over, and the run never goes on to its next step.
+# cleanup clears the EXIT trap alone and makes INT, TERM and HUP print that they are ignored
+# (ignored) until the driver exits: ended by its default action, a second Ctrl-C, TERM or HUP
+# during stop_step's wait would skip the rest of the teardown, leaving the file store and the Go
+# tests' PostgreSQL running, so that the next run finds their ports taken and refuses to start,
+# and would print no last line. A KILL to the driver is what ends it at once.
 cleanup() {
   local rc=$1
-  trap - EXIT INT TERM HUP
+  trap - EXIT
+  trap 'ignored INT' INT
+  trap 'ignored TERM' TERM
+  trap 'ignored HUP' HUP
   set +e
   teardown
   run_verdict "$rc" \
@@ -298,15 +331,22 @@ export BUN_INSTALL_CACHE_DIR=$bun_cache PLAYWRIGHT_BROWSERS_PATH=$browsers
 mkdir -p "$HOME"
 
 # step NAME CHECKS DIR CMD... runs CMD in DIR, a command or a function of this file, in a shell of
-# its own (unexported, below) under `timeout`, which ends the step's whole process group at
-# step_seconds. Its output goes to $dgv_evidence/logs/NAME.log, which the step's own judge reads as
-# dgv_step_log. The step runs in the background and step waits for it: timeout leads a process
-# group of its own, which a Ctrl-C at the run's terminal never reaches, and a trapped signal
-# interrupts that wait at once, where it would wait for a step in the foreground to end. step
-# prints the log's last lines, the exit and the seconds, appends the summary's row with the wanted
-# exit 0 and the step's reason (the last line its judge printed, else its log's last non-empty
-# line, else that its log holds no line), and sets last_rc; it returns 0, so the run goes on to
-# its next step.
+# its own (unexported, below) under `timeout`. Its output goes to $dgv_evidence/logs/NAME.log,
+# which the step's own judge reads as dgv_step_log. The step runs in the background and step waits
+# for it: timeout leads a process group of its own, which a Ctrl-C at the run's terminal never
+# reaches, and a trapped signal interrupts that wait at once, where it would wait for a step in the
+# foreground to end. At step_seconds timeout sends a TERM to the step's shell and then to its
+# group, as it passes on stop_step's, so that shell gets two and every other process one, and exits
+# 124 once that shell has ended, which is at once, while the rest of the group may still be
+# stopping, or never stop if it ignores TERM; a -k of timeout's would never fire, since timeout
+# has exited by then. So on exit 124 step waits for the group (wait_group) with no TERM of its
+# own, and marks the step expired meanwhile, so that a signal's stop_step sends none either: the
+# next step, or the teardown, starts only once nothing of this step runs. No other exit makes step
+# wait, since the file store's weed, which file_store_start leaves running, stays in its step's
+# group. step prints the log's last lines, the exit and the seconds, appends the summary's row
+# with the wanted exit 0 and the step's reason (the last line its judge printed, else its log's
+# last non-empty line, else that its log holds no line), and sets last_rc; it returns 0, so the
+# run goes on to its next step.
 step() {
   local name=$1 checks=$2 dir=$3
   shift 3
@@ -316,10 +356,15 @@ step() {
   rm -f "$dgv_work/judge"
   echo "== $name ($checks)"
   echo "   in $dir: $*"
-  (cd "$dir" && exec timeout -k 30 "$step_seconds" bash -c 'unexported "$@"' "$name" "$@") \
+  (cd "$dir" && exec timeout "$step_seconds" bash -c 'unexported "$@"' "$name" "$@") \
     >"$dgv_step_log" 2>&1 </dev/null &
   step_pid=$!
   wait "$step_pid" || last_rc=$?
+  if [ "$last_rc" -eq 124 ]; then
+    step_expired=1
+    wait_group "$step_pid" "$name expired at ${step_seconds}s"
+    step_expired=''
+  fi
   step_pid=''
   tail -n 15 "$dgv_step_log" | cut -c1-400 | sed 's/^/   | /'
   seconds=$((SECONDS - from))
