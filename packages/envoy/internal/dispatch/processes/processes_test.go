@@ -231,6 +231,16 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
+func TestRegisterUsesTheStoreRegistryPoolSize(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "c1", "K0")
+
+	if got, want := registration.pool.Config().MaxConns, store.RegistryPoolSize(); got != want {
+		t.Errorf("registry pool MaxConns = %d, want %d", got, want)
+	}
+}
+
 // liveProcess is id's row as Live reads it.
 func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	t.Helper()

@@ -704,16 +704,6 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	})
 }
 
-// restoredTextRead is restoresApprovedText's read of version $2 of document $1 where it holds
-// document text (versions.IsDocument): that text (versions.TextOf) only where its size
-// (versions.DocumentSizeOf) is $3 or its renderer version is not $4, its renderer version, and the
-// schema version it declares (versions.SchemaVersionOf), 0 for none.
-var restoredTextRead = `
-		select case when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4 then ` + versions.TextOf("v") + ` end, v.renderer_version,
-			coalesce(` + versions.SchemaVersionOf("v") + `, 0)
-		from artifact_versions v
-		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
-
 // restoresApprovedText reports whether markdown, the text a new version of artifactID is written
 // with, holds the stored text of its version earlier, the one a person approved, by the rule a
 // latest version holds a rendering (holdsRendering): byte for byte, or, where another renderer
@@ -733,15 +723,9 @@ var restoredTextRead = `
 // writes nothing, so a transaction whose writes are queued runs it in its read phase, and that
 // parse and render hold no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	var stored *string
-	var stamp *int
-	var declared int
-	err := tx.QueryRow(ctx, restoredTextRead, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp, &declared)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
-		return false, fmt.Errorf("read document version %d: %w", earlier, err)
+		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -134,11 +135,14 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 // (judgeRespelledVersions) keeps the version's mismatch in its report; the block index's dating of
 // a block's text across the versions one pass covers (refs' textSince) dates no text to it; the
 // decisions step's conversion (issueRestore.keptAcrossRenderers) carries no Keep of a section
-// across a renderer change at it; and the decisions census (ReadDecisionsCensus) counts it as one
-// unconverted section. Each differs from what the same known elements get declaring nothing or
-// this build's version, which each row asserts too, so a row fails where the admission is taken
-// out; an unknown element gets the same outcome by its parse. The routes' branches are api's
-// TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
+// across a renderer change at it; the decisions census (ReadDecisionsCensus) counts it as one
+// unconverted section; the block index's owed-document pass (indexOwedDocument), comparing the
+// version another renderer version stored with the live rendering (holdsRendering), leaves the
+// document owed; and the excerpt reconciliation's record (recordReconciledExcerpts), comparing that
+// version with its cut, answers a read mismatch and records nothing. Each differs from what the
+// same known elements get declaring nothing or this build's version, which each row asserts too,
+// so a row fails where the admission is taken out; an unknown element gets the same outcome by its
+// parse. The routes' branches are api's TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
 func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []struct {
@@ -153,6 +157,8 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the block index's dating of a block's text (refs' textSince)", declaredBlockTextSince},
 		{"the decisions step's carry of a Keep across a renderer change (issueRestore.keptAcrossRenderers)", declaredKeptAcrossRenderers},
 		{"the decisions census (ReadDecisionsCensus)", declaredDecisionsCensus},
+		{"the block index's owed-document pass (indexOwedDocument)", declaredOwedDocumentIndex},
+		{"the excerpt reconciliation's record (recordReconciledExcerpts)", declaredExcerptRecord},
 	} {
 		for _, v := range backgroundVariants() {
 			t.Run(pass.name+", "+v.name, func(t *testing.T) {
@@ -496,5 +502,78 @@ func declaredDecisionsCensus(t *testing.T, v backgroundVariant) {
 	census, err := ReadDecisionsCensus(context.Background(), issue.database.Pool)
 	if err != nil || census.Documents != 1 || census.UnconvertedSections != want {
 		t.Errorf("the census over %s reads %+v (%v), want one document holding %d unconverted sections", v.name, census, err, want)
+	}
+}
+
+// declaredRespelledDocument is a settled document of CORE-1 whose live text is a loose list and
+// whose version 1, which another renderer version stored (respellLatestVersion), spells that list
+// another way and holds and declares what v names: the version a pass reads holds the live
+// rendering only by reading it as markdown (holdsRendering, readsAs). It answers the document and
+// the live rendering.
+func declaredRespelledDocument(t *testing.T, database *store.Store, service *Service, slug string, v backgroundVariant) (string, string) {
+	t.Helper()
+	document := createOwedDocument(t, database, service, "CORE-1", "", slug, looseList, "")
+	settle(t, database, document)
+	live, _, err := service.TextWithBlocks(context.Background(), document)
+	if err != nil {
+		t.Fatalf("read document %s: %v", slug, err)
+	}
+	if stored := respellLatestVersion(t, database, document, respelledLooseList); stored != 1 {
+		t.Fatalf("respelled version %d of %s, want version 1", stored, slug)
+	}
+	if declared := declareVersion(t, database, document, 1, v); declared == live {
+		t.Fatalf("version 1 of %s stores the live rendering byte for byte: this row proves nothing", slug)
+	}
+	return document, live
+}
+
+// declaredOwedDocumentIndex is the block index's owed-document pass (indexOwedDocument) with no
+// settlement pending: the latest version another renderer version stored is compared with the
+// live rendering (holdsRendering). The pass indexes the document at that version; over a version
+// this build cannot read it indexes nothing, and the document stays owed for a later pass.
+func declaredOwedDocumentIndex(t *testing.T, v backgroundVariant) {
+	database, service := blockIndexService(t)
+	document, _ := declaredRespelledDocument(t, database, service, "owed-respelled", v)
+	indexed, liveAhead, err := service.indexOwedDocument(context.Background(), owedDocument{id: document, version: 1}, nil)
+	if err != nil {
+		t.Fatalf("the owed-document pass over %s: %v", v.name, err)
+	}
+	at := blockIndexAt(t, database, document)
+	if v.newer {
+		if indexed || liveAhead || at != nil {
+			t.Errorf("the owed-document pass over %s answered indexed=%t liveAhead=%t and left the index at %v; want nothing indexed and the document owed",
+				v.name, indexed, liveAhead, derefOrNil(at))
+		}
+		return
+	}
+	if !indexed || liveAhead || at == nil || *at != 1 {
+		t.Errorf("the owed-document pass over %s answered indexed=%t liveAhead=%t and left the index at %v; want the document indexed at version 1",
+			v.name, indexed, liveAhead, derefOrNil(at))
+	}
+}
+
+// declaredExcerptRecord is the excerpt reconciliation's record (recordReconciledExcerpts) of a cut,
+// the live rendering, held against the listed version that another renderer version stored
+// (holdsRendering). The record commits and moves the document's freshness to that version; over a
+// version this build cannot read it answers a read mismatch and writes nothing.
+func declaredExcerptRecord(t *testing.T, v backgroundVariant) {
+	database, service := blockIndexService(t)
+	document, live := declaredRespelledDocument(t, database, service, "excerpt-respelled", v)
+	before := excerptFreshnessOf(t, database, document)
+	outcome, err := service.recordReconciledExcerpts(context.Background(), refs.ExcerptDrift{FromID: document, Version: 1}, nil, &live)
+	if err != nil {
+		t.Fatalf("the excerpt record over %s: %v", v.name, err)
+	}
+	after := excerptFreshnessOf(t, database, document)
+	if v.newer {
+		if outcome != excerptReadMismatch || !reflect.DeepEqual(after, before) {
+			t.Errorf("the excerpt record over %s answered %d and moved the freshness from %v to %v; want a read mismatch and no write",
+				v.name, outcome, derefOrNil(before), derefOrNil(after))
+		}
+		return
+	}
+	if outcome != excerptRecorded || after == nil || *after != 1 {
+		t.Errorf("the excerpt record over %s answered %d and left the freshness at %v; want it recorded at version 1",
+			v.name, outcome, derefOrNil(after))
 	}
 }

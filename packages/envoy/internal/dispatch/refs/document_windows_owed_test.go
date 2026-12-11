@@ -42,8 +42,8 @@ const documentsOwedWindowsFromState = `
 // documentWindowState is one state a document's windows can be in, as the fixture writes it:
 // whether the index holds a block of it, the version its blocks are indexed at (nil: none, the
 // row a version write has not reached), what the stamp of the state its windows were written
-// from says (nil: no row at all), whether it holds a window row, and whether its row carries
-// the window arm's marker.
+// from says (nil: no row at all), whether it holds a window row, whether its row carries the
+// window arm's marker, and whether it is retired (artifact_retirements).
 //
 // The marker is what the read asks now, and the stamp and the window row are what the shape
 // before it asked, so each state carries the marker the document would really hold in it - set
@@ -60,6 +60,7 @@ type documentWindowState struct {
 	stamp      *string
 	window     bool
 	marker     bool
+	retired    bool
 	owed       bool
 	markerOnly bool
 }
@@ -114,6 +115,18 @@ var documentWindowStates = []documentWindowState{{
 	block:      false,
 	version:    new(1),
 	marker:     true,
+	owed:       true,
+	markerOnly: true,
+}, {
+	// A retired document that holds no block and no indexed version owes no windows, and no pass
+	// indexes it, so the window arm settles its marker (SettleUnindexedDocumentWindows). A listing
+	// that rejected it before its limit would read it again on every pass; the shape before the
+	// marker reads no retirement and drops it.
+	name:       "retired, holding no block and no indexed version, and marked",
+	block:      false,
+	version:    nil,
+	marker:     true,
+	retired:    true,
 	owed:       true,
 	markerOnly: true,
 }}
@@ -196,10 +209,11 @@ func (f owedDocumentFixture) writeFillers(t *testing.T, state documentWindowStat
 // writeWindowDocuments writes one document in state for each of slugs and answers their ids in
 // the order of slugs: the artifact, its block row, the document_block_versions row as the
 // version write and 0122's trigger leave it in that state, the stamp of the state its windows
-// were written from, and one window row. Each table is written by one statement however many
-// documents there are: every row trigger fires for each row as it would for a document written
-// alone, and the statement triggers on embeddings, which record search coverage, fire once for
-// the statement, so the coverage delta of the window rows is one row counting them all.
+// were written from, one window row, and its retirement. Each table is written by one statement
+// however many documents there are: every row trigger fires for each row as it would for a
+// document written alone, and the statement triggers on embeddings, which record search
+// coverage, fire once for the statement, so the coverage delta of the window rows is one row
+// counting them all.
 func writeWindowDocuments(t *testing.T, tx pgx.Tx, slugs []string, state documentWindowState) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -252,6 +266,10 @@ func writeWindowDocuments(t *testing.T, tx pgx.Tx, slugs []string, state documen
 			`insert into embeddings (kind, id, text_snapshot, content_hash)
 			 select $1::text, id || '#b1', 'window text', 'hash' from unnest($2::text[]) id`,
 			DocumentWindowKind, ids)
+	}
+	if state.retired {
+		execFixture(t, tx, "retire "+what,
+			`insert into artifact_retirements (artifact_id) select unnest($1::uuid[])`, ids)
 	}
 	return ids
 }
@@ -468,15 +486,20 @@ func requireDocumentOwedWindows(t *testing.T, tx pgx.Tx, artifactID string, owed
 }
 
 // The documents owed their windows, held to the partial index on windows_owed_at, over the
-// states and documentWindowFillers more documents whose windows stand.
+// states and documentWindowFillers more documents whose windows stand. The listing probes each
+// marked row's retirement as it probes its blocks, at most once for each marked row
+// (requireOwedWindowsReadsThePartialIndex), and through artifact_retirements_pkey's key on
+// artifact_id, as DocumentRetired probes it (requireRetirementsReadThroughKey, over the same
+// plan). Its control is the listing with that probe compared as text, which no index of
+// artifact_retirements keys, and the check must fail it.
 func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedDocumentFixture(t, documentWindowStates)
 	fixture.writeFillers(t, documentWindowStates[0])
 	// The plan this fixture is read for is the one the planner makes over row counts it knows,
 	// and a table just written has none: the relations the listing and its control read are
-	// analyzed, the version rows and the blocks, the stamps and the window rows.
-	analyzeRelations(t, fixture.database, append([]string{"document_block_versions", "document_blocks"}, windowStateRelations...)...)
+	// analyzed, the version rows, the blocks and the retirements, the stamps and the window rows.
+	analyzeRelations(t, fixture.database, append([]string{"document_block_versions", "document_blocks", "artifact_retirements"}, windowStateRelations...)...)
 	ctx := context.Background()
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -485,13 +508,23 @@ func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 	defer connection.Release()
 	keys := explaintest.NewIndexKeys(fixture.database.Pool)
 
-	requireOwedWindowsReadsThePartialIndex(t, connection, keys, owedWindowsRead{
+	plan := requireOwedWindowsReadsThePartialIndex(t, connection, keys, owedWindowsRead{
 		subject:      "the documents owed windows",
 		statement:    documentsOwedWindowsQuery,
 		control:      documentsOwedWindowsFromState,
 		driving:      "document_block_versions",
-		blocks:       "document_blocks",
+		probed:       []string{"document_blocks", "artifact_retirements"},
 		owedIndex:    "document_block_versions_windows_owed",
 		otherIndexes: []string{"document_block_versions_pkey"},
 	})
+	requireRetirementsReadThroughKey(t, "the documents owed windows", plan)
+	const probe = `r.artifact_id = v.artifact_id`
+	if !strings.Contains(documentsOwedWindowsQuery, probe) {
+		t.Fatalf("the documents owed windows hold no probe of a retirement as %q, so the control cannot replace it:\n%s", probe, documentsOwedWindowsQuery)
+	}
+	control := analyzedPlan(t, connection, strings.Replace(documentsOwedWindowsQuery, probe, `r.artifact_id::text = v.artifact_id::text`, 1),
+		uuidAfter(""), blockIndexWindowBatch)
+	explaintest.RequireControlFails(t, "the documents owed windows whose probe of a retirement reads by no key", "the control",
+		"a probe of artifact_retirements_pkey for each marked row from a read of artifact_retirements with no index condition", control,
+		func(tb testing.TB) { requireRetirementsReadThroughKey(tb, "the control", control) })
 }

@@ -223,11 +223,12 @@ const BlockIndexMarkingRule = 1
 // a higher rule on a document whose stand is at its version is that rule's alone: a pass of a
 // lower rule that listed it would index it, lose the fence's equal-version arm (queueStand) and
 // list it again on every pass, and would count it in a backlog that only grows. The owed listing
-// (docs' owedDocuments), its re-read under the owner's lock (docs' indexOwedDocument), both
-// readers of the backlog (OwedBlockIndexDebts, the count docs' ReconcileBlockIndex logs) and the
-// revision fence at the version the row stands at (RevisionFenceStatement) read this one
-// condition, so a build counts as its backlog exactly the documents it lists, and a pass wins the
-// fence at that version exactly where a build of its rule lists the document.
+// (docs' owedDocuments), its re-read under the owner's lock (docs' indexOwedDocument), the decisions
+// step's restore (docs' issueRestore.indexHeldVersion), both readers of the backlog
+// (OwedBlockIndexDebts, the count docs' ReconcileBlockIndex logs) and the revision fence at the
+// version the row stands at (RevisionFenceStatement) read this one condition, so a build counts
+// as its backlog exactly the documents it lists, and a pass wins the fence at that version exactly
+// where a build of its rule lists the document.
 func OwedMarkListed(row, rule string) string {
 	return row + `.store_owed_at is not null and (` + row + `.store_owed_rule <= ` + rule +
 		` or ` + row + `.store_version is null or ` + row + `.store_version < ` + row + `.version)`
@@ -268,41 +269,57 @@ func owedColumn(row, column string) string {
 	return row + "." + column
 }
 
-// OwedBlockIndexDebts is one row per document a build of the marking rule $1 owes a block index -
-// its version null, or this build's own mark on it that such a build lists (store_owed_at,
-// blockStand.owed, OwedMarkListed) - each dated by the write that owed it: the created_at of the
-// latest markdown version the document holds, which is the version a tick would index, or the
-// document's own created_at where it holds no markdown version at all.
+// OwedBlockIndexDebtsOver is one row per document a build of the marking rule $1 owes a block
+// index, read over a database that holds the mark's rule (store_owed_rule, migration
+// 20261120122600) where markRule is true and holds artifact_retirements (migration
+// 20261117002045) where retirements is true. Each row is dated by the write that owed it: the
+// created_at of the latest markdown version the document holds, which is the version a tick would
+// index, or the document's own created_at where it holds no markdown version at all.
+//
+// A document whose version is null is owed in every state. Where markRule is true, so is one that
+// holds this build's own mark that such a build lists (store_owed_at, blockStand.owed,
+// OwedMarkListed), and the text binds the marking rule as $1; where it is false, the text reads no
+// mark and binds nothing. Where retirements is true, a retired document is no row of it, whatever
+// its row holds (DocumentRetired): the block index's owed-document pass lists no retired
+// document and writes nothing for it (docs' owedDocuments and indexOwedDocument), so a debt its
+// row holds is counted by no reader of the backlog. Where it is false, the database holds no
+// retired document, and the text leaves no document out. A statement that names a table or a
+// column the database lacks fails as Postgres parses it, whatever its conditions, so the text names
+// store_owed_rule only where markRule is true and artifact_retirements only where retirements is
+// true.
+//
+// The window pass windows a retired document that holds block rows or an indexed version, from
+// its latest version, and settles the window marker of one with neither, writing nothing else for
+// it (documentsOwedWindowsQuery, SettleUnindexedDocumentWindows, docs' windowDocument).
 //
 // Nothing dates a null version - document_block_versions records no time it was set back to null
 // (migration 0121) - so the date is derived, and this build's mark is dated the same way, which
 // reads older than the mark, the safe direction for a backlog. The two readers of the backlog
-// derive it from this one text: the tick's own logged figure (docs.ReconcileBlockIndex) and the
-// one `envoy-dispatch census --store --sizing` prints for somebody holding the database and not
-// the log (graphcensus's blockIndexBacklogQuery). Each wraps it in its own aggregate and binds
-// its build's marking rule as $1.
-//
-// form is the database's: versions.HeadForm for the tick, which only ever runs on a migrated
-// database, and the form the census read from the catalogue (versions.ReadForm), since it takes
-// its readings before a release's migrations run, where the database holds the mark and not the
-// version form's table.
-func OwedBlockIndexDebts(form versions.Form) string {
-	return owedBlockIndexDebtsFrom(form) + `
-		where b.version is null or ` + OwedMarkListed("b", "$1::integer")
+// derive it from this one function: the tick's own logged figure (docs.ReconcileBlockIndex), which
+// runs only on a migrated database and reads OwedBlockIndexDebts, and the one `envoy-dispatch
+// census --store --sizing` prints for somebody holding the database and not the log
+// (graphcensus's readBlockIndexBacklog). The sizing reads both schema flags and the version form
+// from the catalogue. Each reader binds its marking rule as $1 where the text reads the mark.
+func OwedBlockIndexDebtsOver(markRule, retirements bool, form versions.Form) string {
+	owed := `b.version is null`
+	if markRule {
+		owed = `(` + owed + ` or ` + OwedMarkListed("b", "$1::integer") + `)`
+	}
+	debts := owedBlockIndexDebtsFrom(form) + `
+		where ` + owed
+	if retirements {
+		debts += `
+		  and not ` + DocumentRetired("b.artifact_id")
+	}
+	return debts
 }
 
-// OwedBlockIndexDebtsBeforeTheMark is OwedBlockIndexDebts over a database migration
-// 20261120122600 has not reached yet, which holds no store_owed_rule column: only a null version
-// is read as owed there. `census --store --sizing` takes its readings on such a database, before
-// this branch's migrations run (R4), where migration 20261116221539 has not added store_owed_at
-// either and the backfill has marked nothing, and reads this one there; the tick only ever runs
-// on a migrated database and reads the full text. It binds nothing. Such a database is older than
-// the version form's table too, so it reads a document version in the base's form
-// (versions.BaseForm), where every document version holds its markdown.
-var OwedBlockIndexDebtsBeforeTheMark = owedBlockIndexDebtsFrom(versions.BaseForm) + `
-		where b.version is null`
+// OwedBlockIndexDebts is OwedBlockIndexDebtsOver a migrated database, which holds the mark's rule
+// and artifact_retirements: the text the tick reads (docs.ReconcileBlockIndex), and the sizing
+// reads on such a database. It binds the marking rule as $1.
+var OwedBlockIndexDebts = OwedBlockIndexDebtsOver(true, true, versions.HeadForm)
 
-// owedBlockIndexDebtsFrom is the select both owed-debt texts share, so the two date a debt alike,
+// owedBlockIndexDebtsFrom is the select every owed-debt text shares, so they all date a debt alike,
 // over a database of form: the latest version that holds document text (Form.IsDocument).
 func owedBlockIndexDebtsFrom(form versions.Form) string {
 	return `
