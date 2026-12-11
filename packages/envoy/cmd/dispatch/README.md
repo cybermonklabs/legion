@@ -4563,9 +4563,11 @@ It holds the stored job conclusions in `cievidence.ClassFail`, including timed-o
 The named-job read still uses `delivery_run_jobs_named`; the separate failed-job read grows with the runs' failures, not with every job they ran.
 `TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan` checks the migration predicate's membership against the class table and the SQL read for every stored conclusion, and requires the new index in a forced generic plan.
 
-Migration `20261126203311_delivery_run_jobs_failed` and its narrower index, `delivery_run_jobs_failed`, remain unchanged.
-That index holds `conclusion = 'failure'` for the earlier release's read.
-Both indexes coexist while old and new processes serve during a rolling release; dropping the old index is a separate migration in a later release only.
+Migration `20261211125128_drop_delivery_run_jobs_failed` drops the superseded `delivery_run_jobs_failed` index in the same release, after the replacement builds.
+The earlier release's literal `conclusion = 'failure'` implies the replacement predicate, so its unchanged read can use `delivery_run_jobs_failing` and still answer failures alone.
+`TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale` checks that earlier statement's exact answers and indexed custom and generic plans over 20,000 runs and 100,000 jobs.
+The drop runs `concurrently`, outside a transaction, taking `SHARE UPDATE EXCLUSIVE` on `delivery_run_jobs` and `ACCESS EXCLUSIVE` on the index alone, so ordinary reads and writes can continue while it waits for older transactions.
+`IF EXISTS` makes a retry after a failed version record drop nothing; if an interrupted drop leaves the old index INVALID, the next attempt finishes dropping it.
 The new index builds `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), under `SHARE UPDATE EXCLUSIVE`, so ordinary reads and writes can continue.
 The build reads the table twice and waits for older transactions; the runner bounds its lock waits (`pgmigrate.IndexBuildLockTimeout`).
 If a failed build leaves an INVALID index of the new name, the runner drops it with `DROP INDEX CONCURRENTLY` before building it again on the next attempt or boot.

@@ -298,14 +298,21 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 	}
 }
 
+// earlierFailedJobsForRunsQuery is the failure-only read from store.go at
+// 96f5756676654735e590a12b234f5043a49a4aee. Keep its literal predicate independent of the
+// current class-based read so the scale test exercises the earlier release's unchanged SQL.
+const earlierFailedJobsForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion = 'failure' and name <> all($3)`
+
 // TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale plans the run-jobs reads with nothing
 // switched off, as the planner plans them for any reader, under each plan-cache mode (the plan made
 // for the arguments' own values and the generic plan a cached statement settles on), over 20,000
-// deploy runs with 100,000 jobs, about one in thirty of them failed, analyzed. Neither read scans
+// deploy runs with 100,000 jobs, about one in thirty of them failed, analyzed. No read scans
 // delivery_run_jobs whole or reads another relation. The named read reads it through
 // delivery_run_jobs_named (repo, name, run_id) or the primary key (repo, run_id, name), the two
 // indexes whose three columns are each in its index condition, the job's name among them; the
-// failed read through delivery_run_jobs_failing or the primary key, and no other index.
+// current and earlier failed reads use delivery_run_jobs_failing or the primary key, and no other
+// index. The earlier read must still answer only literal failures after the old index is dropped,
+// excluding another repository's same run id, another run and any name the caller excluded.
 func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -319,11 +326,16 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 			t.Fatalf("stop logging %s's changes: %v", trigger.table, err)
 		}
 	}
+	// One of the 20,000 runs belongs to another repository but shares a requested run id.
 	if _, err := pool.Exec(ctx, `
+		with runs(repo, run_id) as (
+			select 'acme/widgets', n from generate_series(1, 19999) n
+			union all select 'acme/gadgets', 19998
+		)
 		insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, url, head_branch, event)
-		select 'acme/widgets', n, 'deploy', lpad(n::text, 40, '0'), at - interval '5 minutes', at, at,
-			'https://github.com/acme/widgets/actions/runs/' || n, 'main', 'push'
-		from generate_series(1, 20000) n, lateral (select now() - interval '365 days' + n * interval '25 minutes' as at) moment
+		select repo, run_id, 'deploy', lpad(run_id::text, 40, '0'), at - interval '5 minutes', at, at,
+			'https://github.com/' || repo || '/actions/runs/' || run_id, 'main', 'push'
+		from runs, lateral (select now() - interval '365 days' + run_id * interval '25 minutes' as at) moment
 	`); err != nil {
 		t.Fatalf("seed the deploy runs: %v", err)
 	}
@@ -333,7 +345,10 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 		if _, err := pool.Exec(ctx, `
 			insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
 			select r.repo, r.run_id, job.name, r.started_at, r.started_at + interval '10 minutes',
-				case when (r.run_id * 7 + job.slot) % 66 = 0 then 'timed_out'
+				case when r.run_id >= 19996 then
+					case job.slot when 0 then 'failure' when 1 then 'timed_out'
+						when 3 then 'failure' else 'success' end
+					when (r.run_id * 7 + job.slot) % 66 = 0 then 'timed_out'
 					when (r.run_id * 7 + job.slot) % 33 = 0 then 'failure' else 'success' end
 			from delivery_runs r,
 				(values (0, 'build'), (1, 'lint'), (2, 'test / unit'), (3, 'production / production-apply'), (4, 'notify-release')) job(slot, name)
@@ -344,44 +359,79 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 	if _, err := pool.Exec(ctx, `analyze delivery_runs, delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze the seeded runs: %v", err)
 	}
-	runs := []int64{19998, 19999, 20000}
+	runs := []int64{19997, 19998, 19999}
 	for _, read := range []struct {
-		name    string
-		sql     string
-		names   []string
-		indexes []string
-		keys    []string // the index condition's keys, where the read's name must be among them
+		name      string
+		sql       string
+		names     []string
+		indexes   []string
+		keys      []string // the index condition's keys, where the read's name must be among them
+		wantNames []string // the earlier reader's exact failure-only answer for each requested run
 	}{
 		{"named", runJobsNamedForRunsQuery, []string{"production / production-apply", "notify-release"},
-			[]string{"delivery_run_jobs_named", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY", "name = ANY"}},
+			[]string{"delivery_run_jobs_named", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY", "name = ANY"}, nil},
 		{"failed", runJobsFailedForRunsQuery, []string{"production / production-apply"},
-			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, nil},
+			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, nil, nil},
+		{"earlier_failed", earlierFailedJobsForRunsQuery, []string{},
+			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY"},
+			[]string{"build", "production / production-apply"}},
+		{"earlier_failed_excluding_named", earlierFailedJobsForRunsQuery, []string{"production / production-apply"},
+			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY"}, []string{"build"}},
 	} {
 		statement := explaintest.Statement{SQL: read.sql, Args: []any{"acme/widgets", runs, read.names}}
 		for _, mode := range explaintest.PlanCacheModes {
-			plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, pool, statement, mode, "json"))
-			outline := explaintest.Outline(t, plan)
-			if explaintest.SeqScansRelation(t, plan, "delivery_run_jobs") {
-				t.Fatalf("under %s the %s read scans delivery_run_jobs whole:\n%s", mode, read.name, outline)
-			}
-			if scanned := scannedRelations(t, plan); !slices.Equal(scanned, []string{"delivery_run_jobs"}) {
-				t.Fatalf("under %s the %s read reads %v, want delivery_run_jobs alone:\n%s", mode, read.name, scanned, outline)
-			}
-			scans := explaintest.IndexScans(t, plan)
-			if len(scans) == 0 {
-				t.Fatalf("under %s the %s read reads no index:\n%s", mode, read.name, outline)
-			}
-			for _, scan := range scans {
-				if !slices.Contains(read.indexes, scan.Index) {
-					t.Fatalf("under %s the %s read reads through %s, want one of %v:\n%s", mode, read.name, scan.Index, read.indexes, outline)
+			t.Run(read.name+"/"+mode, func(t *testing.T) {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
 				}
-				for _, key := range read.keys {
-					if !strings.Contains(scan.Cond, key) {
-						t.Fatalf("under %s the %s read's index condition %q holds no %q, which must key %s:\n%s", mode, read.name, scan.Cond, key, scan.Index, outline)
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
+					t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
+				}
+				plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement, mode, "json"))
+				outline := explaintest.Outline(t, plan)
+				if explaintest.SeqScansRelation(t, plan, "delivery_run_jobs") {
+					t.Fatalf("under %s the %s read scans delivery_run_jobs whole:\n%s", mode, read.name, outline)
+				}
+				if scanned := scannedRelations(t, plan); !slices.Equal(scanned, []string{"delivery_run_jobs"}) {
+					t.Fatalf("under %s the %s read reads %v, want delivery_run_jobs alone:\n%s", mode, read.name, scanned, outline)
+				}
+				scans := explaintest.IndexScans(t, plan)
+				if len(scans) == 0 {
+					t.Fatalf("under %s the %s read reads no index:\n%s", mode, read.name, outline)
+				}
+				for _, scan := range scans {
+					if !slices.Contains(read.indexes, scan.Index) {
+						t.Fatalf("under %s the %s read reads through %s, want one of %v:\n%s", mode, read.name, scan.Index, read.indexes, outline)
+					}
+					for _, key := range read.keys {
+						if !strings.Contains(scan.Cond, key) {
+							t.Fatalf("under %s the %s read's index condition %q holds no %q, which must key %s:\n%s", mode, read.name, scan.Cond, key, scan.Index, outline)
+						}
 					}
 				}
-			}
-			t.Logf("under %s the %s read reads %v", mode, read.name, scans)
+				if read.wantNames != nil {
+					byRun, err := runJobsByRun(ctx, tx, runs, statement.SQL, statement.Args...)
+					if err != nil {
+						t.Fatalf("run the earlier reader under %s: %v", mode, err)
+					}
+					if len(byRun) != len(runs) {
+						t.Errorf("the earlier reader answered %d runs, want exactly %v", len(byRun), runs)
+					}
+					for _, id := range runs {
+						if got := jobNames(byRun[id]); !slices.Equal(got, read.wantNames) {
+							t.Errorf("run %d's earlier-reader jobs = %q, want %q", id, got, read.wantNames)
+						}
+						for _, job := range byRun[id] {
+							if job.Repo != "acme/widgets" || job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionFailure {
+								t.Errorf("the earlier reader answered %+v, want only acme/widgets' literal failure jobs", job)
+							}
+						}
+					}
+				}
+				t.Logf("under %s the %s read reads %v", mode, read.name, scans)
+			})
 		}
 	}
 }
@@ -481,9 +531,12 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 	if !slices.Equal(indexed, want) {
 		t.Errorf("index predicate membership = %q, want %q from the class table; predicate: %s", indexed, want, predicate)
 	}
-	if err := pool.QueryRow(ctx, `select indisvalid from pg_index
-		where indexrelid = 'delivery_run_jobs_failed'::regclass and indrelid = 'delivery_run_jobs'::regclass`).Scan(&valid); err != nil || !valid {
-		t.Fatalf("the previous release's delivery_run_jobs_failed must remain valid: valid=%v, err=%v", valid, err)
+	var oldIndexAbsent bool
+	if err := pool.QueryRow(ctx, `select to_regclass('delivery_run_jobs_failed') is null`).Scan(&oldIndexAbsent); err != nil {
+		t.Fatalf("read the superseded failed-jobs index's absence: %v", err)
+	}
+	if !oldIndexAbsent {
+		t.Fatal("delivery_run_jobs_failed is still installed after the index cutover")
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {

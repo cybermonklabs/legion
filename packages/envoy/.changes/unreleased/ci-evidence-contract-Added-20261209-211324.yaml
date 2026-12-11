@@ -11,6 +11,8 @@ body: |-
   JetStream KV handle. Nothing publishes a revision or answers a read request yet.
   Delivery's failed-job lists and root failing job include timed-out jobs.
   Delivery's SQL reads and deploy-run measures use the same conclusion-class table.
+  The replacement failed-job index builds before the superseded index drops concurrently in the
+  same release; the earlier release's failure-only read stays indexed.
 time: 2026-12-09T21:13:24Z
 custom:
     Issue: ci-evidence-contract
