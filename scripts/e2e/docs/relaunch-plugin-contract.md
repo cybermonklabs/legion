@@ -78,7 +78,7 @@ Each runs as a subtest of its own, so a row that fails does not keep the next fr
 
 ## Prerequisites
 
-It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` in `/usr/local/bin`, `/usr/bin` or `/bin`, and `/usr/bin/flock`: a role's `PATH` is the one its pod is told, the launcher's directory and then the image's, and the start wrapper names `flock` by its path.
+It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`: a role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` is in none of `/usr/local/bin`, `/usr/bin` and `/bin` (a `builds` Job keeps it under `/opt/node/bin`), the driver links the run's `node` into the adapter's own directory, which leads that `PATH`; the start wrapper names `flock` by its path.
 `LEGION_OMP_PATH` is required and names the Oh My Pi every role runs, an absolute executable; the script exports it as `LEGION_TEST_OMP`, the name the driver reads.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.
 The run's work directory, the driver's `TMPDIR`, must be outside `/legion`, `/opt/legion` and `/var/run/legion`: the adapter moves every path under those, and the driver refuses to start where its own files would be one, so a Legion issue pod, whose `TMPDIR` is under `/legion`, does not run it.

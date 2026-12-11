@@ -35,8 +35,9 @@
 # that first passed; its row in .github/e2e-scripts.json gives it 50 minutes.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk, bash, tar, bun (after
-# `bun install --frozen-lockfile` at the checkout's root), node and flock (/usr/bin/flock, and node
-# in /usr/local/bin, /usr/bin or /bin, where a role's PATH finds them) and python3, as
+# `bun install --frozen-lockfile` at the checkout's root), node, /usr/bin/flock and python3; a
+# role's PATH is the adapter's directory and then the image's, so where node is in none of
+# /usr/local/bin, /usr/bin and /bin the driver links the run's node into the adapter's directory, as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/relaunch-plugin-contract.sh

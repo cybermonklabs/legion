@@ -241,14 +241,6 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	if err != nil {
 		t.Fatalf("no bun on PATH, which every pod root links at /usr/local/bin/bun and pack-plugin.sh packs with: %v", err)
 	}
-	// The start wrapper's plugin check runs `node`, which a role finds on the PATH its pod is told
-	// (the launcher's directory, then the image's): on a host, in /usr/local/bin, /usr/bin or /bin.
-	if !slices.ContainsFunc([]string{"/usr/local/bin/node", "/usr/bin/node", "/bin/node"}, func(path string) bool {
-		_, err := os.Stat(path)
-		return err == nil
-	}) {
-		t.Fatal("no node in /usr/local/bin, /usr/bin or /bin, where a role's PATH finds the node the start wrapper's plugin check runs")
-	}
 	if _, err := os.Stat("/usr/bin/flock"); err != nil {
 		t.Fatalf("no /usr/bin/flock, which the start wrapper's install takes the bun cache's lock with: %v", err)
 	}
@@ -452,7 +444,31 @@ func buildContractProofAdapter(t *testing.T, root, work string) string {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the launch adapter from %s: %v\n%s", build.Dir, err, out)
 	}
+	linkRoleNode(t, filepath.Dir(binary))
 	return binary
+}
+
+// linkRoleNode gives every role the run's node. The start wrapper's plugin check runs `node`, which
+// a role finds on the PATH its pod is told: the directory of Tools.Legion first, then the image's
+// directories (sandbox's podPath), where the worker image keeps its node. A host whose node is in
+// none of the image's directories that a host has (/usr/local/bin, /usr/bin, /bin), as a builds
+// Job's under /opt/node/bin, gets a link to it in dir, the adapter's own directory, which leads
+// that PATH. The link is a file of the driver's, and the adapter rewrites nothing for it.
+func linkRoleNode(t *testing.T, dir string) {
+	t.Helper()
+	for _, image := range []string{"/usr/local/bin/node", "/usr/bin/node", "/bin/node"} {
+		if _, err := os.Stat(image); err == nil {
+			return
+		}
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatalf("no node in /usr/local/bin, /usr/bin or /bin, nor on PATH, and the start wrapper's plugin check runs node: %v", err)
+	}
+	if err := os.Symlink(node, filepath.Join(dir, "node")); err != nil {
+		t.Fatalf("link the run's node %s into %s: %v", node, dir, err)
+	}
+	contractProofNote("linked the run's node %s into %s, the directory that leads every role's PATH", node, dir)
 }
 
 // packContractProofPlugin packs pkg with scripts/e2e/lib/pack-plugin.sh into a directory of its own
