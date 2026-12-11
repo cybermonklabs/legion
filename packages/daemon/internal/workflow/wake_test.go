@@ -744,6 +744,9 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 // role works, and at step the role the plan names for the running step. Admitted and accepting
 // are the two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the
 // architect that owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
+// A fix running beside the step adds the implementer, once, after the role of the phase, in a
+// phase no role works as well (a held issue's fix runs on); and a fix beside a phase the
+// implementer works names it once.
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

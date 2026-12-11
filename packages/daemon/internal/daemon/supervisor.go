@@ -105,10 +105,20 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
-// claimInTurn finds another claim whose send or non-architect turn holds adoption of any of
-// copies. A fix's own copy and the task copy can be adopted independently; moving the task
-// copy still waits for its turns. An architect's turn can supervise a worker and does not hold
-// adoption, but its send, like every send, can be adopting and does hold it.
+// claimInTurn names a claim of issue other than except whose turn or send holds a phase task's
+// adoption of one of copies (supervise's Deps.IssueInTurn). An architect's live turn does not hold
+// adoption: it can supervise the phase while its worker runs. Every other role's StateWorking
+// does hold it. Every role's send in flight still holds it (supervise.ClaimView.SendInFlight):
+// the prompt is on its way and the adoption it goes behind may be rewriting the working copy now.
+// Without that guard two phase tasks to two roles of one issue each read the other as idle and
+// adopt together, and a turn's end wakes a held claim whose own next send has already started.
+// It counts only a claim whose published working copies include one of copies
+// (supervise.ClaimView.Copies): a fix's task that rewrites only the fix's own copy takes nothing
+// from a turn in the copy the issue's roles share, and an adoption of the shared copy takes nothing
+// from such a fix's turn, which writes nothing there; a task that moves the shared copy touches it,
+// so it waits for the turns there and its own turn holds their adoptions. A claim that serves no
+// task counts as the shared copy's, so an Envoy turn of any non-architect claim still holds an
+// adoption of it.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:

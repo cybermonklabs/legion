@@ -17,7 +17,9 @@ import (
 // open start keeps it (record.StepStart.PushBranch), an update round's ask names it
 // (UpdatePushes), the daemon keeps the head each push left (RecordBesidePush, basePush), and the
 // fix takes the commits from there before its one push to the task's branch. The daemon deletes
-// the branches once no step of the task can run again (queueBesideDelete).
+// the branches when the task moves past its steps with no hold (queueTaskEnd), or when a leave,
+// new generation or removal of the task queues its deletion (queueBesideDelete). A leave or new
+// generation defers that deletion until the last old start ends (queueDeletesAfterOldRuns).
 
 // UpdatePushes is where each role of issue key pushes at an update round's ask (supervise.UpdatePush,
 // the pod update's askRound): a step whose open start is bound to a branch beside a fix
@@ -133,8 +135,9 @@ func (e *Engine) queueBesideDelete(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // queueTaskEnd queues the deletion of the branches beside each fix w's task holds now
-// (queueBesideDelete) where no step of the task can run again because it moves into its retro with
-// no hold (transition, StartHeldRetro).
+// (queueBesideDelete) where the task moves past its steps with no hold (transition,
+// StartHeldRetro): into its retro on the older line, or its merge on the line of the retro
+// beside the merge.
 func (e *Engine) queueTaskEnd(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
 	if !w.Stored {
 		return nil

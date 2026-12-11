@@ -576,8 +576,25 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // skills/legion-worker/references/results.md says, even where its line is the one told already
 // and checks tells no role of it.
 //
-// Marked runs wake their readers through reportRuns instead. Unmarked runs keep the incoming
-// task-scoped wake: each current step's own claim, and the issue's own owner at acceptance.
+// On a task that takes a fix (record.Store.RunFixesCI) it wakes nobody itself: the listener's
+// report of the settlement (reportRuns) names each current reader, and the outbox wakes a released
+// one as it delivers the row. On every other task the settlement wakes the roles whose business it
+// is (settlementWakeRoles): the worker of each step that takes work (OpenStepsOf) of the task
+// whose branch the pull request is on (settlementReach, ownSteps), and, where that task stands at
+// the owner's acceptance in accepting, a step no worker runs, the architect that owns that
+// acceptance, which reads the settlement as the evidence its sign_off or its move back weighs.
+// No step of another task is woken by it. An issue of one task, a run with no plan rows, and a
+// pull request on a branch no one task of a plan of several holds wake the workers of each step
+// of the issue and the owner of any acceptance a task stands at, as before tasks held branches
+// of their own. Without that wake an approved issue whose checks settle after its architect's
+// pod was released waits until something else wakes the architect, since the outbox ends a role
+// message to a released role undelivered (the daemon's outbox.roleMessage). A head that settles
+// again as each of its checks finishes wakes the pod no second time, because the role's resume
+// is still open. A worker's wake's detail names what Legion itself does next for the task where
+// it acts next (ciNext, settlementDetail), the same act the role's report of the settlement
+// names; an architect's names the acceptance it owes (acceptanceSettled).
+// It answers each claim it woke, in the steps' order, none where it woke none: each such claim's
+// task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
@@ -626,7 +643,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if fact.StatusesUnread {
 		fact.Statuses = keptStatuses(*pr, fact.HeadSHA)
 	}
-	// Resolve roles to their current step claims before deduplicating the wake.
+	// The claim a role's wake brings back is the claim of the worker on that role's step
+	// (record.WorkerClaim, over one read of the issue's phases rows), which for the architect, whose
+	// row runs no step, is its own. A claim that works the steps of two of the roles is woken once.
 	workers, err := e.workersOf(ctx, tx, *issue)
 	if err != nil {
 		return nil, err
@@ -641,8 +660,11 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 			continue
 		}
 		asked = append(asked, worker)
-		// Workers must serve the current run. Acceptance belongs to the issue's own
-		// architect, whose claim need not serve the accepting task's generation.
+		// A worker is woken only while it serves the issue's current run. An architect's claim
+		// serves no run that says whether it owns the acceptance: a child's own architect is
+		// launched with no task (childArchitectStart) and hears its catch-up and its notices as
+		// notices, so it confirms no task of a run, and the issue's own architect is selected for
+		// acceptance without a generation check.
 		released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
 		if err != nil {
 			return nil, err

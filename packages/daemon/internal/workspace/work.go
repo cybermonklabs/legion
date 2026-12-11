@@ -394,6 +394,16 @@ func readWork(run func(args ...string) (string, error), jj, dir, revset string, 
 // holding jj's git lock of the clone, so the pod is kept. An error other than a missing directory
 // fails the recording, so the caller answers no read rather than one that says the disk holds no
 // work.
+//
+// A fix's working copy beside the issue's or a task's is snapshotted too (FixDir), with a read of
+// its working-copy commit run in it: an edit the fix's agent made after its last jj command is in
+// no commit until then, so a release that read only the task's copy would take the pod and the
+// edit with it, since the fix's copy is made again from its branch when the fix resumes. The
+// snapshot puts that edit in the fix's working-copy commit, which ReadWork's count then holds.
+// A stale working copy, the issue's, a task's or a fix's, is read as jj reads it: jj refuses it,
+// the read fails and the caller keeps the pod. The read never brings a stale copy up to date
+// (`jj workspace update-stale`): that moves an edit no jj command recorded off the disk into a
+// divergent commit that no working copy reaches and the count does not hold.
 func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) error {
 	command := func(args ...string) []string {
 		return append(append([]string{jj}, global...), args...)

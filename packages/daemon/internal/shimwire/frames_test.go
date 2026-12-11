@@ -696,7 +696,9 @@ func TestAnAdoptionNamesTheFixAndTheMove(t *testing.T) {
 	})
 }
 
-// An adoption names only a branch of an issue or of a task of one.
+// An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
+// own working copy being "": a branch of any other shape is refused, since the shim decides from it
+// which working copy the adoption is of.
 func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
 	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
 	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
@@ -713,7 +715,9 @@ func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
 	}
 }
 
-// A malformed start or reply is refused before either side acts on it.
+// The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
+// so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
+// daemon reads each as a commit id and nothing else (runtime.StartedAt).
 func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 	commit := strings.Repeat("c", 40)
 	for _, good := range []StartAtBranch{
@@ -761,7 +765,9 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 	}
 }
 
-// An adoption with no branch keeps the wire form of the release before that member.
+// An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
+// before the branch wrote, with no branch key, so a shim built before the key reads it as it always
+// has. releaseBefore is that release's line: its four members, in their order.
 func TestAFrameWithNoBranchIsTheFrameOfTheReleaseBefore(t *testing.T) {
 	const releaseBefore = `{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`
 	line, err := json.Marshal(AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000})

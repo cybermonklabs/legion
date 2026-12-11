@@ -24,7 +24,9 @@ type Prompt struct {
 	Message    string
 }
 
-// Adoption records the task's branch, identity, budget and the fix and move requested.
+// Adoption is one working-copy adoption the daemon asked the agent's side to perform: the
+// identity, the branch of the task whose working copy it is ("" for the issue's own), the
+// budget, the fix's commit, the fix's own branch and the task's move it named.
 type Adoption struct {
 	Identity  runtime.GitIdentity
 	Timeout   time.Duration
@@ -141,7 +143,8 @@ func (c *Conn) Shutdown(_ context.Context) error {
 	return c.failures["Shutdown"]
 }
 
-// AdoptWorkingCopy records the request and returns a scripted failure or its echoes.
+// AdoptWorkingCopy records the adoption with its members and answers a scripted failure, else the
+// echo a shim of this release gives (Echo).
 func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, adoption runtime.Adoption, timeout time.Duration) (runtime.Adopted, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

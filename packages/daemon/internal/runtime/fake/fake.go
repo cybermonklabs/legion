@@ -49,9 +49,10 @@ type Call struct {
 	Known    []runtime.Known
 	Grace    time.Duration
 	Identity runtime.GitIdentity
-	// Adoption names the task's branch and any fix or move.
+	// Adoption is AdoptWorkingCopy's: the task's branch, the fix's commit and the task's move it named.
 	Adoption runtime.Adoption
-	// Branch is the task's branch, also recorded in Adoption.
+	// Branch is AdoptWorkingCopy's branch: the task's whose working copy it adopts, "" for the
+	// issue's own, also recorded in Adoption.
 	Branch string
 	// Tree is CleanupTree's tree.
 	Tree string
@@ -283,7 +284,10 @@ func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", e
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", err) }
 
-// AnswerAdoptionsAsAnOlderShim makes adoptions answer without the fix and move echoes.
+// AnswerAdoptionsAsAnOlderShim makes every later AdoptWorkingCopy answer as a shim built before
+// an adoption named a fix's commit and the task's move: ok, with neither echo, whatever it was
+// asked, which is what the daemon reads as a pod its update round must replace. false puts back the
+// shim of this release, which echoes each member it is asked (Echo).
 func (r *Runtime) AnswerAdoptionsAsAnOlderShim(older bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -293,7 +297,8 @@ func (r *Runtime) AnswerAdoptionsAsAnOlderShim(older bool) {
 // FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
 func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
 
-// ScriptStartAtBranch sets the answer of later successful starts.
+// ScriptStartAtBranch makes every later StartAtBranch that does not fail answer started. Until a
+// test sets it, the answer is the zero StartedAt: nothing moved.
 func (r *Runtime) ScriptStartAtBranch(started runtime.StartedAt) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -826,7 +831,8 @@ func copyKnown(k runtime.Known) runtime.Known {
 	return k
 }
 
-// AdoptWorkingCopy records the request and returns its failure or the shim's echoes.
+// AdoptWorkingCopy records its call with the adoption's members and answers a scripted failure,
+// else the echo a shim of this release gives (Echo), else, told to answer as an older shim, none.
 func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, adoption runtime.Adoption) (runtime.Adopted, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -840,10 +846,13 @@ func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id ru
 	return Echo(adoption), nil
 }
 
-// FixDir is the directory the fake answers as the fix's working copy.
+// FixDir is the directory the fakes answer as the fix's working copy, where the shim of this
+// release answers workspace.FixDir of its own workspace: the fakes know no workspace.
 const FixDir = "/fake/workspace-fix"
 
-// Echo returns the echoes a current shim gives for the requested fix and move.
+// Echo is the answer a shim of this release gives an adoption that went through: FixDir for a
+// fix's commit, which a fix's own branch only rides with, and the commit itself for a move, each
+// only where the adoption named it.
 func Echo(adoption runtime.Adoption) runtime.Adopted {
 	var adopted runtime.Adopted
 	if adoption.FixFrom != "" {

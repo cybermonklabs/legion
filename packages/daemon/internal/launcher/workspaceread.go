@@ -36,10 +36,11 @@ import (
 // launcher answers the ordinary read alone, so a reply to AllHeads must affirm it
 // (shimwire.WorkspaceWorkResult.AllHeads, readWorkspace).
 
-// The read snapshots each working copy it reads, the issue's and each task's, which writes a
-// commit, and every jj command reads the user's, the repository's and the workspace's
-// configuration, which a role can write: a signing program for that write, a file monitor, a
-// template or revset alias that calls a signature's verifier or changes what the read counts. The
+// The read snapshots each working copy it reads, the issue's, each task's and their fix copies
+// (workspace.SnapshotTaskWorkingCopies), which writes a commit, and every jj command reads the
+// user's, the repository's and the workspace's configuration, which a role can write: a signing
+// program for that write, a file monitor, a template or revset alias that calls a signature's
+// verifier or changes what the read counts. The
 // launcher holds every role's launcher token, which no role may read. So the read is contained
 // twice over.
 //
@@ -54,9 +55,9 @@ import (
 // reads. So before jj runs in a working copy, the read runs the guards the daemon's own jj
 // commands run (workspace.GuardJJ): the working copy and the shared clone that the layout puts
 // beside it, and each such legacy file removed. It runs them on the issue's workspace before any
-// command, and on each task's working copy before the command that records it. A working copy the
-// guards refuse, or whose legacy file cannot be removed, is not read, and the daemon keeps its pod
-// as it keeps one whose read cannot be made. The snapshot still runs, so a change in a working copy
+// command, and on each task's and fix's working copy before the command that records it. A working
+// copy the guards refuse, or whose legacy file cannot be removed, is not read, and the daemon
+// keeps its pod as it keeps one whose read cannot be made. The snapshot still runs, so a change in a working copy
 // is counted (R5).
 //
 // Second, the guards and jj's read are two steps, and a role whose process runs beside the read —

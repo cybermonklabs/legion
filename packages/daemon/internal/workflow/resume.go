@@ -264,7 +264,8 @@ type phaseOwners struct {
 // the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
 // work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
 //
-// The phase's owners are the workers of the issue's steps that take work (OpenStepsOf), and the
+// The phase's owners are the workers of the issue's steps that take work (OpenStepsOf: each
+// running step that is not held and is no architect's), and the
 // implementer of its running fix, whose work is resumed as that fix's (resumeFix), on an issue in the
 // workflow whose tree is running — this generation of it, by the one rule every reader of that
 // question asks (record.RunningRoots, record.TreeRuns): its lifecycle stands open under the

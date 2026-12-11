@@ -1884,7 +1884,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
 // handed the retro twice.
 //
-// A marked merger is held to its work's entry in the same read (signOffEntryHolds).
+// A marked merger (supervise.Claim.SignOffMarked) is held to its work's entry too, read in the same
+// transaction (signOffEntryHolds): a task or a launch of merging it holds while the issue has moved
+// back out of merging and entered it again, signed off or not, is of no work its mark was written
+// for, so it is judged left at its admission and at the release of a parked launch.
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
@@ -2003,9 +2006,15 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 	return open, nil
 }
 
-// phaseRole puts the first task step taking work first at the pod start gate.
-// If no step takes work, a running fix's implementer is first; otherwise the gate falls back
-// to its normal role order. An unrecorded issue has no preferred role.
+// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's first
+// step that takes work (record.Issue.FirstOpenStep, which reads the running steps with the issue),
+// which the pod start gate puts first among the starts no request
+// raised — deaths, a roles container's restart, a pod an update round replaced.
+// An issue in a phase the architect works (admitted, accepting) has no phase worker, so the order
+// falls back to claim.Roles there unless a fix runs, whose implementer is then the first open
+// role. An issue the daemon does not record has no phase, and the answer is "" for it, as it is
+// for an issue no step of which takes work with no fix running. The gate orders one role first,
+// so of several running steps the first in task id order is its.
 func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
 	issue, err := w.recordedIssue(ctx, key)
 	if err != nil {
@@ -2929,10 +2938,12 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // (outboxWake). Whether an issue still holds its workspace, which a repository kept for an
 // unrecorded issue is answered while (keptRepository), is read from the runtime (workspaceHeldBy),
 // and so is the rule the end of an issue's pod runs the rename pass under, the outbox's podEnded,
-// which also drops that repository (podEndsOn). The outbox reads each role's update-round push
-// through updatePushes and publishes an ask only while that push matches the ask.
-// Merge-forward messages are judged by the running engine's deployment; a runtime with no
-// engine leaves the outbox the zero deployment.
+// which also drops that repository (podEndsOn). The outbox reads where each role pushes at an
+// update round's ask through the same read the sweep's ask is written from (updatePushes), so it
+// publishes an ask only while the role's push is the one the ask names (the outbox's updateAsk).
+// The outbox judges each queued merge-forward message by the deployment this runtime's running
+// engine holds (workflow.Engine.Deployment), whichever daemon wrote the row; a runtime a test
+// builds with no engine leaves the outbox the zero deployment.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),

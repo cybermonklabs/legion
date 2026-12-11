@@ -139,8 +139,11 @@ func (w *workflowRuntime) queueMergeStateFollow(follow *record.PullRequest) {
 // `unknown`, and the fact that asked for it can have moved the head off the one the follow would
 // read. Of two follows of one pull request, the later one's stands. A runtime with no reader records
 // nothing.
-// mergeStateRequest carries the follow and whether the task has a fix. The latter survives a
-// failed record read, which otherwise cannot determine whether the fix needs bounded retries.
+// mergeStateRequest is what a pull request in mergeStateQueued asked for: follow is the pull
+// request its ladder hands to the reads of its base, or nil for a climb, and hasFix says whether
+// the pull request's task has a fix (workflow's askMergeState, mergeForwardAfterFix;
+// readIssuesAtStart), which scopes a climb's bounded retries after a failed read of the record
+// (climbMergeState).
 type mergeStateRequest struct {
 	follow *record.PullRequest
 	hasFix bool
@@ -246,7 +249,8 @@ type mergeStateRun struct {
 // mergeStateLadder runs read's ladder: it climbs (climbMergeState) - or, when follow names a pull
 // request, hands it to its base's reads at once instead (queueMergeStateFollow) - hands the pull
 // request a climb ended on `unknown` for to its base's reads (followOnBase), and climbs again for
-// as long as another climb is requested, then removes the running mark.
+// as long as something asked for another climb (mergeStateEnds); it leaves read unmarked as running
+// when it returns.
 func (w *workflowRuntime) mergeStateLadder(ctx context.Context, read pullRead, req mergeStateRequest) {
 	follow, hasFix := req.follow, req.hasFix
 	for {
@@ -265,8 +269,11 @@ func (w *workflowRuntime) mergeStateLadder(ctx context.Context, read pullRead, r
 	}
 }
 
-// mergeStateEnds removes the running mark unless another request arrived while the climb ran.
-// Its second answer is the fix context of that next climb.
+// mergeStateEnds says whether read's ladder ends here, and is the one place the mark is taken off:
+// it ends unless a request arrived while the climb ran and ctx is still live, and it is read under
+// the lock readMergeStates marks under, so a request made during the last read is either marked
+// before this reads it - and climbs - or arrives after the mark is gone and starts a ladder of its
+// own. Its second answer is the fix context of that next climb.
 func (w *workflowRuntime) mergeStateEnds(ctx context.Context, read pullRead) (bool, bool) {
 	w.mergeStateMu.Lock()
 	defer w.mergeStateMu.Unlock()
@@ -398,7 +405,10 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, read pullRead, ha
 	}
 }
 
-// climbWait ends early when a new request arrives, so the ladder can read that request at once.
+// climbWait waits wait before a climb makes again the read of the record that failed
+// (climbMergeState), and says whether to make that read: false once a request for a read of the
+// pull request has arrived, before the wait or during it, since the ladder then climbs at once
+// (mergeStateEnds), and false when ctx ends.
 func (w *workflowRuntime) climbWait(ctx context.Context, read pullRead, wait time.Duration) bool {
 	w.mergeStateMu.Lock()
 	run := w.mergeStateRunning[read]

@@ -173,12 +173,17 @@ func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository, rol
 	return workingCopyAtSend(task, key, repo, role, e.cfg.WorkspaceDir)
 }
 
-// FixWorkingCopyAtSend rewrites the kept task's copy line to the fix copy beside that task's
-// workspace, including task-specific branches.
+// FixWorkingCopyAtSend is WorkingCopyAtSend for the task of a fix (supervise.Delivery.Fix), whose
+// working copy line names the fix's own working copy beside the task's (fixTask, fixDirAt): the
+// line written again names that copy beside the workspace the process the task goes to works,
+// including task-specific branches.
 func (e *Engine) FixWorkingCopyAtSend(task, key string, repo ghrepo.Repository, role claim.Role) string {
 	return workingCopyAtSend(task, key, repo, role, fixDirAt(e.cfg.WorkspaceDir))
 }
 
+// workingCopyAtSend is task with the working copy line of its kept working copy
+// (keptWorkingCopy: the issue key or a task's <KEY>.<part>) written again under the directory
+// dir gives that name on repo (WorkingCopyAtSend, FixWorkingCopyAtSend).
 func workingCopyAtSend(task, key string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) string {
 	name := keptWorkingCopy(task, key)
 	line := workingCopyAt(name, repo, role, dir)

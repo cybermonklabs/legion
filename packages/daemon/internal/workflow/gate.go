@@ -1673,7 +1673,8 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
 	// record of the news its opening settles (record.RunningStep.RunsAsAgent), so a held step names
 	// nobody, and neither does a member's step of the architect, since accepting is an architect's
-	// own.
+	// own. The implementer of a fix that runs beside that phase's step is told too (FixWork):
+	// the fix's work is the member's task as well, without settling another step's news.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	fixOf := make(map[string]claim.Role, len(members))
 	for _, member := range members {

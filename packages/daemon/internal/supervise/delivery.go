@@ -315,7 +315,13 @@ type Delivery struct {
 	// release before this one, an operator or a delivery the release before stored can be, is sent
 	// with the daemon's sentences naming no commit and no entry at its end.
 	RoundNamed bool
-	// Fix and its adoption members are persisted so a restart resumes the same fix.
+	// Fix is the fix of the issue's task this task is of, from the start that queued it
+	// (RequestDeliver.Fix), 0 for a task of no fix. FixFrom is the head the fix's working copy is
+	// made at and FixBranch the fix's own branch (claim.BesideBranch), which only a fix's task
+	// names, and MoveTo the head the task's working copy moves to before the task, "" for none. The
+	// send's adoption names them (adopt), and a shim that answers no echo of one it was asked holds
+	// the task (runtime.ErrAdoptionUnsupported). They are persisted with the delivery, so a restart
+	// sends the same adoption.
 	Fix       int
 	FixFrom   string
 	MoveTo    string
@@ -1405,7 +1411,16 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// Both adoption and a start at the branch wait for work in each copy they rewrite.
+	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
+	// held the same way, whatever adopts answers: the start moves that one working copy too, and
+	// the branch moved whether or not this daemon mints the role's identity. The hold is scoped to
+	// each working copy the task's adoption rewrites (copiesOf): a fix works a copy of its own
+	// beside the shared one, so a fix's task that rewrites only that copy waits for no turn in the
+	// shared copy where the claim's shim said in its hello that it makes that copy
+	// (runtime.Conn.MakesFixCopy), and a task of the shared copy waits for no turn of such a fix,
+	// which writes nothing there. A fix's task to a shim that said nothing, which adopts the
+	// shared copy whatever the task names, and a task that moves the shared copy (Delivery.MoveTo),
+	// fix or not, rewrite the shared copy and wait for turns there.
 	if m.adopts(*p) || p.StartAt.owed() {
 		if m.awaitsNewerShim(*p) {
 			return nil
@@ -2403,7 +2418,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	d := *m.claim.Pending
 	token, issue, generation, role, loc := m.claim.Token, m.claim.Issue, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting, starting := m.adopts(d), d.StartAt.owed()
-	// Snapshot the holder under the lock; the send's goroutine reads no machine state.
+	// The claim the hooks of the issue's mark are asked with (Deps.BranchStarted), taken here under
+	// the lock as the rest is; only a task that starts the working copy asks them.
 	var holder Claim
 	if d.StartAt.Set() {
 		holder = m.current()
@@ -2421,8 +2437,11 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	m.goroutines++
 	go func() {
-		// The start, mark, adoption and prompt share this context, in that order.
-		// Only the send's outcome writes the machine, under its decision lock.
+		// The send runs on a goroutine of its own, so its read of the issue's mark, its start at the
+		// branch, its write of the mark, its adoption, its prompt and its outcome's decision share
+		// one fresh context, one after another. The goroutine holds no lock of the machine, so it
+		// reads only what this decision took of the claim and writes nothing of the machine:
+		// its outcome reaches the machine as an event, whose decision holds the lock.
 		working := m.worker()
 		var err error
 		var started *runtime.StartedAt

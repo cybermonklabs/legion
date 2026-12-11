@@ -85,6 +85,8 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 	return m.adoptionHeldByTurn(ctx, delivery)
 }
 
+// adoptionHeldByTurn holds the adoption while another claim has a turn or send in a working copy
+// this adoption rewrites (copiesOf), if any.
 func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery) (bool, error) {
 	other, inTurn := m.issueInTurn(m.copiesOf(delivery))
 	if !inTurn {

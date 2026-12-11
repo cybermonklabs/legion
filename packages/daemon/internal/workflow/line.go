@@ -643,9 +643,15 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.Ta
 	return returned, false, nil
 }
 
-// mergerReturnStops says whether the merger's backward move returns a marked task with no
-// implementation step to implementing or a task step. No implementation can take that work,
-// so the transition stops the task instead. A return to the retro does not stop it.
+// mergerReturnStops says whether a move of w's task on trigger from where issue stands to target
+// is the merger's return of a task that takes a fix (record.Store.RunFixesCI, the fix rule's one
+// read of the run's mark) and has no implementation step (noStepTakesTheWork): a move back from
+// merging to implementing, the phase the merger's prompt names, or to a step of the task's line.
+// No step can take the work back, since only an implementation step changes it, so the task stops
+// as a task with no step to return to: the merger decides a failure during the merge, and its
+// return of such a task ends in that stop. Neither the merge nor the task need hold a row of
+// implementing for it: the stop moves the task nowhere. A move back to the retro, which a parent
+// makes, returns the work to no step, and a task whose run takes no fix moves as it did before.
 func (e *Engine) mergerReturnStops(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, target record.TaskPlace) (bool, error) {
 	if trigger != TriggerBackward || issue.Phase != phase.Merging || !noStepTakesTheWork(w) {
 		return false, nil

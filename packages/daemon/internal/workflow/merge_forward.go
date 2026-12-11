@@ -68,8 +68,11 @@ import (
 // them, as each row of the ask that states its reason does later (mergeForwardMessageOf), so the
 // role reads which checks the merge is asked for. The move into a phase
 // decides with no rules, which never answers that why, and passes none (mergeForwardOnEntry).
-// While a fix holds the task's branch (fixHoldsBranch), the conflict waits for its way: no
-// other worker is asked to push there. mergeForwardAfterFix requests a fresh read afterward.
+// While a fix of the task holds the task's branch (fixHoldsBranch) nothing else pushes there, so
+// the conflict waits: the record keeps the conflicting head, as it keeps one that needs no merge
+// yet, one line says why, and nobody is asked or told; the way after the fix reads the conflict
+// again (mergeForwardAfterFix). An ask of the head that a fix took as its own (record.MergeForward.Fix)
+// is no ask once that fix no longer holds the branch, so a read of the same head asks again.
 func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, why record.ConflictWhy, checks []string) error {
 	at := record.StandsAt(issue)
 	place, _ := w.placeIn(record.PlacedAt(issue))

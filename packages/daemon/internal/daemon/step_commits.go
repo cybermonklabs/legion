@@ -14,7 +14,8 @@ import (
 // where it has one (its startStep and endRun): a start before the issue has a pull request names
 // no commit, and neither does an end that no review decision or completion named a commit for
 // while the task has no head. A fix's run names its check on each record, whatever commits it
-// names.
+// names. A run that takes a fix and one that does not name their commits alike, so every release
+// that records a commit publishes it.
 
 // stepCommitsDroppedLine is the one line that says Dispatch refused the commits of a step record
 // for good after it took the record's own write: the record stands in Dispatch, with its

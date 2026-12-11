@@ -35,8 +35,12 @@ const (
 // each check that does not pass with why, as the implementer's task and the architect's notice name
 // it. A judgement with neither passes.
 type testingJudgement struct {
-	// Waiting names each check with no conclusive state. CI with no result waits only at
-	// the current head of a run that does not take fixes.
+	// Waiting is each check whose state is not conclusive: one with no state, which may yet name
+	// the case of a CI job, so a judgement that leaves those out leaves it out only once its
+	// state does; or, in a run that takes no fix, one a CI job runs whose job is not known to have
+	// ended at the head, or whose end Dispatch could not read (cicase.NotEnded), while its state
+	// names no result (no_result, read_failed) and the pull request has not moved away from the
+	// tested head.
 	Waiting []string
 	// Failing is each check judged that does not read yes and that the move does not wait for,
 	// with its state and reason. A CI check that would wait at the current head instead fails at
@@ -53,9 +57,26 @@ type testingJudgement struct {
 // job's case (ci_case) there.
 //
 // leaveCI leaves out each check a CI job runs, the one whose held state names its job's case,
-// whatever its state: a marked run's fix or end hold judges CI instead. An unmarked run reads
-// every check. CI whose end is unknown waits at the current head; at a former head it fails
-// with movedTo, since Dispatch's reconcile pass reads only the current head.
+// whatever that state is: its failure is the fix's or the owner's (fixRule), or reaches the
+// implementer by its own message where no fix takes it (tellCIFailure), and the end of the task
+// holds it until it passes at the task's head (retroHold), so the testing step judges only the
+// checks that no CI job runs. The move passes it for a run that takes a fix alone
+// (record.Store.RunFixesCI, decideTesting): a run that takes none has no fix to answer such a
+// failure and no hold at its end to catch it, so it reads every check, the ones a CI job runs
+// among them.
+//
+// Reading every check, one a CI job runs whose job is not known to have ended at the head waits
+// as well while its state names no result: no_result, or read_failed where Dispatch could not
+// read the job. A job is not known to have ended where it has not, or where Dispatch could not
+// read its end (cicase.NotEnded: its run has not concluded, no run of its name is on the head,
+// Dispatch holds no head to read at, GitHub did not answer, a result of the job named no repository
+// Dispatch could resolve, or the read had not started when its batch's bound ended), or where its
+// case is one this daemon does not know, which a Dispatch released after it can publish
+// (cicase.Known). At the current head the move sends such a check back only once its job ended
+// there without a pass. If movedTo is set, the pull request is at that different head, and the
+// move reads the waiting CI check as not passed: Dispatch's CI reconcile pass reads only the
+// current head, so the result at the tested head may never come. No state at movedTo counts here.
+// A fail or a pass and a fail is a fail whatever its CI run says.
 //
 // Every other state of a check judged is conclusive, and one that is not yes fails: a fail, a pass
 // and a fail, and a state Dispatch published because a read it needed failed (read_failed) of a
@@ -156,10 +177,34 @@ func rowStepOf(w Walk) (string, int) {
 // came with its completion (api's handoffRecord), and a read of the issue's event log the move
 // needs is the daemon's, asked for once the completion commits (askFirstStates).
 //
-// A completion must name a tested head and its optional serial must be present. The move waits
-// for every event from serial 1 through that fence, and reads only the task's tested head.
-// A marked run leaves CI to its fix and end hold; an unmarked run reads every check.
-// Only a wait at completion notifies the owner; later state and head events decide again.
+// The route refuses a completion of testing that names no head, and one whose test record carries
+// no check states serial (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED). If such a row
+// reaches the move, it reads no state, moves nothing and sends no notice; the completion's
+// committed fact warns once. With a tested head and a serial the move waits until the daemon
+// holds every state event of the issue from serial 1 through the record's
+// (record.Store.StatesFenceReached), since each event the tester's results caused has a serial at
+// or below it: below that fence the states held may be the ones from before those results, or
+// lack a state an earlier event set and no later one replaced. A wait at the tester's completion
+// where the daemon holds no serial 1 asks for a read of the issue's event log (askFirstStates). At
+// the fence it decides only once every check it reads holds a conclusive state there
+// (judgeStates: the checks that no CI job runs in a run that takes a fix
+// (record.Store.RunFixesCI), and every check, those a CI job runs among them, in a run that
+// takes none): a head with no set held, or a check the judgement waits for, a check with no
+// state among them, moves nothing, whatever the other checks read, since a later state of the
+// waiting check changes what the task must name. The move reads only the tested head, even when
+// the pull request records a different head; a CI check that would otherwise wait there does not
+// pass and names the new head. Then every check it reads passing moves the task on to its next
+// step, and the step the completion named for its task to return to (row.ReturnTo) is not used,
+// which the log says once, when the pass moves the task out of testing. Otherwise the work goes
+// back, the task naming each check it reads that does not pass with its state and its reason: to
+// the step the completion named (namedReturn), or, where it named none, by the walk's default,
+// the first implementation step before the tester (transition's returnOf), implementing for a run
+// with no plan rows. Each wait and each move back is one testingMove, which writes the words of
+// the task of the step the work goes back to and the architect's notice and the notice's fields
+// from the same values. atCompletion is whether the tester's completion is the fact deciding:
+// only that one tells the architect of a wait, in one phase-finished notice that names what the
+// move waits for, so each later check state or pull request head change that leaves the move
+// waiting tells nothing more.
 func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, atCompletion bool) error {
 	issue := s.issue
 	repo, head := testedHead(issue, row, pr)
@@ -195,6 +240,9 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 	if err != nil {
 		return err
 	}
+	// A run that takes no fix reads every check, the ones a CI job runs among them: nothing opens a
+	// fix for a CI failure of such a run and no hold at its end waits for the check to pass
+	// (retroHold), so leaving those checks out would end its task with no step that read them.
 	fixesCI, err := e.store.RunFixesCI(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
@@ -360,8 +408,17 @@ func (e *Engine) askFirstStates(ctx context.Context, tx pgx.Tx, issue string) er
 }
 
 // logTestingMove logs `workflow: the testing move decided` once the fact commits, from the move
-// the agent's objects are written from, including a move held before its next step. Stops log
-// their stop instead. A later event that leaves the move waiting logs nothing more.
+// the agent's objects are written from: transition calls it for the tester's moves back and on
+// (TriggerTesterFailed, TriggerTesterPassed) once the move's row is chosen, with the phase moved
+// to, its head and why.Testing, before a hold of the parent's children or of its retro takes the
+// start's place, so a held move logs it too; and testingWaits calls it, at the completion, with
+// waits, the wait's head and the move it gives notice. Its attributes are issue, head, move,
+// and, only where m is set, waits_for, waiting and failing (the ids of m's failing checks), so a
+// move with no testingMove logs no check and reads no field of a nil m. A task that stops at the
+// fail, since no step before the tester can take the work, logs its stop instead (stopUnreturned).
+// Beside this line decideTesting logs two of its own, each of the step the tester's completion
+// named (row.ReturnTo): that a pass leaves it unused, and, in namedReturn, that a fail finds it no
+// step the task can go back to now.
 func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m *testingMove) {
 	args := []any{"issue", issue, "head", head, "move", move}
 	if m != nil {
@@ -385,10 +442,26 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // event log applies the event again (the boot's catch-up, or the one the testing move asks for
 // where it holds no serial 1, askFirstStates).
 //
-// An accepted state or set change prompts the task's current CI readers. An unmarked run's
-// new failed CI state tells its implementer, except during catch-up, which tells only failures
-// left standing. The event then decides each completed tester's move, even when unreadable:
-// its serial may complete a fence. A changed PR head also decides a former-head wait again.
+// A newer state of a check a CI job runs that says its job ended at the head without a pass
+// (ciJobFailed), where the state the daemon held there before said no such failure, is told to the
+// implementer at once, in the same transaction (tellCIFailure): the failure does not wait for the
+// tester's or the reviewer's step to end, and it moves nothing. The boot's catch-up of check states
+// (CatchingUpStates) is told nothing here, since a later event of the same catch-up can replace
+// the failure; it tells each failure that stands once its events are applied
+// (TellStandingCIFailures).
+//
+// What the daemon holds at the head is read before the writes, and each write's answer is kept, so
+// an accepted change (acceptedChange of the check's state, acceptedSetChange of the head's set)
+// gives each current reader of a task that takes a fix one prompt to read Dispatch again
+// (promptReaders). A higher sequence with the same content changes nothing, and a lower one the
+// store refused tells nothing.
+//
+// After the tester has completed, the event decides the testing move again (redecideTesting),
+// whether or not it names a head: its serial can still be the one the fence waits for. A
+// changed pull request head also decides the move again, since a wait for CI at a former head can
+// no longer rely on Dispatch's CI reconcile pass. Before the tester completes, or outside
+// testing, the event is held and this handler makes no testing move. applyAndFix still applies
+// the fix rule after the handler, so a new CI state can start a fix beside another step.
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil || issue == nil {

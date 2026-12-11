@@ -93,10 +93,20 @@ type Runtime interface {
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
-	// AdoptWorkingCopy hands the task's working copy its role's identity, in the place the
-	// copy lives. Adoption names its branch and any fix or move; Adopted echoes each act.
+	// AdoptWorkingCopy hands the working copy of the task whose branch is adoption.Branch ("" for
+	// the issue's own) the git identity its commits are authored with, in the place the working copy
+	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
+	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
+	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
+	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
+	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy). adoption names, where
+	// it names them, the commit a fix's working copy starts from and the commit the task's working
+	// copy moves to first; the answer is the shim's echo of each member it acted on (Adopted), which
+	// a shim built before them never gives (ErrAdoptionUnsupported is the caller's to raise).
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, adoption Adoption) (Adopted, error)
-	// StartAtBranch starts the issue's working copy at its branch for its next change.
+	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
+	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
+	// refusal of the shim's own is ErrStartAtRefused.
 	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon

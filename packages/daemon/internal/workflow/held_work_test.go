@@ -34,8 +34,9 @@ var heldWorks = []heldWork{
 }
 
 // heldBeneath is the open issue beneath a parent held for its children: the transition writes
-// that hold only while a hold on the parent's acceptance holds it (retroHeld), here an issue
-// beneath it in the workflow, and the last one's leave starts the retro.
+// that hold only while a hold on the parent's acceptance holds it (retroHeld, which retroHold
+// reads first), here an issue beneath it in the workflow, and the last one's leave starts the
+// retro.
 const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }

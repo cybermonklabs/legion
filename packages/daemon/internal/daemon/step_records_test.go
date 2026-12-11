@@ -515,9 +515,14 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackFixBesideSteps runs the fix migration's header transaction first, before the ways back
-// of the tables it extends. Its version row is removed so roll-forward adds its own fields again;
-// the shipped start/end commit columns and keys belong to rollBackStepCommits, not this one.
+// rollBackFixBesideSteps runs the way back of the release that starts a fix beside the other steps
+// (migrations.WayBack of migrations.FixBesideSteps), with <PROJECT> the run's project, as an
+// operator runs it with the daemon stopped. That release stands above both releases this rig rolls
+// back, and its migration adds columns to step_starts and plan_tasks, whose ways back drop and
+// recreate them, so a rollback past it runs this one first (docs/kubernetes.md): left recorded, its
+// migration would never run again, and the roll forward would leave those tables without its
+// columns for every daemon of the database. The shipped start/end commit columns and keys belong
+// to rollBackStepCommits, not this one.
 func (r *stepRecordsRig) rollBackFixBesideSteps() {
 	r.t.Helper()
 	block, err := migrations.WayBack(migrations.FixBesideSteps)
@@ -528,9 +533,10 @@ func (r *stepRecordsRig) rollBackFixBesideSteps() {
 }
 
 // rollBackStepCommits runs the way back of the step commits, in the header of the migration whose
-// name ends _step_commits.up.sql, as an operator runs it with the daemon stopped, first of every
-// way back of the rollback, since its release reached main after every other release whose way
-// back the rollback runs (docs/kubernetes.md, docs/rollbacks/20261208143936_step_commits.md): it
+// name ends _step_commits.up.sql, as an operator runs it with the daemon stopped, after
+// rollBackFixBesideSteps and first among the shipped releases' ways back, since its release
+// reached main after every other shipped release whose way back the rollback runs
+// (docs/kubernetes.md, docs/rollbacks/20261208143936_step_commits.md): it
 // takes the keys startCommit and endCommit off each queued step record and off each kept start
 // (step_starts.record), drops step_starts.start_commit and step_starts.end_commit and deletes its
 // version row, so the roll forward adds the columns again. It touches nothing any way back after

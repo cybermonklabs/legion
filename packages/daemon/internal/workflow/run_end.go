@@ -432,11 +432,15 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			stood = *now
 		}
 		// The run's own walk, at its generation, names the phase its place is the step of, so the
-		// End on the run's own task and generation, even after a later plan removed it.
+		// end is written for the step of that run's plan, whichever run the issue stands in now:
+		// the walk of the run's task, read on its scope (scopeOrNoPlan).
 		stood.Generation = row.Generation
 		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
 		stood, w := ran.issue, ran.walk
 		stood.Hold = nil
+		// A run of an earlier generation is over, and so is that run's fix, which takes no way
+		// (dropFixWay): the new generation judges its head again. A second run of the task that ends
+		// here finds that fix's way taken, and dropFixWay leaves it as it is.
 		if onPlan && now != nil && row.Generation != now.Generation {
 			if err := e.dropFixWay(ctx, tx, stood, w, ""); err != nil {
 				return err
@@ -460,8 +464,16 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 	return e.queueDeletesAfterOldRuns(ctx, tx, runs)
 }
 
-// queueDeletesAfterOldRuns queues each requested deletion only after the task's last old start
-// ends. A start still open can still push; a later leave or new generation asks again.
+// queueDeletesAfterOldRuns queues each deletion a leave or a new generation asked for, once this
+// fact's settle has ended every open start of that task at the generation that asked. The old
+// generation's agent can push until its own start ends, so dropFixWay asks for the deletion and
+// queues none. Where a start of that task is still open, this queues nothing and says so, and the
+// next leave or new generation of the task asks again. A deletion it queues leaves the fact's ask:
+// one fact settles more than once (a start's settle, settleStart, then the fact's own), and a later
+// settle that read the ask again would find a start the fact opened since, such as the retro a
+// close opens, and say it queued nothing. A deletion the task's own end queued already
+// (queueTaskEnd) is queued again here, naming the same branches, which the second row deletes as
+// the first did (TestALeaveOfATaskInItsMergeQueuesItsDeletionAgain).
 func (e *Engine) queueDeletesAfterOldRuns(ctx context.Context, tx pgx.Tx, runs *factRuns) error {
 	for task, issue := range runs.deleteAfterOldRuns {
 		starts, err := e.store.StepRuns(ctx, tx, []string{task.issue})
@@ -522,8 +534,10 @@ type issueReader func(key string) (*record.Issue, error)
 // root is read. A run is over when its issue has no record, or the task of its run stands at
 // another place on the walk of its run or in another generation (standingStep, on the copy of the
 // issue read for that task, scopeOrNoPlan, which a task its plan no longer holds has none of, and
-// which a task its plan holds stands in no step of); when a start of its place begins; or when its
-// tree's root lingers, unless it is a merge that can still land in that linger (mergeCanLand, whose
+// which a task its plan holds stands in no step of), but not the run of the step the task's running
+// fix runs again, which stands beside the issue's own step until the fix ends it (fixRunsAt);
+// when a start of its place begins; or when its tree's root lingers, unless it is a merge that can
+// still land in that linger (mergeCanLand, whose
 // closed lingers runs holds). One run is none of these whatever the issue's standing: the retro of
 // a run whose retro after the close is open (record.RunRetro.Open), which runs after the issue left
 // its phases, at the run it is of, while the tree lingers, and ends by its report, its bound or a
@@ -548,7 +562,8 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 // runOverByStanding is runOver's rule of now, run's issue as it stands: it stands in another
 // generation, or the task of run stands at another place on the walk of its run, read on the copy
 // of now read for that task on stored, the plan of run's generation (scopeOrNoPlan), or its tree's
-// root lingers and run is no merge that can still land in that linger.
+// root lingers and run is no merge that can still land in that linger. A run at the place the
+// task's running fix runs again stays open while that fix runs there (fixRunsAt).
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, stored *record.StoredPlan,
 	read issueReader) (bool, error) {
 	if now.Generation != run.generation {

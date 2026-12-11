@@ -134,25 +134,42 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	return nil
 }
 
-// catchUpBefore holds the states at each repository/head before this traversal first applied an
-// event there. It survives page retries and page boundaries, so a later pass replaces an earlier
-// failure before the catch-up tells the implementer what remains.
+// catchUpBefore is what the daemon held of one issue's checks at each head the issue's catch-up
+// read state events of, read before the catch-up applied the first of them there, by repository
+// and head. It outlives pages and retries of the issue's catch-up within one boot
+// (catchUpCheckStates), so a retry after the events applied still tells the failures they left
+// standing, and a later page's pass replaces an earlier page's failure before anything is told.
 type catchUpBefore map[statesHead]workflow.StatesAt
 
 // statesHead is one head of one repository, a key of catchUpBefore.
 type statesHead struct{ repo, head string }
 
-// caughtUpState is one decoded state event of an issue's log.
+// caughtUpState is one state event of an issue's log the catch-up applies: its sequence and its
+// decoded fact.
 type caughtUpState struct {
 	seq  int64
 	fact intake.Fact
 }
 
-// catchUpIssueStates reads key's event log on from progress a page at a time, each page under
-// readWithRetries, retaining incoming page progress and serial/cursor fencing across retries.
-// Once the traversal ends or passes over an unreadable page, it tells only the failures the
-// applied events leave standing. A boot interrupted before that transaction can leave a failure
-// untold: the next boot already holds it when it reads before.
+// catchUpIssueStates reads key's event log on from progress a page at a time, each page under the
+// retry rule of every boot catch-up (readWithRetries), so each page read and the applications of
+// its events have a deadline of their own, and what a page applied is kept, in the cursor and in
+// progress, whatever a later page meets. It returns after the log's last page, when readWithRetries
+// passes over the issue, or with the error that fails the boot's attempt, progress then holding
+// the page the retry reads next. Outside the boot, readIssueStates runs it, and readCheckStates
+// retains transient failures for another read after a delay.
+//
+// A live state event tells the implementer of a failed CI job at once (workflow's checkState).
+// Here a later event of the same log can replace that failure: a failure and then a pass of the
+// same check, both appended while the daemon was down, or read again after a way back reset the
+// cursor. So the events apply under workflow.CatchingUpStates, which tells nobody, and once the
+// traversal ends or passes over an unreadable page the engine tells each failure that stands and
+// was not held before (workflow's TellStandingCIFailures), in its own retried transaction after
+// the pages' cursor writes. progress.before is what the daemon held at each head the events name
+// before the first of them applied (catchUpBefore); a head this attempt reads that before does
+// not hold yet is read before any event of it applies (readStatesBefore). A boot that stops
+// after the events applied and before that transaction commits leaves those failures untold:
+// the next boot holds them already when it reads before.
 func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, key string, progress *checkStatesProgress) error {
 	for {
 		more := false
@@ -185,21 +202,37 @@ func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, key string, pr
 	return err
 }
 
-// catchUpStatesPage applies one page of key's event log and raises its cursor before advancing
-// progress. The traversal's pre-application states survive the page (catchUpBefore).
+// catchUpStatesPage reads the page of key's event log after progress.after, applies every
+// check.state_changed event in it, raises the cursor to the page's last sequence, or to just below
+// the lowest sequence of a state event the next boot reads again, and only then moves progress past
+// the page, so an attempt that ends before that reads the same page again. It says whether the log
+// may hold more events after the page. The traversal's pre-application states survive the page
+// (catchUpBefore).
 //
 // It treats each event as the live Dispatch consumer does. An event of any other type is passed
 // over before it is decoded: the issue's other events are the live consumer's and the asks'
-// catch-up's. An event with unreadable identity is poison. A readable identity with unreadable
-// contents holds only its serial; an unknown state word holds neither state nor serial and
-// leaves the cursor below the event for the next boot. A failed application also holds back the
-// cursor, but does not stop later events or pages. These are the live decoder's rules.
-// Events apply under CatchingUpStates so only the failures left standing are told afterward.
+// catch-up's. A state event with no readable identity is logged and passed over for good, since
+// the live consumer terminates it as poison and the decoder cannot tie its serial to the issue.
+// If the identity reads but the rest does not, the catch-up applies the same serial-only fact as
+// the live consumer: the serial counts toward the fence without changing any set or state. An
+// otherwise readable state event with a state word this release does not know
+// (intake.ErrUnknownCheckStateWord) leaves its serial unheld and holds the cursor just below it.
+// Each boot reads it again; once a release reads the word, it holds the state and serial and
+// decides the move again. If a fact fails to apply — the handler's error, or the database's —
+// the error is logged and the rest of the log is still applied. The cursor stays just below that
+// event, so the next boot reads it again, as the live consumer retries it until it applies.
+// That matters once an outage outlasts the notification stream's retention, when the event log
+// is the only place the event is still held. Either event holds only the cursor: progress still
+// moves past the page, so this boot, a retry of its attempt included, reads and applies the pages
+// after it. Only the attempt's own end (ctx) stops it. Events apply under CatchingUpStates so only
+// the failures left standing are told afterward (catchUpIssueStates).
 func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, progress *checkStatesProgress) (bool, error) {
 	page, err := w.dispatch.EventsPage(ctx, key, progress.after)
 	if err != nil {
 		return false, fmt.Errorf("read the events of %s after %d: %w", key, progress.after, err)
 	}
+	// again is the lowest sequence of a state event the next boot reads again, on this page or an
+	// earlier one, 0 for none.
 	again := progress.again
 	readAgain := func(seq int64) {
 		if again == 0 || seq < again {
@@ -262,7 +295,9 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	return page.More, nil
 }
 
-// readStatesBefore reads heads not yet held in before, before any of this page's events apply.
+// readStatesBefore adds to before what the daemon holds of issue's checks at each head that
+// states name and before does not hold yet, in one read-only transaction (catchUpBefore), before
+// any of this page's events apply.
 func (w *workflowRuntime) readStatesBefore(ctx context.Context, issue string, states []caughtUpState, before catchUpBefore) error {
 	var unread []statesHead
 	for _, state := range states {

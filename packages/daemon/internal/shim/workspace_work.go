@@ -33,8 +33,15 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 
 // readWorkspaceWork runs the read (workspace.ReadWork) in the workspace the shim's environment
 // names in LEGION_WORKSPACE, with the jj of PATH and within the request's budget, as the adoption
-// does. It snapshots each task's and fix's working copy so edits no jj command recorded keep
-// the pod, and leaves out merged heads and their ancestors before counting work.
+// does (openWorkspace). It first records the working copy of each task of the issue beside it
+// (workspace.SnapshotTaskWorkingCopies), each command run in the working copy it names, so the
+// read, which counts the working copy of every workspace of the clone, counts an edit a task's
+// agent left there as well. The read leaves out the request's merged heads and their ancestors
+// (shimwire.WorkspaceWork.MergedHeads), the commits of the issue's merged pull requests that a
+// squash merge left on no branch of origin. It answers the working copy's commit, whether that
+// commit holds a change, and every work commit (workspace.WorkRevset less those heads), newest
+// first, a fix's working copy beside the task's among them where it holds an edit; the one thing
+// it writes is jj's snapshot of each working copy.
 func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	opened, done, err := s.openWorkspace("read", s.cfg.Env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {

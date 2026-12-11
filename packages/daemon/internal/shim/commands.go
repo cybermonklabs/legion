@@ -120,7 +120,12 @@ func (s *shim) drainCommands() {
 }
 
 // openedWorkspace is what one request of the daemon's runs its commands with in the workspace
-// its role works in: the directory, PATH's jj, the bounded command runner and its context.
+// its role works in (openWorkspace): the workspace, the jj of PATH, and runIn, which runs one
+// command in the directory it is given with the request's environment and within its budget, with
+// stdin fed to it, and answers its trimmed standard output (workspace.RunCommand): the
+// workspace's, or the adoption's, in the working copy of a task beside the issue's (adoptionDir)
+// or a fix beside that task's. ctx is the request's command context, bounded by its budget, for
+// work beside the commands runIn runs (workspace.ProvisionTask of a task's working copy).
 type openedWorkspace struct {
 	dir   string
 	jj    string
@@ -194,17 +199,56 @@ func describedArgs(jj, dir string) []string {
 	return []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}
 }
 
-// fixWorkArgs prints commits holding work in the fix's copy over fixFrom, snapshotting edits.
+// fixWorkArgs prints each commit of the fix's working copy at fix that holds work over fixFrom: a
+// commit between fixFrom and the working copy, the working copy included, that changes something.
+// It prints nothing where the working copy does not stand over fixFrom, or holds nothing over it.
+// It is no --ignore-working-copy read, so it records the copy's last edits first.
 func fixWorkArgs(jj, fix, fixFrom string) []string {
 	return []string{jj, "log", "-r", fixFrom + "::@ ~ " + fixFrom + " ~ empty()", "--no-graph", "-T", `commit_id ++ "\n"`, "-R", fix}
 }
 
-// runAdoption runs under the requested identity in the task's own working copy (adoptionDir).
-// A described commit belongs to the previous role and is kept; only an undescribed commit takes
-// this role's identity. One read decides the command: `jj metaedit
-// --update-author` on an undescribed @, `jj new` on a described one. A fix instead adopts its
-// copy beside the task's. MoveTo moves the task first. A fix's existing work is resumed only
-// where it belongs to that fix; other commits remain in the store without a working copy.
+// runAdoption runs the adoption under the requested identity and budget, with PATH's jj
+// (openWorkspace): the one the pane's own shell runs, since no runtime pins a jj on a pane or pod.
+// It runs in the working copy adoptionDir names for the request's branch. Every role of a task
+// shares its working copy, so a working copy the previous role left described (its pushed commit)
+// is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
+// its work would land in the previous role's commit, authored by the previous role's App. One read
+// decides which of the two changes the working copy needs, and only that one runs: `jj metaedit
+// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. That read, like
+// any jj command run without --ignore-working-copy, first snapshots the working copy. Every command
+// runs in the working copy it acts on, never in the shim's own directory: jj reads the repository
+// of the directory it runs in, whatever -R names, and migrates that repository's legacy
+// configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,
+// which name the command and its exit or its timeout, with jj's standard error: the daemon decides
+// what a failed adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and
+// refuses; a PATH without jj refuses naming jj and the PATH searched (openWorkspace).
+//
+// A request may name two commits. With MoveTo, the task's working copy moves first: one read of
+// the commit it stands on, and a `jj new` onto MoveTo only where that is another commit; the answer
+// names MoveTo as moved to. With FixFrom, the adoption is of the fix's working copy, beside the
+// task's (workspace.FixDir), in place of the task's: a jj workspace of the same clone added
+// where none is there, on the head of the fix's own branch where the request names it (FixBranch)
+// and origin holds it, and on FixFrom otherwise (fixStart). Either is read to the commit it names
+// before anything is made at it, and the task's branch is fetched where the clone has not got that
+// commit (startCommit); the copy the add made is read back, so an adoption answers the fix's
+// directory only where the copy stands on the commit the fix was given.
+//
+// Where a copy is there, it is brought up to date, and one read (fixWorkArgs) asks whether it holds
+// work of its own over FixFrom — a commit, or an edit the read itself records. A copy that holds
+// work is resumed only where it is this fix's (fixOfCopy): the adoption before a fix's task runs
+// again each time that task is sent again. A copy that holds the work of another fix of the task —
+// one whose claim failed, say, leaving commits it never pushed — is not resumed: this fix starts on
+// a fresh commit over FixFrom, as a copy with no work of its own does. The other fix's commits stay
+// in the clone's store, which abandons none of them, under the ids the shim logs, but under no
+// working copy and no bookmark: the pod's work read no longer counts them (workspace.WorkRevset),
+// so a release of the pod does not keep them. Then the copy is bound to this fix (bindCopyToFix)
+// and the adoption command runs there, so the fix's commits carry the role's identity. The answer
+// names that directory.
+// Every workspace of the clone shares its store, so a commit a step makes in the workspace is there
+// in the fix's working copy by its id, and a rewrite made from the fix's working copy of a commit
+// under the workspace's working copy leaves that working copy stale. So where the fix's working
+// copy exists, every adoption that acts on the workspace brings it up to date first (`jj workspace
+// update-stale`).
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) (fixDir, movedTo string, err error) {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
@@ -359,6 +403,8 @@ func fixStart(request shimwire.AdoptWorkingCopy, dir, jj string, run func(stdin 
 // of the task's branch, whose head that commit is or is under, brings it, and the read runs
 // again. Branch names the task's actual branch. An older frame with no Branch used the issue's
 // working copy, so only that frame derives the issue's branch from FixBranch (taskBranchOf).
+// A request that names neither Branch nor a branch of a fix names no branch to fetch, so the
+// read's own failure is the answer.
 // Both reads ignore dir's working copy: they ask what the clone holds, and record nothing of the
 // edits of the step or the fix whose copy dir is.
 func startCommit(request shimwire.AdoptWorkingCopy, rev, jj, dir string, runIn func(dir string, stdin []byte, args ...string) (string, error)) (string, error) {
@@ -388,7 +434,8 @@ func startCommit(request shimwire.AdoptWorkingCopy, rev, jj, dir string, runIn f
 
 // taskBranchOf is the issue branch used by an adoption frame sent before Branch existed.
 // Such a frame adopts the issue's working copy (adoptionDir), never a task-specific copy.
-// The task part of a beside-fix branch is not used to infer a task branch.
+// The task part of a beside-fix branch is not used to infer a task branch. It is "" for a name of
+// any other form, the empty name of a request that names no branch of the fix among them.
 func taskBranchOf(fixBranch string) string {
 	issue, ok := claim.BesideBranchIssue(fixBranch)
 	if !ok {
@@ -435,8 +482,24 @@ func bindCopyToFix(fix, branch string) error {
 // finds it.
 func boundToFix(bound, branch string) bool { return bound == "" || branch == "" || bound == branch }
 
-// adoptionDir resolves and provisions the task's own working copy. A branch of another issue
-// is refused, and the issue's branch keeps a reviewer's separate clone.
+// adoptionDir is the working copy the adoption of branch runs in, derived from the role's
+// workspace dir (LEGION_WORKSPACE) and the branch, never from a path the daemon sends: dir itself
+// for "" — the frame of a daemon before the branch — and for the issue's own branch (so a reviewer
+// keeps adopting its own clone for either), and the task's working copy beside the issue's own
+// workspace otherwise (workspace.IssueWorkspace maps a reviewer's clone to its issue's workspace,
+// so nothing is built on the reviewer's clone); a branch of another issue is refused. A task's
+// working copy goes through workspace.ProvisionTask at every adoption, with the git and jj of
+// PATH, started through the shim's guard as every child it waits for is (shim.children): it makes
+// the working copy where it is not there, a workspace of the issue's clone on the task's branch as
+// origin has it, and brings one that is there up to date, so a checkout that the adoption's budget
+// or a stop of the shim cut short, which leaves a registered working copy with no file, is
+// finished by the next adoption. The wait for the clone's lock and each command before the
+// checkout hold the adoption's context and budget (ctx, budget); the checkout holds
+// workspace.CheckoutTimeout under the shim's command context (s.commands), which ends with the
+// shim, since a whole checkout outlives an adoption's budget. Such an adoption then fails at its
+// next command, as the daemon, which waits for the budget, has read it, and the next adoption
+// finds the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
+// (warmCodegraphOf).
 func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
 	if branch == "" {
 		return dir, nil

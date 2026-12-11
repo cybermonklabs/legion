@@ -891,7 +891,9 @@ func (r *Runtime) awaitNotRunning(ctx context.Context, pane string, inc incarnat
 	}
 }
 
-// verifiedConn checks the recorded process before a request to its shim.
+// verifiedConn checks that pane still runs the recorded process and returns the claim's worker
+// stream connection: the one check shared by requests the daemon asks the pane's shim for
+// (AdoptWorkingCopy, StartAtBranch).
 func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane string, inc incarnation) (runtime.Conn, error) {
 	v, err := r.verifyPane(ctx, pane, inc)
 	if err != nil {
@@ -907,8 +909,11 @@ func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane st
 	return conn, nil
 }
 
-// AdoptWorkingCopy asks the verified process to adopt the task's working copy and returns
-// the shim's echoes of any fix and move.
+// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
+// is adoption.Branch, "" for the issue's own — the shared `jj metaedit --update-author` run in that
+// working copy — over the claim's connection, bounded by the adoption timeout, making or moving the
+// fix's working copy and moving the task's where adoption names them, and answers the shim's echo.
+// The recorded process must still verify: the connection is its.
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, adoption runtime.Adoption) (runtime.Adopted, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {

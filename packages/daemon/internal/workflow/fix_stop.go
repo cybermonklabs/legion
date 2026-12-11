@@ -91,7 +91,8 @@ func (e *Engine) fixStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		Reason: fmt.Sprintf("Fix %d of task %s ended with the stop.", fix.Fix, fix.Task) + besideWorkSentence(issue.Key, issue.Generation, fix.Task, fix.Fix)})
 }
 
-// dropRunFix drops the fix of every task of issue's run, preserving each task's own branch.
+// dropRunFix is dropFixWay on the walk of every task of issue's run as the store holds it
+// (scopes), preserving each task's own branch.
 func (e *Engine) dropRunFix(ctx context.Context, tx pgx.Tx, issue record.Issue, said string) error {
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {

@@ -177,7 +177,9 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 // owedEntryRoles) can name the same claim when it is behind the entry its phases row names, and
 // both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
 // queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about.
+// so the two rules agree on which claim they are about. The work, the task and the start of a fix's
+// implementer are read where the fix's work stands (WorkStanding), in the phase of the step the
+// fix runs again, since a held issue's fix runs on.
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
@@ -207,7 +209,9 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // OpenStepWorkers), is still owed a turn, the half of a silence only the store can answer: false
 // for a phase its terminating fact has met (PhaseFinished, under renames) and for a role whose
 // completion of this phase entry the workflow accepted (row's CompletedAt, which the next phase's
-// start clears in clearHandoff).
+// start clears in clearHandoff). The fix's implementer (FixWork) is owed its turn while the fix
+// runs: the fix's own end is what ends its work, and it takes the fix off the record
+// (record.Issue.RunningFix), while the row keeps the completion of the step the fix runs again.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, row record.PhaseRow) (bool, error) {
 	if issue.RunningFix > 0 && row.Role == claim.RoleImplementer {
 		return true, nil
@@ -696,6 +700,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if err != nil {
 		return err
 	}
+	// The task's working copy moves to the head a fix left it behind once, at the start that carries
+	// that fix's move (copyMoveAfterFix): the way after the fix names its own head (moveToOf), and the
+	// fix is marked carried in this start's transaction, read before enter writes this start.
 	moveTo, carried, err := e.copyMoveAfterFix(ctx, tx, s.issue, s.walk)
 	if err != nil {
 		return err
@@ -1083,6 +1090,9 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 //
 // Where the start begins its worker's working copy is started's one rule, which no door names:
 // the branch of a next change until the start there has run in the generation.
+//
+// The work of the fix that runs beside the issue's step is sent as the fix's (resumeFix), never as
+// the phase's: it is the row's stored task, the fix's own, at its entry.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow,
 	workers *stepWorkers, marks startMarks) error {
 	if sent, err := e.resumeFix(ctx, tx, s, role, row, row.Entry, marks); sent || err != nil {
@@ -1317,10 +1327,11 @@ type startMarks struct {
 // that works a phase and composed the task itself, at the entry that task is of — 0 for a
 // resume that hands the role no new work, which is the boot's resume, the cutover's repair and
 // the silence repair of a claim level with the entry its phases row names (startSuspendedOwner,
-// which booted and cutoverMergerRepair share, and repairSilence) — and each of which names its
-// own marks. It is the one place a start of a phase worker is built, so a reader
-// asking what such a row carries reads this request and no other, and a field added here
-// reaches every one of those starts. The agent of the step the start is a run of
+// which booted and cutoverMergerRepair share, and repairSilence), and the resume of a running
+// fix that each of those and readyWorkerTask send a claim level with the fix's entry (resumeFix)
+// — and each of which names its own marks. It is the one place a start of a phase worker is built,
+// so a reader asking what such a row carries reads this request and no other, and a field added
+// here reaches every one of those starts. The agent of the step the start is a run of
 // (record.SuperviseRequest.Agent, plan.AgentID) is worked out by its builder (startRequest) from
 // s's walk, the walk of the task's run, at the place the issue stands in (stepAgent), so a start
 // of a phase worker is never built without it. It is
@@ -1328,14 +1339,14 @@ type startMarks struct {
 // no plan rows, the merge, and a step of the key owner. The claim a named start reaches records
 // that agent as its session's, resuming its session where it holds that agent already and beginning
 // a session of its own where its session is another agent's (supervise.Claim.SessionAgent). It
-// goes through startOrOwe, so the worker comes back on
-// the one row that carries its new task, and that row waits for the issue's admission slot where
+// goes through startOrOwe, except for a fix's start and resume (enqueueFixStart), so the worker
+// comes back on the one row that carries its new task, and that row waits for the issue's admission slot where
 // the phase it starts holds one: a transition's start into a phase that keeps a slot puts a
 // worker to work on the change, which is exactly what the cap counts. The issue carries the
 // phase the transition wrote on it, so the rule reads the phase the start is for. Whether the
-// start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
-// leaves unmarked. The start names the claim of the worker on role's step of s's task, the claim
-// role's row of that task names (scopeWorkerNamed, ScopeWorker), which the executor reaches where
+// start is news of its issue is marks.reasserts, handed on as the movement startOrOwe or
+// enqueueFixStart marks or leaves unmarked. The start names the claim of the worker on role's
+// step of s's task, the claim role's row of that task names (scopeWorkerNamed, ScopeWorker), which the executor reaches where
 // it is not the role's own token.
 // A fix's start and resume use enqueueFixStart instead: they take no slot and replace no
 // pending start of the task's other steps.
@@ -1367,7 +1378,8 @@ type startMarks struct {
 // released mergers of cutoverMergerRepair), and which the silence repair calls for a silent claim
 // standing below it (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
-// the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
+// the reason StartOrOwe's own comment gives, built by the same builder (startRequest), unless its
+// work is a running fix, whose resume comes here through resumeFix.
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
@@ -1457,8 +1469,13 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 		Readmission: marks.readmission, Fix: marks.fix, FixFrom: marks.fixFrom, FixBranch: marks.fixBranch, MoveTo: marks.moveTo}
 }
 
-// enqueueFixStart writes a fix beside the slot-waiting line, without replacing another step's
-// pending start. Only a new start marks movement; a resume reasserts work already owed.
+// enqueueFixStart writes the start of a fix's task as one outbox row in the caller's own
+// transaction, beside the line of starts that wait for a slot (record.Store.EnqueueFixStart): it
+// carries no slot mark, so neither that line nor admission's repair of it reads it, and no start
+// of the phase the issue stands in takes it out, nor it that start. The fix's own start puts a
+// worker to work on new work, so it is news of its issue and marks the issue moved, as startOrOwe
+// marks a transition's start; a resume of the fix (resumeFix) sends work the record already owes,
+// and marks nothing (reassertion).
 func enqueueFixStart(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time,
 	move movement, stored *record.StoredPlan) error {
 	if payload.Task == "" || payload.Phase == "" {
@@ -1790,8 +1807,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	return e.enterAt(ctx, tx, s, role, work, from, movedBack, awaiting, "")
 }
 
-// enterAt raises the entry of s's step, adding fixCheck to the run's record for a fix's start.
-// The fix's scope stands at its first implementation step, not at the task's live step.
+// enterAt is enter on s's scope, the step the issue stands at for every start but a fix's, whose
+// scope stands at the task's first implementation step while the task's live scope stands at
+// another (startFix): the row names that step, and its start writes the start of that step's run.
+// fixCheck is the check a fix's start is of, which that run's record names (record.StepRecord's
+// FixCheck), "" for any other start.
 func (e *Engine) enterAt(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string,
 	from phase.Phase, movedBack bool, awaiting *record.Awaiting, fixCheck string,
 ) (int64, string, error) {
@@ -1882,7 +1902,8 @@ func (e *Engine) enterAt(ctx context.Context, tx pgx.Tx, s *TaskScope, role clai
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The architect's own
-	// entry, which answered above, is no step of the issue's task.
+	// entry, which answered above, is no step of the issue's task. A step that starts beside an open
+	// fix of its task pushes to a branch of role's beside it; a fix's own start pushes to the fix's.
 	if step, ok := standingStep(w, issue); ok {
 		beside := role
 		if fixCheck != "" {

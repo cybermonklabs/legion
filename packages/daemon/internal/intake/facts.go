@@ -3180,14 +3180,16 @@ func HeldParentWaitsBefore(from phase.Phase) string {
 // retro_beside_merge false (record.RunRetro.RetroBesideMerge), which keeps the retro before the
 // merge: none of the three holds on its acceptance holding it any longer, which Legion reads again
 // at the settle of each fact and at each admission pass, with nobody acting (workflow's
-// StartHeldRetro). The reason beside a held root's set-back todo, the refusal of a release of the
-// hold (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
+// StartHeldRetro), unless the task's end holds it before the retro still (RetroUnlessEndHold).
+// The reason beside a held root's set-back todo, the refusal of a release of the hold
+// (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
 const HeldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. Legion then starts that work, " +
 	RetroUnlessEndHold + "."
 
-// RetroUnlessEndHold names the task's fix or CI hold that can outlast its children wait.
+// RetroUnlessEndHold is what a text that tells when Legion starts a retro adds: the hold of the
+// task's end, which can follow the wait that text names (workflow's StartHeldRetro).
 const RetroUnlessEndHold = "unless it still holds the task while a fix runs or until each check a CI job runs passes at the task's head"
 
 // RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold
@@ -3201,7 +3203,8 @@ func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string,
 // longer, still waits: what it waits before (HeldParentWaitsBefore, by from, the phase its hold is
 // from) waits only for its tree, tree, to run. The tree lingers after its root left the workflow,
 // where lingers says so, and otherwise its root waits in the line for the tree to be opened. The
-// reopen or the promotion that runs the tree starts what the hold holds.
+// reopen or the promotion that runs the tree starts what the hold holds, unless the task's end
+// holds it before the retro still (RetroUnlessEndHold).
 func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
 	before := HeldParentWaitsBefore(from)
 	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)

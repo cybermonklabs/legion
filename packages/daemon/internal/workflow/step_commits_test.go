@@ -230,7 +230,9 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 	}
 }
 
-// A review beside a fix records the commit it read, even after the fix pushed another head.
+// A review that runs beside a fix starts at X and ends at X: the fix pushed Y while the review
+// ran, and the reviewer's completion reports X, the head its review read, so the record of the
+// review's run names X at both ends.
 func TestAReviewBesideAFixStartsAndEndsAtX(t *testing.T) {
 	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -247,7 +249,8 @@ func TestAReviewBesideAFixStartsAndEndsAtX(t *testing.T) {
 	}
 }
 
-// A fix records its failed check, its starting head, and the commit its completion reports.
+// The fix's run records X to Y: it starts at the head its check failed at and ends at the commit
+// its completion reports, and its start names its check.
 func TestTheFixRecordsXToY(t *testing.T) {
 	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -262,8 +265,12 @@ func TestTheFixRecordsXToY(t *testing.T) {
 	}
 }
 
-// Decisions at the original head still end a review beside a fix at that head. A stop instead
-// records the actual task head, since no review decision ended it.
+// A review step that a review decision ends ends at the commit the review read, the head its
+// Legion footer names, whatever the pull request's head is then: beside a fix that pushed Y, the
+// reviewer's approval of X and its request for changes at X each end the review step at X, before
+// the reviewer's completion names any commit. The controls, kept: a review step with no fix that
+// an approval of its own head ends keeps that head; and a stop of the review step beside the fix,
+// which no review decided and no completion reported, ends it at the task's head, Y.
 func TestAReviewDecisionBesideAFixEndsAtTheReviewedCommit(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"approved", "changes_requested"} {
@@ -287,6 +294,11 @@ func TestAReviewDecisionBesideAFixEndsAtTheReviewedCommit(t *testing.T) {
 	})
 }
 
+// A run that takes no fix names the commits of its steps as a run that takes one does: the end of
+// a step names the commit its completion reports (EndCommit), and the start of the next the head of
+// the task's open pull request (StartCommit). The first step of a run marks it (takeFirstPlan), so
+// the test writes the mark false after it, as a run the release before started reads. Its red is
+// the commits written only for a run that takes a fix: the end and the start then name none.
 func TestARunThatTakesNoFixNamesItsStepsCommits(t *testing.T) {
 	t.Parallel()
 	const ended = "3333333333333333333333333333333333333333"

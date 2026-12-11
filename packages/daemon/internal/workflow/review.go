@@ -716,11 +716,50 @@ func namedStatuses(statuses []record.CommitStatus) string {
 	return "; commit statuses: " + strings.Join(named, ", ")
 }
 
-// tellChecks tells only the pull request's task about its settlement, never another task's steps.
-// A marked run receives the listener's new observations through reportRuns: they assign no repair,
-// since Dispatch's states and fixRule decide that. An unmarked run keeps its settlement messages,
-// except where Legion decides the next act itself (ciNext), which is reported as CINews instead.
-// A tree that lingers and a parent awaiting children are told nothing.
+// tellChecks tells the roles that work the pull request's task what the settlement now standing for
+// the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
+// on, and the worker that holds the phase decides whether to re-run, wait or fix, except where
+// Legion itself acts next (ciNext). The settlement reaches the task whose branch the pull request
+// is on, read on the copy of the issue for that task (pullRequestScope), and no step of another
+// task: every step of an issue of one task, of a run with no plan rows, and of an issue whose plan
+// holds no one task on that branch, as before tasks held branches of their own. The receivers
+// (ciReceivers) are the worker of each running step of that task where its copy stands (ownSteps)
+// and, for a copy held for its stopped task, the worker of the step the stop ended, which is no
+// running step (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the
+// checks ran on, and the architect that owns the issue (owningArchitect). Acceptance stays with
+// the issue's own architect, even with no claim; in other phases the ordinary owner walk selects
+// the architect. In merging the implementer is not told: the merge and what breaks it are the
+// merger's to decide, and the merger asks the implementer when it needs it. A held issue keeps
+// the worker of each step at the phase it stands at (record.StandsAt). A role named twice, the
+// implementer holding the step, is told once, and a task where no step works names no worker of
+// a step (addressRoles).
+//
+// A task whose run takes a fix (record.Store.RunFixesCI) gets the listener's report instead
+// (reportRuns): each receiver one row of the runs and statuses the settlement newly put on the
+// record, which assigns nothing, since Dispatch's state of each check decides and the fix rule
+// alone assigns a repair (fixRule). A settlement whose only change is skipped runs beside newer
+// runs that keep the word success (changesOnlySkippedRuns, below) gets no report either, for the
+// reason it tells no other task.
+//
+// Every other task, one whose run takes no fix, is told by role message: before is the record as
+// it stood before the settlement was applied, pr the record after it, and told is what the
+// settlement standing for the head said before this one (settledViewOf of before), so a second
+// settlement of the same head that leaves the same conclusions tells nobody again, and so does
+// a settlement that stands for no head. Each receiver gets the settlement's line in one role
+// message (record.RoleMessage), each on its own role topic, the way the daemon reaches a role
+// holder with a message, but where Legion itself acts next for the task (ciNext: the task held at
+// its end for its CI or for its fix, a fix that runs, the testing move waiting for Dispatch's
+// states), it gets one report of the settlement's runs and statuses naming that act
+// (record.CINews with Next) in its place, so no receiver is told to decide what Legion decides.
+// A settlement that reports no run and no status has nothing such a report can carry, and is
+// told by the role message. Each role message is settlementMessage's, its sentence and the
+// values it is written from, and once they are queued the line `workflow: a CI settlement is told`
+// names, from those rows, the pull request, the head, the checks, the statuses and each role told.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of the
+// tree is suspended there, so the settlement is recorded and nobody is told. A parent waiting in
+// awaiting_children is told nothing either, and neither is the architect that owns it: no role
+// works the parent while it waits, and its next testing round runs the checks on its head merged
+// with the base's tip, so the settlement is recorded and no message goes out.
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
 // names skipped, each new to the head or a newer run of its name, beside newer runs of checks that
@@ -752,14 +791,25 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // skipped run among them, is not told either, its line being told's already, and it wakes the
 // released worker.
 //
-// Claims this settlement already woke receive no second role message. Reports of Legion's next
-// act still reach them, with the same act the wake names (settlementDetail).
+// A claim whose released pod this same settlement woke is told no role message: its wake task
+// already names the settlement (WakeTask with pods.WakeChecks), and a message about the same
+// settlement would reach it as a second wake of one release, described to the worker as something
+// somebody published to its role topic. woken is each such claim (wakeOnSettlement), none when the
+// settlement woke nobody. The recipients are resolved to claims first (addressRoles) and the woken
+// ones left out then, so a woken claim that also works another recipient role's step is told
+// no role message either, and every other claim — a live one, and one the wake did not reach —
+// is told as before. If this settlement already woke the architect, the wake delivers its task.
+// A report that names what Legion does next reaches the woken claim all the same: it carries the
+// act the wake's detail names (settlementDetail), and as a row of no reader it is finished
+// undelivered for a released claim, as a role message is.
 //
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRequest, pr *record.PullRequest, woken []claim.Token) error {
 	told, now := settledViewOf(before), settledViewOf(*pr)
+	// A settlement whose only change is skipped runs tells no task of either kind, so it reads
+	// nothing of the issue.
 	if now.changesOnlySkippedRuns(told) {
 		return nil
 	}
@@ -1573,9 +1623,24 @@ func (e *Engine) pullRound(issue record.Issue, row record.PhaseRow, pr *record.P
 	return round{}
 }
 
-// personApprovalRound waits for the reviewer to complete a person's approval. For the task's
-// own pull request, that completion must name the approved head, including an old head reviewed
-// beside a fix. Linked pull requests keep the incoming completion rule, with no head compare.
+// personApprovalRound is the one rule of a person's approval (record.ReviewDecision.Person), row
+// being the reviewer's row holding an approval of of, the head the approval must be of: pr's head,
+// or the commit the running review step started at beside a fix of its task (ReviewBesideFix). An
+// agent can submit an approval on a person's account, and nothing in the review tells it from the
+// person's own, so a round it ended could take a head the reviewer never approved to acceptance,
+// or to the retro and the merge where no acceptance step follows. So the approval ends the round
+// only once the reviewer has completed it (record.PhaseRow.HandoffCommit), whatever the pull
+// request's state. For the task's own pull request (own), the completion must name of; for a
+// linked pull request the completion need not name the linked head. Until the completion the
+// round waits, and the reviewer's own review, submitted after the person's, is the newest deciding
+// review and decides the round in its place (review). A completion at another head, or at none,
+// leaves an own round stuck on code the reviewer has not read (stuckApprovedOtherCode,
+// personApprovalUnreadReason), so the architect asks it for a review of of.
+//
+// It answers approved for an approval that is no person's, and for a person's once the reviewer
+// has completed under those rules: the caller then weighs it as any approval of of. Otherwise it
+// answers the round the approval leaves: waiting, on GitHub's answer for the head too where the
+// approval stands there (classify.RoundWaitsOnMergeState), or stuck.
 func personApprovalRound(issue record.Issue, row record.PhaseRow, pr *record.PullRequest, of string, own bool) (round, bool) {
 	switch {
 	case !row.Decision.Person:
@@ -1675,7 +1740,12 @@ func (e *Engine) withPull(pulls roundPulls, pr record.PullRequest) roundPulls {
 	return pulls
 }
 
-// personApprovalUnreadReason names the approved code the reviewer has not completed at.
+// personApprovalUnreadReason is what the architect is told of a round a person's approval
+// (record.ReviewDecision.Person) decides once the reviewer has completed it at another head than
+// of, or at none (personApprovalRound): that a person approved, that the reviewer has not read the
+// code the person approved, and that only the reviewer's own APPROVE of of, the head whose review
+// ends the round, or a REQUEST_CHANGES ends it. Where of is not pr's head, it is the commit the
+// review step started at beside a fix, and the reason says so.
 func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest, of string) string {
 	completedAt := row.HandoffCommit
 	if completedAt == "" {
@@ -1701,9 +1771,22 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 	return reason
 }
 
-// weighRound keeps reviewRound's task and linked-pull-request rules, but lets the task's own
-// review finish at the commit it started at beside a fix. The fix's way decides which later
-// steps rerun. Linked pull requests still need their own decisions at their own heads.
+// weighRound is what s's review round comes to, row being its reviewer's and pulls its pull
+// requests: reviewRound, save for an approval of the commit the running review step started at
+// beside a fix of its task (ReviewBesideFix) where it does not stand at the open pull request's
+// head, which the fix's push moved or is moving. Such an approval ends the own round as approved:
+// the review step that started at X ends with the review of X, and what runs after the fix is the
+// fix's way (besideFix). A person's approval of X (record.ReviewDecision.Person) is weighed by the
+// rule of a person's approval at X (personApprovalRound), as a person's approval of the head is at
+// the head: it waits for the reviewer's completion at X, and a completion at another head leaves
+// the round stuck, its reason naming X as the head whose review ends it, whether or not more of
+// the fix's code is on its way. An approval of the head itself is weighed as every approval is.
+// Linked pull requests still need their own decisions at their own heads.
+//
+// It is the one rule settleRound weighs the round by, and every caller of settleRound weighs the
+// round its fact found (before) by it as well, so the two never part: while the fix's code is on
+// its way reviewRound finds no stuck round, and a before weighed by it alone would have a push of
+// the fix tell again the round stuck at a head the architect was told of.
 func (e *Engine) weighRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls) (round, error) {
 	issue, pr := s.issue, pulls.own
 	if issue.Phase != phase.Reviewing || pr == nil || pr.State != record.PullRequestOpen ||
@@ -1737,10 +1820,12 @@ func (e *Engine) weighRound(ctx context.Context, tx pgx.Tx, s TaskScope, row rec
 }
 
 // implementationReady moves issue from implementing to its task's next step (testing, in the
-// default steps) on the implementer's completion of the round that row records, once the pull
-// request pr is recorded open or merged. It reads no CI result: a settlement that arrived while
-// the implementer worked moved nothing and moves nothing now, since the roles were told what
-// it said when it arrived (checks). A later PR event moves a recorded completion only through
+// default steps) on the implementer's completion of
+// the round that row records, once the pull request pr is recorded open or merged
+// (TriggerImplementationReady: a record closed without merging, or none, moves nothing). It
+// reads no CI result: a settlement that arrived while the implementer worked moved nothing and
+// moves nothing now, since the roles were told what it said when it arrived (checks). A pull
+// request event moves the issue on a completion recorded before it only through
 // heldImplementationReady.
 func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
 	return e.transition(ctx, tx, s, TriggerImplementationReady, record.TaskPlace{}, row, pr, moveWhy{})
@@ -1776,12 +1861,13 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 	return nil
 }
 
-// settleRound acts on what the review round of s's task comes to (reviewRound, with row its
+// settleRound acts on what the review round of s's task comes to (weighRound, with row its
 // reviewer's and pulls the pull requests of its round as the fact left them), and says whether it
 // moved the issue. An ended round moves on, its request for changes back to implementing; a stuck
 // round is told to the architect, in a notice whose summary is by, the fact that wrote it. A
 // technical handoff can defer its notice to a decisive read or the deadline (finishDeferredReview).
-// Other undecided or mismatched reviews use the prior round for deduplication (stuckAs).
+// Other undecided or mismatched reviews use the prior round for deduplication (stuckAs), weighed
+// by weighRound too.
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice

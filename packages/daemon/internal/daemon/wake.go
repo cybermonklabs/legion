@@ -657,14 +657,14 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 }
 
 // armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
-// worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
-// steps with the issue) while that worker gets one
-// (getsBackstop, handed the issue with its running steps), and for the owner of an acceptance, the
+// worker of each of the pod's steps that take work and the implementer of a fix that runs beside
+// them (workflow.OpenWorkers, which reads the running steps and fix of the issue) while that
+// worker gets one (getsBackstop, handed the issue with its running steps), and for the owner of an acceptance, the
 // issue's own architect, while the issue stands in accepting (armOwnerBackstop). Any other
 // architect gets none — nothing of its own is due, and a sub-architect woken for nothing would
 // hold a pod open for the backstop period — and
-// neither does a held step or an issue with no step that takes work. Each row records now as its
-// arm time, the
+// neither does a held step or an issue with no step that takes work and no running fix. Each row
+// records now as its arm time, the
 // instant its due time is computed from: the backstop of an issue the daemon records as waiting on
 // another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
 //
@@ -962,8 +962,9 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // getsBackstop is the package function of that name as the store asks it of a released role that
 // a cancel or a decline of a release stops for a pause (store.ReleaseCancelPause.GetsBackstop, set
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
-// records. The store hands it the phase, run and fix-running state of its issue in tx;
-// its running steps are read here in the same transaction.
+// records. The store hands it the phase, run and fix-running state of the issue it read in tx and
+// no running step, so the running steps of c's issue standing at at are read here, in the same tx
+// (record.Store.RunningSteps).
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error) {
 	running, err := r.records.RunningSteps(ctx, tx, record.Issue{Key: c.Issue, Phase: at, Generation: generation})
 	if err != nil {

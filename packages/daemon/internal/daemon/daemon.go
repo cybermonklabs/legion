@@ -2631,8 +2631,11 @@ type supervision struct {
 	// names. nil in a deployment with no workflow, whose rounds ask every role with the zero push.
 	// The workflow sets it where it attaches, as it sets enqueue above.
 	updatePushes func(ctx context.Context, issue string) (map[claim.Role]supervise.UpdatePush, error)
-	// openRuns reads the latest unended step run for each issue in one read-only transaction.
-	// The silence sweep keys an owner's fact on the run it is silent over. Nil without a workflow.
+	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
+	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
+	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
+	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
+	// a run that starts later is a new fact, and a run that has not started mints none.
 	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
@@ -4311,11 +4314,17 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
 // EnqueueFixStart, EnqueueReadPrompt, NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates,
 // EnqueueGatedSteps, EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes,
-// DropStatusWrites and DropSetBacksOver — refuses a key of another project. EnqueueID refuses
-// it with claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration refuse one too:
-// their caller queues publication of the gates they empty. DropOutboxRows deletes only rows
-// its caller's own read or write hands it. State rows use the project key of what their write
-// names. Lease operations act on a row this daemon's scope gave it, and need no key rule here.
+// DropStatusWrites and DropSetBacksOver — refuses a key of another project. EnqueueID refuses it
+// with claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration refuse one too:
+// they write no outbox row, since their caller queues the publication of the gates they empty
+// (workflow's Engine.ClearGeneration, through EnqueueDesignGates). The facts they delete belong
+// to that project's daemon, as do the rows DropOutboxRows deletes by id, which only its caller's
+// own write or read hands it. The state rows that internal/record and internal/store queue inside
+// their own writes (package stateevent's comment names them) are not among those writes: each is
+// keyed by the bare Dispatch project key of what its write names. The boot row goes in through
+// Enqueue (workflowRuntime.queueStateBoot), and its key is the project's own. The rest act on a
+// row by its id under a lease this daemon holds of a row its own scope gave it (ClaimRow,
+// RenewOutboxLease, FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // EnqueueID, EnqueueStart, EnqueueFixStart, EnqueueReadPrompt, EnqueueDesignGates,

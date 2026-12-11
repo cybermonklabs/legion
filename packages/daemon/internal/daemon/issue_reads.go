@@ -519,8 +519,10 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, read startRead) {
 	w.readFailed(ctx, *pr)
 }
 
-// issueHasTaskFix reports whether the current plan's task has a fix, pending, running or ended.
-// The current plan supports one task; a missing or unreadable record supplies no fix context.
+// issueHasTaskFix says whether key's task has a fix at its current generation
+// (record.Store.LatestFix): true while a fix of the task reads its job, runs, or has ended, and
+// false for an issue with no plan rows, no fix of its task, or whose record cannot be read.
+// The current plan supports one task (record.StoredPlan.Task).
 func (w *workflowRuntime) issueHasTaskFix(ctx context.Context, key string) bool {
 	var hasFix bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

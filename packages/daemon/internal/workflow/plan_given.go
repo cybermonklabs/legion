@@ -424,9 +424,9 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each task it leaves as it was, and each running task whose text alone
 // it changes, keeps its steps and where it stands, each other task it changes takes the steps its
-// block now names, and each task it removes is deleted. It answers what it read of the version
-// before.
-// A task added by the version inherits the run's fix mark, read before any task is removed.
+// block now names, and each task it removes is deleted. A task the version adds takes whether its
+// run takes a fix (record.Store.RunFixesCI), read before any task is removed, and a task the
+// generation holds keeps its own (PutPlan). It answers what it read of the version before.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
 	fixesCI, err := e.store.RunFixesCI(ctx, tx, fact.Issue, fact.Generation)

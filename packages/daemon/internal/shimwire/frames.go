@@ -1001,10 +1001,21 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy adopts the task's working copy under the given identity and budget.
-// Branch names the task, never a path. FixFrom starts its fix's copy beside that working copy;
-// FixBranch resumes its pushed work where present. MoveTo moves the task's working copy first.
-// Older shims ignore the fix and move and answer without their echoes.
+// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
+// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
+// and the budget, never a command or a path: the shim derives the working copy's directory from
+// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
+// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has.
+//
+// FixFrom, where set, is the commit a fix's working copy starts from: the shim makes or moves that
+// working copy, in the directory beside the task's working copy, and adopts it in place of the
+// task's working copy. MoveTo, where set, is the commit the task's working copy moves to
+// before anything else runs. Each is a full commit id. FixBranch, where set, is the fix's own
+// branch (claim.BesideBranch), which the fix pushes its work in progress to: where the directory
+// beside the task's working copy holds no working copy, the shim makes it at that branch's head
+// on origin where origin holds the branch, and at FixFrom otherwise. A shim built before them
+// ignores all three and answers with neither echo.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
@@ -1426,8 +1437,11 @@ func (f Hello) Validate() error {
 
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180). Commits must be full ids, FixBranch a whole branch beside a fix,
-// and Branch an issue's or task's branch, since the shim derives its working copy from it.
+// (worker-shim.ts:171-180). A FixFrom or a MoveTo that is set must be a full commit id, and a
+// FixBranch that is set a name of the whole form a branch beside a fix has
+// (claim.CheckBesideBranch), not only its prefix, so a branch the shim takes from the frame is one
+// the daemon could have made. A branch is "" or one claim.BranchTask reads as an issue's or a task's,
+// since the shim derives a directory from it.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":

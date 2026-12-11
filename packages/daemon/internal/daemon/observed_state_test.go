@@ -109,12 +109,13 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
 // awaiting_children), a parent held before its retro for the child at work beneath it
 // (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
-// merge (LEGION-197, task_stopped), and two roots held after their last step: LEGION-198 while a
-// fix reads its job (fix_running) and LEGION-199 until CI passes at the task's head (ci_at_head).
-// Its second part is a running tree, LEGION-300, covering planning, testing, reviewing, step
-// (LEGION-308, a child at a deployment-defined role), accepting, retro, verifying (LEGION-307,
-// a merged child whose close waits for checks) and held. Its third part is the phases rows, pull
-// requests and claims both views of the state
+// merge (LEGION-197, task_stopped), and two roots whose task's last step passed, held before their
+// retro: LEGION-198 while a fix of its task reads its failed job (fix_running), and LEGION-199 until
+// each check a CI job runs passes at the head of its open pull request (ci_at_head). Its second
+// part is a running tree, LEGION-300, whose members stand in the phases the first part leaves out —
+// planning, testing, reviewing, step (LEGION-308, a child at the step of a role the deployment
+// defines), accepting, retro, verifying (LEGION-307, a merged child whose close waits for its
+// checks) and held — and its third the phases rows, pull requests and claims both views of the state
 // read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
 // an architect, claims on issues the workflow does not record, and the daemon's own controller's
 // claim.

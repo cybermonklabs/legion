@@ -431,7 +431,9 @@ func (t *versionedTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime
 	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
 }
 
-// Adoption reaches only the recorded process and carries the task branch, fix and move.
+// Adoption goes over the claim's connection, to the recorded process only, naming the branch of
+// the task whose working copy it is, the fix's commit and the task's move it was given, and answers
+// the shim's echo of each.
 func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

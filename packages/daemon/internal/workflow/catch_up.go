@@ -340,6 +340,11 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // label" in docs/site/src/content/docs/legion/concepts.md. scope is the scope of the ready's step
 // (readyStepOf): the open step of the role whose task's row names the ready claim, on that step's
 // task at the phase its step runs as (scopeOfStepOn), on which the step's worker is given its task.
+//
+// A fix's worker is selected beside those steps (readyStepOf, Engine.FixWorker) and read on the
+// fix's scope, in the phase of the first implementation step it runs again. It is given the
+// fix's own work either way, as a start of the fix (sendOwedEntry, resumeFix), never the task of
+// the issue's other step.
 func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,
 	workers stepWorkers) error {
 	if record.OutOfWorkflow(issue.Status) {

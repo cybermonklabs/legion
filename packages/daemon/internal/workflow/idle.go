@@ -870,8 +870,9 @@ func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
 	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
 }
 
-// idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), serving the
-// current generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
+// idlePhaseOpen is whether the claim is the worker of one of open (IdleOpenSteps), or the
+// implementer of the fix that runs beside the issue's step (FixWorkOf), serving the current
+// generation as the owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
 // supervise.Claim.ServingAt): the one shape of claim whose phase reminder holds a pod. The worker
 // of a step is the claim the record gives its role's step (record.WorkerClaim over the role's
 // phases row, pods.IdleView.Phases): the claim the row names while it runs a step, and the role's

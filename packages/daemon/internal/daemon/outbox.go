@@ -80,10 +80,15 @@ const (
 	// operator should look. A wait that ends on its own (routineWait) stays debug at every
 	// attempt.
 	waitWarnAttempts = 7
-	// branchRowTimeout bounds one issue/task branch row's GitHub work, including token minting.
+	// branchRowTimeout bounds the GitHub calls of one issue_branch or task_branch row, its
+	// token's mint with them: the row runs on its issue's lifecycle lane, one row at a time, so a
+	// call GitHub never answers would hold the lane and every later lifecycle row of the issue
+	// behind it — the starts that wait for the branch first of all.
 	branchRowTimeout = 30 * time.Second
-	// Beside-branch cleanup runs on the role-message lane and cannot hold CI news behind a
-	// GitHub call forever.
+	// besideBranchesDeleteTimeout bounds one beside_branches_delete row's GitHub calls, its
+	// token's mint, each list and each delete with them: the row runs on its issue's role-message
+	// lane, one row at a time, so a call GitHub never answers would hold every later row of that
+	// lane behind it, the CI news and the fix's job reads among them.
 	besideBranchesDeleteTimeout = 30 * time.Second
 )
 
@@ -3986,8 +3991,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
-		// HoldsStart includes task starts and starts of the actual running fix; the machine
-		// checks the same run/phase/fix fence again before delivery.
+		// A start names the phase it was queued for, and one of a phase the issue has left is not
+		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
+		// fence above). A start of a fix's task (record.SuperviseRequest.Fix) holds while that fix
+		// runs, whatever phase the issue stands in: it runs beside the step of the phase. The
+		// supervisor asks record.PhaseHolds again under the machine's lock, with the run as well
+		// (supervise.StartWork, the machine's own judge below).
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
 			if payload.Fix > 0 {
 				r.log.Info("outbox start serves a fix that no longer runs; finished without acting", "row", row.ID, "issue", issue.Key,
@@ -5661,14 +5670,24 @@ func (r *outbox) issueSandboxName(issue string) string {
 // issue running in a Sandbox nothing deletes.
 //
 // A cancel while the project is paused queues no resume: the store records each role the release
-// had stopped as stopped by the pause, holds the pod, and arms the backstop of each open task's
-// worker and the running fix's worker. Workers are claims, selected by record.WorkerClaim from
-// the role's phases row, not any claim sharing that role. getsBackstop decides whether each is
-// owed a backstop. A wake taken after the release recorded it stays owed to the pause; its task
-// uses workflow.PausedWakeTask because no pod was released. While running, cancellation drops
-// that wake and start, and releaseResume keeps its news. A claim taken over by a close, linger or
-// operator, or whose stop is absent from the release mark, instead keeps its wake start, with
-// workflow.TakenOverWakeTask; cancellation never resumes a claim taken over by another path.
+// had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
+// open step and of the running fix as the stop transaction arms one. The backstop is the idle
+// release's own (outbox.backstop), the workers are claims, each the claim the record gives the step
+// of a role the workflow's rule names (workflow.OpenWorkers, record.WorkerClaim, pausedCancel),
+// read in the cancel's transaction, not any claim sharing that role, and whether such a worker
+// gets a backstop is the rule a release's backstop reads (outbox.getsBackstop, getsBackstop, its
+// one statement): a worker that owes its phase nothing gets none, but for the two kinds of claim
+// that rule keeps. A wake that a role took after the release recorded it is then left as the
+// launch the pause owes that role, and the pause's resume runs its start. The task of that start
+// becomes the task of a wake of a role the pause stopped (workflow.PausedWakeTask), since the
+// release took no pod. While the project runs, the cancel drops that wake and its start instead,
+// and the role's resume carries what the role must still read of it (releaseResume). Two kinds
+// of role the release stopped keep their wake's start, whose task becomes the task of the same
+// wake in the words of a release that did not finish (workflow.TakenOverWakeTask), paused or not:
+// a role whose claim a close, a linger or an operator took over, which no cancel resumes, and a
+// role whose stop the release's mark does not record, which that start brings back. A role of
+// that second kind with no start queued, as where no wake of it was taken, is resumed, or
+// recorded stopped by the pause, as a role the mark records is (store.CancelIssueRelease).
 //
 // The hold the cancel records (store.RecordPodHoldTx) commits in the cancel's own transaction,
 // which CancelIssueRelease joins under its lifecycle serializer, so it is ordered with every other

@@ -414,8 +414,13 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
-// AdoptWorkingCopy asks the shim to adopt the task's working copy and returns its echoes of
-// the requested fix and move. The shim's budget plus the RPC timeout bounds the request.
+// AdoptWorkingCopy asks the shim to set the author of the working copy of the task whose branch
+// is adoption.Branch, "" for the issue's own, naming the fix's commit, the fix's own branch and
+// the task's move where the adoption names them (shimwire.AdoptWorkingCopy). The shim runs the
+// command within timeout; the answer is awaited for that plus the RPC timeout, the round trip
+// (worker-rpc.ts:492-505). An ok answer is handed on as it came, with whatever echo it carries:
+// a shim built before the members answers neither, and the caller decides what a missing echo
+// means.
 func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, adoption runtime.Adoption, timeout time.Duration) (runtime.Adopted, error) {
 	id := rand.Text()
 	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()),

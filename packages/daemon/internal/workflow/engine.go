@@ -155,10 +155,18 @@ type Config struct {
 	// prepareRecorded, requestFollow). Nil asks for none, which is a test that drives its follows
 	// itself.
 	FollowIssue func(key string)
-	// ReadMergeState is asked after a fact commits to read one task's pull request by repository
-	// and number, including a conflict deferred while its fix held the branch. hasFix says whether
-	// that task has a fix (record.Store.LatestFix), which scopes the daemon's bounded retries after
-	// a failed record read (climbMergeState). Nil asks for none.
+	// ReadMergeState is asked, on the commit of a fact of one pull request that owes a read of
+	// GitHub's merge state (askMergeState, by mergeStateOwed; mergeForwardAfterFix), to read it for
+	// the pull request's head, named by its repository and its number (PullRequestKey): a fact that
+	// leaves a review round waiting on GitHub's answer, which is what moves an approved issue on to
+	// its task's next step; a technical review recorded on a confirmed conflicting head; a CI
+	// settlement of the head that settlementRedecidesConflict owes a read for; a head move of an
+	// issue still in the workflow; or the way after a fix, where a confirmed conflict deferred while
+	// the fix held the task's branch is judged again. hasFix says whether the pull request's task
+	// has a fix (record.Store.LatestFix), which scopes a climb's bounded retries after a failed read
+	// of the record (daemon's climbMergeState). The daemon answers it with a ladder of reads
+	// (workflowRuntime.queueMergeStateOf); nil asks for none, which is the API-only daemon and a
+	// test that drives the reads itself.
 	ReadMergeState func(pr PullRequestKey, hasFix bool)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, each named by
@@ -227,7 +235,9 @@ type Config struct {
 	// reads nothing, so a record names no session and no model, which is the API-only daemon and
 	// every test that reads no agent.
 	StepAgent func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
-	// SlotRule is the slot rule this engine's transitions read.
+	// SlotRule is the slot rule this engine's transitions read (record.SlotRule): the slot mark
+	// each start of a phase worker carries (StartOrOwe). The zero value is the daemon's own rule
+	// (record.SlotRule.OrMain), which every engine a caller builds without one runs.
 	SlotRule record.SlotRule
 	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
 	// (ReadFact), each read bounded by 5 s. It answers each read that gave totals. A step's start
@@ -247,7 +257,8 @@ type Config struct {
 	// for the name of the working copy of a task on a branch of its own, <KEY>.<part> in place of
 	// key (workingCopyName), it is the directory beside the issue's workspace for every role, the
 	// reviewer included, which each start of that task names (taskWorkingCopy) and each send names
-	// again. The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
+	// again. A fix's own working copy is beside the task's (fixDirOf), which the fix's task names.
+	// The daemon reads it from the runtime it runs (engineWorkspaceDir in internal/daemon), the one
 	// place each runtime puts that directory. Nil, or "" for a key, a repository and a role, names
 	// no directory, and the task names the branch alone: an API-only daemon and every test that
 	// runs no runtime.
@@ -372,13 +383,16 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	return result, e.askMergeState(ctx, tx, fact)
 }
 
-// applyAndFix is the fact's handler (apply), then the fix rule over the issue the fact names
-// (fixRule), in the fact's own transaction: whatever the handler wrote of the issue's check
-// states, its head or where its task stands, the rule reads it as the fact leaves it. A review
-// names its issue only through its pull request, so its handler hands the issue it resolved to
-// this one call (resolvedIssue): an approval that moves a task into its retro is followed by the
-// rule's read of that task's end in the review's own transaction. A fact the handler refused, left
-// unspent or answered as a duplicate wrote nothing, and the rule writes nothing beside it.
+// applyAndFix is the fact's handler (apply), then the fix rule (fixRule) over every issue the
+// handler wrote (record.IssuesWritten), the issue the fact names (intake.IssueOf), and the issue
+// its review resolved to (resolvedIssue), each once, in the fact's own transaction: whatever the
+// handler wrote of the issue's check states, its head or where its task stands, the rule reads it
+// as the fact leaves it. A review names its issue only through its pull request, so its handler
+// hands the issue it resolved to this one call: an approval that moves a task into its retro is
+// followed by the rule's read of that task's end in the review's own transaction. Pull request
+// facts, including pushes that reach several recorded pull requests, name no issue themselves;
+// their writes identify each issue whose task's head the rule reads. A fact the handler refused,
+// left unspent or answered as a duplicate wrote nothing, and the rule writes nothing beside it.
 func (e *Engine) applyAndFix(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	resolved := new(string)
 	result, err := e.apply(context.WithValue(ctx, resolvedIssueKey{}, resolved), tx, fact)
@@ -847,6 +861,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // on the one read of the plan its tasks' scopes were read on (scopesOn).
 // The status queued for the tasks retried is that of the phase the root then stands in: the one the
 // retry answers where it retried one task, and the record's (phaseNow) where it retried several.
+//
+// A root held for its fix or for its CI (fixOrCIHold) is held by no plan, and no failure a retry
+// answers either: the fix's end or the CI at its head ends the hold. A todo on it keeps the hold
+// and the task where it stands, keeps the observation, and logs why; it queues the status the
+// record keeps over the todo, with the reason a release of the hold is refused with posted beside
+// it (planHoldRefusal), as for a root held for its children. No step starts again.
 func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	ctx = withReadmission(ctx, record.Readmission{Issue: issue.Key, Seq: fact.Seq})
 	released, err := e.observedIssue(ctx, tx, issue, fact)
@@ -1580,6 +1600,10 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	current := reported == issue.Phase && issue.StepIsOf(fact.Role)
 	var fixing *record.TaskFix
 	var fixWalk Walk
+	// A fix's completion (fact.Fix) is of the step the fix runs again, of phase implementing,
+	// whatever phase the issue stands in: it ends the fix (fixCompleted), not the step of the
+	// issue's phase, and a completion of a fix that runs no more is refused before anything is
+	// written (runningFixOf).
 	if fact.Fix > 0 {
 		var refusal *intake.Refusal
 		if fixWalk, fixing, refusal, err = e.runningFixOf(ctx, tx, *issue, fact.Fix); err != nil || refusal != nil {
@@ -1655,6 +1679,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if refusal := planRatingRefusal(fact, current && issue.Phase == phase.Retro, reported); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
+	// The round as the completion found it, weighed by the rule settleRound weighs the round by
+	// (weighRound), is what a notice is deduped against (settleRound): a round already stuck at
+	// this head before the completion was told then, and the completion adds nothing to it; a round
+	// the completion itself leaves stuck - one it completed with no decision, or with an approval of
+	// other code - was not stuck before it, and is told. The round judges its task's own pull
+	// request and, for the task that works the issue's links, each open linked pull request
+	// (roundPullsOn).
 	pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 	if err != nil {
 		return intake.Result{}, err
@@ -1934,7 +1965,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	// A failed fix claim ends its fix, not the task's other step.
+	// The implementer's claim failing while it runs a fix ends the fix, not the step of the
+	// issue's phase, and holds nothing (fixClaimFailed).
 	if took, err := e.fixClaimFailed(ctx, tx, *issue, fact); err != nil || took {
 		return intake.Result{}, err
 	}
@@ -3266,6 +3298,9 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		if err != nil {
 			return "", err
 		}
+		// The retry tells nothing of a round stuck for a cause a review decides (stuckAs): passed as
+		// its own before, weighed by the rule settleRound weighs the round by (weighRound), it is
+		// stuck the same way.
 		pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 		if err != nil {
 			return "", err
@@ -3306,10 +3341,22 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 }
 
 // backwardRefusal is why the guard refuses fact, and "" where it does not: the one sentence that
-// names the guard's failed reading. A held CI task is read at its held phase and only its
-// owner can send it back. Repeated step phases still require an unambiguous earlier place.
+// names which of the guard's readings failed. served is whether the table holds a backward row of
+// the phase the issue stands at (backwardFrom) for the move's target, or the move is a merger's
+// return that stops its task (mergerReturnStops). two is, where the move names step and more than
+// one earlier place of w's task runs as step, the two of them nearest where the task stands, the
+// lower first (Walk.backwardPlace): the move does not say which, and the refusal names those two
+// and the report that names one.
 //
-// The guard reads no pull request; backward refuses a merged change separately.
+// An issue held before its retro for its CI is read at the phase its hold stands in
+// (record.StandsAt: retro on the older line, merging on the line of the retro beside the merge),
+// and the move out of it is its owner's: no role runs that phase while it waits, and the owner's
+// move back is what ends the hold before CI passes. Every other hold is read in held, which no
+// line holds, so no row serves a move from it.
+//
+// It is a function of the issue, its walk and the fact alone and reads no pull request, so the
+// rule that a merged change never moves back is none of its readings: backward, which holds the
+// transaction, reads the issue's pull request after this answers "" and refuses that move itself.
 func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, served bool, two []record.TaskPlace) string {
 	from, _ := backwardFrom(issue)
 	roles := issue.RolesAt(issue.Phase)
@@ -3348,7 +3395,8 @@ func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, serve
 
 // backwardFrom is the phase a backward move of issue leaves and the role whose move it is: the
 // phase the issue stands in and the role running it, and for an issue held before its retro for
-// its CI the retro the hold stands in (record.StandsAt) and its owner, the architect.
+// its CI the phase the hold stands in (record.StandsAt: retro on the older line, merging on the
+// line of the retro beside the merge) and its owner, the architect.
 func backwardFrom(issue record.Issue) (phase.Phase, claim.Role) {
 	if record.HeldFor(issue, record.HoldForCI) {
 		return record.StandsAt(issue), claim.RoleArchitect
@@ -3377,19 +3425,24 @@ func (e *Engine) phaseNow(ctx context.Context, tx pgx.Tx, issue record.Issue) (p
 // request is still open, which the architect decides.
 //
 // The owner's move back of an issue held before its retro for its CI is the owner's act that ends
-// that hold before CI passes: it is read at the retro the hold stands in (backwardFrom), and the
-// one move out of a hold makes it (moveFromHold), which puts the retro back and moves the task
-// from there, so the return is counted under the pair of the retro and the target, where the
+// that hold before CI passes: it is read at the phase the hold stands in (backwardFrom), and the
+// one move out of a hold makes it (moveFromHold), which puts that phase back and moves the task
+// from there, so the return is counted under the pair of that phase and the target, where the
 // deployment's hooks fire.
 func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMove) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// The implementer's move while it runs a fix names the fix (fact.Fix): it is the fix's report
+	// of a failure, which ends the fix and not the step of the issue's phase, so the rule that a
+	// move is the role running that phase is not its rule (fixMovedBack).
 	if fact.Fix > 0 && fact.Requester == claim.RoleImplementer {
 		return e.fixMovedBack(ctx, tx, *issue, fact)
 	}
-	// Read the task's own copy and walk once for the refusal
+	// The move is of one task's step (backwardScope), whatever the plan's count of tasks: the rest
+	// of this handler reads the copy of the issue read for that task, which stands in its own phase,
+	// and its walk, read once, for the refusal of a parent waiting on its children
 	// (waitingRefusal) and for the table below.
 	s, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
 	if err != nil || refusal != nil {
@@ -3414,7 +3467,12 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// role acting on a phase that is not its own.
 	//
 	// The table is the one of the issue's walk, so a move back to a phase its task's line does not
-	// hold is served by no row, except a merger return that stops an unreturnable task.
+	// hold is served by no row. The move reaches the one place of its task that runs as its target
+	// before where the task stands in the phase the move leaves (backwardFrom, backwardPlace); where
+	// the task stands at no place of that phase, or no earlier place or more than one runs as the
+	// target, no row serves it. The merger's return of a task of a marked run with no implementation
+	// step is the one exception: it stops the task (mergerReturnStops), so implementing, which the
+	// merger's prompt names and such a line does not hold, is served too.
 	from, _ := backwardFrom(*issue)
 	target, found, two := w.backwardPlace(from, fact.To)
 	served := false
@@ -4049,13 +4107,17 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		snapshot.CloseWaits = !view.wait.Done()
 	}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
+	// The merger's return of a task with no implementation step stops it, whether it names
+	// implementing or a step of the task's line, so no row of the line need serve its target
+	// (mergerReturnStops).
 	mergerStops, err := e.mergerReturnStops(ctx, tx, issue, w, trigger, target)
 	if err != nil {
 		return err
 	}
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf), including a failure with no table row at all.
+	// (returnOf), as the merger's return above stops it. A step with no step before it has no row
+	// of its fail at all, and stops the same way (returnsUnnamed).
 	if !ok && !mergerStops && !w.returnsUnnamed(issue, trigger, target) {
 		return nil
 	}
@@ -4070,6 +4132,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.stopUnreturned(ctx, tx, s, unreturnedWhy(issue, w, target, reason),
 			endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
 	}
+	// A move of a task beside its fix, or after its fix ended while another step ran, waits for
+	// the way after the fix: besideFix takes the move in place of the row where it applies.
 	if took, err := e.besideFix(ctx, tx, s, trigger, target, row, handoff, pr, why); err != nil || took {
 		return err
 	}
@@ -4180,7 +4244,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if len(open) > 0 {
 		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, why, open, ended)
 	}
-	// The end waits for a task's fix or CI as well as the incoming parent holds.
+	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
+	// pass or by a move back out of merging, or into merging by that pass on the line of the retro
+	// beside the merge (Walk.afterSteps), and while any of the three holds on its acceptance holds
+	// it — an issue beneath it whose work has still to happen (record.WorkBeneath), a root that
+	// rests on its approval still in the workflow, an open Dispatch child of it — Legion holds it
+	// before its retro, and its merge on that line, instead (retroHeld, holdBeforeRetro). Every
+	// task that moves so is held there too while a fix of its task, or the CI at its head, holds
+	// it (retroHold).
 	hold, err := e.retroHold(ctx, tx, issue, w, row.To)
 	if err != nil {
 		return err
@@ -4188,11 +4259,17 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if hold.reason != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, why, hold, ended)
 	}
+	// A task that moves into the phase after its last step (Walk.afterSteps: its retro, or its
+	// merge on the line of the retro beside the merge) with nothing holding it has passed its
+	// steps, so the branches beside its fixes go (queueTaskEnd).
 	if row.To == w.afterSteps() {
 		if err := e.queueTaskEnd(ctx, tx, issue, w); err != nil {
 			return err
 		}
 	}
+	// A merge whose close waits stands the issue in verifying, where no role works and nothing
+	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
+	// task, done at its merge, the row's own place (Row.ToPlace).
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}
@@ -4624,7 +4701,18 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil
 }
 
-// markRunStartedAtRetro backfills a run that predates the retro-beside-merge line.
+// markRunStartedAtRetro writes the start of issue's run where its retro step starts, at now, and
+// the record holds no row of the run (record.Store.RunRetro): the record a release before this
+// one wrote of a run that runs at the release, which no first phase of this release started. The
+// start is the one a first phase writes (runStart, record.Store.MarkRunStarted), so a merge of the
+// set the run counted while it had no start, a linked one recorded past its first phase among
+// them, stays a merge of the run (decision
+// dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a), and the leave opens the
+// check of each of them (mergesOfRun). A run the record holds a row of keeps that row,
+// its tree and its start as they stand. A run with no row walks the line of the release before
+// (record.StoredPlan.RetroBesideMerge) and stands in its retro now, so the row it writes keeps that
+// line (record.RunRetro.RetroBesideMerge false). The retro's own start is the caller's to write
+// after it (startStep, record.Store.MarkRetroStarted).
 func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || run != nil {
@@ -4637,8 +4725,26 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 	return e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, false)
 }
 
-// holdBeforeRetro moves the task to its post-step place while its parent, fix or CI holds it.
-// On the newer line that place is the merge; neither the merger nor its retro starts yet.
+// holdBeforeRetro is the move of a task into to, the phase the pass of its task's last step moves
+// it into (Walk.afterSteps), by that pass or by a move back out of merging (TriggerBackward), while
+// something holds it before its retro (retroHold): for a parent whose last step is not the owner's
+// acceptance, held, the first of the three holds on its acceptance that holds it (retroHeld), and
+// for every task a fix of its task or the CI at its head. The task moves to its retro's place and
+// the issue stands in held for hold's reason (record.HoldForChildren, record.HoldForFix,
+// record.HoldForCI) instead. The hold writes no status, since held has none, starts no retro,
+// which starts once nothing holds the issue before it (StartHeldRetro), and keeps the last step's
+// handoff for the retro's task, which no clear of a handoff takes. The owner is told the move as
+// the move into the retro would tell it (noticeFor), and the hold: a parent's by the notice of the
+// first of the three holds on its acceptance that holds it, naming what holds it and the move that
+// entered the hold (tellRetroHeld, trigger); a hold for its fix or its CI by one retro-held notice
+// of its reason (endHoldNotice), which marks the run entered all the same (enterRetroHeld). The
+// hold asks nothing of the merge forward: the retro is where the merge comes next
+// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
+// implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
+// again, and the move into merging asks the merger. On the line of the retro beside the merge, to
+// is merging, which the pass of the last step moves into: the task moves to its merge's place, the
+// hold is from merging, and the task is held before its merge and its retro, neither of which
+// starts yet, and which its release starts together (StartHeldRetro).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	handoff record.PhaseRow, pr *record.PullRequest, why moveWhy, hold endHold, ended claim.Role) error {
 	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: hold.reason}, handoff, pr, why.reason())
@@ -4710,8 +4816,12 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // mover (by: the role that asked, which is the role whose phase ended unless the owner's move ended
 // a hold for CI, or the end of a fix whose way returned the task) and the words it gave. The handoff
 // row a move writes is empty, so without that reason the architect reads a completion with no
-// summary and cannot tell it from a worker that finished its phase. The tester's move back
-// names its check states; ended names the role of the task's actual step.
+// summary and cannot tell it from a worker that finished its phase. The tester's move back is the
+// testing move's own notice (why.Testing, decideTesting): its reason and fields name the head
+// and each check that does not pass there.
+//
+// ended is the role whose step the move ends, read on the moved task's walk before the move
+// (Walk.endingRole).
 func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, why moveWhy, ended claim.Role) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:

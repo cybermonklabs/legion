@@ -147,9 +147,9 @@ func (d *stepRecordDispatch) statusWrites() []string {
 
 // stepRecordOf is the end of a review that asked for changes, with every field the end of a step
 // carries set: all but the rating and its reason, which only the retro's rating carries
-// (ratingRecordOf). Its role was set to one model, and another answered it last. It names a fix's
-// check too, which only a fix's record carries, so that one fixture sets every field of the
-// record's commits.
+// (ratingRecordOf). Its role was set to one model, and another answered it last. It names the
+// commits its run started and ended at, and a fix's check too, which only a fix's record carries,
+// so that one fixture sets every field of the record's commits.
 func stepRecordOf() record.StepRecord {
 	started := time.Date(2026, 11, 16, 22, 0, 0, 0, time.UTC)
 	ended := started.Add(time.Hour)

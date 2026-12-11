@@ -959,9 +959,12 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	return mark, nil
 }
 
-// checkClaim chooses the live claim of the first open task worker, then the running fix's
-// worker, through the phases row that assigns each role's step. A claim sharing that role is
-// not its worker. With no live worker it falls back to the first live role's own claim.
+// checkClaim is the claim a workspace check reads through and tells of unpushed work: the live
+// claim that works the first of the steps that take work of view's issue, in task id order,
+// then the running fix's worker (workflow.OpenWorkers, record.WorkerClaim over view.Phases), and
+// otherwise the own claim of the first of live, the roles of the live claims, which it answers
+// with no token. Two live claims may hold one role, but only the claim the phases row gives the
+// step does its work. Its role is the claim's own (pods.IdleClaim.Role).
 func checkClaim(view pods.IdleView, live []claim.Role) pods.IdleClaim {
 	for _, role := range workflow.OpenWorkers(record.IssueStanding(view.Issue, view.StepStanding)) {
 		row := view.Phases[role]

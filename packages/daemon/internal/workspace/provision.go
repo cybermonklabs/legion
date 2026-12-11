@@ -348,7 +348,12 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 	}, nil
 }
 
-// FixDir is the working copy of a task's fix, beside the task's own working copy.
+// FixDir is the directory of the working copy a fix of the task works in, beside the task's own
+// working copy dir: dir with "-fix" after it, and "" for a dir of "" (no working copy is placed,
+// so no fix's is either). It is the one owner of both. A role's shim derives it from its own
+// workspace and the task's branch, never from a path anyone sends. For an issue's own directory,
+// its base name is no issue key and holds no dot, so no issue's own working copy, and none named
+// for a part of an issue (`<key>.<part>`), carries that name.
 func FixDir(dir string) string {
 	if dir == "" {
 		return ""

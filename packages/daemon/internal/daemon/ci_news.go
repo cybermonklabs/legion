@@ -97,7 +97,7 @@ func (r *outbox) ciNews(ctx context.Context, row record.OutboxRow, payload recor
 // "" while it is: the issue's generation and task are the row's; a step's reader stands in the
 // row's phase with the phases-row entry the row names, the owner in accepting with none; a fix's
 // reader runs the row's fix at the row's entry; and a report or a prompt is of the head and the
-// repository of the issue's open pull request. These are the members EnqueueReadPrompt joins a
+// repository of the task's open pull request. These are the members EnqueueReadPrompt joins a
 // prompt by. token is the actual claim, whose role can differ from its agent name.
 func (r *outbox) ciNewsStale(ctx context.Context, key string, token claim.Token, payload record.CINews) (string, error) {
 	var why string

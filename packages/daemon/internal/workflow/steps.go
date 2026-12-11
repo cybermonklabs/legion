@@ -103,7 +103,10 @@ type standing struct {
 // started its retro, so the end rule ends the run each stood in (runOver) and no start is made for
 // either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step has
 // started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start opens
-// one when it is delivered. A fix or CI hold runs no ordinary step: the fix's run is separate.
+// one when it is delivered. Nor does an issue held for its fix or its CI (fixOrCIHold): the run of
+// the step a hold beside the fix stands from ended failed when the hold was written (besideFix),
+// a task held at its end has not started its retro, and the fix's own run stands beside it until
+// the fix ends it (fixRunsAt).
 func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	if planHold(issue, w.Stored) || fixOrCIHold(issue) || w.Wait != record.StepWaitNone {
 		return standing{}, false
@@ -285,7 +288,7 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // startStep writes the start of the step issue stands in (record.StandsAt), run by agent: one more
 // start counted at its place (record.Store.RaiseStepStarts), and a step record row, committed with
 // the start, carrying every identity field, the moment it started, and the commit it starts at:
-// the task's head (taskHead), none before the issue has a pull request, since the daemon reads no
+// the task's head (taskHead), none before the task has a pull request, since the daemon reads no
 // branch head at a start and the first implementation step opens the pull request.
 // It carries no session: Dispatch keeps the first value it is given of each field and only the end
 // names the model, so the end writes the session and the model as one read's pair (endRun). The
@@ -297,8 +300,10 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // at that moment (record.Store.MarkRetroStarted), in the same transaction, so every later close of
 // the run finds the retro it had (retroAtClose), a retro after a close included. Where the record
 // holds no row of the run then, the run's start is written first, by the rule of a first phase's
-// start (markRunStartedAtRetro), and the retro's start is the retro's alone. fixCheck names the
-// failed check of a fix's run; beside binds an ordinary step's push branch beside that fix.
+// start (markRunStartedAtRetro), and the retro's start is the retro's alone. fixCheck is the check
+// a fix's run is of, which its record names, "" for a run of no fix. beside is the role whose
+// branch a step that starts beside a fix of its task pushes to, which the start binds to that one
+// start (bindBesideFix), "" for a start that binds none, a fix's own among them.
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, fixCheck string, beside claim.Role) error {
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
@@ -646,7 +651,9 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (StartStepRecord). The architect of an accepting step holds the issue in the holder form, so the
 // start of that step writes the record of its agent by the fresh agent's rule, as a phase worker's
 // entry does (baselineTold): the architect's news of the issue is weighed on that record and raises
-// it alone.
+// it alone. The owner's acceptance that starts beside a fix of its task that reads its job or
+// runs is bound to the owner's branch beside it, as any step's start is (bindBesideFix), and,
+// having no task of its own, is told of the fix by one fix-started row (tellOwnerOfFix).
 func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
 	agent, err := e.startAgent(ctx, tx, s, step.at)
 	if err != nil {
@@ -754,13 +761,14 @@ func reviewedCommitOf(trigger TriggerKind, handoff record.PhaseRow) string {
 	return handoff.Decision.Head
 }
 
-// taskHead is where the task of issue stands: the head of the issue's pull request while it is
+// taskHead is where task of issue stands: the head of the task's own pull request while it is
 // open, and once the issue's own merge merged it (record.IssueMerged), the head the merge step's
-// run ends at, since the merge's move names no commit (closeMerged). It is "" where the issue has
+// run ends at, since the merge's move names no commit (closeMerged). It is "" where the task has
 // no pull request, where its pull request closed without a merge, and where it merged into
-// another issue's branch. It reads the task's own pull request row (PullRequestRowOfTask).
+// another issue's branch. It reads the task's own pull request row alone
+// (record.Store.PullRequestRowOfTask), since nothing here writes the record back.
 // Legacy runs record their steps under defaultTask but have no plan task: only those runs use
-// the empty task key of the incoming PR contract, never another task's PR as a fallback.
+// the empty task key, never another task's PR as a fallback.
 func (e *Engine) taskHead(ctx context.Context, tx pgx.Tx, issue, task string) (string, error) {
 	if task == defaultTask {
 		recorded, err := e.store.Issue(ctx, tx, issue)

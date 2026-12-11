@@ -14,9 +14,11 @@ import (
 )
 
 // stopTask stops s's task where it stands, in the caller's transaction, or answers why the task
-// cannot stop there (stopRefusal) and writes nothing. Every stop comes here: the owner's stop,
-// a failed step with no step to return to, failed CI at the end of a task with no implementation,
-// and the merger's return of such a task. A run with no plan rows stands before its first step,
+// cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
+// no stop writes a hold the record cannot hold: the owner's (taskStopped), and the stop of a task
+// no step can take the work back to (stopUnreturned) for a failed step with no step to return to,
+// a check that a CI job runs failing at the end of a task with no implementation step, and the
+// merger's return of such a task. A run with no plan rows stands before its first step,
 // the one place taskStopped stops such a run: once the stop is judged, the plan that step would walk
 // is settled (planFirstStep), the newest plan its owner gave or the project's default steps, and the
 // task stops there, standing stopped before its first step (waitForFirstStep brings it back).
@@ -54,6 +56,8 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
+	// A fix of the task ends with the stop and takes no way (dropFixWay), before the hold is
+	// written, so nothing moves the task inside the stop.
 	if err := e.dropFixWay(ctx, tx, s.issue, s.walk, said); err != nil {
 		return nil, err
 	}
@@ -196,9 +200,16 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 	return nil
 }
 
-// stopUnreturned stops s's task when no implementation can take its work back: a failed step,
-// failed CI at the task's end, or the merger's backward move. It sends one task-stopped notice
-// naming why. No return happens, so no pass, pair, round or hook is counted.
+// stopUnreturned stops s's task, which no step of the type implementation before where it stands
+// can take the work back to, as stop_task stops it (stopTask), what stands there ending as end
+// says; and tells the task's owner once, in a notice of kind task-stopped from the role of the act
+// the stop ends (placeOnWalk where the issue stands: the step's role, the merger at the merge,
+// the implementer at the retro), whose reason names the task and why, what failed. It is the stop
+// for each of three acts: a failed step that names no step to return to (returnTarget), the
+// merger's return of a task with no implementation step from its merge (mergerReturnStops), and
+// a check that a CI job runs failing at the end of such a task, which no fix can take
+// (stopAtFailedChecks). No return happened, so no pass, pair, round or hook is counted. Each of
+// the three stands where a hold stands, so the stop's refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, why string, end StepEnd) error {
 	issue, w := s.issue, s.walk
 	at := record.StandsAt(issue)

@@ -1299,8 +1299,13 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy asks the recorded process to adopt the task's working copy, with any fix
-// and move, and returns the shim's echoes.
+// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
+// is adoption.Branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that
+// working copy on the issue's volume), over the claim's connection, making or moving the fix's
+// working copy and moving the task's where adoption names them, and answers the shim's echo. The
+// recorded process must still be the claim's running pod: the connection is its. That is the one
+// rule for a request a role's shim answers in the issue's workspace (runningProcessConn), and each
+// of its refusals opens with "adopt <claim>'s working copy".
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, adoption runtime.Adoption) (runtime.Adopted, error) {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
