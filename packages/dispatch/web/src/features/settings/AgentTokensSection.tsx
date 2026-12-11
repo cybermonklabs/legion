@@ -1,15 +1,13 @@
-import { DISPATCH_EXPLICIT_ONLY_SCOPES, DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_EXPLICIT_ONLY_SCOPES,
+  DISPATCH_TOKEN_SCOPES,
+} from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -85,11 +83,19 @@ function lostTokens(
 }
 
 /** The scopes a token that writes can hold, in the order a row shows them. The ids are the
- *  contract's own (`DISPATCH_SCOPES`), so a row cannot offer a scope the server does not mint, and
- *  a row offers no Read only: no token that writes becomes read only (the server refuses it, 400
- *  TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [ACT_AS_YOU, APPROVE, SET_P0, CHANGE_SETTINGS];
-
+ *  writable subset of `DISPATCH_TOKEN_SCOPES`, so a row cannot offer a scope the server does not
+ *  mint, and a row offers no Read only: no token that writes becomes read only (the server refuses
+ *  it, 400 TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
+type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
+const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(
+  (scope): scope is WritingTokenScope => scope !== "read"
+);
+const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
+  ACT_AS_YOU,
+  APPROVE,
+  SET_P0,
+  CHANGE_SETTINGS,
+];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ACT_AS_YOU,
@@ -99,8 +105,9 @@ const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   READ_ONLY,
 ];
 
-/** Default mint scopes exclude the words that require an explicit selection. */
-const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = DISPATCH_SCOPES.filter(
+/** What the mint form starts and resets to, matching Dispatch's default mint: the writing token
+ *  scopes without the ones a maker must name (`DISPATCH_EXPLICIT_ONLY_SCOPES`). */
+const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = WRITING_TOKEN_SCOPES.filter(
   (scope) => !(DISPATCH_EXPLICIT_ONLY_SCOPES as readonly string[]).includes(scope)
 );
 
@@ -291,7 +298,7 @@ export function AgentTokensSection(): ReactNode {
    *  (`scopesAfterChoice`). The row reads the set back from the list, so the boxes follow the
    *  write rather than the press. */
   const setTokenScopes = useKeyedWrite({
-    label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
+    label: (input: { id: string; name: string; scopes: WritingTokenScope[] }) =>
       `What agent token ${input.name} may do`,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
@@ -430,7 +437,9 @@ export function AgentTokensSection(): ReactNode {
                         <ReadOnlyScopes held={tokenScopes} subject={token.name} />
                       ) : (
                         <TokenScopeChoices
-                          chosen={DISPATCH_SCOPES.filter((scope) => tokenScopes.includes(scope))}
+                          chosen={WRITING_TOKEN_SCOPES.filter((scope) =>
+                            tokenScopes.includes(scope)
+                          )}
                           disabled={token.revoked_at !== null}
                           held={setTokenScopes.isPending}
                           offered={writingScopes}

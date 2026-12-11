@@ -9,6 +9,7 @@
           "person",
           "approve",
           "p0",
+          "settings",
           "read"
         ],
         "type": "string"

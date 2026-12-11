@@ -277,6 +277,9 @@ var (
 	// credential that holds neither the person scope nor legion-status, other than the owning
 	// architect's status write.
 	LegionStatusWriteWithoutScope = Condition{"Legion issue status written without the person or legion-status scope"}
+	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
+	// neither person nor issue-create, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}

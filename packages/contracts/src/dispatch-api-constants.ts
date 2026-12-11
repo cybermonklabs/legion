@@ -33,7 +33,9 @@ import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
 
-/** The OAuth scopes a Dispatch credential can hold, mirrored by Go's model and the token check.
+/** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
+ *  `model.ScopeApprove`, `model.ScopeP0`, `model.ScopeSettings` and `model.ScopeIssueCreate` and
+ *  the agent token check.
  *  `person` acts as the credential's own person on every route a person reaches through the
  *  dashboard. `approve` settles what a person settles: a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
@@ -46,14 +48,18 @@ import { outage } from "./http-status";
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
- *  `settings` permits writing Dispatch settings. A browser sign-in holds all four. A personal token
- *  holds `p0` or `settings` only where its maker explicitly gives it. A credential holding `approve`
- *  holds `person` too. A Dispatch sign-in holds `p0` or `settings` only where its person ticks it
- *  (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve` but creates and
- *  approves no credential. The approve-only token calls the approve list's routes and
- *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
- *  No shared or service-account token holds `p0`. */
-export const DISPATCH_SCOPES = ["person", "approve", "p0", "settings"] as const;
+ *  `settings` permits writing Dispatch settings.
+ *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
+ *  permits it, and every existing access, P0 and parent rule still applies. Readers accept it
+ *  before sign-in and token APIs can grant it.
+ *  A browser sign-in holds them all. A personal token holds `p0` or `settings` only where its
+ *  maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`). A credential holding `approve`
+ *  holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0` or
+ *  `settings`, where its person ticked it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's
+ *  token holds `approve` but creates and approves no credential. The approve-only token calls the
+ *  approve list's routes and caller-introspection routes. The broker's proxy spends it and never
+ *  gives it to the box. No shared or service-account token holds `p0`. */
+export const DISPATCH_SCOPES = ["person", "approve", "p0", "settings", "issue-create"] as const;
 
 /** Scopes a token or sign-in receives only when its maker explicitly selects them. */
 export const DISPATCH_EXPLICIT_ONLY_SCOPES = [
@@ -64,12 +70,13 @@ export const DISPATCH_EXPLICIT_ONLY_SCOPES = [
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login
  *  its person approves for Dispatch alone), in the order a page lists them: `person`, which lets
  *  the sign-in act as its person on the routes a person's own credential reaches, `p0`, which
- *  lets it make work P0, and `settings`, which permits changing settings. The consent page starts
- *  `p0` and `settings` unticked, so the sign-in holds each only where its person ticks it.
- *  `approve` is never among them, since it settles what only the person settles. The
- *  broker (`oauthwire.ConsentableScopes`), the token verifier (`ciphertoken`'s `shapeOf`), the
- *  clients and the machine-login page each read this one list; `scripts/gen-go.ts` emits it as
- *  `contracts.DispatchSignInScopes`. */
+ *  lets it make work P0 as `DISPATCH_SCOPES` says: set P0, or move, clear or file work under a P0
+ *  issue, and `settings`, which permits changing settings. The consent page starts `p0` and
+ *  `settings` unticked, so the sign-in holds each only where its person ticks it. `approve` is
+ *  never among them, since it settles what only the person settles. The broker
+ *  (`oauthwire.ConsentableScopes`), the clients and the machine-login page each read this writer
+ *  list; `scripts/gen-go.ts` emits it as `contracts.DispatchSignInScopes`. Token readers also
+ *  retain `issue-create`, so they can deploy before a flow that grants it. */
 export const DISPATCH_SIGN_IN_SCOPES = [
   "person",
   "p0",
@@ -77,11 +84,12 @@ export const DISPATCH_SIGN_IN_SCOPES = [
 ] as const satisfies readonly DispatchScope[];
 export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];
 
-/** The scope words a personal token can carry, which the agent token list names and `scopes` in
- *  `GET /api/v1/whoami` names for it: `DISPATCH_SCOPES` and `read`. A token that holds `read`
- *  is read-only (`DISPATCH_READ_ONLY_TOKEN`): it holds read alone or beside `person`, never
- *  beside `approve`, `p0` or `settings`. A mint gives neither `p0` nor `settings` by default.
- *  `read` is a mark on the token and not a scope a credential acts under, so no act records it.
+/** The scope words the personal token APIs accept: `person`, `approve`, `p0`, `settings` and
+ *  `read`. Readers also accept stored `issue-create`, before these APIs can grant it. A token that
+ *  holds `read` is read-only (`DISPATCH_READ_ONLY_TOKEN`): a personal token holds it alone or
+ *  beside `person`, never beside `approve`, `p0` or `settings`. A mint gives neither `p0` nor
+ *  `settings` by default. `read` is a mark on the token and not a scope a credential acts under,
+ *  so no act records it.
  *  `GET /api/v1/whoami` also names `legion-status` for a Legion daemon's own
  *  broker token, which holds it alone (`WhoamiResponse`): it is that token's leave to write a
  *  Legion issue's status where Dispatch runs with `DISPATCH_LEGION_STATUS_SCOPE` on, so no act
@@ -323,6 +331,20 @@ export const INBOX_DISMISSED_PAGE = 200;
  *  somebody else has written since, and an Agent row, a one-off message they sent a session
  *  that it answered. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
+
+/** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
+ *  `POST /api/v1/me/inbox/dismiss-by-type` narrow by in `type`: the thread of an ask is its ask's
+ *  type (`MyReplyRow.ask_type`: a question, a decision block's ask or an approval request), a
+ *  comment thread and an issue message thread are their kinds, and an Agent row is `agent`. Every
+ *  type but `agent` is a Reply row's. */
+export const INBOX_THREAD_TYPES = [
+  "question",
+  "decision",
+  "approval",
+  "comment",
+  "message",
+  "agent",
+] as const;
 
 /** A row id `POST /api/v1/me/inbox/dismiss` names a thread by, as the Inbox draws its rows: a Reply
  *  row is `reply:<thread id>` and an Agent row `agent:<root message id>`, each id a uuid. An Ask

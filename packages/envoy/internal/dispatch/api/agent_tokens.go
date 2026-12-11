@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const agentTokenPrefixLength = 8
@@ -105,8 +106,12 @@ func (s *server) agentTokensOf(ctx context.Context, owner string) ([]model.Agent
 // /api/v2/me/agent-tokens (createAgentTokenV2).
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
-	// Scopes is the requested set. An absent set inherits the caller's default without explicit-only
-	// scopes; an empty array names no scopes. A read-only set holds read alone or beside person.
+	// Scopes is the set the new token holds. A body that names none at all leaves it to the
+	// caller's mintable set without the explicit-only scopes (callerScopes), which is why the field
+	// is a pointer: an empty array is a token that holds nothing, and that is a different request
+	// from one that asks for the default. A token holds p0 or settings only where its body names it
+	// and its maker holds it. A set that holds read is a read-only token's: read alone, or read
+	// beside person, never beside approve, p0 or settings.
 	Scopes *[]string `json:"scopes" enum:"person,approve,p0,settings,read"`
 }
 
@@ -132,7 +137,8 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
 // its body.
 func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
-	input.Name = strings.TrimSpace(input.Name)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return
@@ -263,11 +269,20 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, token)
 }
 
-// tokenWords is every word a personal token may hold: model.Scopes and read.
-var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
+// tokenWords is the set the personal token APIs accept. It stays separate from model.Scopes so
+// readers can retain issue-create before a later release lets these APIs grant it.
+var tokenWords = []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeRead}
 
-// tokenScopes validates the requested set or uses the caller's default. A caller may grant only
-// scopes it holds, and a read-only token holds read alone or beside person.
+// tokenScopes is the set a mint or an edit gives a token: the one the body names, or, where it
+// names none, the caller's default mintable set (callerScopes). It writes its own
+// refusal and answers false for a set the token may not hold (400 TOKEN_SCOPES_INPUT) and for one
+// the caller does not hold itself (403 OAUTH_SCOPE_REQUIRED): a credential gives a token only what
+// it holds, or a token narrowed to one scope would mint itself a wide one. So a credential without
+// p0 that names p0 is refused, also where the token it changes holds p0 already, since a change
+// sends the token's whole set. read is the one word the caller need not hold, since it gives the
+// token nothing: it narrows the token to reading. A read-only token holds read alone or beside
+// person, never beside approve, p0 or settings, since settling what a person settles, making work
+// P0 and changing settings are writes. A scope named twice is stored once.
 func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requested *[]string) ([]string, bool) {
 	if requested == nil {
 		return callerScopes(actor), true
@@ -309,29 +324,39 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 	return scopes, true
 }
 
-// withoutExplicitOnly removes scopes that a mint must name explicitly.
-func withoutExplicitOnly(scopes []string) []string {
-	isExplicit := func(scope string) bool { return slices.Contains(contracts.DispatchExplicitOnlyScopes, scope) }
-	if !slices.ContainsFunc(scopes, isExplicit) {
+// defaultTokenScopes is scopes without the ones a mint must name (contracts.DispatchExplicitOnlyScopes:
+// p0 and settings) and without the ones the token APIs do not grant (issue-create, which readers
+// retain before a later release lets these APIs grant it). A set holding neither is shared
+// without a copy.
+func defaultTokenScopes(scopes []string) []string {
+	excluded := func(scope string) bool {
+		return slices.Contains(contracts.DispatchExplicitOnlyScopes, scope) || !slices.Contains(tokenWords, scope)
+	}
+	if !slices.ContainsFunc(scopes, excluded) {
 		return scopes
 	}
-	return slices.DeleteFunc(slices.Clone(scopes), isExplicit)
+	return slices.DeleteFunc(slices.Clone(scopes), excluded)
 }
 
-// mintDefaultScopes is the browser's default mint set without explicitly selected scopes.
-var mintDefaultScopes = withoutExplicitOnly(model.Scopes)
+// mintDefaultScopes is the set a mint that names no scopes gives when a browser makes it:
+// person and approve. Every such mint shares this one slice, so none allocates; nothing writes it.
+var mintDefaultScopes = defaultTokenScopes(model.Scopes)
 
-// callerScopes removes explicit-only scopes from the inherited default mint set.
+// callerScopes is the default mintable set the caller holds. A browser shares mintDefaultScopes;
+// a token uses the scopes actingPerson recorded on Act, without the explicit-only scopes or the
+// reader-only issue-create.
 func callerScopes(actor model.Actor) []string {
 	if actor.Act == nil {
 		return mintDefaultScopes
 	}
-	return withoutExplicitOnly(actor.Act.Scopes)
+	return defaultTokenScopes(actor.Act.Scopes)
 }
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
 // whichever table keeps it, in one statement. A token already revoked keeps the time it was first
-// revoked, so a repeat answers 204 as the first did.
+// revoked, so a repeat answers 204 as the first did. Once the statement commits, the token's next
+// request is refused 401 TOKEN_REVOKED, since personalTokenActor reads the token's row on each
+// request.
 func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
