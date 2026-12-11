@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -66,8 +65,8 @@ type Deps struct {
 	ReleaseTimeout time.Duration
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
-	// (scanPass), the pauses between batches and after a throttle (scan), the pace's wait and
-	// a reservation's wait on the shared token budget, each Embed call's bound
+	// (scanPass), the pauses between batches and after a throttle (scan), the pace's limiter and
+	// its wait (Paced), a reservation's wait on the shared token budget, each Embed call's bound
 	// (embed.Bounded), retry stamps, and coverage rechecks. It defaults to clock.Real().
 	// The database stamps its own times, including the hold's expiry.
 	Clock clock.Clock
@@ -109,14 +108,15 @@ func (d Deps) clock() clock.Clock {
 
 // Paced returns d with its embedder paced: d keeps an embed.RateLimitedEmbedder around Embedder,
 // each of whose calls the queue bounds at callBound (embed.Bounded), as its pace (Deps.pace),
-// which every Embed call the queue makes goes through (embedDocuments). The bound runs on d's
-// clock (Deps.Clock) as Paced finds it, so a test sets Clock before it calls Paced. Embedder stays
-// as given: the queue reads only its Identity and Limits, which the pace answers the same. A
-// wrapper of the embedder (metrics, tracing) goes in Embedder before Paced, so it sits inside the
-// pace and sees every call. A nil Embedder stays nil, so Run still starts nothing for it.
+// which every Embed call the queue makes goes through (embedDocuments). The bound, the pace's
+// limiter and the pace's wait run on d's clock (Deps.Clock) as Paced finds it, so a test sets
+// Clock before it calls Paced. Embedder stays as given: the queue reads only its Identity and
+// Limits, which the pace answers the same. A wrapper of the embedder (metrics, tracing) goes in
+// Embedder before Paced, so it sits inside the pace and sees every call. A nil Embedder stays nil,
+// so Run still starts nothing for it.
 func (d Deps) Paced() Deps {
 	if d.Embedder != nil {
-		d.pace = embed.NewRateLimitedEmbedder(embed.Bounded(d.Embedder, callBound, d.clock()))
+		d.pace = embed.NewRateLimitedEmbedder(embed.Bounded(d.Embedder, callBound, d.clock()), d.clock())
 	}
 	return d
 }
@@ -153,9 +153,7 @@ func (d Deps) embedDocuments(ctx context.Context, texts []string) ([][]float32, 
 	var vectors [][]float32
 	var err error
 	if d.pace != nil {
-		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, func(ctx context.Context, wait time.Duration) bool {
-			return d.clock().Sleep(ctx, wait) == nil
-		})
+		vectors, err = d.pace.EmbedAfter(ctx, texts, embed.InputDocument, d.clock().Sleep)
 	} else {
 		vectors, err = embed.Bounded(d.Embedder, callBound, d.clock()).Embed(ctx, texts, embed.InputDocument)
 	}
@@ -187,12 +185,15 @@ func (d Deps) signalEnqueued() {
 	}
 }
 
-// batchBackoff is the whole-batch-cadence pause after consecutive throttled batches: the same
-// doubling schedule retry.Delay already gives individual rows, plus up to 50% jitter so many
-// callers backing off from the same throttle event do not all retry in lockstep.
-func batchBackoff(consecutiveThrottles int) time.Duration {
-	base := retry.Delay(consecutiveThrottles)
-	return base + time.Duration(rand.Int64N(int64(base)/2+1))
+// batchBackoff is the schedule of the whole-batch-cadence pause after consecutive throttled
+// batches, read by attempt: the nth throttle in a row waits Wait(n). Its ceilings are retry.Delay's,
+// retry.BaseDelay doubling to retry.MaxDelay, the schedule individual rows retry on, so a
+// throttle episode backs the batch cadence off as fast and as far as a failing row's retries; to
+// each it adds a draw of up to half of it again (both ends included), so many callers backing off
+// from the same throttle event do not all retry in lockstep, at the cost of at most half a wait
+// more. draw is that draw's source, rand.Int64N in production (scan); a test hands in a stub.
+func batchBackoff(draw func(n int64) int64) retry.Backoff {
+	return retry.Backoff{Base: retry.BaseDelay, Cap: retry.MaxDelay, Jitter: retry.AddUpToCeilingOver(2, draw)}
 }
 
 type pendingRow struct {

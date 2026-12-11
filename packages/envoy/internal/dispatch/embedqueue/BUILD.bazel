@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
 ALONE = [
+    "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
     "TestAWriteIsEmbeddedOnItsNotification",
     "TestReserveTokensSharesItsBudgetAcrossConnections",
     "TestScanPassReturnsWhenThePendingRowsFallDue",
@@ -67,6 +68,7 @@ go_test(
         "limits_test.go",
         "nothingtoembed_test.go",
         "pace_test.go",
+        "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
         "vector_versions_test.go",
@@ -130,13 +132,11 @@ go_test_part(
 # keep
 exports_files(
     [
-        "testdata/head_coverage_query.sql",
         "testdata/main_coverage_query.sql",
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/upkeep:__pkg__",
     ],
 )

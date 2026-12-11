@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
@@ -19,17 +20,20 @@ import (
 // This file holds the upkeep recount (RunUpkeepRecount), which repairs search upkeep's base, and
 // what it shares with the release before's counts loop in counts.go (RunCounts): what both run
 // with (CountsDeps), the recount's bound and spacing (coverageRecountTimeout, recountGap), the
-// backoff after a failed run (backoffWait), and the transaction their statements run in
+// backoff after a failed run (CountsDeps.backoff), and the transaction their statements run in
 // (countsTransaction). counts.go holds the counts loop alone.
 
-// After a failed fill, or a failed recount, the wait's first bound is 10 s (CoverageFirstBackoff),
-// each later bound twice the one before, and no bound passes coverageBackoffCeiling, 10 minutes
-// (backoffBound).
+// coverageBackoffCeiling is the backoff's cap, the most a bound grows to: a fill or recount that
+// keeps failing is tried again within 10 minutes, 5 minutes apart on average (full jitter draws
+// each wait from 0 up to its bound), so the counts are filled or recounted within 10 minutes of
+// a lasting failure's end, about the regular gap between two recounts (recountSchedule).
 const coverageBackoffCeiling = 10 * time.Minute
 
 // CoverageFirstBackoff is the first bound of the wait after a failed fill or recount, which
-// coverageFirstBackoff starts at: a test can shorten it (ShortenCoverageBackoffForTest) but not
-// lengthen it, so cmd/dispatch refuses DISPATCH_TEST_COVERAGE_FILL_BACKOFF above it.
+// coverageFirstBackoff starts at: the first retry comes within 10 s, one fold period, so a failure
+// that clears at once leaves the counts unfilled, or not recounted, at most that much longer. A
+// test can shorten it (ShortenCoverageBackoffForTest) but not lengthen it, so cmd/dispatch refuses
+// DISPATCH_TEST_COVERAGE_FILL_BACKOFF above it.
 const CoverageFirstBackoff = 10 * time.Second
 
 // coverageFillTimeout and coverageRecountTimeout are the fill's timeout and the recount's bound.
@@ -51,10 +55,10 @@ const CoverageFirstBackoff = 10 * time.Second
 // (recountGap).
 const coverageRecountTimeout = 80 * time.Second
 
-// coverageFirstBackoff is the first bound of the wait after a failed fill or recount
-// (backoffBound), CoverageFirstBackoff unless a test shortened it. It is a var for one writer,
-// ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's hook in a server process
-// of its own, before the counts loop starts. No test of this package writes it.
+// coverageFirstBackoff is the first bound of the wait after a failed fill or recount, the
+// backoff's base (CountsDeps.backoff), CoverageFirstBackoff unless a test shortened it. It is a
+// var for one writer, ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's hook
+// in a server process of its own, before the counts loop starts. No test of this package writes it.
 var coverageFirstBackoff = CoverageFirstBackoff
 
 // recountSchedule is the recount's interval and jitter for T, the recount's deadline: the
@@ -160,14 +164,14 @@ type CountsDeps struct {
 	fillBound, recountBound time.Duration
 	// foldRandom, recountRandom and backoffRandom are the random sources of the fold's jitter
 	// (foldGap), of the recount's jitter (recountGap) and of the backoff after a failed fill or
-	// recount (backoffWait), each a fraction in [0, 1): rand.Float64 when nil, as in production. A
-	// test of this package sets them to read each wait it draws exactly.
+	// recount (CountsDeps.backoff), each a fraction in [0, 1): rand.Float64 when nil, as in
+	// production. A test of this package sets them to read each wait it draws exactly.
 	foldRandom, recountRandom, backoffRandom func() float64
-	// waiting, when set, is told the moment the loop's one wait is for (CountsDeps.wait), once
-	// that wait's timer is armed on the clock and before the loop waits on it, on the loop's
-	// goroutine. A test of this package reads through it which armed timer is the loop's own:
-	// a fold's bound can stand at the same moment (coverageFoldTimeout is coverageFoldInterval).
-	// Nil in production.
+	// waiting, when set, is told the moment the loop's one wait is for (CountsDeps.wait), on the
+	// loop's goroutine, before that wait's timer is armed: the loop arms it (Sleep) once waiting
+	// returns. A test of this package reads through it which moment the loop's own wait is for, and
+	// then waits for that timer armed on the clock: a fold's bound can stand at the same moment
+	// (coverageFoldTimeout is coverageFoldInterval). Nil in production.
 	waiting func(until time.Time)
 }
 
@@ -197,41 +201,28 @@ func orFloat64(random func() float64) func() float64 {
 }
 
 // wait waits until until on d's clock, and answers false when ctx ends first. It tells d.waiting
-// the moment once its timer is armed.
+// the moment first, before Sleep arms the wait's timer.
 func (d CountsDeps) wait(ctx context.Context, until time.Time) bool {
-	c := d.clock()
-	timer := c.NewTimer(max(until.Sub(c.Now()), 0))
-	defer timer.Stop()
 	if d.waiting != nil {
 		d.waiting(until)
 	}
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C():
-		return ctx.Err() == nil
-	}
+	c := d.clock()
+	err := c.Sleep(ctx, max(until.Sub(c.Now()), 0))
+	return err == nil && ctx.Err() == nil
 }
 
-// backoffWait is the wait after the failures'th failed fill, or failed recount, in a row: random's
-// fraction of its bound, a random time from 0 to it, capped exponential backoff with full jitter
-// (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/).
-func backoffWait(random func() float64, failures int) time.Duration {
-	return time.Duration(random() * float64(backoffBound(failures)))
-}
-
-// backoffBound is the bound of the wait after the failures'th failure in a row: the first is
+// backoff is the schedule of the wait after the failures'th failed fill, or failed recount, in a
+// row, read by attempt (Wait(failures)): capped exponential backoff with full jitter
+// (https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/). The first bound is
 // coverageFirstBackoff, each later one twice the one before, and none passes
-// coverageBackoffCeiling.
-func backoffBound(failures int) time.Duration {
-	bound := coverageFirstBackoff
-	for range failures - 1 {
-		if bound >= coverageBackoffCeiling {
-			break
-		}
-		bound *= 2
+// coverageBackoffCeiling; the wait is backoffRandom's fraction of its bound, a random time from 0
+// up to, not including, it (retry.DrawBelowCeiling).
+func (d CountsDeps) backoff() retry.Backoff {
+	return retry.Backoff{
+		Base:   coverageFirstBackoff,
+		Cap:    coverageBackoffCeiling,
+		Jitter: retry.DrawBelowCeiling(orFloat64(d.backoffRandom)),
 	}
-	return min(bound, coverageBackoffCeiling)
 }
 
 // RunUpkeepRecount repairs counts after activation. Unlike RunCounts, it folds no marks:
@@ -244,7 +235,7 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	}
 	ctx = store.ForConcurrentWorker(ctx)
 	c := deps.clock()
-	random, backoff := orFloat64(deps.recountRandom), orFloat64(deps.backoffRandom)
+	random, backoff := orFloat64(deps.recountRandom), deps.backoff()
 	failures := 0
 	for started := c.Now(); ctx.Err() == nil; started = c.Now() {
 		active, err := deps.recountUpkeep(ctx)
@@ -254,7 +245,7 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 			return
 		case err != nil:
 			failures++
-			wait := backoffWait(backoff, failures)
+			wait := backoff.Wait(failures)
 			deps.log().Error("dispatch embedqueue: upkeep recount failed; it runs again later", "error", err, "retryIn", wait)
 			next = c.Now().Add(wait)
 		case !active:

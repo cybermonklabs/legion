@@ -14,6 +14,16 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", Default: "`" + strconv.Itoa(textversions.DefaultPauseBackends) + "`", Required: "no",
 			Description: "Positive integer. The keyword fill pauses between batches when at least this many other client backends of Dispatch's database are in a transaction. The default is the smallest count that at most 1 % of the one-second readings of the load-test calibration reached: `main` replaying production's write mix read 1 or more in 5.84 % of 7,020 seconds and 2 or more in 0.56 %. Each pause and resumption logs the count and the bound. Read once at boot; a value that is not a positive integer refuses startup."},
 		{Name: "DISPATCH_SEARCH_HEDGE_AFTER", Default: "no hedge: a meaning statement that runs out its `15s` bound is followed by one keyword read of `1s`", Required: "no",
-			Description: "How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it, a Go duration below `15s`, such as `9s`: the keyword statement runs on a second database connection, under what is left of the `15s` bound on a search statement. The search answers with the meaning answer whenever it comes within the bound, and cancels the keyword read if it still runs; otherwise it answers with the keyword hits, marked `degraded: \"meaning_timeout\"`, or `503 SEARCH_TIMEOUT` where the keyword read failed or found nothing. A search whose meaning statement answers sooner runs no second statement, and a search at a past time (`as_of`) keeps its own split of the bound. Read once at boot; a value that is not a positive Go duration below `15s` refuses startup."},
+			Description: "How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it, a Go duration below `15s`, such as `9s`: the keyword statement runs on a second database connection, under what is left of the `15s` bound on a search statement. The search answers with the meaning answer whenever it comes within the bound, and cancels the keyword read if it still runs; otherwise it answers with the keyword hits, marked `degraded: \"meaning_timeout\"`, or `503 SEARCH_TIMEOUT` where the keyword read failed or found nothing. A search whose meaning statement answers sooner runs no second statement, and a search at a past time (`as_of`) keeps its own split of the bound. Read once at boot; a value that is not a positive Go duration below `15s` refuses startup." +
+				" The keyword statement uses its own read transaction. Its `statement_timeout` is the time left of " +
+				"the search statement bound. When Dispatch cancels the keyword read, pgx closes its connection. " +
+				"PostgreSQL stops the backend statement when it detects that the connection closed. Dispatch waits " +
+				"for PostgreSQL to end the meaning statement before it returns a keyword response. A timeout response " +
+				"gives the meaning statement's bound. A past-time search reserves part of its statement budget for a " +
+				"keyword read after the meaning statement. A search that starts its keyword statement before its " +
+				"meaning statement ends can hold both database connections at once. A broad keyword can match many " +
+				"rows. In one past production measurement, the keyword statement for `merge window` took 3.7 s. " +
+				"The request log sets `search_fallback` to `keyword` when the keyword read decides the " +
+				"response. It sets `keyword-cancelled` when Dispatch discards that read."},
 	},
 })

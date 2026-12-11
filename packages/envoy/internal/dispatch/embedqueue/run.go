@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -185,6 +186,7 @@ func scan(ctx context.Context, deps Deps) error {
 	var stop, exhausted bool
 	var firstErr error
 	c := deps.clock()
+	throttledBackoff := batchBackoff(rand.Int64N)
 	for !stop || running != 0 {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
 			ready, err := deps.batchReady(ctx)
@@ -250,7 +252,7 @@ func scan(ctx context.Context, deps Deps) error {
 			} else if result.throttled {
 				exhausted = false // A throttle defers this scan, including wakes waiting for it.
 				consecutiveThrottles++
-				backoff := c.Now().Add(retryInterval + batchBackoff(consecutiveThrottles))
+				backoff := c.Now().Add(retryInterval + throttledBackoff.Wait(consecutiveThrottles))
 				if backoff.After(next) {
 					next = backoff
 				}

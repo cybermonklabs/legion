@@ -362,8 +362,7 @@ type Registration struct {
 	// on its own.
 	mu       sync.Mutex
 	instance Instance
-	// pool is the registry's own one-connection pool, which Register opens and Deregister closes
-	// (Register says why it is not the shared pool).
+	// pool is the registry's own pool, which Register opens and Deregister closes.
 	pool    *pgxpool.Pool
 	stop    context.CancelFunc
 	stopped chan struct{}
@@ -396,11 +395,11 @@ type Registration struct {
 // process resume, its heartbeat checks its keys against this one before it counts as live again
 // (Registration.renew).
 //
-// The registry's statements, the heartbeat above all, run on a pool of one connection of its own,
-// opened here from the shared pool's configuration and closed by Deregister. Not the shared pool,
-// for two reasons. A heartbeat queued behind sixteen requests that wait on one writer's lock is a
-// heartbeat that lands late, and three late ones make a process that still serves look gone. And
-// cmd/dispatch's shutdown decides that the database has stopped answering from the shared pool's
+// The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
+// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], and
+// Deregister closes it. A heartbeat queued behind requests waiting on a writer's lock can run
+// late, and missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's
+// shutdown decides whether the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
 func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Registration, error) {
@@ -408,7 +407,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, errors.New("register this server process: it names no signing key")
 	}
 	config := pool.Config()
-	config.MaxConns = 1
+	config.MaxConns = store.RegistryPoolSize()
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	own, err := pgxpool.NewWithConfig(ctx, config)
@@ -468,10 +467,8 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 			slog.Warn("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse, as a process killed without deregistering lets it, before this one refuses to start",
 				"instance", id, "refusal", refusal, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
 		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("register this server process: %w", ctx.Err())
-		case <-clk.After(HeartbeatInterval):
+		if err := clk.Sleep(ctx, HeartbeatInterval); err != nil {
+			return fmt.Errorf("register this server process: %w", err)
 		}
 	}
 }

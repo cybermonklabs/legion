@@ -340,12 +340,12 @@ func (d CountsDeps) fill(ctx context.Context) error {
 // deps' clock (CountsDeps.Clock).
 //
 // A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped
-// exponential backoff with full jitter (backoffWait), until one ends; a stop that cuts a fill off
-// leaves the counts not filled, and the next start fills again. A failed recount is logged at ERROR
-// and run again after the same backoff, which a recount that ends resets, so a recount its bound
-// outgrows runs at most every 10 minutes; the folds go on meanwhile. A failed fold is logged at
-// ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an embedder
-// or with none, since the counts follow every write whatever embeds.
+// exponential backoff with full jitter (CountsDeps.backoff), until one ends; a stop that cuts a
+// fill off leaves the counts not filled, and the next start fills again. A failed recount is logged
+// at ERROR and run again after the same backoff, which a recount that ends resets, so a recount its
+// bound outgrows runs at most every 10 minutes; the folds go on meanwhile. A failed fold is logged
+// at ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an
+// embedder or with none, since the counts follow every write whatever embeds.
 func RunCounts(ctx context.Context, deps CountsDeps) {
 	select {
 	case <-ctx.Done():
@@ -354,7 +354,7 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 	}
 	ctx = store.ForConcurrentWorker(ctx)
 	c := deps.clock()
-	foldRandom, recountRandom, backoffRandom := orFloat64(deps.foldRandom), orFloat64(deps.recountRandom), orFloat64(deps.backoffRandom)
+	foldRandom, recountRandom, backoff := orFloat64(deps.foldRandom), orFloat64(deps.recountRandom), deps.backoff()
 	filledAt, ok := deps.fillUnlessFilled(ctx)
 	if !ok {
 		return
@@ -394,7 +394,7 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 				return
 			}
 			recountFailures++
-			wait := backoffWait(backoffRandom, recountFailures)
+			wait := backoff.Wait(recountFailures)
 			deps.log().Error("dispatch embedqueue: coverage counts recount failed; it runs again later",
 				"error", err, "elapsed_ms", c.Now().Sub(started).Milliseconds(), "retryIn", wait)
 			nextRecount = c.Now().Add(wait)
@@ -409,7 +409,7 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 // after its backoff until one ends. It answers when the fill that ended started, on d's clock, the
 // zero time when the counts were filled already, and false once ctx has ended.
 func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, ok bool) {
-	c, backoffRandom := d.clock(), orFloat64(d.backoffRandom)
+	c, backoff := d.clock(), d.backoff()
 	for failures := 0; ; {
 		gate, gateErr := upkeep.ReadGate(ctx, d.Store.Pool)
 		if gateErr == nil && !gate.KeptTriggers {
@@ -436,7 +436,7 @@ func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, o
 			return started, true
 		}
 		failures++
-		wait := backoffWait(backoffRandom, failures)
+		wait := backoff.Wait(failures)
 		d.log().Error("dispatch embedqueue: coverage counts fill failed; it runs again later",
 			"error", err, "elapsed_ms", c.Now().Sub(started).Milliseconds(), "timed_out", errors.Is(err, errFillTimedOut), "retryIn", wait)
 		if !d.wait(ctx, c.Now().Add(wait)) {

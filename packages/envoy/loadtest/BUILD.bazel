@@ -174,6 +174,7 @@ go_test(
         "loopseed_write_test.go",
         "loopsessions_test.go",
         "main_test.go",
+        "marked_log_helpers_test.go",
         "marker_test.go",
         "mentions_test.go",
         "metrics_test.go",
@@ -265,10 +266,13 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/testexec",
@@ -363,14 +367,12 @@ filegroup(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): one run at a time for run-step.sh
-# and run-series.sh, and the comparison Job's slot runner, jobs/compare-replay.sh (fakes go and
-# uv; no stack).
+# and run-series.sh (fakes go and uv; no stack).
 # keep
 harness_test(
     name = "run_step_test",
     src = "run-step.test.sh",
     data = [
-        "jobs/compare-replay.sh",
         "restart-step.sh",
         "run-series.sh",
         "run-step.sh",

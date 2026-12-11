@@ -557,6 +557,10 @@ var notIndexedPositions = func() map[string]int {
 // from pg_stat_user_tables over a weekday hour of the agents' peak load.
 const coverageDeltaBound = 100000
 
+// CoverageDeltaBound returns the most unapplied marks or unfolded delta rows the search coverage
+// report reads.
+func CoverageDeltaBound() int { return coverageDeltaBound }
+
 // ErrCoverageNotFilled is what Coverage answers before the first fill of the counts it reads
 // has committed. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
