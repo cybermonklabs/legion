@@ -18,11 +18,11 @@
 # the loopback port of the PostgreSQL the Go tests run on.
 #
 # Run it in a container of the CI browser image that .github/workflows/dispatch-browser.yaml pins
-# for its shard job (PostgreSQL 18 in /usr/lib/postgresql/18/bin, Playwright's Chromium, weed, jq
-# and wget), as a user other than root, with go and the Bun that .bun-version pins on PATH and the
-# network to reach GitHub and the Go and npm registries. Ports 18333, 9333, 8888 and 8080 must be
-# free, and so must their gRPC ports 28333, 19333, 18888 and 18080: the file store binds them, as
-# CI starts it.
+# for its shard job (node, PostgreSQL 18 in /usr/lib/postgresql/18/bin, Playwright's Chromium,
+# weed, jq and wget), as a user other than root, with go and the Bun that .bun-version pins on
+# PATH and the network to reach GitHub and the Go and npm registries. Ports 18333, 9333, 8888 and
+# 8080 must be free, and so must their gRPC ports 28333, 19333, 18888 and 18080: the file store
+# binds them, as CI starts it.
 #
 # Before anything is built, the run prints the driver's own commit (this checkout's HEAD) and
 # whether the driver is at a merged commit of main: origin is https://github.com/cybermonklabs/legion,
@@ -44,7 +44,7 @@
 #   fetch, dispatch-tree   the commits, and the Dispatch commit's worktree
 #   listener-tree          the listener commit's worktree, when it is another commit
 #   toolchain              go, bun (failed unless it is the version the Dispatch commit's
-#                          .bun-version pins), PostgreSQL, weed and Playwright's browsers
+#                          .bun-version pins), node, PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
 #   dashboard              packages/contracts and build:web in packages/dispatch, as CI's jobs
 #   verified-binaries      dispatch, listener, dev-oidc-issuer, natsd and dispatch-iap-e2e, by
@@ -57,7 +57,8 @@
 #   file-store,            the S3 file store the ordinary profile uploads to, started and waited
 #   file-store-ready       for as the shard job does
 #   chromium               a launch of Playwright's Chromium
-#   go-*                   each check's Go test selection, in packages/envoy
+#   go-*                   the supporting Go tests the checks' before-merge results ran, in
+#                          packages/envoy
 #   <spec>-list, <spec>    each spec alone, listed and then run, under its check's profile
 #
 # Then the run prints a table of every step (its name, its checks, its exit, the exit it wanted and
@@ -123,9 +124,8 @@ dgv_pg_bin=/usr/lib/postgresql/18/bin
 
 port_answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
-# initdb refuses root, and this run and the browser harness both run it.
 [ "$(id -u)" -ne 0 ] || refuse "run it as a user other than root: initdb, which this run and the browser harness run, refuses root"
-for tool in git go bun curl wget weed jq timeout localedef sha256sum; do
+for tool in git go bun node curl wget weed jq timeout localedef sha256sum; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
 for tool in initdb pg_ctl postgres psql; do
@@ -184,6 +184,7 @@ dgv_listener_bin=$dgv_work/listener-bin/listener
 dgv_store_dir=$dgv_evidence/file-store
 trees=()
 step_seconds=1800
+stop_seconds=120
 dgv_step_log=''
 step_pid=''
 last_rc=0
@@ -194,19 +195,57 @@ merged='not read'
 # configuration says, say, that the checkout is a safe directory) and no prompt for a credential.
 repo_git() { HOME=$dgv_caller_home GIT_TERMINAL_PROMPT=0 git -C "$dgv_root" "$@"; }
 
-# teardown stops a step that is still running, the file store and the Go tests' PostgreSQL, and
-# removes each worktree from this repository and the work directory with it. The browser harness
-# stops its own stacks. A step still runs only when a signal ended the run: timeout leads the
-# step's process group, so the whole group gets a TERM (or the step's process alone, before
-# timeout has made its group), timeout sends what is left of it a KILL 30 seconds later, and the
-# teardown waits for it, so no process of the step still writes in the work directory it removes.
+# group_runs PGID succeeds while a process of the process group PGID still runs. It reads each
+# process's /proc/PID/stat whole and past its last `) `, since the command name before it may hold
+# both, and the state and the group are the first and third fields after it. A zombie is not
+# counted: a member that has ended, which the container's first process has not reaped yet, still
+# answers kill -0.
+group_runs() {
+  local stat_file stat
+  local -a fields
+  for stat_file in /proc/[0-9]*/stat; do
+    stat=''
+    { IFS= read -r -d '' stat <"$stat_file"; } 2>/dev/null || :
+    [ -n "$stat" ] || continue
+    read -r -a fields <<<"${stat##*) }"
+    [ "${fields[2]:-}" != "$1" ] || [ "${fields[0]}" = Z ] || return 0
+  done
+  return 1
+}
+
+# stop_step ends the step that was running when a signal ended the run, with every process of its
+# group. It sends TERM to the step's timeout alone, which passes one TERM to its child and to its
+# process group, so each process of the step gets one; before timeout has made its group, right
+# after the step starts, the TERM still ends it. One TERM is what the browser harness answers by
+# stopping its stacks, whose processes it starts detached, in sessions of their own: it takes a
+# second SIGTERM during that stop as stop now (packages/dispatch/e2e/harness-pool.ts) and leaves
+# them running. timeout waits only for its child, the step's bash, which the TERM ends at once, so
+# stop_step then waits until no process of the step's group runs, up to stop_seconds: longer than
+# the harness's own stop, which its 15 s grace for a start in flight, its supervisor's KILL 10 s
+# after its TERM and pg_ctl's stop bound. What still runs then gets a KILL, which leaves a browser
+# harness's stacks running.
+stop_step() {
+  local deadline
+  kill -TERM "$step_pid" 2>/dev/null
+  wait "$step_pid" 2>/dev/null
+  deadline=$((SECONDS + stop_seconds))
+  while group_runs "$step_pid" && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
+  if group_runs "$step_pid"; then
+    echo "teardown: the step whose log is $dgv_step_log still ran ${stop_seconds}s after its TERM, so its process group gets a KILL, which leaves a browser harness's stacks running" >&2
+    kill -KILL -- "-$step_pid" 2>/dev/null
+    deadline=$((SECONDS + 5))
+    while group_runs "$step_pid" && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
+  fi
+  step_pid=''
+}
+
+# teardown stops a step that is still running (stop_step), which happens only when a signal ended
+# the run, then the file store and the Go tests' PostgreSQL. It removes each worktree and the work
+# directory, and only then prunes the worktrees' entries from this repository, so a worktree whose
+# remove failed loses its entry once its directory is gone.
 teardown() {
   local pid tree
-  if [ -n "$step_pid" ]; then
-    kill -TERM -- "-$step_pid" 2>/dev/null || kill -TERM "$step_pid" 2>/dev/null
-    wait "$step_pid" 2>/dev/null
-    step_pid=''
-  fi
+  [ -z "$step_pid" ] || stop_step
   if [ -s "$dgv_work/weed.pid" ]; then
     pid=$(cat "$dgv_work/weed.pid")
     kill "$pid" 2>/dev/null
@@ -222,8 +261,8 @@ teardown() {
   for tree in "${trees[@]}"; do
     [ ! -d "$tree" ] || repo_git worktree remove --force "$tree" >/dev/null 2>&1
   done
-  repo_git worktree prune >/dev/null 2>&1
   rm -rf "$dgv_work"
+  repo_git worktree prune >/dev/null 2>&1
 }
 
 # cleanup is the trap of EXIT, INT, TERM and HUP: the teardown, then the run's last line through
@@ -457,7 +496,7 @@ add_tree() {
 
 toolchain() {
   set -uo pipefail
-  local status=0 go_version bun_version pin weed_version
+  local status=0 go_version bun_version node_version pin weed_version
   go_version=$(cd packages/envoy && go version) || {
     judge "go version failed in packages/envoy"
     status=1
@@ -475,6 +514,11 @@ toolchain() {
       status=1
     fi
   fi
+  node_version=$(node --version) || {
+    judge "node --version failed"
+    status=1
+  }
+  echo "node: $node_version"
   "$dgv_pg_bin/postgres" --version || {
     judge "$dgv_pg_bin/postgres --version failed"
     status=1
@@ -602,10 +646,14 @@ chromium_launch() {
 
 # go_tests GO-TEST-ARGUMENT... runs go test on the run's PostgreSQL, then reads its own log:
 # go test exits 0 for a -run that matches no test, so the step also needs a top-level PASS line,
-# no FAIL line and no package that ran no test, whether it had no test to run or no test file. A
-# skipped test is printed and allowed: a package run whole has the opt-in tests that skip without
-# their own setting. Its judge lines, which awk keeps in the judge file as judge does, are the
-# counts and the packages that ran no test.
+# no FAIL line, no package that ran no test, whether it had no test to run or no test file, and no
+# package go test could not build or set up, which it prints as `FAIL <package> [build failed]` or
+# `[setup failed]` (a package directory that does not exist is one). A skipped test is printed and
+# allowed: a package run whole has the opt-in tests that skip without their own setting. Its judge
+# line, which awk keeps in the judge file as judge does, is the step's reason, one line: the
+# counts, then, where there are any, the packages not built or set up, the packages that ran no
+# test and the skipped tests, in that order, since a reason is cut at 400 characters and a skipped
+# test fails nothing.
 go_tests() {
   set -uo pipefail
   local status=0
@@ -618,16 +666,15 @@ go_tests() {
     /^[ \t]+--- FAIL: / { sub_failed++ }
     /^[ \t]+--- SKIP: / { sub_skipped++ }
     /\[no tests to run\]|\[no test files\]/ { empty = empty " " $2 }
+    /^FAIL[ \t]+[^ \t]+[ \t]+\[(build|setup) failed\]/ { broken = broken " " $2 }
     END {
-      counts = sprintf("go tests: top level %d passed, %d failed, %d skipped; subtests %d passed, %d failed, %d skipped", passed, failed, skipped, sub_passed, sub_failed, sub_skipped)
-      print counts
-      print counts >>judge
-      if (skipped) print "skipped:" names
-      if (empty != "") {
-        print "no test ran in" empty
-        print "no test ran in" empty >>judge
-      }
-      exit !(passed > 0 && failed == 0 && sub_failed == 0 && empty == "")
+      line = sprintf("go tests: top level %d passed, %d failed, %d skipped; subtests %d passed, %d failed, %d skipped", passed, failed, skipped, sub_passed, sub_failed, sub_skipped)
+      if (broken != "") line = line "; not built or set up:" broken
+      if (empty != "") line = line "; no test ran in" empty
+      if (skipped) line = line "; skipped:" names
+      print line
+      print line >>judge
+      exit !(passed > 0 && failed == 0 && sub_failed == 0 && empty == "" && broken == "")
     }
   ' "$dgv_step_log" || [ "$status" -ne 0 ] || status=1
   return "$status"
@@ -663,16 +710,35 @@ profile_env() {
   esac
 }
 
-# pw_list NAME PROFILE SPEC lists SPEC's rows under PROFILE and keeps their count for pw_run; a
-# list that selects no row fails.
+# playwright_test PROFILE SPEC ARGUMENT... runs Playwright's test command on SPEC alone under
+# PROFILE, from packages/dispatch, with the selection pw_list and pw_run share: the config, the
+# chromium project, one worker and no retry. pw_list adds --list, and pw_run its reporters and
+# --output, so both select the same rows, which pw_run's pass rule counts against each other.
+# Playwright's CLI runs under node and not bunx: bunx forwards each TERM it gets to its child, and
+# a teardown's TERM reaches it from timeout and through the step's group, so the runner would get
+# several, and the browser harness takes a second SIGTERM during its stop as stop now. Where node
+# finds no @playwright/test here, it says so and returns 127, as a shell does for a command it
+# does not find.
+playwright_test() {
+  local cli
+  local -a assignments
+  cli=$(node -p 'require.resolve("@playwright/test/cli")') || {
+    judge "node finds no @playwright/test/cli from packages/dispatch, which the install step installs"
+    return 127
+  }
+  mapfile -t assignments < <(profile_env "$1")
+  printf 'environment: %s\n' "${assignments[@]}"
+  echo "Playwright's CLI: $cli"
+  env "${assignments[@]}" node "$cli" test --config e2e/playwright.config.ts --project=chromium \
+    --workers=1 --retries=0 "${@:3}" "$2"
+}
+
+# pw_list NAME PROFILE SPEC lists SPEC's rows under PROFILE and keeps their count for pw_run in
+# playwright/NAME.listed; a list that selects no row fails.
 pw_list() {
   set -uo pipefail
   local status=0 listed
-  local -a assignments
-  mapfile -t assignments < <(profile_env "$2")
-  printf 'environment: %s\n' "${assignments[@]}"
-  env "${assignments[@]}" bunx playwright test --config e2e/playwright.config.ts --project=chromium \
-    --workers=1 --retries=0 --list "$3" || status=$?
+  playwright_test "$2" "$3" --list || status=$?
   listed=$(sed -nE 's/^Total: ([0-9]+) tests? in .*/\1/p' "$dgv_step_log" | tail -n 1)
   echo "${listed:-0}" >"$dgv_evidence/playwright/$1.listed"
   [ "$status" -eq 0 ] || return "$status"
@@ -689,13 +755,10 @@ pw_list() {
 pw_run() {
   set -uo pipefail
   local status=0 listed rows report="$dgv_evidence/playwright/$1.json"
-  local -a assignments
   listed=$(cat "$dgv_evidence/playwright/$1.listed" 2>/dev/null) || listed=0
-  mapfile -t assignments < <(profile_env "$2")
-  printf 'environment: %s\n' "${assignments[@]}"
-  env "${assignments[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
-    bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
-    --retries=0 --reporter=list,json --output "$dgv_evidence/playwright/$1" "$3" || status=$?
+  PLAYWRIGHT_JSON_OUTPUT_NAME=$report playwright_test "$2" "$3" --reporter=list,json \
+    --output "$dgv_evidence/playwright/$1" || status=$?
+  [ "$status" -ne 127 ] || return "$status"
   if [ ! -s "$report" ]; then
     judge "Playwright wrote no JSON report to $report"
     return 1
@@ -720,7 +783,7 @@ export dgv_root dgv_caller_home dgv_evidence dgv_work dgv_pg_bin dgv_pg_port dgv
 export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard verified_binaries
 export -f listener_build static_binaries read_connections postgres_start file_store_start
-export -f chromium_launch go_tests profile_env pw_list pw_run
+export -f chromium_launch go_tests profile_env playwright_test pw_list pw_run
 
 echo "== driver"
 read_provenance >"$dgv_evidence/provenance.txt"
@@ -768,9 +831,10 @@ step file-store-ready "$ordinary" "$dispatch_tree" \
   env RUNNER_TEMP="$dgv_store_dir" sh .github/scripts/dispatch-browser-wait-for-store.sh
 step chromium "$every" "$web" chromium_launch
 
-# Each check's Go test selection, in the check's own words. go-store's Migration also matches
-# TestTheMigrationRefusesADatabaseItCannotRead, which go-store-locale runs on the same server, so
-# go-store skips it.
+# The checks' words name their specs and the profiles they run under, and no Go test: these
+# selections are the supporting Go tests that the checks' before-merge results ran at the change's
+# head. go-store's Migration also matches TestTheMigrationRefusesADatabaseItCannotRead, which
+# go-store-locale runs on the same server, so go-store skips it.
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/

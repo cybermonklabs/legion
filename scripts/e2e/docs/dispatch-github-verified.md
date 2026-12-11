@@ -13,7 +13,7 @@ bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listen
 ```
 
 Run it in a container of the CI browser image, the image `.github/workflows/dispatch-browser.yaml` pins for its `shard` job (`ghcr.io/cybermonklabs/legion/ci@sha256:<digest>`, built from `.github/docker/browser.Dockerfile`).
-That image holds PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`, and no Go and no Bun.
+That image holds Node, PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`, and no Go and no Bun.
 Run it from a clone of this repository whose `origin` is `https://github.com/cybermonklabs/legion`, at a commit of `main` that holds the driver; a clone made with `--filter=blob:none` is enough.
 
 Needs:
@@ -25,6 +25,8 @@ Needs:
 
 - `bun` on `PATH`, a binary too, at the version `.bun-version` pins at the Dispatch commit: the `toolchain` step fails on any other
 
+- `node` on `PATH`, which runs Playwright's CLI; the image's own Node does
+
 - the network to GitHub and to the Go and npm registries
 
 - ports 18333, 9333, 8888 and 8080 of `127.0.0.1` free, which the file store binds as CI starts it, and their gRPC ports 28333, 19333, 18888 and 18080, which `weed server` binds at each HTTP port + 10000 when no `-*.port.grpc` is given, and the Go tests' PostgreSQL port
@@ -32,7 +34,7 @@ Needs:
 - 8 CPUs, 24 GiB of memory, 45 GiB of disk under `TMPDIR` and a 2 GiB `/dev/shm` (or `--ipc=host`, as CI's container jobs run).
   CI makes these builds and runs its browser suite on GitHub-hosted `ubuntu-24.04` runners of 4 CPUs and 16 GB, split over several jobs.
   Bound the run at an hour; each step is bounded at 30 minutes.
-  A run of this driver at a commit carrying the change, in a container limited to 8 CPUs and 24 GiB, took 447 s with its cache spec stopped at the harness's start; that spec takes about 60 s more when it runs, so a whole run takes about 9 minutes.
+  A run of this driver at a commit carrying the change, in a container limited to 8 CPUs and 24 GiB, took 532 s, about 9 minutes.
   Keep `TMPDIR` short: the browser harness puts each stack's PostgreSQL socket under it
 
 Each item below names an input and its default, then what it means.
@@ -51,7 +53,7 @@ Each item below names an input and its default, then what it means.
 - `DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR` — a fresh directory under `TMPDIR`
 
   where the run keeps its evidence, printed at its start and kept whatever the run did:
-  `provenance.txt` (the merged-commit rule's reads), `logs/<step>.log` (each step's whole output, and `postgres-server.log`), `playwright/<name>.json` and `playwright/<name>/` (the JSON report and the traces of the spec `ui`, `account`, `cache`, `places` or `sublist` runs), `file-store/weed.log`, `steps.tsv` (a row a step: its name, its checks, its exit, the exit it wanted, its seconds and its reason) and `summary.md`.
+  `provenance.txt` (the merged-commit rule's reads), `logs/<step>.log` (each step's whole output, and `postgres-server.log`), `playwright/<name>.listed` (the row count the spec's list step writes and its run step reads), `playwright/<name>.json` and `playwright/<name>/` (the JSON report and the traces of the spec `ui`, `account`, `cache`, `places` or `sublist` runs), `file-store/weed.log`, `steps.tsv` (a row a step: its name, its checks, its exit, the exit it wanted, its seconds and its reason) and `summary.md`.
   A directory given here must be empty, so the summary is the run's alone.
 
 - `DISPATCH_GITHUB_VERIFIED_PG_PORT` — `19091`
@@ -78,7 +80,7 @@ At the Dispatch commit it builds what CI's jobs build, with their commands:
 - the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, as the `binaries` job reads it, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
 At the listener commit it builds `packages/envoy/cmd/listener` with `go build`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, so the listener the snippet cache's rows run against is the one production serves even where the two commits differ.
-Each build prints the SHA-256 of what it made.
+The Go builds, `verified-binaries`, `listener` and `static-binaries`, print the SHA-256 of each binary they made.
 
 ## Everything the run takes is its own
 
@@ -106,11 +108,15 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 
 ## What each check runs
 
-Every Go test runs in `packages/envoy` with the selection its check names, and its step fails unless `go test` exits 0, prints at least one top-level `--- PASS` line and no `--- FAIL` line, and runs a test in every package it names, where a package printed with `[no tests to run]` or `[no test files]` ran none:
-`go test` exits 0 for a `-run` that matches nothing.
+The checks' words name their specs and the profiles they run under, and no Go test.
+The Go steps run the supporting Go tests that these checks' before-merge results ran at the change's head, each in `packages/envoy` with the selection that result ran.
+A Go step fails unless `go test` exits 0 and prints at least one top-level `--- PASS` line and no `--- FAIL` line, since `go test` exits 0 for a `-run` that matches nothing.
+It also fails when a package it names ran no test, printed with `[no tests to run]` or `[no test files]`, or was not built or set up, printed as `FAIL <package> [build failed]` or `[setup failed]`, as a package whose directory does not exist is.
 A skipped Go test is printed and allowed, since a package run whole holds the opt-in tests that skip without their own setting.
 
-Every spec runs alone, from `packages/dispatch`, as `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0`, first with `--list` and then run with the `list` and `json` reporters.
+Every spec runs alone, from `packages/dispatch`, as `node <cli> test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0`, first with `--list` and then run with the `list` and `json` reporters and `--output`, through one function, so the list and the run select the same rows.
+`<cli>` is the `@playwright/test/cli` that `node -p 'require.resolve("@playwright/test/cli")'` finds there after the install step; where it finds none, the step fails and says so.
+The CLI runs under `node` and not `bunx`, which forwards each TERM it gets to its child: one TERM to the step would reach the runner more than once, and the harness takes a second SIGTERM during its stop as stop now ([How it fails](#how-it-fails)).
 The list's step fails when the list selects no row.
 The run's step fails unless Playwright exits 0 and its report counts as many expected rows as the list did, with no unexpected, flaky or skipped row.
 Each spec runs under its check's profile:
@@ -169,7 +175,8 @@ A check's line counts the steps whose checks name it:
 ```
 
 A step's reason is the last line its own judge printed, else its log's last non-empty line, else `its log holds no line`.
-The judges' lines are a Go step's `no test ran in <packages>`, else its counts (`go tests: top level <n> passed, ...`); a list's `the list selects no row of <spec> under the <profile> profile` or `listed <n> rows`; a run's `rows: <n> expected, <n> unexpected, <n> flaky, <n> skipped; <n> listed` or `Playwright wrote no JSON report to <file>`; and the line `toolchain`, a worktree's step, `connections` or `postgres` prints for the check of its own that failed.
+The judges' lines are a Go step's one line, its counts (`go tests: top level <n> passed, ...`) followed, where there are any, by `not built or set up: <packages>`, `no test ran in <packages>` and `skipped: <tests>`; a list's `the list selects no row of <spec> under the <profile> profile` or `listed <n> rows`; a run's `rows: <n> expected, <n> unexpected, <n> flaky, <n> skipped; <n> listed` or `Playwright wrote no JSON report to <file>`; a list's or a run's `node finds no @playwright/test/cli from packages/dispatch, which the install step installs`; and the line `toolchain`, a worktree's step, `connections` or `postgres` prints for the check of its own that failed.
+A Go step's line names what fails it before its skipped tests, since a reason is cut at 400 characters and a skipped test fails nothing.
 A step that printed no judge line, such as a build, or one whose command failed before its judge ran, gives its log's last non-empty line, as a rule the failed command's own error.
 So a run shows, check by check, what passed, what failed and why, even when the merged-commit rule makes its exit 3.
 
@@ -196,20 +203,28 @@ It then prints `this run is no evidence: the driver is not at a merged commit of
 
 - exit 1: the driver is at a merged commit of `main` and a step missed its wanted exit, or the run stopped before its end; the table names each step, and its log under `logs/` holds the whole output
 
-- exit 2: the run refused to start, before it fetched or built anything: an argument that is not a 40-hex commit, a tool not on `PATH`, `go` or `bun` that does not run without the caller's `HOME`, no PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, root, a port something already answers on, a directory that is no clone with an `origin`, or an evidence directory that holds files
+- exit 2: the run refused to start, before it fetched or built anything: an argument that is not a 40-hex commit, a tool the run needs not on `PATH` (`git`, `go`, `bun`, `node`, `curl`, `wget`, `weed`, `jq`, `timeout`, `localedef` or `sha256sum`), `go` or `bun` that does not run without the caller's `HOME`, no PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, root, a `DISPATCH_GITHUB_VERIFIED_PG_PORT` that is not a port, a port something already answers on, a directory that is no clone with an `origin`, or an evidence directory that cannot be made or holds files
 
 - exit 3: the driver is not at a merged commit of `main`, so the run is no evidence, whatever its steps did
 
 A run that an INT, a TERM or a HUP ends (a Ctrl-C at its terminal, a `kill`, a closed terminal) exits 130, 143 or 129, and its last line says FAIL.
 Each step runs under `timeout`, which leads a process group of its own that a Ctrl-C at the run's terminal never reaches, so the run starts each step in the background and waits for it, and the trap of those three signals runs at once.
-It first sends the running step's whole process group a TERM and waits for it to end (`timeout` sends what is left of it a KILL 30 seconds later), so the run goes on to no later step and nothing of the step still writes in the work directory.
-Then that trap, as the `EXIT` trap of a run that ends otherwise, stops the file store and the Go tests' PostgreSQL, removes the worktrees from the repository and the work directory, and prints the last line through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), so a run that did not reach its end never reads as a pass.
+The trap sends one TERM to the running step's `timeout` alone, which passes it to its child and to its process group, so each process of the step, Playwright's runner among them, gets one TERM.
+On that TERM the runner stops its stacks, as the browser harness does on its first TERM; a second TERM during that stop would end it at once and leave the stacks, whose processes it starts detached in sessions of their own, running.
+`timeout` waits only for the step's shell, which the TERM ends at once, so the trap then waits up to 120 seconds until no process of the step's group runs: longer than the harness's own stop, which its 15-second grace for a start in flight, its supervisor's KILL 10 seconds after its TERM and `pg_ctl stop` bound.
+What still runs after those 120 seconds gets a KILL, and the run says so on its error output: a harness KILLed that way leaves its detached stacks running.
+So the run goes on to no later step, and nothing of the step still writes in the work directory.
+Then that trap, as the `EXIT` trap of a run that ends otherwise, stops the file store and the Go tests' PostgreSQL, removes the worktrees and the work directory, then prunes the worktrees' entries from the repository, and prints the last line through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), so a run that did not reach its end never reads as a pass.
 
 ## The negative control
 
-A run of the same driver, from the same merged checkout, with commits of `main` from before the change as both inputs (the parent of the commit by which the change merged into `main`) is `c-production`'s negative control.
-There each spec the change added selects no row, so its list's step and its run's step fail, and `go-githuboauth` and `go-github-lifetimes` fail, since the packages they name are not there; the run exits 1.
-A Go selection that matches tests `main` already had can pass there, and so can the sublist spec's rows when the sublist repair merged before the change: `c-sublist-editor`'s own control is a run at a commit of `main` from before that repair.
+A run of the same driver, from the same merged checkout, with a commit of `main` that holds none of the change as both inputs is `c-production`'s negative control.
+That commit is the parent of the earliest commit by which a part of the change merged into `main`.
+The sublist repair that `c-sublist-editor` checks merged before the GitHub work, so the parent of the GitHub work's merge still passes `c-sublist-editor` and is not such a commit.
+Against a commit that holds none of the change, none of the five checks passes, and each check's line names what failed: a spec the tree does not hold, whose list selects no row; a Go test it does not hold, so that its step runs no test; a Go package it does not hold, which `go test` cannot set up; or a row that runs and fails its assertion.
+A step whose list selects no row or that runs no test is a failure, never a pass.
+Each check's own reason for failing on code from before the change is proven by that check's before-merge negative control, which this run does not repeat.
+Measured: at a commit of `main` from before the sublist repair all five checks read FAIL, and at a commit of `main` after it, from before the GitHub work, the four GitHub checks read FAIL and `c-sublist-editor` PASS.
 The control's exit is 1 and not 3, since its driver is at a merged commit; a run of an unmerged driver, the rule's own control, exits 3 even when every step met its wanted exit.
 
 ## In CI
