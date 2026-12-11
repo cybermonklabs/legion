@@ -1,0 +1,5 @@
+kind: Fixed
+body: envoy-infra's route check judges the route connections a clustered hub server dialed on nats-server 2.15.3, which ends that line with the host it dialed, `Route connection created (<host>:<port>)`. Before, the check skipped those lines, so a route a hub server dialed to an address outside the hub after authorization loaded went unreported. Accepted connections, whose line has no host, and lines a client or a route peer writes are judged as before.
+time: 2026-12-09T19:39:17Z
+custom:
+    Issue: route-check-solicited-line

@@ -1524,7 +1524,9 @@ connection created` line forced exit 1.
 
 A whole line in that form can still be another process's: nats-server prints a route peer's
 server name unquoted when the route closes (`Router connection closed: <reason> - Remote: %s`,
-`server/client.go:2125`), so a name that holds a newline writes the lines after it, and the auth
+`server/client.go:2125` in 2.15.1 and `:2146-2153` in 2.15.3).
+Version 2.15.3 appends `, Host: <host>:<port>` when the route's URL is known; neither tag authenticates the peer's name.
+A name that holds a newline writes the lines after it, and the auth
 callout prints its service's error text the same way (`server/auth_callout.go:460`). Measured in
 this change's review: before `authorization`, a route peer with no credential forged a `Removed
 route` line with a password in it, which forced exit 1; after it, a reader forged a start line
@@ -1578,8 +1580,11 @@ reads with `--timestamps`.
   hub: ip ".
 - **No peer that left had the password.** `/routez` shows only who still holds a route, so a
   process that read the password and then left passes it. The log keeps it: every
-  `Route connection created` line (`server/route.go:2104`) names the connection's peer. The rule's
-  window opens at the `Trapped "hangup" signal` line that began the reload that loaded
+  `Route connection created` line (`server/route.go:2104` in nats-server 2.15.1) names the connection's
+  peer. On nats-server 2.15.3, a solicited connection's line ends with ` (<host>:<port>)`
+  (`server/route.go:2110-2113`). The check accepts both forms and reads the peer address before
+  `rid`, not the configured host in parentheses.
+  The rule's window opens at the `Trapped "hangup" signal` line that began the reload that loaded
   authorization: nats-server logs it when it traps the reloader's hangup, before it reads the new
   configuration (`server/signal.go:58-82`), then publishes the new options
   (`server/reload.go:1561`), from which moment a route the hub dials carries the password
@@ -1625,9 +1630,11 @@ reads with `--timestamps`.
   Such a connection can still have carried the password: on one the hub opens it sends the
   password before the peer names itself (`server/route.go:2087-2094`), and a peer that names
   itself with an empty name holds a route like any other; measured in this change's review, such
-  a peer the hub dialed got the password 4 times. The log does not say which side opened a
-  connection, so the check neither condemns nor clears any of these. Find what ran at that
-  address, and treat the password as read unless it is accounted for. Exit 1 there would let any
+  a peer the hub dialed got the password 4 times. Older server logs do not say which side opened a
+  connection. The 2.15.3 suffix identifies a solicited connection, but its creation line alone does
+  not confirm what the peer received. The check neither condemns nor clears these connections.
+  Find what ran at that address, and treat the password as read unless it is accounted for.
+  Exit 1 there would let any
   process that reaches 6222 force a rotation, whose `env` and `routes` applies open the routes to
   it again. The exceptions. During `env` and `routes`, a process that reaches 6222 can still force
   exit 1 by a forged line in the server's form, in three ways: a `Removed route` line with a

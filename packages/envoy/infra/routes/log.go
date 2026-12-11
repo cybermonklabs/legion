@@ -120,18 +120,21 @@ func (l logLine) serversOwn() bool { return l.form && !connectionMessage.MatchSt
 // routeCreated finds the message a server logs for each route connection it makes, accepted or
 // solicited, with its peer's address and the connection's id: `<ip>:<port> - rid:<n> - Route
 // connection created` (route.go:2104, the connection's prefix at client.go:821, the address from
-// RemoteAddr at :785-790).
-var routeCreated = regexp.MustCompile(`^(\S+) - rid:(\d+) - Route connection created$`)
+// RemoteAddr at :785-790). nats-server v2.15.3 logs an accepted one so too, and ends a solicited
+// one's with the host of the URL it dialed, ` (<host>:<port>)` (v2.15.3 route.go:2110-2113). That
+// URL can be one a peer advertised (v2.15.3 route.go:1090), and a URL's host can hold parentheses
+// but no space, so the pattern takes any text without a space between them; the check reads only
+// the address and the id before them.
+var routeCreated = regexp.MustCompile(`^(\S+) - rid:(\d+) - Route connection created(?: \(\S+\))?$`)
 
 // routeAuthError finds the message a server logs, at ERR, when a route connection's CONNECT fails
 // the credential check (client.go:2448, 2586-2588), with the peer's address and the connection's id.
 var routeAuthError = regexp.MustCompile(`^(\S+) - rid:(\d+) - authentication error(?: - .*)?$`)
 
 // routeClosed finds the message a server logs, at INF, when a route connection closes, with the
-// connection's id and its reason (client.go:2128-2130). The reason ends with "- Remote: <name>"
-// once the peer's INFO named a server with a name that is not empty; a login the credential
-// refused, a peer that waited out the auth timeout or closed at once, and a peer that named itself
-// with an empty name end without it.
+// connection's id and its reason (v2.15.3 client.go:2129-2155). The reason carries
+// "- Remote: <name>" when the peer's INFO gave a nonempty server name. Version 2.15.3 appends
+// ", Host: <host>:<port>" when the route's URL is known, including when no Remote tag is present.
 var routeClosed = regexp.MustCompile(`^\S+ - rid:(\d+) - Router connection closed: (.+)$`)
 
 // remoteTag is in a route's close line once its peer named a server.
@@ -433,8 +436,8 @@ func routeConnections(r *Report, pod string, window []logLine, ips map[string]bo
 			r.add(pod, Unknown, "its log names %d route connection(s) with %q since it loaded authorization whose peer named no server (%d whose login "+
 				"the route credential refused, %d whose close line names no server), and %q is no pod of the hub: such a connection can still have "+
 				"carried the password, since on one the hub opened it sent the password before the peer named itself (route.go:2087-2094), and a "+
-				"peer can name itself with an empty name, which the close line does not show; and the log does not say which side opened it, so the "+
-				"check neither condemns nor clears %q. Find what ran there, and treat the password as read unless it is accounted for",
+				"peer can name itself with an empty name, which the close line does not show; the creation line alone does not confirm what the "+
+				"peer received, so the check neither condemns nor clears %q. Find what ran there, and treat the password as read unless it is accounted for",
 				c.refused+c.unnamed, host, c.refused, c.unnamed, host, host)
 		}
 	}

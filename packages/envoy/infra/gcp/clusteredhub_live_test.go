@@ -45,20 +45,18 @@ import (
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
 // natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
-// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
-// repository.
+// at pinned versions, into its own temporary directory, and a tool that does not install fails the
+// test. The chart is the vendored archive, so no test reaches the chart repository.
 //
 // The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
-// provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
-// (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
-// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
-// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
-// of the rendered authorization, not by these.
+// provider/go.mod); the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
+// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2); and nats-server 2.15.3, the release
+// the clustered hub runs (testnats.HubImage) and packages/envoy/go.mod links. The chart stays at
+// 2.15.1, whose default container.image.tag 2.15.1-alpine a deployment's natsImage replaces, so
+// these tests run the chart's configuration on the clustered hub's server, not the chart's default.
 const (
 	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
-	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
+	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.3"
 	reloaderTool   = "github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0"
 	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
 
