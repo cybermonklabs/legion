@@ -339,12 +339,16 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	if refusal.Code != apicode.SessionScope.V1Name() {
 		t.Fatalf("refusal = %+v, want %s", refusal, apicode.SessionScope.V1Name())
 	}
-	if !strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) {
-		t.Fatalf("refusal %q names neither the session the credential proved (%s) nor the session addressed (%s)",
-			refusal.Error, brokerTestSession, anotherSession)
+	if strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) || !strings.Contains(refusal.Error, "/api/v1/whoami") {
+		t.Fatalf("refusal %q, want the addressed session %s and whoami, not the credential's session %s",
+			refusal.Error, anotherSession, brokerTestSession)
 	}
 	if strings.Contains(refusal.Error, token) {
 		t.Fatalf("the refusal repeats the token: %q", refusal.Error)
+	}
+	who := decodeBody[whoamiAnswer](t, rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
+	if who.Session == nil || *who.Session != brokerTestSession {
+		t.Fatalf("whoami session = %v, want %s, the session the refusal sends the caller to read", who.Session, brokerTestSession)
 	}
 	read := rig.serve(withPerson(brokerRequest(t, http.MethodGet,
 		"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), brokerTestPerson))

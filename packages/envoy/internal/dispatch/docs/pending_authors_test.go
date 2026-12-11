@@ -702,10 +702,10 @@ func heldEntries(hold *roomHold) int {
 	return len(hold.since)
 }
 
-// upsertPendingAuthors writes one statement, which Postgres refuses when it names one row twice,
-// so it refuses an author named twice at one writing update itself, without naming the author's
-// id, which can be a person's login, and writes nothing; the same author at two updates is two
-// rows and is written.
+// upsertPendingAuthors writes one statement, which Postgres refuses when it names one row twice.
+// So the statement's builder refuses an author named twice at one writing update before any SQL
+// is sent, and its refusal leaves out the author's id, which can be a person's login. The upsert
+// then writes nothing. The same author at two updates is two rows and is written.
 func TestUpsertPendingAuthorsRefusesAnAuthorNamedTwiceAtOneUpdate(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -727,8 +727,18 @@ func TestUpsertPendingAuthorsRefusesAnAuthorNamedTwiceAtOneUpdate(t *testing.T) 
 		}
 		return nil
 	}
-	err := write([]pendingAuthor{{actor: carol, writtenThrough: 3}, {actor: bob, writtenThrough: 4}, {actor: bob, writtenThrough: 4}})
+	repeated := []pendingAuthor{{actor: carol, writtenThrough: 3}, {actor: bob, writtenThrough: 4}, {actor: bob, writtenThrough: 4}}
+	// The builder alone, with no database: a refusal here is the builder's own check and not
+	// Postgres's refusal of a statement that names one row twice.
+	_, err := pendingAuthorsStatement(artifactID, repeated)
 	t.Logf("a repeated pair: %v", err)
+	if err == nil {
+		t.Fatal("the statement for bob twice at update 4 was built, want a refusal before any SQL is sent")
+	}
+	if strings.Contains(err.Error(), bob.ID) {
+		t.Fatalf("the refusal %q names the repeated author's id, which can be a person's login", err)
+	}
+	err = write(repeated)
 	if err == nil {
 		t.Fatal("upsert with bob twice at update 4 succeeded, want a refusal")
 	}

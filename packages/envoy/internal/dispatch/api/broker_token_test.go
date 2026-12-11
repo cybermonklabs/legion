@@ -1382,9 +1382,9 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 		if refusal.Code != apicode.SessionScope.V1Name() {
 			t.Fatalf("an upload into another session's conversation: refusal=%+v, want %s", refusal, apicode.SessionScope.V1Name())
 		}
-		if !strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) {
-			t.Fatalf("refusal %q names neither the session the token proved (%s) nor the session addressed (%s)",
-				refusal.Error, brokerTestSession, anotherSession)
+		if strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) || !strings.Contains(refusal.Error, "/api/v1/whoami") {
+			t.Fatalf("refusal %q, want the addressed session %s and whoami, not the credential's session %s",
+				refusal.Error, anotherSession, brokerTestSession)
 		}
 		read := rig.serve(withPerson(brokerRequest(t, http.MethodGet,
 			"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), brokerTestPerson))
