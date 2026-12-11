@@ -1392,10 +1392,12 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 
 // relayedPool opens a test database and a store.Pool on it through a databaseRelay, and answers a
 // health probe through the relay before it returns, so the health pool holds one connection open
-// and a probe's failure once the relay freezes is the freeze's. The pool pings every connection it
-// hands out, as pgxpool pings one idle for over a second, so a connection taken once the relay has
-// frozen is held by a ping the frozen database never answers, without the test waiting out that
-// second. The pool closes when the test ends, after the relay has closed every connection through
+// and a probe's failure once the relay freezes is the freeze's. The shared pool pings every
+// connection it hands out, as pgxpool pings one idle for over a second, so a shared connection
+// taken once the relay has frozen is held by a ping the frozen database never answers without the
+// test waiting out that second; the health pool disables acquire-time ping and waits on its own
+// probe statement over the frozen connection. The pool closes when the test ends, after the relay
+// has closed every connection through
 // it (cleanups run last registered first), so a probe still held by the frozen relay holds no
 // close; closing it again after closePool's row closed it does nothing.
 func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
@@ -1442,8 +1444,8 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // once the fake reaches it. A store that bounds only the dial (the two seconds moved into the pool's
 // ConnectTimeout, say) arms nothing on the fake and fails the row at testwait's deadline. Its
 // verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
-// probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
-// once its connection has been idle for over a second.
+// probe waits on its schema read over the open connection, as /healthz's probe every few seconds
+// does when the database stops answering.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
 	t.Parallel()
 	pool, relay := relayedPool(t)

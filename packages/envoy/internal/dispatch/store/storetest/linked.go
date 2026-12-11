@@ -72,6 +72,45 @@ func (l *Link) Restore() {
 	}
 }
 
+// Hold stops reads and writes on conn alone until the returned release runs. Like Freeze, it
+// leaves an operation already under way alone; a StatementGate can hold before a statement sends
+// its first byte. Other connections, including new dials, keep carrying bytes.
+func (l *Link) Hold(t testing.TB, conn *pgx.Conn) func() {
+	t.Helper()
+	raw := conn.PgConn().Conn()
+	for {
+		if c, ok := raw.(*linkedConn); ok && c.link == l {
+			raw = c
+			break
+		}
+		wrapped, ok := raw.(interface{ NetConn() net.Conn })
+		if !ok {
+			t.Fatal("hold a connection not carried by this link")
+		}
+		inner := wrapped.NetConn()
+		if inner == nil || inner == raw {
+			t.Fatal("hold a connection not carried by this link")
+		}
+		raw = inner
+	}
+	c := raw.(*linkedConn)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.held != nil {
+		t.Fatal("hold a connection that is already held")
+	}
+	held := make(chan struct{})
+	c.held = held
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.held == held {
+			close(held)
+			c.held = nil
+		}
+	}
+}
+
 // frozenUntil is the channel Restore closes to end the Freeze in force, nil for none.
 func (l *Link) frozenUntil() chan struct{} {
 	l.mu.Lock()
@@ -95,6 +134,8 @@ type linkedConn struct {
 	// moved is closed, and replaced, each time a deadline is set, so a read or write waiting at a
 	// freeze reads its deadline again.
 	moved chan struct{}
+	// held stops this connection alone, using the same wait as the link's Freeze.
+	held chan struct{}
 }
 
 func (c *linkedConn) Read(p []byte) (int, error) {
@@ -111,18 +152,21 @@ func (c *linkedConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// wait holds a read or a write, op, whose deadline is deadline, while the link is frozen: until
-// Restore, which answers nil, or until the deadline passes or the connection closes, which answer
-// the error a socket's op answers then.
+// wait holds a read or a write, op, whose deadline is deadline, while the link is frozen or the
+// connection is held: until release, which answers nil, or until the deadline passes or the
+// connection closes, which answer the error a socket's op answers then.
 func (c *linkedConn) wait(op string, deadline *time.Time) error {
 	for {
 		frozen := c.link.frozenUntil()
+		c.mu.Lock()
+		if frozen == nil {
+			frozen = c.held
+		}
+		at, moved := *deadline, c.moved
+		c.mu.Unlock()
 		if frozen == nil {
 			return nil
 		}
-		c.mu.Lock()
-		at, moved := *deadline, c.moved
-		c.mu.Unlock()
 		var timer *time.Timer
 		var passed <-chan time.Time
 		if !at.IsZero() {

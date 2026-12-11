@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's shared Postgres pool (`sharedPoolSize`) is now 63 connections instead of 64 so `store.ConnectionsPerProcess` stays 124 while reserving one connection (`healthRetirementAllowance`) for a retiring health probe backend.
+  When a health probe (`/readyz`, `/healthz`, boot or shutdown) times out or fails on a broken connection, Dispatch closes the underlying transport socket synchronously and detaches the connection to finish cleanup outside the one-connection health pool, so the next probe can dial immediately instead of waiting behind pgxpool's teardown.
+  The retirement allowance bounds concurrent retiring health backends to one; a second failure while one retirement is in flight falls back to ordinary pool release so the process stays within `ConnectionsPerProcess`.
+time: 2026-12-11T07:00:00Z
+custom:
+    Issue: INFRA-7368

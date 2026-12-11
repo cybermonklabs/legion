@@ -110,6 +110,8 @@ go_test(
         "graph_edges_test.go",
         "graph_index_runner_test.go",
         "graph_projections_migration_test.go",
+        "health_recovery_test.go",
+        "health_retirement_test.go",
         "identity_test.go",
         "issue_resolved_test.go",
         "issue_role_holders_any_role_migration_test.go",

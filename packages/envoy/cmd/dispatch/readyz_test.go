@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -597,6 +598,26 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 
 	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
+	requireReadyz(t, server.URL, time.Second)
+}
+
+func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing.T) {
+	// Not parallel: the held probe must end at /readyz's one-second bound, and the next must
+	// answer within one second while the first probe's connection is still held.
+	gate := storetest.NewStatementGate()
+	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, nil, issuers{}, nil))
+	defer server.Close()
+	requireReadyz(t, server.URL, time.Second)
+
+	connections := make(chan *pgx.Conn, 1)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
+		t.Cleanup(link.Hold(t, conn))
+		connections <- conn
+	})
+	// The client allows the server to return its database diagnostic at its own bound.
+	requireReadyz(t, server.URL, 2*time.Second, "database")
+	testwait.Receive(t, "the failed readiness probe's health connection", connections)
 	requireReadyz(t, server.URL, time.Second)
 }
 

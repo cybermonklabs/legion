@@ -3904,7 +3904,7 @@ Compare the right rows:
   report summed every process named `postgres` on the box.
 - The request generator caps at 25,000 requests in flight. The report capped at 4,000.
 - Dispatch is built from this checkout. The report built a branch with a patched pool size, which
-  main now has (`sharedPoolSize = 64`).
+  main now has (`sharedPoolSize`).
 
 ## Running on a cluster copy
 
