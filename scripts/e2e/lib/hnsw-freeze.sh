@@ -19,6 +19,8 @@ done
 : "${TMPDIR:?set TMPDIR to disk-backed builds scratch}"
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 if ! require_loopback_env db_host DATABASE_URL "this run creates and drops scratch databases there"; then
@@ -85,8 +87,11 @@ run_stage() {
 }
 
 cleanup() {
-  local rc=$1 cleanup_rc=0 cleanup_evidence=0
+  local proof_rc=$1 cleanup_rc=0 cleanup_evidence=0
   trap - EXIT
+  # A signal during EXIT cleanup must fail the run without skipping the remaining cleanup.
+  trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=130; fi' INT
+  trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=143; fi' TERM
   # Go removes its read-only module directories. Bind the private cache explicitly,
   # including when setup failed before the exports below.
   run_stage cleanup-modcache "$output/builds/cleanup-modcache.log" \
@@ -96,14 +101,16 @@ cleanup() {
   run_stage cleanup-work "$output/builds/cleanup-work.log" rm -rf "$work" || :
   if [ "$stage_exit" -ne 0 ]; then cleanup_rc=$stage_exit; fi
   if [ "$cleanup_evidence" -eq 0 ]; then cleanup_evidence=$stage_evidence; fi
-  if [ "$rc" -eq 0 ]; then
-    rc=$cleanup_rc
-    if [ "$rc" -eq 0 ]; then rc=$cleanup_evidence; fi
+  if [ "$proof_rc" -eq 0 ]; then
+    proof_rc=$cleanup_rc
+    if [ "$proof_rc" -eq 0 ]; then proof_rc=$cleanup_evidence; fi
   fi
-  if [ "$rc" -eq 0 ]; then
-    printf 'PASS cf-%s; evidence: %s\n' "$mode" "$output"
-  fi
-  exit "$rc"
+  # Cleanup is closed; a signal during verdict reporting must stop it, not resume it.
+  trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=130; fi; exit "$proof_rc"' INT
+  trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=143; fi; exit "$proof_rc"' TERM
+  run_verdict "$proof_rc" \
+    "PASS cf-$mode; evidence: $output" \
+    "FAIL cf-$mode; evidence: $output"
 }
 
 trap 'cleanup "$?"' EXIT
@@ -193,3 +200,4 @@ case "$mode" in
   *) echo 'mode must be scenarios or seed' >&2; exit 2 ;;
 esac
 checkpoint "$output/verdict.json" verdict.json
+run_end

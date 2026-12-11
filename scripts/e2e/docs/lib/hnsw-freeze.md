@@ -18,8 +18,14 @@ The output copy stays alive during an INT or TERM sent to the process group so t
 `stages/<label>.txt` holds each shell stage's closed end record.
 EXIT cleanup explicitly binds `GOMODCACHE` to that directory's `go-mod` child and runs `go clean -modcache` before removing the exact mktemp directory.
 Go removes its read-only module-cache directories; cleanup never clears an inherited or shared cache, even when setup failed before exporting the private cache settings.
-The helper prints `PASS` only after proof work and both cleanup operations succeed.
-A failed proof keeps its original nonzero exit status; cleanup failure after successful proof work also exits nonzero and prints no `PASS`.
+The helper prints `PASS` once only after proof work, the final verdict checkpoint and both cleanup operations succeed.
+The helper uses `lib/run-verdict.sh` and sets its completion mark with `run_end` only after the final verdict checkpoint.
+A zero exit status before that mark is a failure.
+INT and TERM before completion print no `PASS` and retain their signal termination status.
+During EXIT cleanup, handlers record INT as 130 and TERM as 143 while the helper still attempts both cleanup operations.
+A cleanup signal prevents `PASS` even when proof work reached its completion mark and both cleanup commands return zero.
+A failed proof keeps its original nonzero exit status ahead of cleanup signals, command failures and evidence errors.
+Cleanup failure after successful proof work also exits nonzero and prints no `PASS`.
 Evidence under `--output` is retained on success and failure.
 
 When the runner supplies `RT_STORE`, the helper checkpoints source identities, closed binary-hash snapshots, stage records and the produced top-level verdict with visible `"$RT_STORE" put <file> <name>` calls.
