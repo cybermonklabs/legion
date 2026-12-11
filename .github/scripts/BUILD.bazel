@@ -1323,6 +1323,7 @@ exports_files(
         "release-push.sh",
         "repo-paths.sh",
         "runner-shutdown.sh",
+        "test-intake-receiver-image.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",

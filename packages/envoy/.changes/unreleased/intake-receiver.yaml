@@ -9,3 +9,5 @@ body: |-
   a distinct fixed-width raw-body token. Signed malformed or non-object Slack JSON returns 400
   bad_request, with its body token in refusal logs. Supplied-ID receipt bytes and storage caps
   remain unchanged.
+  Native image checks also reject a disposable receiver image containing the actual Bazel-built
+  listener, retaining separate normal and negative-control evidence without publishing either image.

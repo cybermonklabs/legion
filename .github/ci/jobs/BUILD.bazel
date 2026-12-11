@@ -1077,7 +1077,7 @@ job_steps_test(
     ],
 )
 
-# Native receiver image build and file/entrypoint smoke check.
+# Native receiver image proof, including the actual-listener image control.
 job_steps_test(
     name = "intake-images_steps",
     data = [
@@ -1086,6 +1086,7 @@ job_steps_test(
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-merge-window-image.yaml",
         "//.github/scripts:check-intake-receiver-image.sh",
+        "//.github/scripts:test-intake-receiver-image.sh",
     ],
 )
 

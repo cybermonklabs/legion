@@ -5,17 +5,29 @@ image=${1:?usage: check-intake-receiver-image.sh IMAGE}
 scratch=$(mktemp -d)
 container=
 cleanup() {
-  if [ -n "$container" ]; then docker rm -f "$container" >/dev/null; fi
-  rm -rf "$scratch"
+  local status=$?
+  if [ -n "$container" ]; then docker rm -f "$container" >/dev/null || status=1; fi
+  rm -rf "$scratch" || status=1
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 container=$(docker create "$image")
 docker export "$container" | tar -t > "$scratch/files"
 cat "$scratch/files"
 entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")
 printf 'entrypoint: %s\n' "$entrypoint"
 test "$entrypoint" = '["/usr/local/bin/envoy-intake-receiver"]'
-mapfile -t binaries < <(grep -E '(^|/)(envoy-[^/]+|agent-secrets|cipher|dispatch)$' "$scratch/files")
-test "${#binaries[@]}" -eq 1
-test "${binaries[0]}" = usr/local/bin/envoy-intake-receiver
+binaries=()
+while IFS= read -r file; do
+  if [[ $file =~ (^|/)(envoy-[^/]+|agent-secrets|cipher|dispatch)$ ]]; then
+    binaries+=("$file")
+  fi
+done < "$scratch/files"
+if [ "${#binaries[@]}" -ne 1 ] || [ "${binaries[0]}" != usr/local/bin/envoy-intake-receiver ]; then
+  echo 'receiver-image-check: unexpected Envoy binaries' >&2
+  # Only this policy rejection uses 65. Cleanup failures replace it with a tool failure.
+  exit 65
+fi
 docker run --rm "$image" --help
