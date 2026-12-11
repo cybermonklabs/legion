@@ -349,18 +349,22 @@ docker_push and image_index publish the immutable `envoy:<sha>` index in paralle
 jobs, outside release_publish's group; release_publish serializes only moving tags and releases.
 Only main pushes, moves `latest` or cuts a `legion-envoy-v*` tag and release: a workflow_dispatch
 from any other branch builds and smoke-tests its images and stops there, and image-candidate.yaml
-pushes its `envoy:<sha>` image once the run has ended green. release_publish also needs attest and
-merge_window_attest and requires both to succeed, so a run where either attestation job fails or is
-skipped (including after a worker build, push or index failure) skips release_publish: it neither
-moves `latest` nor cuts a `legion-envoy-v*` tag and release for this run's images (the immutable
-`envoy:<sha>` index stays in the registry; Determine latest's walk over newer commits checks only
-tag existence, not a descendant's attestation). A rerun of failed jobs or a later run on main
-releases the commit. Once both attestations succeed, `latest` moves whatever release_build did;
+pushes its `envoy:<sha>` image once the run has ended green. release_publish requires attest and
+merge_window_attest to succeed. The release's own Envoy and merge-window indexes therefore have
+GitHub build-provenance attestations before its `legion-envoy-v*` tag and release are published.
+A failure or skip in either chain skips release_publish, so that run moves no `latest` tag and
+publishes no release. Any index already pushed stays in the registry. A rerun of failed jobs or a
+later run on main can release the commit. Once both attestations succeed, `latest` moves whatever
+release_build did;
 the release steps run only on its success, release_names' and dispatch_grant's, and once
 "Confirm the version" finds no other run took the version. release_publish needs targets too: it
 holds contents: write, the deploy key and the rest, so it runs no script to derive the image it
 tags and reads back, and takes it from targets' output, which `needs` carries only to a job naming
 targets directly.
+
+`latest` is not covered by this own-release guarantee. Determine latest can select a newer run's
+index before that run attests it. The walk checks tag existence only; this change provides no
+attestation check for consumers of `latest`.
 
 ## Why release_publish queues every run
 
