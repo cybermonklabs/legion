@@ -38,6 +38,7 @@ go_test(
         "land_writes_test.go",
         "reads_test.go",
         "removal_event_test.go",
+        "staging_queue_isolation_test.go",
         "staging_reads_test.go",
         "unreadable_artifact_test.go",
     ],
