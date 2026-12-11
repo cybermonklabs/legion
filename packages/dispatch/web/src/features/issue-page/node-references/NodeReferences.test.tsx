@@ -174,7 +174,14 @@ function draw(
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <MarginSlotProvider drawer={{ open: detailsOpen, setOpen: () => {}, setPage: () => {} }}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: detailsOpen,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
           <NodeReferences node={drawn.node} reference={drawn.reference} />
         </MarginSlotProvider>
       </QueryClientProvider>
@@ -275,7 +282,14 @@ test("the focus moving to another row closes the list, so the next row costs no 
   const onRow = (drawn: Drawn) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <MarginSlotProvider drawer={{ open: true, setOpen: () => {}, setPage: () => {} }}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: true,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
           <NodeReferences node={drawn.node} reference={drawn.reference} />
         </MarginSlotProvider>
       </QueryClientProvider>

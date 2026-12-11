@@ -357,8 +357,13 @@ test("under a view or a document the box is hidden until the reader asks to writ
   // With a document open, Edit and Reply each draw the box with the caret in their field, and
   // ending them hides it again.
   page.redraw({ documentOpen: true });
-  // The writer puts the caret in the line's field on a frame, once the edit is drawn
-  // (`OutlineWriter.focus`), so the edit is opened with the frames held (`editHoldingFrames`).
+  // The reader presses Edit from their comment's row, which holds the focus. That ends the
+  // opening focus of the outline drawn again (`IssueTree`), as any act of the reader's, or a
+  // focus the opening did not place, ends it; a writer asked with the opening still out ends its
+  // caret landing at the opening's focus on a row (`OutlineWriter.focus`). The writer puts the
+  // caret in the line's field on a frame, once the edit is drawn, so the edit is opened with the
+  // frames held (`editHoldingFrames`).
+  await act(async () => rowOf("comment-2").focus());
   await editHoldingFrames(page, "comment-2", "My own words");
   await waitFor(() =>
     expect(
@@ -1143,6 +1148,45 @@ test("a box mounted again over a refused reply retried keeps the reader's own li
   expect(sent).toEqual({ body: OWN_HELLO, delivery: "steer", reply_to: "comment-3" });
 });
 
+// The box mounted again over a refused reply - the reader back at the issue, a reload, another
+// tab's page choice drawing the page anew - shows it aimed at its row with its draft and its
+// refusal, and takes no focus for it (`OutlineWriter.replyKept`): the Reply that put the caret in
+// the box has ended. The reader's next Reply puts the caret back. The module doc of
+// `components/focus-place.ts` states the rule.
+test("a box mounted again over a refused reply takes no focus, and the reader's next Reply does", async () => {
+  const user = userEvent.setup();
+  stub(
+    spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(400, { code: "INVALID_INPUT", error: "The reply was refused." })
+    )
+  );
+  // A view has no outline-opening landing. Keep its router entry and remount only the writer:
+  // drawing an entirely new outline here would legitimately focus its opening row.
+  const page = renderPage({ viewOn: true });
+  await user.click(screen.getByRole("button", { name: "Reply" }));
+  await waitFor(() =>
+    expect(writeField(), "the reader's Reply put no caret in the box").toHaveFocus()
+  );
+  await user.paste("A reply for bob");
+  const written = writeField().value;
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
+  );
+
+  page.remountWriter();
+  await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
+  expect(writeField().value).toBe(written);
+  expect(document.activeElement, "the refused reply drawn again took the focus").toBe(
+    document.body
+  );
+
+  await user.click(screen.getByRole("button", { name: "Reply" }));
+  await waitFor(() =>
+    expect(writeField(), "the reader's next Reply put no caret in the box").toHaveFocus()
+  );
+});
+
 // The tester's finding through a box mounted again over a refused reply: what the reader writes
 // over the refusal is kept with the send, and so are the box's mentions as the box holds them
 // then. A reader who deletes the box's link after the refusal and writes the same link at the
@@ -1249,6 +1293,9 @@ test("an edit saves the comment's words", async () => {
   );
   const page = renderPage();
 
+  // The reader's Edit, pressed from their comment's row, which holds the focus and so ends the
+  // page's opening focus (`IssueTree`) before the writer's caret landing.
+  await act(async () => rowOf("comment-2").focus());
   await act(async () => page.writer().edit("comment-2", "My own words"));
   const field = within(composerBox()).getByRole<HTMLTextAreaElement>("textbox", {
     name: CONTROL_LABELS.composer_edit,
@@ -1541,6 +1588,29 @@ test("under a view a sent write leaves no landing and gives the focus back where
   expect(page.writer().landing).toBeUndefined();
   expect(page.writer().reply).toBeNull();
   expect(composerBox()).toHaveAttribute("hidden");
+});
+
+// Holds the view's send across a focus move; the module doc of
+// `components/focus-place.ts` states the rule.
+test("under a view a send leaves the focus where the reader moved during the send", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<CommentWithTrees>();
+  const createComment = stub(spyOn(api, "createComment").mockReturnValue(sent.promise));
+  const page = renderPage({ viewOn: true });
+  await user.click(screen.getByRole("button", { name: "Reply" }));
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  await user.keyboard("Under the view{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalled());
+  const elsewhere = screen.getByRole("button", { name: "Answer" });
+  await act(async () => elsewhere.focus());
+  expect(elsewhere).toHaveFocus();
+  await act(async () => {
+    sent.resolve(commentRecord("comment-9", ALICE, "Under the view", { reply_to: "comment-1" }));
+  });
+  await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
+  expect(page.writer().reply).toBeNull();
+  expect(page.writer().landing).toBeUndefined();
+  expect(elsewhere).toHaveFocus();
 });
 
 // R11: `r` on a statement aims the box at it: the target line names it by the page's word for its
@@ -3166,6 +3236,8 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // The reader's own comment edited, and edited again once the comment reads other words than
   // the edit was written over.
   page = renderPage();
+  // From the comment's row, which ends the page's opening focus, as the reader's Edit is pressed.
+  await act(async () => rowOf("comment-2").focus());
   await editHoldingFrames(page, "comment-2", "My own words");
   await waitFor(() => expect(targetWords()).not.toBeNull());
   found.push(...unlisted("an edit"));
