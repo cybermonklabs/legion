@@ -59,6 +59,8 @@ func everyTenMilliseconds(first, last float64, rows func(start float64) []lockRo
 }
 
 const thingsOID = 16968
+const capturedOID = 16389
+const capturedOtherOID = 16394
 
 func lockOf(t *testing.T, txs []reducedTransaction, tx string, oid uint32, mode string) reducedLock {
 	t.Helper()
@@ -361,7 +363,7 @@ func TestTheHoldBracket(t *testing.T) {
 			t.Fatalf("the captured run holds %d transactions, want one: %+v", len(reduced), reduced)
 		}
 		tx := reduced[0]
-		lock := lockOf(t, reduced, tx.Transaction, thingsOID, "AccessExclusiveLock")
+		lock := lockOf(t, reduced, tx.Transaction, capturedOID, "AccessExclusiveLock")
 		wantWait := waiting.Locks[0].WaitStart
 		if !lock.Granted || lock.WaitStart == nil || wantWait == nil || !lock.WaitStart.Equal(*wantWait) {
 			t.Errorf("granted %t, waitstart %v; want the captured request granted after its captured waitstart %v", lock.Granted, lock.WaitStart, wantWait)
@@ -382,7 +384,7 @@ func TestTheHoldBracket(t *testing.T) {
 			t.Fatalf("the captured attempt holds %d transactions, want one: %+v", len(reduced), reduced)
 		}
 		tx := reduced[0]
-		held, waited := lockOf(t, reduced, tx.Transaction, 16973, "ShareLock"), lockOf(t, reduced, tx.Transaction, thingsOID, "AccessExclusiveLock")
+		held, waited := lockOf(t, reduced, tx.Transaction, capturedOtherOID, "ShareLock"), lockOf(t, reduced, tx.Transaction, capturedOID, "AccessExclusiveLock")
 		if tx.Committed || !tx.End.Equal(aborted.End) || !held.Granted || waited.Granted || waited.WaitStart == nil {
 			t.Errorf("committed %t, end %v, held %+v, waited %+v; want the attempt ended by the aborted observation, its SHARE held and its ACCESS EXCLUSIVE a wait alone", tx.Committed, tx.End, held, waited)
 		}
@@ -398,7 +400,7 @@ func TestTheHoldBracket(t *testing.T) {
 		t.Parallel()
 		observed := readCaptured(t, "concurrent_index.txt")
 		reduced := reduceTimeline([]observation{observed}, nil, "")
-		cat := catalog{byOID: map[uint32]relationInfo{thingsOID: {OID: thingsOID, Name: "captured", Kind: "r"}}, byName: map[string]relationInfo{}}
+		cat := catalog{byOID: map[uint32]relationInfo{capturedOID: {OID: capturedOID, Name: "captured", Kind: "r"}}, byName: map[string]relationInfo{}}
 		named := nameTransactions("holder captured", reduced, cat, nil, nil, 0)
 		if len(named) != 1 {
 			t.Fatalf("the captured build holds %d transactions, want one: %+v", len(named), named)

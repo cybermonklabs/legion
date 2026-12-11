@@ -1,1 +1,1 @@
-2026-12-07 19:54:32.746383+00|[{"pid":15899,"xact_start":null,"query_start":"2026-12-07T19:54:31.769227+00:00","query":"lock table captured in access exclusive mode;","state":"idle in transaction (aborted)"}]|[]|[]|2026-12-07 19:54:32.75996+00
+2026-12-11 20:04:23.811872+00|[{"pid":94,"xact_start":null,"query_start":"2026-12-11T20:04:22.871575+00:00","query":"lock table captured in access exclusive mode;","state":"idle in transaction (aborted)"}]|[]|[]|2026-12-11 20:04:23.814412+00
