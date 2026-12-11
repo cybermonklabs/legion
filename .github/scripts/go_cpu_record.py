@@ -2963,10 +2963,11 @@ def kept_command(args: argparse.Namespace) -> int:
                 head_events, why = cache.events_at(head_run, head_name, scratch)
                 proof_job = name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, *RACE_FORCED_ORDER_JOBS)
                 if head_events is None:
-                    # No --head-job may give a share for a native leg, so a head run that holds
-                    # the share of the leg's number gets no hint.
-                    share_at_head = name in NATIVE_LEGS and HISTORICAL_JOB_NAMES[name] in jobs[head]
-                    hint = "; use --head-job for a missing job" if head_missing and not share_at_head else ""
+                    other_kind_at_head = (
+                        name in NATIVE_LEGS and HISTORICAL_JOB_NAMES[name] in jobs[head]
+                        or any(group in NATIVE_LEGS and HISTORICAL_JOB_NAMES[group] == name for group in jobs[head])
+                    )
+                    hint = "; use --head-job for a missing job" if head_missing and not other_kind_at_head else ""
                     verdicts.fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
                     # Its proofs are in its log and its Bazel targets, not in its Go events, which
                     # the forced-order job of a Bazel run keeps none of: judge them still.
@@ -3560,7 +3561,7 @@ class TripEstimate:
 def trip_guard_ids(arms: dict[str, list[dict]], ids: list[int]) -> dict[str, list[int]]:
     if not ids:
         return {}
-    delay_jobs = {entry["id"]: entry["name"] for entry in arms.get("delay_runs", [])}
+    delay_jobs = {entry["id"]: entry["group"] for entry in arms.get("delay_runs", [])}
     guards = defaultdict(list)
     for job_id in dict.fromkeys(ids):
         if job_id not in delay_jobs:
@@ -3735,7 +3736,7 @@ def print_trip_runs(arms: dict[str, list[dict]], verdicts: dict[str, str]) -> No
     for arm, entries in arms.items():
         arm = arm.replace("_", "-")
         for entry in entries:
-            run, job, job_id, trip = entry["run"], entry["name"], entry["id"], entry["trip"]
+            run, job, job_id, trip = entry["run"], entry["group"], entry["id"], entry["trip"]
             prefix = [arm, str(run["id"]), job, str(job_id)]
             jobs.append([*prefix, job_attempt(entry["job"]),
                          trip.mode, run["head_sha"], entry["conclusion"], number(entry["wall"]), number(trip.cpu_s)])
