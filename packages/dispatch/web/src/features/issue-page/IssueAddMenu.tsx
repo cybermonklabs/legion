@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
@@ -446,9 +447,10 @@ const ISSUE_HEADER = "[data-issue-header]";
 const HISTORY_SECTION = '[data-testid="issue-history"]';
 
 /** What Add watches under Details and the header: each element drawn or removed, and each
- *  attribute that names a control or that `usableControl` reads. */
+ *  attribute that names a control (`aria-label`, or `CONTROL_NAME_ATTRIBUTE` on a single pick's
+ *  trigger) or that `usableControl` reads. */
 const WATCHED: MutationObserverInit = {
-  attributeFilter: ["aria-label", ...USABLE_CONTROL_ATTRIBUTES],
+  attributeFilter: ["aria-label", CONTROL_NAME_ATTRIBUTE, ...USABLE_CONTROL_ATTRIBUTES],
   attributes: true,
   childList: true,
   subtree: true,
@@ -456,10 +458,16 @@ const WATCHED: MutationObserverInit = {
 
 /** The control named `name`, anywhere on the page, while it takes a press (`usableControl`),
  *  else `null`: the one lookup both an entry's listing and its press read, so Add lists an entry
- *  exactly while a press on it opens its control. A control in the closed drawer still takes a
- *  press, and the press opens Details first. The fields the panel draws are edited by their own
- *  controls; this is how the add menu reaches one instead of drawing it twice. */
+ *  exactly while a press on it opens its control. A control is found by its `aria-label`, or, for
+ *  a single pick's trigger, which `MultiSelect` names through `aria-labelledby`, by the same words
+ *  in `CONTROL_NAME_ATTRIBUTE`: the header's assignee picker is one. A control in the closed
+ *  drawer still takes a press, and the press opens Details first. The fields the panel draws are
+ *  edited by their own controls; this is how the add menu reaches one instead of drawing it
+ *  twice. */
 function controlNamed(name: string): HTMLElement | null {
-  const control = document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(name)}"]`);
+  const named = CSS.escape(name);
+  const control = document.querySelector<HTMLElement>(
+    `[aria-label="${named}"], [${CONTROL_NAME_ATTRIBUTE}="${named}"]`
+  );
   return usableControl(control) ? control : null;
 }

@@ -90,6 +90,14 @@ export interface ListMarks {
   readonly trigger?: Readonly<Record<`data-${string}`, string>>;
 }
 
+/** The attribute a single pick's trigger carries the words of its name in: the list's name, the
+ *  same words as the hidden element its `aria-labelledby` names first (`triggerName`). Code that
+ *  finds a control by the name its host gave it - the issue page's Add menu (`IssueAddMenu.tsx`'s
+ *  `controlNamed`) - so finds a trigger named by `aria-labelledby` as it finds one named by
+ *  `aria-label`, which a multi-select's trigger carries instead. It is no part of the accessible
+ *  name. */
+export const CONTROL_NAME_ATTRIBUTE = "data-control-name";
+
 /**
  * Each colour the picker draws inside `NoTooltips`, the new issue page's, by the role `main`'s
  * colour has: the trigger is the page's header control (its rule and muted words on the
@@ -789,7 +797,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // name is a hidden element beside the trigger, outside it so the trigger's text stays the words
   // it shows, and what it shows is the element that holds that text, so words a host hides from
   // assistive technology there - a badge beside the `sr-only` words that read it - stay out of the
-  // name. A trigger that shows the list's own name is named by that name once.
+  // name. A trigger that shows the list's own name is named by that name once. The trigger also
+  // carries the list's name in `CONTROL_NAME_ATTRIBUTE`, outside its accessible name: a name
+  // given by `aria-labelledby` is no attribute of the trigger's own, so code that finds a control
+  // by the name its host gave it reads it there, as it reads a multi-select's `aria-label`.
   const triggerName = triggerAriaLabel ?? label;
   const namedBy = !single
     ? undefined
@@ -814,6 +825,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         aria-labelledby={namedBy}
         className={trigger}
         data-control={control}
+        {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
         {...marks?.trigger}
         disabled={disabled}
         onClick={() => {
