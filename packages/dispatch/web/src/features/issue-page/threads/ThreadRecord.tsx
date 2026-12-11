@@ -1,21 +1,20 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { takesText } from "@legion/design/shell/keymap";
+import { placeInView } from "@legion/design/shell/readers-place";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
-import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
@@ -124,11 +123,13 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  * opens.
  */
 export function OpenedRecord({
+  addressActs,
   focus,
   issue,
   record,
   thread,
 }: {
+  readonly addressActs?: RefObject<AbortController | undefined>;
   readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
@@ -139,11 +140,13 @@ export function OpenedRecord({
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
-  // Once, as the record opens: the view keys a record by its id, so another record mounts anew.
-  useLayoutEffect(() => {
+  // The record reads the following's acts after its layout watch has started, before focusing
+  // or scrolling on mount; see the module doc of `components/focus-place.ts`.
+  useEffect(() => {
+    if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
-  }, []);
+  }, [addressActs]);
   const closed = issue.closed_at !== null;
   // The record's newest write, which the read mark reads through (R9): an entry, or an ask's
   // answer or resolution, which the ask's own entry draws.

@@ -5,6 +5,9 @@
  */
 
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, settle } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import {
   QueryClient,
   QueryClientProvider,
@@ -14,13 +17,9 @@ import {
 import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
-import { realClock, settle } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerInboxDismisses } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,

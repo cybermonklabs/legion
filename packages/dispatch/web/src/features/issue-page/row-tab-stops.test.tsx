@@ -1,12 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { CutWords } from "./CutWords";

@@ -1,8 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap } from "@legion/design/shell/keymap";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -15,11 +17,10 @@ import type {
 } from "../../api/types";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { selectWordsOf } from "./inbox-fixture";
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
 // actions in three groups with their keys, the rewrite's one badge, whose turn it is only where
@@ -129,14 +130,6 @@ test("an open question's menu holds its other actions in three groups, each with
     view.unmount();
   }
 });
-
-/** Selects every word under `element`, as a reader's drag over it would. */
-function selectWordsOf(element: Element): void {
-  const range = document.createRange();
-  range.selectNodeContents(element);
-  window.getSelection()?.removeAllRanges();
-  window.getSelection()?.addRange(range);
-}
 
 // An anchored ask's quote and its document's name are the document's words, not the ask's: a
 // selection of them offers no Define - the menu's item is refused as with nothing selected, `d`

@@ -1,13 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactUploadResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

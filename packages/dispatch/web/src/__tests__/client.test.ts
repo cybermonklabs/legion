@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test";
+import { onFakeClock, settle } from "@legion/design/testing/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
-
 import { isText } from "../api/artifact-version";
 import {
   AnswerNotKeptError,
@@ -26,7 +26,6 @@ import {
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
-import { onFakeClock, settle } from "./fake-clock";
 
 interface RecordedRequest {
   body?: BodyInit | null;
@@ -1279,6 +1278,15 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listIssueAskThreads("CORE-1");
   await api.getAsk("ask-1");
   await api.listMyAnswers({ limit: 50, offset: 100 });
+  await api.listMyAnswers({
+    project: ["CORE", "OPS"],
+    root: "CORE-1",
+    through_token: "reviewer",
+    since: "2026-01-01T00:00:00Z",
+    until: "2026-02-01T00:00:00Z",
+    limit: 10,
+    offset: 20,
+  });
   await api.listMyReplies({ limit: 50 });
   await api.listMyReplies({ issue: "CORE-1", limit: 200 });
   await api.listMyReplies({ artifact: "artifact-1", limit: 200 });
@@ -1352,6 +1360,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
     ["GET", "/api/v1/me/answers?limit=50&offset=100"],
+    [
+      "GET",
+      "/api/v1/me/answers?project=CORE&project=OPS&root=CORE-1&through_token=reviewer&since=2026-01-01T00%3A00%3A00Z&until=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
+    ],
     ["GET", "/api/v1/me/replies?limit=50"],
     ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],
     ["GET", "/api/v1/me/replies?artifact=artifact-1&limit=200"],

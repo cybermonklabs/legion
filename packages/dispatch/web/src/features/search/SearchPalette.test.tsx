@@ -7,6 +7,19 @@ import {
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { CONTROL } from "@legion/design/components/control-names";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { controlBar } from "@legion/design/testing/chips-line";
+import { jump, realClock, settle, tick } from "@legion/design/testing/fake-clock";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import {
   focusManager,
   onlineManager,
@@ -19,31 +32,17 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
-import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
-import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
-import {
-  COMPOSING,
-  KEY_CODE_229,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
-import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
@@ -2503,7 +2502,7 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
 /** The list's own box, and the row the arrows reach below its fold: happy-dom lays nothing
  *  out, computes no overflow and scrolls nothing, so what `whatScrolls` reads to find the box
  *  and the rectangles the placement measures are stated here
- *  (`features/doc/readers-place.ts`). */
+ *  (`@legion/design/shell/readers-place`). */
 const LIST_TOP = 100;
 const LIST_HEIGHT = 300;
 const ROW_BELOW = 400;
@@ -2540,7 +2539,7 @@ test("the palette keeping its highlighted row in view is the page's own move", a
 
     // The arrows move the highlight while the focus stays in the input, so the list scrolls the
     // highlighted row into its own view. That is the page moving what it draws, written through
-    // the one call that records it (`placeInView`, `features/doc/readers-place.ts`), which
+    // the one call that records it (`placeInView`, `@legion/design/shell/readers-place`), which
     // measures what the browser's own `scrollIntoView({ block: "nearest" })` would do: the row
     // is below the fold, so its bottom edge comes to the list's bottom edge and no further.
     await user.keyboard("{ArrowDown}");

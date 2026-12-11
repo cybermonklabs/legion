@@ -11,29 +11,22 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode, RefObject } from "react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-
-import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
-import type { IssueSummary, UserState } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
-import { useOpenedGroups } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
-import { ControlRow } from "../../components/ControlRow";
-import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { MultiSelect } from "../../components/MultiSelect";
-import { Pill, StatusPill } from "../../components/Pill";
-import { useNestedPanels } from "../../components/useNestedPanels";
-import { copyText } from "../../lib/clipboard";
+import { AttentionBadge } from "@legion/design/components/Badge";
+import { useOpenedGroups } from "@legion/design/components/CappedGroup";
+import { Chip } from "@legion/design/components/Chip";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { Pill, StatusPill } from "@legion/design/components/Pill";
+import { copyText } from "@legion/design/lib/clipboard";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { closestMatching, focusOnDocument } from "@legion/design/shell/roving";
 import {
   cardHoverBorder,
   selectedCardBorder,
   textMutedOnCanvas,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -43,7 +36,15 @@ import {
   linkText,
   surfaceMutedBg,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { CSSProperties, ReactNode, RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
+import type { IssueSummary, UserState } from "../../api/types";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { useNestedPanels } from "../../components/useNestedPanels";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
@@ -54,8 +55,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { closeRefPreview } from "../refs/RefPreview";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { buildDispatchReference } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
 import {
   announceMove,

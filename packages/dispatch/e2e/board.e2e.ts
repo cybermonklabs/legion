@@ -432,7 +432,7 @@ test("board cards carry the unread dot the project list shows", async ({ browser
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 2: a card's title with no break in it - a
+// The Layout rule (`packages/design/AGENTS.md`), point 2: a card's title with no break in it - a
 // pasted address - wraps inside the card, so neither it nor the card runs past the column.
 test("a board card's title with no break in it wraps inside the card", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });

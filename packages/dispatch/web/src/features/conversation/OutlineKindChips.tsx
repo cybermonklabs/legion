@@ -1,6 +1,5 @@
+import { Chip } from "@legion/design/components/Chip";
 import type { ReactNode } from "react";
-
-import { Chip } from "../../components/Chip";
 import type { ComposerKind } from "./composer-model";
 
 export function OutlineKindChips({

@@ -1,16 +1,15 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-
 import {
   inlineWarningText,
   surfaceMutedStrongBg,
   surfaceRecessedBg,
   textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { type AgentGroup, agentGroup } from "../agents/agent-groups";
 import type { NeedsYouBySession } from "../agents/ask-tally";
 import { AgentName, useAgentText } from "../refs/AgentName";

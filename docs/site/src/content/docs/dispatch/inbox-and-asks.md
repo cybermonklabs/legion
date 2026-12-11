@@ -47,10 +47,15 @@ What the right column shows follows the row:
 - A thread opens whole — every message in it, and the box to reply at the end. A thread anchored
   in a document opens inside that document, under the text it is anchored to.
 
-The Inbox selects its first row when it opens. Click a row to select it, or press `j` or `k`.
-The arrow keys do the same while the focus is in the list. The selected row is in the page's
-address as `?item=<id>`, so a link or a reload keeps your place. A question the agent withdraws,
-or that somebody answers elsewhere, leaves the list at once, and the next row is selected.
+The Inbox selects its first row when it opens.
+Click a row to select it, or press `j` or `k`.
+The arrow keys do the same while the focus is in the list.
+If the selected row is still shown in the list, stepping from that row or its reading column moves keyboard focus to the destination.
+A step from a reading column that shows a question withdrawn or answered elsewhere leaves the focus in the column.
+The page's address (`?item=<id>`) keeps the selection across links and reloads.
+
+A question the agent withdraws, or that somebody answers elsewhere, leaves the list once focus and the pointer leave its row.
+If it was selected, the Inbox selects the next row unless the column is keeping an answer you typed.
 
 Three things stay in the column until you select another row: a question you had typed an answer
 into, which is shown closed with your text to copy; a question whose answer you sent and the
@@ -436,7 +441,7 @@ Inside the answer box they type text.
 
 **Rewrite** asks Dispatch to write an open question again, for you, from what Dispatch holds on its issue.
 When the session that asked has not ended and its host takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
-A badge under who asked reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
+A badge after the time in the card header reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
 Press the badge, or `w`, to see the agent's own wording in place; the badge then reads **Original**, and a second press shows the rewrite again.
 
 Dispatch keeps the agent's wording whenever a rewrite would lose what the question needs: its options, their order, a link, a picture or more than two thirds of its words.
@@ -561,7 +566,7 @@ a later version does to an approval.
 
 ## How an ask reaches its agents
 
-The asking agent's name, at the end of the question's first line, opens a panel.
+The asking agent's name in the card header opens a panel.
 The panel copies the session's ID, and its title and tmux target where it has them.
 It also holds **Reaches N**: every agent session that receives this ask's answer and replies, in two groups:
 

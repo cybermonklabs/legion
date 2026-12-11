@@ -1,7 +1,9 @@
 /**
  * The clone gate refuses a new copy of code, of 50 tokens and 5 lines or more, in the production
- * `.ts`, `.mts`, `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`) and of the
- * proof editor (`packages/proof-editor/src`), and it refuses any growth of the committed baseline,
+ * `.ts`, `.mts`, `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`), of the
+ * proof editor (`packages/proof-editor/src`) and of the shared design package
+ * (`packages/design/src`), so a copy between the dashboard and the controls it imports is one too,
+ * and it refuses any growth of the committed baseline,
  * `web/scripts/jscpd-baseline.json`, which holds the copies that were there before the gate. A
  * copy kept on purpose sits between a `jscpd:ignore-start` mark that says why on its own line and
  * a `jscpd:ignore-end` mark. The removal of a copy the baseline holds passes.
@@ -18,7 +20,7 @@
  * annotation that reads as plain text off CI too:
  *
  * (1) The scan: the scan and the marks read one list of files, the `.ts`, `.mts`, `.cts` and
- *     `.tsx` files under the two `src` folders that git tracks, or that are untracked and not
+ *     `.tsx` files under the three `src` folders that git tracks, or that are untracked and not
  *     ignored by git, less the tests (`SCAN_IGNORE`). jscpd is given those files by path, so no
  *     ignore file and no git attribute hides one from it or from the marks, and each jscpd run
  *     reads a configuration file the gate writes empty for it (`--config`), so no `.jscpd.json`
@@ -51,11 +53,15 @@
  *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
  *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
  *     checkout lacks is fetched from origin, one commit deep and without blobs. A base with no
- *     baseline passes.
+ *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none
+ *     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) the ratchet compares
+ *     nothing and says so, and the scan, the marks and the head's own baseline are checked as
+ *     ever.
  *
  * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
- * `--update-baseline`), then runs the three parts, so the ratchet still refuses a baseline that
- * grew. Run it after removing a copy and commit the file it writes; never edit the file by hand.
+ * `--update-baseline`), then runs the three parts, so in a run with a base the ratchet still
+ * refuses a baseline that grew; in a run with no base the ratchet compares nothing. Run it after
+ * removing a copy and commit the file it writes; never edit the file by hand.
  *
  * It exits 0 when every part passes, 1 when a part failed (a fault, a read that failed, or a scan
  * that read no file), and 2 with a usage line on an argument it does not know.
@@ -72,45 +78,20 @@ import {
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { JSCPD_OPTIONS, MAX_FILE_BYTES } from "@legion/design/checks/clone-options";
 
 /** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
 const BASELINE = "web/scripts/jscpd-baseline.json";
 
-const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
+const SCAN_ROOTS = ["web/src", "../proof-editor/src", "../design/src"] as const;
 
 /** jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as typescript and `.tsx` as tsx, and compares the
  *  two formats with each other only under `--cross-formats`. */
 const SCAN_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".mts", ".cts", ".tsx"]);
 
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
-
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
-
-/** The options of every jscpd run here, the gate's and `--update-baseline`'s: one list, so the
- *  baseline is recorded with the options it is read with. `--min-lines` is jscpd's default,
- *  written out so it cannot drift. jscpd's default `--max-size` of 1 MiB skips the files of 1 to
- *  2 MiB that Biome's 2 MiB `files.maxSize` admits, so MAX_FILE_BYTES is set above Biome's limit
- *  and `scanFiles` refuses a larger file. `--absolute` gives full paths that `repoPath` turns into
- *  paths below the repository's root. */
-const JSCPD_OPTIONS: readonly string[] = [
-  "--min-tokens",
-  "50",
-  "--min-lines",
-  "5",
-  "--format",
-  "typescript,tsx",
-  "--cross-formats",
-  "typescript,tsx",
-  "--no-colors",
-  "--max-size",
-  String(MAX_FILE_BYTES),
-  "--absolute",
-  "--fail-on-empty",
-  "--baseline",
-  BASELINE,
-];
 
 /** The mark that opens a copy kept on purpose; the closing one is `jscpd:ignore-end`. */
 const MARK_START = "jscpd:ignore-start";
@@ -148,7 +129,8 @@ interface Ran {
   stderr: string;
 }
 
-type Base = { sha: string; what: string } | { error: string };
+/** The ratchet's base: a commit, a fault, or the no-base fact with its reason. */
+type Base = { sha: string; what: string } | { error: string } | { none: string };
 
 type Side =
   | { kind: "none" }
@@ -415,15 +397,16 @@ function scanFiles(top: string, fault: Fault): ScanFile[] | null {
   return files;
 }
 
-/** `body` given JSCPD_OPTIONS with `--config` naming an empty configuration file, and the
- *  directory that holds it, removed after `body`. Without `--config`, jscpd merges a `.jscpd.json`
- *  and the `jscpd` key of a `package.json` in packages/dispatch into the options it is given. */
+/** Calls `body` with the shared JSCPD_OPTIONS, `--baseline` naming this gate's BASELINE, and
+ *  `--config` naming an empty file in the run directory. The directory is removed after `body`.
+ *  Without `--config`, jscpd merges a `.jscpd.json` and the `jscpd` key of a `package.json` in
+ *  packages/dispatch into the options it is given. */
 function inRunDirectory(body: (options: readonly string[], dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "clone-gate-"));
   try {
     const config = join(dir, "jscpd.json");
     writeFileSync(config, "{}");
-    body([...JSCPD_OPTIONS, "--config", config], dir);
+    body([...JSCPD_OPTIONS, "--baseline", BASELINE, "--config", config], dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -630,6 +613,20 @@ function mergeGroupBase(top: string): Base {
 
 /** The commit the ratchet reads the base's baseline at; see the header's part (3). */
 function baseCommit(given: string | undefined, top: string): Base {
+  const comparison = process.env.CI_COMPARISON_KIND;
+  if (comparison !== undefined) {
+    if (comparison !== "none") {
+      return {
+        error: `CI_COMPARISON_KIND is "${comparison}": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND`,
+      };
+    }
+    if (given !== undefined) {
+      return {
+        error: `--base ${given} names a base, and CI_COMPARISON_KIND=none says this run has none`,
+      };
+    }
+    return { none: "this run has no base (CI_COMPARISON_KIND=none)" };
+  }
   if (given !== undefined) {
     const done = git(["rev-parse", "--verify", "--end-of-options", `${given}^{commit}`]);
     if (done.code !== 0)
@@ -734,9 +731,31 @@ function headSide(path: string): Side {
   }
 }
 
+/** The faults of the head's own baseline, which the ratchet reads with a base or without one. */
+function headFaults(head: Side, path: string, fault: Fault): void {
+  if (head.kind === "none") {
+    fault(
+      annotation(
+        `clone baseline: the head has no baseline at ${path}: write it with \`bun run check:clones --update-baseline\``,
+        path
+      )
+    );
+  }
+  if (head.kind === "invalid") {
+    fault(annotation(`clone baseline: the head's baseline is unreadable: ${head.why}`, path));
+  }
+}
+
 function ratchet(given: string | undefined, path: string, top: string, fault: Fault): void {
   const base = baseCommit(given, top);
   const head = headSide(path);
+  if ("none" in base) {
+    console.log(
+      `clone baseline: ${base.none}, so the ratchet compares no base's baseline; head holds ${describeSide(head)}`
+    );
+    headFaults(head, path, fault);
+    return;
+  }
   const baseRead = "error" in base ? null : baseSide(base.sha, path, fault);
   const baseText =
     "error" in base || baseRead === null
@@ -753,17 +772,7 @@ function ratchet(given: string | undefined, path: string, top: string, fault: Fa
       )
     );
   }
-  if (head.kind === "none") {
-    fault(
-      annotation(
-        `clone baseline: the head has no baseline at ${path}: write it with \`bun run check:clones --update-baseline\``,
-        path
-      )
-    );
-  }
-  if (head.kind === "invalid") {
-    fault(annotation(`clone baseline: the head's baseline is unreadable: ${head.why}`, path));
-  }
+  headFaults(head, path, fault);
   if (head.kind !== "read" || baseRead === null || baseRead.kind === "invalid") return;
   const baseline = baseRead.kind === "read" ? baseRead.baseline : null;
   for (const line of compareBaselines(baseline, head.baseline)) {

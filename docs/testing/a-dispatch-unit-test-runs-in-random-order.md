@@ -1,13 +1,20 @@
 # A Dispatch unit test runs in random order
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`.
-Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
+Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them the weekly repeated run.
+In `.github/workflows/ci-job-dispatch-ui.yaml`, unit `dispatch-ui/dispatch-ui` runs `//packages/dispatch:bun_test` and `//packages/dispatch:bun_test_web_sign_out` in "Run the reached dispatch-ui targets with Bazel".
+Unit `dispatch-ui/dispatch-ui-harness` runs `//packages/dispatch:bun_test_harness` in "Run the reached dispatch-ui-harness targets with Bazel".
 It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
+`packages/design/bunfig.toml` sets it for the design package, and `packages/design/consumer/bunfig.toml` for its consumer, whose `test` script also passes `--randomize`.
+The design package's configuration also sets `root = "./tests"`, so it discovers only package rows, not the consumer's.
+The package's `bun run test` and the consumer's `bun run test` run in random order too and print their seeds.
+CI runs them as `//packages/design:bun_test` and `//packages/design:bun_test_consumer` in unit `dispatch-ui/dispatch-ui`, through "Run the reached dispatch-ui targets with Bazel".
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
 - To reproduce a failing row, run its file alone with the seed its lane printed in its summary (` --seed=<n>`):
   `bun run test:web web/src/<file> --seed=<n>`, `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or `bun run test:harness e2e/__tests__/<file> --seed=<n>`.
   Add `--rerun-each=<k>` for a row that first failed on run k, which the report of `bun run test:repeat` names.
+  A row of the design package is run again the same way from `packages/design`: `bun run test tests/<file> --seed=<n>`.
   The order of the tests in a file depends only on the seed and on that file, so this repeats the order the row failed in.
   A row that failed from the lane's load, such as one that times a real process, or from another file that ran beside it, can pass alone:
   run it with the files that ran beside it, or under the same load.
@@ -21,19 +28,28 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 - Read the order a run used from its junit file (`--reporter=junit --reporter-outfile=<f>`), not
   from its console: Bun prints no `(pass)` lines where `CLAUDECODE` or `AGENT` is set.
 
-- `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] --out <dir>` runs one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes a report of every row that failed, with how many of its runs failed, its seed and the command that runs it again, and of every failure that belongs to no row.
+- `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] [--deadline <s>] --out <dir>` runs one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes a report of every row that failed, with how many of its runs failed, its seed and the command that runs it again, and of every failure that belongs to no row.
   A SIGTERM or a SIGINT stops it: it stops Bun and reports each test file a worker was in, with the run and the row it was in, by the row's place and name.
   One that comes after Bun has ended, while it writes its report, is named in the report beside Bun's results.
   A worker, or Bun's test process, killed from outside, as the out-of-memory killer kills one, is named the same way:
   each file it was in, with the run and the row.
   `.github/workflows/dispatch-unit-repeat.yaml` runs it weekly, each lane under three seeds, under a deadline that sends it that SIGTERM;
   the step `exec`s `timeout`, so the SIGINT that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
+  The step also gives it that deadline as `--deadline`:
+  Bun runs every run of a file one after another in one worker, so once a file's ended runs project its runs past the deadline (its latest ended run's end, then each run to come as fast as its fastest), the tool stops the leg then and names that file, its runs ended, its fastest run and the projection, rather than run on to the deadline.
+  A file whose projection stays inside the deadline does not trigger a stop of the leg.
+  A nonempty `DISPATCH_UNIT_REPEAT_PROJECTION_MS` that is not a whole number of milliseconds of at least 1 is refused with exit 2 before Bun starts, even without `--deadline`.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache keeps what that run left in it.
   Where a row needs such state empty, the module exports a reset and the preload (`web/src/__tests__/setup.ts`) runs it after each row (`resetRowReferenceReadings`, for the readings and key-list ids `row-references.ts` keeps, runs before each row too).
   State a module keeps across rows on purpose stays, such as the loaded Markdown engine (`markdown-engine.ts`).
   Without that reset, `row-references.test.ts` fails on a rerun:
   a row that counts readings finds texts read, or ids of lists of keys given, by rows that ran before it, and counts fewer reads than it expects.
+
+  A counter on a shared engine method forwards every argument.
+  Dropping `rawHtml` changes whether the parser keeps HTML comments.
+  The engine is reused by later files, so restore its original method even if setup or cleanup throws.
+  Use `countEngineParses` (`web/src/__tests__/display-trees.ts`) with `try`/`finally`, or the per-row spy cleanup in `web/src/features/refs/stored-text-drawing.test.tsx`.
 
 - `bun run test:web:cold` is `test:web` with `web/src/__tests__/hold-lazy-loads.ts` added last to its preloads.
   That file registers its plugin in its `beforeAll`, where the test file's rows begin.

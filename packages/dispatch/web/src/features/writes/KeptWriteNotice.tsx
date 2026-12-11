@@ -1,7 +1,6 @@
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
-
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { DISCARD_LABEL } from "./write-words";
 
 /** A kept write a surface draws from the store (`KeyedWriteResult.kept`), as every surface draws
@@ -18,7 +17,7 @@ export function KeptWriteNotice({
   onDiscard,
   onRetry,
   ...line
-}: Omit<ComponentPropsWithoutRef<"div">, "children"> & {
+}: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
   readonly message: string;
   readonly onDiscard: () => void;

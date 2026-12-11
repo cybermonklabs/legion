@@ -1,6 +1,5 @@
+import { moveTheScroll } from "@legion/design/shell/readers-place";
 import { flushSync } from "react-dom";
-
-import { moveTheScroll } from "../doc/readers-place";
 
 /** The prototype's `CUT_LINES`: how many lines of an agent's words or an answered question a row
  *  draws before it cuts them. */

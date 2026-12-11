@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -9,7 +11,6 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
@@ -19,8 +20,6 @@ import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
-import { quietConsoleError } from "./act-warnings";
-import { realClock, tick } from "./fake-clock";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,

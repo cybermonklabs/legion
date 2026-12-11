@@ -1,6 +1,6 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-import { textMutedOnCanvas } from "../theme/classes";
-import { linkHoverText, linkText } from "../theme/shell-classes";
 
 /** One of a row's links to another system: where it goes, what it is called, and how it stands
  *  to the row. */

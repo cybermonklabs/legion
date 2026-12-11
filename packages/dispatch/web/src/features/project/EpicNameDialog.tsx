@@ -1,7 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
-
-import { primaryButtonDisabled, textPrimaryOnSurface } from "../../theme/classes";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { primaryButtonDisabled, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -13,8 +12,8 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
-import { useDialog } from "../shell/useDialog";
+} from "@legion/design/theme/shell-classes";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 /**
  * Naming an epic, in the page: the same small modal create-issue uses, so naming and renaming

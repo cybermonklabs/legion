@@ -38,6 +38,7 @@ import {
 } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
+import { setExpanded } from "./settled";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
@@ -122,8 +123,8 @@ async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): 
 /** The margin's own thread, expanded beside the document. */
 async function openMarginCard(page: Page, id: string): Promise<Locator> {
   const card = marginCard(page, id);
-  await card.getByRole("button", { expanded: false }).first().click();
-  await expect(card).toHaveAttribute("aria-expanded", "true");
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
   return card;
 }
 
@@ -202,7 +203,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // lists everyone who has signed in.
       await expectRow(page, field, "agents-row-composer", "agent-message");
       await row.getByRole("button", { name: "Choose issue" }).click();
-      // The issue pick is the shared list (`components/MultiSelect.tsx`): its options read as the
+      // The issue pick is the shared list (`@legion/design/components/MultiSelect`): its options read as the
       // issue's key and title, and a click on one picks it (`issueOption`).
       await issueOption(row, world.host).click();
       await expectRow(page, field, "agents-row-composer", "comment", () =>

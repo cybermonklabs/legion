@@ -1,16 +1,16 @@
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
-import type { Ask } from "../../api/types";
 import {
   calloutSuccessBodyText,
-  pageWordsText,
   quoteAccentBorder,
   quoteBodyText,
   successQuoteAccentBorder,
   textPrimaryOnSuccessCallout,
-} from "../../theme/classes";
-import { linkHoverText, linkText, pageInkText, pageLineBorder } from "../../theme/shell-classes";
+} from "@legion/design/theme/classes";
+import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import type { Ask } from "../../api/types";
+import { pageWordsText } from "../../theme/classes";
+import { pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import type { AskPalette, TextMarks } from "./ask-text";

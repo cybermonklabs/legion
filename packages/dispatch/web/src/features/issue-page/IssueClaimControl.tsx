@@ -1,8 +1,8 @@
+import { useFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";

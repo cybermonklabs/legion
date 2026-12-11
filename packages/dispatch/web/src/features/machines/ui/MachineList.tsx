@@ -1,8 +1,7 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { borderDefault, card, textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import { textMutedOnCanvas } from "../../../theme/classes";
-import { borderDefault, card, textPrimaryOnCanvas } from "../../../theme/shell-classes";
 import { buildMachinePath } from "../../refs/routes";
 import { type MachineSummary, sessionCountSentence } from "../machine-model";
 

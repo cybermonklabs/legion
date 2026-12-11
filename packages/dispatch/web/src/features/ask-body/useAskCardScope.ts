@@ -1,12 +1,11 @@
+import { appKeymap } from "@legion/design/shell/keymap";
 import { useEffect, useLayoutEffect, useRef } from "react";
-
 import {
   type AskCardActions,
   askCardLeadKeys,
   registerAskCard,
   useAskCardKeys,
 } from "../inbox/ask-card-keys";
-import { appKeymap } from "../shell/keymap";
 
 /**
  * The card's keys for the ask body whose root is `root` (`inbox/ask-card-keys.ts`): the root

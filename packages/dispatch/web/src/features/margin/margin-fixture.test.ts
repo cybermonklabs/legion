@@ -5,7 +5,7 @@ import {
   MD_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
   READING_PANE_QUERY,
-} from "../shell/useDialog";
+} from "../shell/viewport-queries";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "./margin-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in

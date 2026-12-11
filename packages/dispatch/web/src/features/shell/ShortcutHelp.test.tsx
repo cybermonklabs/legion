@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
+import type { KeyBindingDescription } from "@legion/design/shell/keymap";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
-import type { KeyBindingDescription } from "./keymap";
 import { SCOPE_LABELS, SCOPE_ORDER, ShortcutHelp } from "./ShortcutHelp";
 
 const snapshot: KeyBindingDescription[] = [

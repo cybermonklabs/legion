@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { endWindowScroll } from "@legion/design/testing/scroll-box";
+import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
+import { surfaceBg, surfaceMutedBg } from "@legion/design/theme/shell-classes";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
-import { endWindowScroll } from "../../__tests__/scroll-box";
 import type { DeliveryPR } from "../../api/types";
-import { surfaceMutedHoverBg } from "../../theme/classes";
-import { surfaceBg, surfaceMutedBg } from "../../theme/shell-classes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import type { SeriesToken } from "./lib/colorScale";
 import { ROW_HEIGHT_PX } from "./lib/prList";
 import { PRList } from "./PRList";
@@ -92,7 +91,7 @@ function renderList(
     colorScale?: ReadonlyMap<string, SeriesToken>;
   } = {}
 ) {
-  return render(
+  const list = (current: DeliveryPR[]) => (
     <KeymapProvider>
       <PRList
         allRepos={["acme/widgets"]}
@@ -106,13 +105,15 @@ function renderList(
         onSelect={onSelect}
         onSelectRun={onSelectRun}
         onSortingChange={() => {}}
-        prs={rows}
+        prs={current}
         selectedId={selectedId}
         sessionGroups={[]}
         sorting={[{ id: "merged", desc: true }]}
       />
     </KeymapProvider>
   );
+  const view = render(list(rows));
+  return { ...view, update: (current: DeliveryPR[]) => view.rerender(list(current)) };
 }
 
 /** The rows drawn, by the id each carries. */
@@ -219,6 +220,54 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     await user.keyboard("{Enter}");
     expect(opened).toEqual(["acme/widgets#1"]);
   } finally {
+    cleanup();
+    restore();
+  }
+});
+
+test("End's pending row removed before its draw never takes focus when a live update puts it back", async () => {
+  const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
+  const all = prs(200);
+  const view = renderList(all);
+  try {
+    const box = screen.getByTestId("delivery-pr-list");
+    Object.defineProperty(box, "scrollHeight", { get: () => 200 * ROW_HEIGHT_PX });
+    const first = box.querySelector<HTMLElement>("[data-pr-row]");
+    act(() => first?.focus());
+    await userEvent.setup().keyboard("{End}");
+    expect(box.scrollTop).toBe(190 * ROW_HEIGHT_PX);
+    expect(drawnRows()).not.toContain("acme/widgets#200");
+    view.update(all.slice(0, -1));
+    scrolledTo(box.scrollTop);
+    await endWindowScroll();
+    expect(document.activeElement === document.body).toBe(true);
+    view.update(all);
+    expect(drawnRows()).toContain("acme/widgets#200");
+    expect(document.activeElement === document.body).toBe(true);
+  } finally {
+    cleanup();
+    restore();
+  }
+});
+
+test("End's pending row leaves focus in the search box the reader moved to before its draw", async () => {
+  const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
+  const view = renderList(prs(200));
+  render(<input aria-label="Search" />);
+  const user = userEvent.setup();
+  try {
+    const box = screen.getByTestId("delivery-pr-list");
+    Object.defineProperty(box, "scrollHeight", { get: () => 200 * ROW_HEIGHT_PX });
+    act(() => box.querySelector<HTMLElement>("[data-pr-row]")?.focus());
+    await user.keyboard("{End}");
+    expect(drawnRows()).not.toContain("acme/widgets#200");
+    await user.click(screen.getByRole("textbox", { name: "Search" }));
+    scrolledTo(box.scrollTop);
+    await endWindowScroll();
+    expect(drawnRows()).toContain("acme/widgets#200");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Search");
+  } finally {
+    view.unmount();
     cleanup();
     restore();
   }

@@ -1,4 +1,11 @@
 import { expect, jest, test } from "bun:test";
+import { jump, onFakeClock, realClock, settle } from "@legion/design/testing/fake-clock";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { act, render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
@@ -7,9 +14,6 @@ import {
   type StepBeforeEffects,
   stepBeforeEffects,
 } from "../../__tests__/before-effects";
-import { jump, onFakeClock, realClock, settle } from "../../__tests__/fake-clock";
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
-import { userOnFakeClock } from "../../__tests__/user";
 import { createApiClient, priorityPatchRequest } from "../../api/client";
 import type { WriteAnswer } from "./field-arrival";
 import { InPlaceField, SAVE_AFTER_MS } from "./InPlaceField";

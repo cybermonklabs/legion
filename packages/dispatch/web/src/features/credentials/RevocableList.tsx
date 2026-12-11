@@ -1,9 +1,4 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-
-import type { WriteBounds } from "../../api/client";
-import { heldPress } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { heldPress } from "@legion/design/components/held-press";
 import {
   TableBody,
   TableCell,
@@ -12,9 +7,8 @@ import {
   TableHeadCell,
   TableRow,
   TableShell,
-} from "../../components/TableShell";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { hoverToDangerText, textMutedOnCanvas } from "../../theme/classes";
+} from "@legion/design/components/TableShell";
+import { hoverToDangerText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
   secondaryButtonBorder,
@@ -24,7 +18,12 @@ import {
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { UseQueryResult } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import type { WriteBounds } from "../../api/client";
+import { QueryError } from "../../components/QueryError";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 

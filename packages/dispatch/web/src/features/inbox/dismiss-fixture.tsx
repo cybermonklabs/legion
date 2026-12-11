@@ -4,15 +4,14 @@
  * and the keymap.
  */
 import { spyOn } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { inboxQuery, inboxThreadsQuery, myRepliesCountQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { Inbox } from "./Inbox";
 
 /** The read mark every thread read of these files answers with. */

@@ -13,15 +13,8 @@
 // business, not one project's. A credential naming one project is refused by the server, which is
 // the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)
 // and the server refuses the rest; its refusal is shown under the form as it wrote it.
-import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
 
-import { api, apiErrorMessage } from "../../api/client";
-import { legionDaemonQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import type { LegionSetting } from "../../api/types";
-import { heldField, heldPress } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { heldField, heldPress } from "@legion/design/components/held-press";
 import {
   TableBody,
   TableCell,
@@ -30,16 +23,23 @@ import {
   TableHeadCell,
   TableRow,
   TableShell,
-} from "../../components/TableShell";
-import { useIsHuman } from "../../hooks/useIsHuman";
-import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
+} from "@legion/design/components/TableShell";
+import { dangerHoverText, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   dangerText,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { api, apiErrorMessage } from "../../api/client";
+import { legionDaemonQuery } from "../../api/queries";
+import { replaceQueryData } from "../../api/query-client";
+import type { LegionSetting } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { useIsHuman } from "../../hooks/useIsHuman";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

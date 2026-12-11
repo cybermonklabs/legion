@@ -13,11 +13,22 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
-import { settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
   return page.getByRole("textbox", { name: "Document editor" });
+}
+
+/** Reads document text without non-editable chrome, such as a collaborator's cursor label. */
+export function documentTexts(nodes: Locator): Promise<string[]> {
+  return nodes.evaluateAll((elements) =>
+    elements.map((element) => {
+      const copy = element.cloneNode(true) as Element;
+      for (const chrome of copy.querySelectorAll('[contenteditable="false"]')) chrome.remove();
+      return copy.textContent ?? "";
+    })
+  );
 }
 
 /** The document's connection dot once it is connected. Its accessible name is its `title`
@@ -61,7 +72,10 @@ export async function openSpecAndAwaitHeadingIds(
  *  answers the list, which its text box narrows: its options are the document's versions and
  *  its current text. */
 export async function openVersions(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: /^Version(?: |$)/ }).click();
+  await clickWithRendererDiagnosis(
+    "the document's Version control",
+    page.getByRole("button", { name: /^Version(?: |$)/ })
+  );
   return page.getByRole("listbox", { name: "Version options" });
 }
 
@@ -97,7 +111,7 @@ export async function barAction(page: Page, label: "Comment" | "Suggest" | "Ask"
  *  that never opened rather than by whatever the row reaches for next.
  *
  *  The link, not the `g i` and `g a` chords: the keymap drops a half-typed chord one second
- *  after its first key (`CHORD_TIMEOUT_MS`, `web/src/features/shell/keymap.ts`), and the two
+ *  after its first key (`@legion/design/shell/keymap#CHORD_TIMEOUT_MS`), and the two
  *  keys of a chord are two round trips to the engine — on the Agents page, measured in WebKit on
  *  an idle machine, 281-382 ms of that second passes between the `g` and the `i`. A loaded
  *  machine lands the second key after the chord is gone, where `i` on its own opens the inbox
@@ -301,7 +315,10 @@ export async function setSheet(page: Page, project: string, open: boolean): Prom
   ]);
   if (shown !== (open ? "open" : "shut")) {
     if (open) {
-      await page.getByRole("button", { name: /Open review panel/ }).click();
+      await clickWithRendererDiagnosis(
+        "the margin's review panel control",
+        page.getByRole("button", { name: /Open review panel/ })
+      );
     } else {
       await page.mouse.click(1, 1);
     }

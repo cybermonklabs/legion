@@ -1,3 +1,4 @@
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
@@ -10,12 +11,10 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedWriteOptions, type SubjectWrites, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { Write } from "../writes/write-store";

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
   queryTmux,
@@ -13,7 +14,7 @@ import {
   tmuxPaneInput,
   tmuxPaneTitle,
 } from "../src/session-title"
-import { waitFor } from "./channel-session-harness"
+import { shellQuote, waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 restoreEnvironment(["PATH", "FOREGROUND_PANE_ROW", "FOREGROUND_SENT"])
@@ -350,13 +351,16 @@ test("a title keeps no bidirectional override, and keeps a private-use glyph", a
 // at module scope: a call per row would print the warning per row.
 const withoutTmux = skipWithout("tmux")
 
-/** Where the two rows' tmux sockets go. A socket path has 107 bytes to fit in (Linux's `sun_path`
- *  holds 108 with its terminating zero), and tmux refuses a longer one (`Filename too long`):
- *  `<directory>/title-tmux-XXXXXX/tmux.sock` passes it under a `TMPDIR` over 79 bytes. So the
- *  directories go under `/tmp`, whatever `TMPDIR` is, as mod-link.test.ts's socket homes do. */
-const SOCKET_ROOT = "/tmp"
-const titleTmuxDirectory = temporaryDirectories("title-tmux", { root: SOCKET_ROOT })
-const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: SOCKET_ROOT })
+// The real tmux server's socket goes in a directory made under TMPDIR when its path fits there and
+// under /tmp otherwise, which says so (`socketRoot`): a long TMPDIR passes the 107 bytes a socket
+// path holds on Linux (`socketPathRefusal`), and tmux refuses it ("File name too long"). mkdtemp
+// adds six characters.
+const tmuxPrefix = "title-tmux-"
+const tmuxParent = socketRoot("session-title.test.ts's tmux server", (parent) =>
+  socketPathRefusal(join(parent, `${tmuxPrefix}XXXXXX`, "tmux.sock")),
+)
+const titleTmuxDirectory = temporaryDirectories(tmuxPrefix, { root: tmuxParent })
+const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: tmuxParent })
 /** The directory of the stand-in tmux that ignores SIGTERM, which serves no socket. */
 const standInTmuxDirectory = temporaryDirectories("title-tmux")
 
@@ -435,9 +439,11 @@ test.skipIf(withoutTmux)(
 test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
   const directory = standInTmuxDirectory()
   const marker = join(directory, "ran")
-  writeFileSync(join(directory, "tmux"), `#!/bin/sh\ntrap "" TERM\ntouch ${marker}\nsleep 5\n`, {
-    mode: 0o755,
-  })
+  writeFileSync(
+    join(directory, "tmux"),
+    `#!/bin/sh\ntrap "" TERM\ntouch ${shellQuote(marker)}\nsleep 5\n`,
+    { mode: 0o755 },
+  )
   // A child of its own, so the stub is first on the PATH it starts with, wherever the spawn looks
   // `tmux` up. The child times its own call and prints the milliseconds beside the answer, because
   // what is bounded is `queryTmux`, not Bun's start-up and this import, which on a loaded machine

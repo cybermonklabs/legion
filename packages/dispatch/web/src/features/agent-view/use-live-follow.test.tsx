@@ -1,10 +1,9 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useCallback, useState } from "react";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { installResizeObserver } from "../../__tests__/scroll-box";
-import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
 import {
   atLiveEnd,
@@ -224,7 +223,7 @@ interface LiveFollowHarness {
   /** The commit that brings a rebuild's turns to the DOM, and the watcher's answer to it. */
   readonly updateRendered: (ids: string[]) => Promise<void>;
   /** The box the transcript scrolls in, which is what the page's own moves are recorded
-   *  against (`thePageLeftItThere`, `features/doc/readers-place.ts`). */
+   *  against (`thePageLeftItThere`, `@legion/design/shell/readers-place`). */
   readonly viewport: () => HTMLElement;
 }
 
@@ -1038,7 +1037,7 @@ test("the jump to the live end is the page's own move, and the reader's scroll i
 
   try {
     // The mount's own landing at the live end, written through the one call that records it
-    // (`putTheBoxAt`, `features/doc/readers-place.ts`): the transcript moving itself to follow
+    // (`putTheBoxAt`, `@legion/design/shell/readers-place`): the transcript moving itself to follow
     // what the session is writing is the page moving what it draws, so a landing correction
     // watching this box goes on watching (`refocus-when-settled.ts`).
     expect(live.position()).toBe(300);

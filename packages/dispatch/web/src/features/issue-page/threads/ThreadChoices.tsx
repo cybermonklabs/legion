@@ -1,6 +1,5 @@
+import { Chip } from "@legion/design/components/Chip";
 import type { ReactNode } from "react";
-
-import { Chip } from "../../../components/Chip";
 import { pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 

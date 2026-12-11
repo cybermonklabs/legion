@@ -20,10 +20,28 @@
 // seven days ending on at's day and looks back 24 hours from it, so a fixture dated in the past
 // renders as "today", and a failure's age is measured from it. The page never writes it.
 import { ageText } from "@legion/contracts/elapsed-text";
+import {
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "@legion/design/components/TableShell";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  linkText,
+  surfaceBg,
+  textMutedOnSurface,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { isDeliveryNotConfigured } from "../../api/client";
 import { deliveryPipelineQuery } from "../../api/queries";
 import type {
@@ -34,26 +52,7 @@ import type {
   DeliveryTimingDay,
 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
 import { useAddressParams } from "../../lib/page-address";
-import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  linkText,
-  surfaceBg,
-  textMutedOnSurface,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { formatDue, formatMinutes, formatRate } from "./lib/format";
 import { SourceFreshness } from "./SourceFreshness";

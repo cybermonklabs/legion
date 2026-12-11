@@ -1,7 +1,7 @@
+import { focusOnDocument } from "@legion/design/shell/roving";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
@@ -36,7 +36,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
-import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import {

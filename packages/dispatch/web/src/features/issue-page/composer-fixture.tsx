@@ -1,10 +1,11 @@
 import { spyOn } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import {
@@ -16,8 +17,6 @@ import {
 import { api } from "../../api/client";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
 import { useCurrentPoint } from "./current-point";
 import { IssueComposer } from "./IssueComposer";
@@ -333,6 +332,8 @@ export interface BoxPage {
   /** Draws the outline from another tree on the same mount, as the read a landed write makes
    *  does. */
   readonly redrawOutline: (drawn: TreeNode) => void;
+  /** Remounts the writer and its box under the same router entry, as a stored page choice does. */
+  readonly remountWriter: () => void;
   readonly view: RenderResult;
   readonly writer: () => OutlineWriter;
 }
@@ -352,13 +353,14 @@ export function drawBoxPage(
   client.setQueryData(["issue-messages", KEY], []);
   client.setQueryData(["agents"], [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
+  let writerMount = 0;
   const draw = (at: Place, drawn = root) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
             <NoTooltips>
-              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+              <OutlineWriterProvider issueKey={KEY} key={writerMount} openAsks={[]}>
                 <IssueScope />
                 <Page held={held} place={at} root={drawn} />
               </OutlineWriterProvider>
@@ -377,6 +379,10 @@ export function drawBoxPage(
     },
     redraw: (at) => view.rerender(draw(at)),
     redrawOutline: (drawn) => view.rerender(draw(place, drawn)),
+    remountWriter: () => {
+      writerMount += 1;
+      view.rerender(draw(place));
+    },
     view,
     writer: () => {
       if (held.writer === undefined) throw new Error("the page drew no writer");

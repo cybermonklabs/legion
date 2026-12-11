@@ -8,8 +8,9 @@
  *
  *  @stack real the table is drawn in the live spec editor, and its width is read off the page; a
  *  full-lane row, since the pull-request lane's budget is full */
+
+import { pinFontFaces } from "@legion/design/layout/check";
 import { createIssue, createIssueArtifact, createProject } from "./api";
-import { pinFontFaces } from "./layout-check";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { withAlice } from "./users";

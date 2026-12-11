@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // TestAFindingNamedAsAReferenceTargetAnswersItsTextTree reads a lens's finding through
@@ -22,7 +22,7 @@ func TestAFindingNamedAsAReferenceTargetAnswersItsTextTree(t *testing.T) {
 	}
 	finding := lens.Findings[0].Address
 
-	read := decodeBody[model.ReferenceTargets](t, treesRequest(t, rig.handler, referenceTargetsOf(finding, rig.check), true))
+	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, rig.handler, referenceTargetsOf(finding, rig.check), true))
 	if len(read.Targets) != 2 {
 		t.Fatalf("the read of %s and %s answers %d members, want 2", finding, rig.check, len(read.Targets))
 	}

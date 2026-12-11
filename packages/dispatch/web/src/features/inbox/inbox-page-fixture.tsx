@@ -4,20 +4,19 @@
  * a window width the test can move while it is mounted.
  */
 import { spyOn } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { DIALOG_SCOPE } from "@legion/design/shell/keymap";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_SCOPE } from "../shell/keymap";
-import { READING_PANE_QUERY } from "../shell/useDialog";
+import { READING_PANE_QUERY } from "../shell/viewport-queries";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
@@ -292,12 +291,21 @@ function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
  *  the asks'. Every other replies read - an owner's unread set - answers at once with nothing. */
 export function holdThreadsRead(): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  refuse: (error: Error) => Promise<void>;
+  nextRead: () => {
+    requested: Promise<void>;
+    land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  };
   restore: () => void;
 } {
-  const held = Promise.withResolvers<MyRepliesResponse>();
-  const read = spyOn(api, "listMyReplies").mockImplementation((page) =>
-    page.state === "inbox" ? held.promise : Promise.resolve(threadsReadOf([]))
-  );
+  let held = Promise.withResolvers<MyRepliesResponse>();
+  let handled = held.promise.catch(() => undefined);
+  let requested = Promise.withResolvers<void>();
+  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
+    if (page.state !== "inbox") return Promise.resolve(threadsReadOf([]));
+    requested.resolve();
+    return held.promise;
+  });
   return {
     land: async (rows) => {
       await act(async () => {
@@ -306,5 +314,27 @@ export function holdThreadsRead(): {
       });
     },
     restore: () => read.mockRestore(),
+    refuse: async (error) => {
+      await act(async () => {
+        held.reject(error);
+        await handled;
+      });
+    },
+    nextRead: () => {
+      held = Promise.withResolvers<MyRepliesResponse>();
+      handled = held.promise.catch(() => undefined);
+      requested = Promise.withResolvers<void>();
+      const response = held;
+      return {
+        requested: requested.promise,
+        // Keep this response addressable after another read is armed, including after a cancel.
+        land: async (rows) => {
+          await act(async () => {
+            response.resolve(threadsReadOf(rows));
+            await response.promise;
+          });
+        },
+      };
+    },
   };
 }

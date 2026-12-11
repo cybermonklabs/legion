@@ -1,6 +1,6 @@
 /** @stack real the search bar's Filter panel lists the projects the server holds, and the Inbox
  *  draws its empty state once the server has answered for the reader's asks */
-import { CONTROL } from "../web/src/components/control-names";
+import { CONTROL } from "@legion/design/components/control-names";
 import { createProject } from "./api";
 import { control, controlRow } from "./filters";
 import { describeFocus, holdsFocus } from "./focus";

@@ -1,11 +1,11 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { hasFocusVisibleRing, textMutedOnCanvas } from "@legion/design/theme/classes";
+import { borderDefault, dangerText } from "@legion/design/theme/shell-classes";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { whoAmIQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
-import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";

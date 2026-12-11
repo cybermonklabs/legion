@@ -57,8 +57,12 @@ const REGIONS = [
   "features/doc/x.test.ts",
 ];
 
-/** A tree the lint runs in, with `files` planted under web/src; answers its packages/dispatch. */
-function lintTree(files: Record<string, string>): string {
+/** A tree the lint runs in, with `files` planted under web/src and `design` under
+ *  packages/design/src, which the check reads too; answers its packages/dispatch. */
+function lintTree(
+  files: Record<string, string>,
+  design: Record<string, string> = { "components/control.ts": "export const control = 1;\n" }
+): string {
   const root = scratch();
   copyFileSync(BIOME_CONFIG, join(root, "biome.json"));
   // Biome's VCS settings read the root's ignore file; a tree without one stops the run.
@@ -69,10 +73,15 @@ function lintTree(files: Record<string, string>): string {
   copyFileSync(join(dispatch, "package.json"), join(tree, "package.json"));
   copyFileSync(join(dispatch, CHECK), join(tree, CHECK));
   symlinkSync(join(dispatch, "node_modules"), join(tree, "node_modules"));
-  for (const [path, text] of Object.entries(files)) {
-    const file = join(tree, "web/src", path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
+  const planted = [
+    ...Object.entries(files).map(([path, text]) => [join(tree, "web/src", path), text] as const),
+    ...Object.entries(design).map(
+      ([path, text]) => [join(root, "packages/design/src", path), text] as const
+    ),
+  ];
+  for (const [path, text] of planted) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
   }
   return tree;
 }
@@ -200,6 +209,59 @@ for (const [path, text] of [
     rowLimit("short")
   );
 }
+
+// The design package has no widget module: the check refuses the editor stack in any file of it.
+test(
+  "bun run lint refuses a require of yjs under packages/design/src, which has no widget module",
+  async () => {
+    const tree = lintTree(
+      { "features/refs/x.ts": "export const x = 1;\n" },
+      { "features/doc/editor.ts": 'module.exports = require("yjs");\n' }
+    );
+    const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+    expect(status).not.toBe(0);
+    expect(output).toContain("design/src/features/doc/editor.ts:1:");
+    expect(output).toContain('editor-import-rule: forbidden import "yjs"');
+  },
+  rowLimit("short")
+);
+
+// The design package imports no product code (packages/design/AGENTS.md, "Code"): Biome's
+// override for packages/design/** refuses Dispatch, Envoy and Cipher, and their clients
+// @legion/cipher-client and @legion/envoy-client, by name or by a relative path into them.
+test(
+  "Biome refuses each product import under packages/design/src, by package name or by relative path",
+  async () => {
+    const productImports = [
+      'import { a } from "../../../dispatch/web/src/lib/issue-key";',
+      'import { b } from "@legion/cipher-client/error-text";',
+      'import { c } from "@legion/envoy-client/actor-text";',
+      'import { d } from "../../../cipher-client/src/error-text";',
+      'import { e } from "../../../envoy-client/src/actor-text";',
+    ];
+    const tree = lintTree(
+      { "features/refs/x.ts": "export const x = 1;\n" },
+      { "components/product-imports.ts": `${productImports.join("\n")}\n` }
+    );
+    const design = join(tree, "../design/src");
+    const { output } = await run(tree, [
+      join(tree, "node_modules/.bin/biome"),
+      "check",
+      "--reporter=github",
+      "--max-diagnostics=none",
+      design,
+    ]);
+    const lines = [
+      ...output.matchAll(
+        /^::error title=lint\/style\/noRestrictedImports,file=[^,]*product-imports\.ts,line=(\d+)/gm
+      ),
+    ]
+      .map((match) => Number(match[1]))
+      .sort((left, right) => left - right);
+    expect(lines).toEqual(linesThrough(productImports.length));
+  },
+  rowLimit("short")
+);
 
 // `bun run lint` names each file it refuses. Biome prints 20 diagnostics unless it is told
 // otherwise, and in the real tree its warnings fill that budget before an error is printed: the

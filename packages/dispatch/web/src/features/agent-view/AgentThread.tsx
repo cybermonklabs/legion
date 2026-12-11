@@ -14,29 +14,13 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
-import {
-  createContext,
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-
-import { ChevronIcon } from "../../components/DisclosureToggle";
-import { RefusableButton } from "../../components/RefusableButton";
-import { ROW_MARKER } from "../../components/row-marker";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useFootInset } from "../../hooks/useFootInset";
-import { rumTracking } from "../../lib/rum";
-import { TIMING_ACTION } from "../../lib/timing-contract";
-import { usePressCapture } from "../../lib/usePressCapture";
+import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { ROW_MARKER } from "@legion/design/components/row-marker";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -44,7 +28,7 @@ import {
   textMutedOnCanvas,
   textOptionDescription,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   calloutDangerBorder,
@@ -64,7 +48,24 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { rumTracking } from "../../lib/rum";
+import { TIMING_ACTION } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
 import {
   appendToDraft,
   DraftUploadStatus,
@@ -74,13 +75,12 @@ import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
-import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
@@ -934,7 +934,7 @@ export function AgentThread({
   const referenceKeys = useRef<ReferenceKeys | null>(null);
   // The composer sits at the foot of a page that fills the screen, in its flow, above the rows
   // under it, and `Jump to latest` floats just above it while the reader is back in the
-  // transcript: both are in the foot's page layer (`hooks/useFootInset.ts` lists the foot's
+  // transcript: both are in the foot's page layer (`@legion/design/hooks/useFootInset` lists the foot's
   // layers and the elements in each), so the floats of the layers above keep clear of their
   // bands. The rows under the composer are an element of that layer of their own
   // (`AgentConversationPage`). Only the view in front: one the shell keeps behind it is laid

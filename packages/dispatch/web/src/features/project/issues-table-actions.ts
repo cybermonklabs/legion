@@ -1,3 +1,9 @@
+import {
+  actionWriteBegins,
+  holdHandOff,
+  pressOfWrite,
+  type WritePress,
+} from "@legion/design/components/focus-place";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -10,16 +16,10 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
+import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
-import {
-  actionWriteBegins,
-  holdHandOff,
-  pressOfWrite,
-  type WritePress,
-} from "../../components/focus-place";
 import { issueProject } from "../../lib/issue-key";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
@@ -196,10 +196,7 @@ export function useIssueTableActions({
   // Why the read of this table's listing after an action has not settled, once its hold ran out,
   // which the next action takes away as its hold begins: one hold for every table of the listing
   // (`useReadBound`).
-  const [unsettled, holdThrough] = useReadBound(
-    ("project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing))
-      .queryKey
-  );
+  const [unsettled, holdThrough] = useReadBound(issueListingQuery(listing).queryKey);
   const [moved, setMoved] = useState<ReadonlySet<string>>(new Set());
   // The issues the action in hand is taking out of the view, which `leaving` names: each issue its
   // writes are for, from the reader's press that began it (`perform`, and `askTarget` while its dry
@@ -238,11 +235,12 @@ export function useIssueTableActions({
   const recovery = useTableRecovery(recoveryKey, (text) =>
     setNotice({ kind: text.startsWith("Changes not saved") ? "error" : "success", text })
   );
-  /** Every issue of this table's listing, read afresh: what an action checks itself against. */
+  /** Every issue of this table's listing, read afresh in one whole read, as a table read in pages
+   *  swaps to once its whole read answers: what an action checks itself against. */
   const listAll = () =>
     "project" in listing
       ? api.listIssues({ project: listing.project })
-      : api.listIssues(advancesIssuesParams(listing));
+      : everyAdvancesIssue(listing);
 
   const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
     actionWriteBegins(actionPress.current);
@@ -424,7 +422,7 @@ export function useIssueTableActions({
       // The bar's going and its hand-off are one render. This line runs outside any event of the
       // reader's - the turn a write's answer takes, or the read's own bound - so React would
       // commit it at normal priority and run the bar's hand-off, a passive effect
-      // (`components/SelectionBar.tsx`), in a later task: a frame would paint with the focus on
+      // (`@legion/design/components/SelectionBar`), in a later task: a frame would paint with the focus on
       // the page's body. The press ends a frame and a task from here (`endHold`,
       // `afterComponents`), which can come before that hand-off and leave it reading a press
       // already answered, so it would move nothing. `flushSync` commits the going here and runs

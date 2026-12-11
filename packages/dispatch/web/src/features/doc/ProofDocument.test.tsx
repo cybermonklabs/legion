@@ -1,11 +1,12 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { settle } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -19,7 +20,6 @@ import type { Artifact, Ask, IssueDetails, IssueReferenceSummary, Version } from
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
@@ -870,6 +870,76 @@ test("a margin block focus request focuses and pulses the block once", async () 
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     expect(editors[0]?.focusedBlocks).toEqual(["block-1"]);
   } finally {
+    view.unmount();
+  }
+});
+
+// A focus opens the folds that hide its target (`@legion/proof-editor`'s `focusMark` and
+// `focusBlock`), and so does each re-run after a growth of the drawing until one has found the
+// target: the reader asked to go there and has not seen it yet. No re-run after that opens one:
+// in a read-only document a click that folds the target again moves neither the focus nor the
+// selection, so it ends no watch, and a re-run that revealed would open that fold again at the
+// next growth.
+test("a focus in the editor reveals its target until a run has found it, and its re-runs after that do not", async () => {
+  const { editors, margin, sync, view } = renderProofDocument();
+  const sizes = installResizeObserver();
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("expected an editor");
+    // happy-dom lays nothing out, so the drawn root is as tall as this says.
+    let height = 100;
+    editor.root.getBoundingClientRect = () => ({ height, top: 0 }) as DOMRect;
+    // A card drawn late grows the root; the re-run lands in the next frame.
+    const grow = async () => {
+      height += 50;
+      sizes.resize(editor.root);
+      const frame = Promise.withResolvers<void>();
+      requestAnimationFrame(() => frame.resolve());
+      await act(() => frame.promise);
+    };
+    // The fake editor finds the targets the root draws (`document-runtime.ts`).
+    const mark = document.createElement("span");
+    mark.dataset.id = "m-9";
+    const block = document.createElement("p");
+    block.dataset.blockId = "block-1";
+    editor.root.append(mark, block);
+
+    act(() => margin.current?.documentBridge?.focusMark("m-9"));
+    await grow();
+    expect(editor.focuses).toEqual([
+      { id: "m-9", reveal: true },
+      { id: "m-9", reveal: false },
+    ]);
+
+    act(() => margin.current?.focusBlock("block-1"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(3));
+    await grow();
+    expect(editor.focuses.slice(2)).toEqual([
+      { id: "block-1", reveal: true },
+      { id: "block-1", reveal: false },
+    ]);
+
+    // A block not drawn yet: the first focus and the re-run after it find nothing, the re-run
+    // after it is drawn finds it and reveals it, and the next re-run reveals nothing.
+    act(() => margin.current?.focusBlock("block-late"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(5));
+    await grow();
+    const late = document.createElement("p");
+    late.dataset.blockId = "block-late";
+    editor.root.append(late);
+    await grow();
+    await grow();
+    expect(editor.focuses.slice(4)).toEqual([
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: false },
+    ]);
+  } finally {
+    sizes.restore();
     view.unmount();
   }
 });

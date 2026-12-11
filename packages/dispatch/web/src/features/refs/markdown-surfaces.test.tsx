@@ -14,6 +14,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover sites below arm the reference card's hover-intent timer under a held clock and name the pointer type, which user-event's `hover` cannot send.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -21,7 +22,6 @@ import userEvent from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
@@ -43,7 +43,6 @@ import { ThreadCard } from "../margin/ThreadCard";
 import type { Thread } from "../margin/useMarginItems";
 import { SearchPalette } from "../search/SearchPalette";
 import { searchAnswer } from "../search/search-fixture";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";

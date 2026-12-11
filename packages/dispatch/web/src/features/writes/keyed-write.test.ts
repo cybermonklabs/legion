@@ -3,7 +3,7 @@ import {
   IDEMPOTENCY_KEY_TTL_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
-import { settle } from "../../__tests__/fake-clock";
+import { settle } from "@legion/design/testing/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
 import {

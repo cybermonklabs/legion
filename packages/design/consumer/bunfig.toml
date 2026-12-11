@@ -1,0 +1,3 @@
+[test]
+randomize = true
+preload = ["./preload.ts"]

@@ -1,7 +1,6 @@
+import { checkboxAccent } from "@legion/design/theme/classes";
+import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
-import { checkboxAccent } from "../../theme/classes";
-import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useIssuePageChoice } from "./choice";
 
 /** Settings' Preview section: the one control that turns the new issue page on or off for the

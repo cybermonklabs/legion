@@ -1,12 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
@@ -504,34 +503,37 @@ test("VersionView draws the version's tree and parses nothing, on either engine"
     return enginesParse.apply(engine, args);
   };
 
-  const { editors, view } = renderVersionView({
-    changeBaseline,
-    createEditor: (inner) => async (root, options) => {
-      const handle = await recordMarks(rendered, drawn)(inner)(root, options);
-      handle.setMarkdown = () => {
-        parses.push("editor");
-      };
-      return handle;
-    },
-    highlight: { by: "user:alice", id: "comment-1", quote: "canary" },
-    markdown,
-    markdownTree,
-  });
-
   try {
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    expect(parses).toEqual([]);
-    expect(editors[0]?.documentJSON).toEqual(
-      embedHighlight(markdownTree as DocumentJSON, {
-        by: "user:alice",
-        id: "comment-1",
-        quote: "canary",
-      }) as DocumentJSON
-    );
-    expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["canary"]);
-    expect(editors[0]?.focused).toEqual(["comment-1"]);
+    const { editors, view } = renderVersionView({
+      changeBaseline,
+      createEditor: (inner) => async (root, options) => {
+        const handle = await recordMarks(rendered, drawn)(inner)(root, options);
+        handle.setMarkdown = () => {
+          parses.push("editor");
+        };
+        return handle;
+      },
+      highlight: { by: "user:alice", id: "comment-1", quote: "canary" },
+      markdown,
+      markdownTree,
+    });
+
+    try {
+      await waitFor(() => expect(drawn).toHaveLength(1));
+      expect(parses).toEqual([]);
+      expect(editors[0]?.documentJSON).toEqual(
+        embedHighlight(markdownTree as DocumentJSON, {
+          by: "user:alice",
+          id: "comment-1",
+          quote: "canary",
+        }) as DocumentJSON
+      );
+      expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["canary"]);
+      expect(editors[0]?.focused).toEqual(["comment-1"]);
+    } finally {
+      view.unmount();
+    }
   } finally {
     counted.parse = enginesParse;
-    view.unmount();
   }
 });

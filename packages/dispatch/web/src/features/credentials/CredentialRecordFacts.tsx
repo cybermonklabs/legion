@@ -1,14 +1,13 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import type { ReactNode } from "react";
-
-import type { RecordResponse } from "../../api/types";
 import {
   checkboxAccent,
   quoteAccentBorder,
   quoteBodyText,
   textMutedOnCanvas,
-} from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
+} from "@legion/design/theme/classes";
+import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import type { RecordResponse } from "../../api/types";
 import { Timestamp } from "../refs/Timestamp";
 import {
   ACT_AS_YOU,

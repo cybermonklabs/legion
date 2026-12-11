@@ -1,3 +1,5 @@
+import { placeInView } from "@legion/design/shell/readers-place";
+import { roveFocus } from "@legion/design/shell/roving";
 import {
   type ReactNode,
   type RefObject,
@@ -7,22 +9,20 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { IssueDetails } from "../../api/types";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
-import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { addPriorityControlName } from "../priorities/IssuePriorityLine";
-import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { closeOnPressOutside } from "./press-outside";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
 
 /**
@@ -93,13 +93,9 @@ export function IssueAddMenu({
     if (!open) return;
     // The menu opens with the focus on its first entry, so a reader on the keyboard is in it.
     menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const closeOutside = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
-        setOpen(false);
-      }
-    };
+    const closeOutside = closeOnPressOutside(wrapper, () => setOpen(false));
     // Escape belongs to whatever the reader is in, as an anchored panel takes it
-    // (`components/AnchoredPanel.tsx`): the menu takes a press from inside it or from Add,
+    // (`@legion/design/components/AnchoredPanel`): the menu takes a press from inside it or from Add,
     // closes and gives the focus back to Add. It reads the press in the capture phase and marks
     // it taken, so neither the phone's Details sheet, which holds the menu, nor Details' own
     // Escape at every other width closes Details on it.
@@ -162,7 +158,23 @@ export function IssueAddMenu({
     read();
   });
   useEffect(() => {
-    const watching = new MutationObserver(read);
+    // Details' history holds no control an entry reaches: it is drawn after every row of Details
+    // (`IssueMarginPanel`), and a long one keeps drawing into its entries while its reads answer,
+    // a reference's name or an agent's name at a time. A read asks of a control whether it is
+    // drawn (`checkVisibility()`), which lays the page out, so a batch of changes made inside the
+    // history alone reads nothing. A change of the history's own element, or of anything outside
+    // it, is read as before.
+    const watching = new MutationObserver((records) => {
+      const history = (drawerBox ?? panel.current)?.querySelector(HISTORY_SECTION);
+      if (
+        history != null &&
+        records.length > 0 &&
+        records.every((record) => history.contains(record.target) && record.target !== history)
+      ) {
+        return;
+      }
+      read();
+    });
     let header: Element | null = null;
     const watch = () => {
       header = document.querySelector(ISSUE_HEADER);
@@ -299,8 +311,10 @@ export function IssueAddMenu({
           };
           const inHeader = control?.closest(ISSUE_HEADER) != null;
           const shut = control?.closest("[hidden]") != null;
+          // The reader's own press opens or closes Details here, so an opening of the page's own
+          // after it reverses no close of theirs (`useMarginDrawerState`).
           if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
-            drawer.setOpen(!inHeader);
+            drawer.setOpen(!inHeader, "reader");
             requestAnimationFrame(() => requestAnimationFrame(reach));
             return;
           }
@@ -422,6 +436,10 @@ interface AddableField {
 
 /** The issue page's header, which draws the assignee's control. */
 const ISSUE_HEADER = "[data-issue-header]";
+
+/** Details' history (`IssueHistory.tsx`), drawn under the panel after every control an entry
+ *  reaches, and none of them inside it. */
+const HISTORY_SECTION = '[data-testid="issue-history"]';
 
 /** What Add watches under Details and the header: each element drawn or removed, and each
  *  attribute that names a control or that `usableControl` reads. */

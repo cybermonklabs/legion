@@ -9,9 +9,9 @@
  *  The row that follows a hundred and twenty threads through a live priority change stayed in
  *  `inbox-view.e2e.ts`.
  */
-import { expect } from "@playwright/test";
 
-import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
+import { CONTROL, NARROW_BELOW } from "@legion/design/components/control-names";
+import { expect } from "@playwright/test";
 import { control, controlRow } from "./filters";
 import { inboxList, inboxPane } from "./inbox-pane";
 import {

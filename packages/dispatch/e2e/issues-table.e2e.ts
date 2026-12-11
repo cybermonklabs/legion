@@ -623,7 +623,7 @@ async function expectFootClearAt(
 }
 
 // The selection bar from the sm width up, Pending changes and the update banner all sit at the
-// foot of the window, each in a layer of the foot (`web/src/hooks/useFootInset.ts`), so none
+// foot of the window, each in a layer of the foot (`@legion/design/hooks/useFootInset`), so none
 // lies over another; below sm the bar sits under the header. On the issues table the row walks,
 // in one page, every combination of the bar, Pending changes and the banner that shows any. The
 // banner comes first: a browser that focuses a new page itself asks for the builds then, and the
@@ -743,7 +743,7 @@ async function walkTheBarCombinations(
 }
 
 // The Agents page's broadcast composer sits in the selection bar's layer of the foot, the page's
-// own (`web/src/hooks/useFootInset.ts`), with Pending changes and the update banner floating
+// own (`@legion/design/hooks/useFootInset`), with Pending changes and the update banner floating
 // above it. A refused change is pending, and the Agents page loads with the banner shown and three
 // agents selected for broadcast. Scrolled to its end in a short window, the page leaves the
 // composer resting above the section of ended sessions, where Pending changes once lay over its
@@ -881,7 +881,7 @@ test("no two of the broadcast composer, Pending changes and the update banner me
   }
 });
 
-// The other scrollers the foot's floats lie over (`web/src/hooks/useFootInset.ts`): the review
+// The other scrollers the foot's floats lie over (`@legion/design/hooks/useFootInset`): the review
 // margin's column from xl up, the agent live view's transcript and the Inbox's reading pane. Each
 // page loads with a refused change pending, made on the issues table (`openWithFloats`), and
 // with the update banner shown. At 1280x720, 1600x1000 and 1920x1080 the foot is read through
@@ -1070,7 +1070,7 @@ test("with the update banner shown, every control of the selection bar takes a p
 
 // The issues table's own scroll box and the floats over it. With a selection made, a refused
 // change pending and the update banner shown, the bar, the banner and Pending changes stack up
-// the foot (`web/src/hooks/useFootInset.ts`), and Pending changes rides above the banner. Once
+// the foot (`@legion/design/hooks/useFootInset`), and Pending changes rides above the banner. Once
 // the table's box is scrolled to its end, its last row must still scroll clear of the floats, as
 // a scroller's last content does there ("so its last content scrolls clear of those floats").
 test("with the bar, the banner and Pending changes shown, the table's last row scrolls clear of the floats @foot", async ({
@@ -1135,7 +1135,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   }
 });
 
-// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). From the xl
+// End room that moves nothing a float lies over (`@legion/design/hooks/useFootInset`). From the xl
 // width up, Pending changes sits at the window's lower right, over the issue page's Review margin,
 // a box of the screen's height whose content does not overflow it. End room in the document's
 // own scroller lets none of that content scroll clear, and only lengthens the page past the
@@ -1655,7 +1655,7 @@ const PRIORITY_WORK_ISSUES = 40;
 
 /** The tallest the row below lets one line of that table's box be, its header or one of its rows,
  *  each of which holds a one-line title: drawn, a row stands near 55 px, and the virtualizer counts
- *  one it has not drawn yet at 64 px (`estimateSize`, `web/src/components/DataTable.tsx`). */
+ *  one it has not drawn yet at 64 px (`estimateSize`, `@legion/design/components/DataTable`). */
 const TABLE_LINE_CEILING_PX = 100;
 
 /** How long the row below reads the box and the document after the last resize, and how often. */

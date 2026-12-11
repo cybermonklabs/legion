@@ -1,12 +1,10 @@
-import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-
-import type { Artifact, Version } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
-import { useAddressNavigate } from "../../lib/page-address";
-import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import { heldPress } from "@legion/design/components/held-press";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import {
+  highlightRing,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -19,7 +17,12 @@ import {
   secondaryButtonText,
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import type { Artifact, Version } from "../../api/types";
+import { useAddressNavigate } from "../../lib/page-address";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";

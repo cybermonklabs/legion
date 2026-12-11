@@ -1,12 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { LabelPill } from "../../components/Pill";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { LabelPill } from "@legion/design/components/Pill";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -14,7 +8,12 @@ import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { capabilityLabel } from "../conversation/delivery";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";

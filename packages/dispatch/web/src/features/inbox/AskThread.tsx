@@ -1,27 +1,28 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useRef, useState } from "react";
-
-import type { ArtifactOwner, WriteMethod } from "../../api/client";
-import { holdReadThrough } from "../../api/read-bound";
-import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
-import { useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { useTooltips } from "../../components/tooltips";
-import { useSending } from "../../hooks/useSending";
-import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
+import { useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
+import { textPrimaryOnSurfaceMuted } from "@legion/design/theme/classes";
 import {
   borderDefault,
-  pageInkText,
-  pageLineBorder,
-  pageQuietText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import {
+  hashKey,
+  type MutationKey,
+  type UseQueryResult,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useContext, useRef, useState } from "react";
+import type { ArtifactOwner, WriteMethod } from "../../api/client";
+import { holdReadThrough } from "../../api/read-bound";
+import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { useSending } from "../../hooks/useSending";
+import { pageInkText, pageLineBorder, pageQuietText } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
@@ -257,10 +258,14 @@ export function UnsentBox({
   );
 }
 
-/** `useUnsentReply`'s text, read-only and copyable, in the reply composer's place. */
+/** `useUnsentReply`'s text, read-only and copyable, in the reply composer's place. Its words are
+ *  the reader's, not the ask's, so Define is not offered over them (`data-ask-unsent-reply`,
+ *  `useAskCardMenu`'s `NOT_THE_ASKS`). */
 export function UnsentReply({ className, text }: { className?: string; text: string }): ReactNode {
   return (
-    <UnsentBox className={className} testId="ask-unsent-reply" text={text} why={UNSENT_REPLY_WHY} />
+    <div className={className} data-ask-unsent-reply="">
+      <UnsentBox testId="ask-unsent-reply" text={text} why={UNSENT_REPLY_WHY} />
+    </div>
   );
 }
 
@@ -317,6 +322,7 @@ export function replyRefusal(reply: {
 export function AskReplyComposer({
   ask,
   quoteKey,
+  takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
@@ -324,6 +330,8 @@ export function AskReplyComposer({
    *  (`quoteInto` in `threads/quote-reply.ts`): the card's own, so the box beside the words takes
    *  them where the page draws the ask twice. */
   quoteKey?: MutationKey;
+  /** The collapsed disclosure's live quote landing, separate from the words it always takes. */
+  takeQuoteFocus?: () => boolean;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
   uploadOwner?: ArtifactOwner;
@@ -357,7 +365,12 @@ export function AskReplyComposer({
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
   // mounts.
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
-  const placeQuote = useQuotePlacement(useFieldTextarea(fieldHandle), draft.text);
+  const placeQuote = useQuotePlacement(
+    useFieldTextarea(fieldHandle),
+    draft.text,
+    undefined,
+    takeQuoteFocus
+  );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
   useQuoteIntake(quoteName, (blocks) => {
     setDraft((current) => {
@@ -661,8 +674,7 @@ export function AskThread({
     <section
       aria-label="Replies"
       className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
-      // The handle the card holding this thread tells its replies' words from the question's by:
-      // Define is offered over the question and the options alone (`AskBody`).
+      // The handle the browser rows find the ask's thread by (`e2e/ask-card-quote.e2e.ts`).
       data-ask-thread=""
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}

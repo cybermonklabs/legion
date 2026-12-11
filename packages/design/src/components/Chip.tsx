@@ -1,0 +1,174 @@
+import type { ReactNode, Ref } from "react";
+import { askBlockPill, surfaceMutedStrongBg } from "../theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  borderTransparent,
+  dangerText,
+  secondaryButtonHoverBorder,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../theme/shell-classes";
+import { CONTROL, type ControlSize, controlPadding } from "./control-names";
+import { type SurfaceLooks, useSurface } from "./surface";
+import { TruncatedText } from "./TruncatedText";
+
+/** The fill a chip of `Chip`'s own shape or the page's pill takes while selected: the neutral
+ *  fill, or an ask urgency's colour (the margin composer's Urgency row). At rest every tone is the
+ *  same quiet outlined pill. */
+type ChipTone = "neutral" | keyof typeof askBlockPill;
+
+/** How much room `Chip`'s own shape takes, with or without supplied surface looks: a control's
+ *  size (`controlPadding`), or `narrow-or-short` (`css/variants.css`) for a compact composer:
+ *  32 px tall, and on a narrow or short screen a 44 px touch target and at most 10rem wide,
+ *  so several share a line. */
+type ChipSize = ControlSize | "narrow-or-short";
+
+/** A shape from the host's `SurfaceLooks`, used under `SurfaceProvider` instead of `Chip`'s
+ *  own: its wrapping pill, or its composer's kind chip. The composer shape is smaller and
+ *  takes its resting and pressed colours from the kind the host supplies. */
+type ChipPageShape = "pill" | { readonly composerKind: string };
+
+/** What a chip of `Chip`'s own shape or the page's pill says by its colours: selected, its tone;
+ *  else whether it warns or rests. */
+type ChipLook = ChipTone | "resting" | "warning";
+
+/** `Chip`'s own shape and type, on one line or with its words wrapping (`wraps`), where it
+ *  narrows with its row and its lines start at its left. */
+const chipFrame =
+  "inline-flex max-w-full items-center gap-1 rounded-full border text-xs font-medium";
+const chipShape = `${chipFrame} shrink-0 whitespace-nowrap`;
+const wrappingChipShape = `${chipFrame} min-w-0 text-left`;
+
+const chipPadding: Record<ChipSize, string> = {
+  ...controlPadding,
+  "narrow-or-short": "min-h-8 px-2 py-1 narrow-or-short:min-h-11 narrow-or-short:max-w-40",
+};
+
+/** `Chip`'s colours without `SurfaceProvider`: a quiet outline at rest, danger-coloured words
+ *  where it warns, and a neutral strong surface or urgency badge while selected. */
+const chipColours: Record<ChipLook, string> = {
+  resting: `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
+  warning: `${borderDefault} ${surfaceMutedBg} ${dangerText}`,
+  neutral: `${borderStrong} ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`,
+  blocking: `${borderTransparent} ${askBlockPill.blocking.bg} ${askBlockPill.blocking.text}`,
+  high: `${borderTransparent} ${askBlockPill.high.bg} ${askBlockPill.high.text}`,
+  low: `${borderTransparent} ${askBlockPill.low.bg} ${askBlockPill.low.text}`,
+  med: `${borderTransparent} ${askBlockPill.med.bg} ${askBlockPill.med.text}`,
+};
+
+/** The host's pill in the chip look's colours, or its composer chip in the selected kind's
+ *  resting or pressed colours. The host supplies the shape, control size and colour strings. */
+function pageShapeClass(
+  shape: ChipPageShape,
+  colours: string,
+  selected: boolean,
+  looks: SurfaceLooks["chip"]
+): string {
+  if (shape === "pill") return `${looks.pillShape} ${colours}`;
+  const kindColours = selected ? looks.composer.on : looks.composer.off;
+  return `${looks.composer.shape} ${looks.composer.control} ${kindColours[shape.composerKind]}`;
+}
+
+/**
+ * The one interactive chip: a single element carrying the border and the fill, so the outline
+ * is always the shaded shape (a border on a tall button wrapped around a small `Pill` draws a
+ * bigger ring than the fill). `selected` renders `aria-pressed` and the selected fill, in the
+ * colour of its `tone`; `removable` makes the whole chip the remove control. Removable with
+ * `true`, it appends a `×` glyph no screen reader reads, so the host names the action in
+ * `aria-label` (`Remove Label: docs filter`); with `{ title }`, the chip is named by its words and
+ * the ` ✕` after them, and when `useTooltips()` permits it the title says what a press removes.
+ *
+ * Its shape is its host's. By default it keeps `Chip`'s own 44 px hit area. `size` buys room
+ * back in a crowded row, giving up that target only where a mouse is the pointer. Its words
+ * end in an ellipsis unless `wraps` asks for wrapping. While `useTooltips()` permits it, the
+ * host can pass the whole text as `title`; a wrapping chip never draws that title.
+ * Under `SurfaceProvider`, `pageShape` can select the host's wrapping pill or composer chip.
+ * `Chip`'s own shape and the pill are bounded by their row; the composer chip has no such bound.
+ *
+ * `SurfaceProvider` supplies the colours, as it does for `SearchBox`, and suppresses titles.
+ * `warns` selects the supplied warning colour on the own shape or pill. While selected, those
+ * shapes take their tone's colour. A composer chip always takes its kind's colours instead.
+ * A chip that opens a
+ * panel - the control row's `+N more` - says so (`aria-expanded`, `aria-haspopup`) and hands the
+ * panel its button as the anchor (`ref`). `hooks` are the host's own `data-*` attributes, which
+ * its checks find it by (`data-verification-chip`, `data-plan-view`, `data-composer-kind`); the
+ * chip's `data-control` stays its own.
+ */
+export function Chip({
+  "aria-disabled": ariaDisabled,
+  "aria-expanded": ariaExpanded,
+  "aria-haspopup": ariaHasPopup,
+  "aria-label": ariaLabel,
+  children,
+  hooks,
+  onClick,
+  pageShape,
+  ref,
+  removable = false,
+  selected,
+  size = "comfortable",
+  title,
+  tone = "neutral",
+  warns = false,
+  wraps = false,
+}: {
+  "aria-disabled"?: boolean;
+  "aria-expanded"?: boolean;
+  "aria-haspopup"?: "dialog";
+  "aria-label"?: string;
+  children: ReactNode;
+  hooks?: { readonly [name: `data-${string}`]: string };
+  onClick: () => void;
+  pageShape?: ChipPageShape;
+  ref?: Ref<HTMLButtonElement>;
+  removable?: boolean | { readonly title: string };
+  selected?: boolean;
+  size?: ChipSize;
+  title?: string;
+  tone?: ChipTone;
+  warns?: boolean;
+  wraps?: boolean;
+}): ReactNode {
+  const surface = useSurface();
+  const tooltips = surface === null;
+  const named = typeof removable === "object" ? removable : undefined;
+  // A host-supplied shape is used only under SurfaceProvider; otherwise the chip keeps its own.
+  const shape = tooltips ? undefined : pageShape;
+  const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
+  const colours = tooltips
+    ? `${secondaryButtonHoverBorder} ${chipColours[look]}`
+    : surface.chip.colours[look];
+  const className =
+    shape === undefined || surface === null
+      ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
+      : pageShapeClass(shape, colours, selected === true, surface.chip);
+  return (
+    <button
+      {...hooks}
+      aria-disabled={ariaDisabled}
+      aria-expanded={ariaExpanded}
+      aria-haspopup={ariaHasPopup}
+      aria-label={ariaLabel}
+      aria-pressed={selected}
+      className={className}
+      data-control={CONTROL.chip}
+      onClick={onClick}
+      ref={ref}
+      title={tooltips ? named?.title : undefined}
+      type="button"
+    >
+      {shape === undefined && !wraps ? (
+        <TruncatedText title={tooltips ? title : undefined}>{children}</TruncatedText>
+      ) : typeof shape === "object" ? (
+        // The composer's kind chip spaces its glyph and its word with its own `gap-1`, so they
+        // stay two items of its row.
+        children
+      ) : (
+        <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+      )}
+      {named !== undefined ? " ✕" : removable ? <span aria-hidden="true">×</span> : null}
+    </button>
+  );
+}

@@ -1,8 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import type { IssueMapResponse } from "@legion/contracts";
+import { onFakeClock, settle, tick } from "@legion/design/testing/fake-clock";
 import { focusManager, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
-
-import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
 import {
   ApiError,
   api,

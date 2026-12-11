@@ -3,6 +3,13 @@ import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { listOf, panelOf, pickNamed, rows, textBoxes } from "@legion/design/testing/list-picks";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -10,8 +17,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
   type FakeDocumentRuntime,
@@ -19,19 +25,15 @@ import {
   fakeDocumentRuntime,
   markedText,
 } from "../../__tests__/document-runtime";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { issueCoverageQuery } from "../../api/queries";
@@ -47,12 +49,9 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { IssuePage } from "./IssuePage";
 
@@ -222,6 +221,7 @@ function stubIssuePage(
   const originalListIssueAsks = api.listIssueAsks;
   const originalListIssueAskThreads = api.listIssueAskThreads;
   const originalListComments = api.listComments;
+  const originalListCommentThreads = api.listCommentThreads;
   const originalListIssueMessages = api.listIssueMessages;
   const originalListHandoffs = api.listHandoffs;
   const originalGetInbox = api.getInbox;
@@ -235,10 +235,12 @@ function stubIssuePage(
   api.getMyState = async () => ({ "CORE-1": state });
   api.getIssueEvents = async () => [];
   // The Conversation builds its list from the issue's own asks, comments, messages and handoffs;
-  // it asks the ask list for each thread, where the margin reads the same route without one.
+  // it asks the ask list for each thread, where the margin reads the same route without one, and
+  // reads the comments a page of threads at a time, where the margin reads them in one list.
   api.listIssueAsks = async () => [];
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
@@ -253,6 +255,7 @@ function stubIssuePage(
     api.listIssueAsks = originalListIssueAsks;
     api.listIssueAskThreads = originalListIssueAskThreads;
     api.listComments = originalListComments;
+    api.listCommentThreads = originalListCommentThreads;
     api.listIssueMessages = originalListIssueMessages;
     api.listHandoffs = originalListHandoffs;
     api.listAgents = originalListAgents;
@@ -4346,7 +4349,7 @@ test("IssuePage shows its not-found view for an id prefix that names nothing", a
 
 // A reader returning to a tab lands where they left it, which is the page moving what it draws
 // rather than the reader moving themselves: it goes through the one call that records the write
-// (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction armed on this page
+// (`putTheBoxAt`, `@legion/design/shell/readers-place`), so a landing correction armed on this page
 // goes on watching (`refocus-when-settled.ts`).
 test("a tab put back where the reader left it is the page's own move", async () => {
   const user = userEvent.setup();
@@ -4393,7 +4396,7 @@ test("a tab put back where the reader left it is the page's own move", async () 
 // The same page drawn in a reading column - an issue opened in a pane of its own - where the
 // window's offset is a number the reader never moves. A tab's place is read down the box that
 // scrolls the page and put back down the same box (`whereTheReaderIs` and `putTheBoxAt`,
-// `features/doc/readers-place.ts`); read from the window there, every tab would be recorded at
+// `@legion/design/shell/readers-place`); read from the window there, every tab would be recorded at
 // the same place and every return would land at the column's top. The row above is the same
 // page on its own page, where that box is the page itself and the numbers are unchanged.
 test("a tab's place is read down the column that scrolls the page, and put back down it", async () => {

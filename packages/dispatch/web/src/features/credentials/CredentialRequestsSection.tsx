@@ -1,24 +1,23 @@
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
-import { api, apiErrorMessage } from "../../api/client";
-import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useListReadBound } from "../../api/read-bound";
-import type { CredentialPendingRow } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
-import { LabelPill } from "../../components/Pill";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
+import { heldPress } from "@legion/design/components/held-press";
+import { LabelPill } from "@legion/design/components/Pill";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
   focusVisibleRing,
   linkHoverText,
   linkText,
   secondaryButtonCompact,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { api, apiErrorMessage } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useListReadBound } from "../../api/read-bound";
+import type { CredentialPendingRow } from "../../api/types";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { useAgents } from "../conversation/useAgents";
 import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
@@ -223,13 +222,19 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  its reason where another shows its session (`SignInReasonLine`). */
 export function CredentialRequestsSection({
   credentials: { requests, status },
+  elementTiming,
 }: {
   credentials: CredentialRequests;
+  elementTiming?: string | undefined;
 }): ReactNode {
   const { agents, isError, isPending, refilling } = useAgents(
     requests.some((row) => credentialSessionNamesAnyone(row.session)),
     true
   );
+  // Inbox supplies the heading's target only when this section is its sole settled content.
+  // `emptyStateMessage` decides whether the list draws an empty state instead.
+  // A failure line is never a first-screen target.
+  // The heading's key gives Chromium a fresh text paint when that target becomes eligible.
   if (status === "failed") {
     return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
   }
@@ -242,6 +247,8 @@ export function CredentialRequestsSection({
       <h2
         className={`text-base font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
+        key={elementTiming}
+        {...{ elementtiming: elementTiming }}
       >
         Credential requests
       </h2>

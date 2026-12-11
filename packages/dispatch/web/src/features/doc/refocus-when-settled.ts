@@ -1,12 +1,16 @@
-import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
   scrollportTop,
   thePageLeftIt,
   thePageLeftItThere,
   whatScrolls,
   whereTheReaderIs,
-} from "./readers-place";
-import { followThePress, movesTheReader, THE_READERS_EVENTS } from "./readers-scroll";
+} from "@legion/design/shell/readers-place";
+import {
+  followThePress,
+  movesTheReader,
+  THE_READERS_EVENTS,
+} from "@legion/design/shell/readers-scroll";
+import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 
 /** How long a correction is made at all. A drawing that never settles - a card that re-measures
  *  itself forever - must not leave the listeners armed for the life of the page. It is tens of
@@ -358,7 +362,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   };
   // `capture`, so an input is read before the page answers it: the registry's own listener
   // takes a shortcut's key and moves its chord on, and the table reads the key as the registry
-  // stands before that (`effectOf`, `features/shell/keymap.ts`).
+  // stands before that (`effectOf`, `@legion/design/shell/keymap`).
   for (const type of heard) {
     window.addEventListener(type, acted, { capture: true, passive: true });
   }

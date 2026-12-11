@@ -1,10 +1,9 @@
-import type { ReactNode } from "react";
-
 import {
   dangerText,
   secondaryButtonCompact,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";

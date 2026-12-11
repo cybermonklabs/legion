@@ -28,6 +28,8 @@
     "packages/pi-shared",
     "packages/claude-envoy",
     "packages/proof-editor",
+    "packages/design",
+    "packages/design/consumer",
     "packages/dispatch",
     "packages/dispatch/e2e",
     "packages/test-fixtures",

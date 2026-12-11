@@ -1,30 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useRef, useState } from "react";
-
-import { usersQuery } from "../api/queries";
-import {
-  focusBorder,
-  menuItemActiveBg,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageRowHoverBg,
-} from "../theme/classes";
+import { AnchoredPanel } from "@legion/design/components/AnchoredPanel";
+import { useTooltips } from "@legion/design/components/surface";
+import { focusBorder, menuItemActiveBg } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   inputClasses,
   linkText,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
-import { CONTROL } from "./control-names";
-import { useTooltips } from "./tooltips";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { usersQuery } from "../api/queries";
+import { pageFailedText, pageHairBorder, pagePaperBg, pageRowHoverBg } from "../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../theme/shell-classes";
+import { DISPATCH_CONTROL } from "./dispatch-controls";
 
 /**
  * Each colour the picker draws inside `NoTooltips`, the new issue page's, by the role its colour
@@ -107,7 +98,7 @@ export function PeoplePicker({
     >
       <input
         aria-label={label}
-        data-control={CONTROL.peoplePicker}
+        data-control={DISPATCH_CONTROL.peoplePicker}
         className={`mb-1 block min-h-9 w-full rounded-md border px-2.5 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.field}`}
         onChange={(event) => setFilter(event.target.value)}
         onKeyDown={(event) => {

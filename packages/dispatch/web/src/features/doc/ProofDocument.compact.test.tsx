@@ -14,7 +14,7 @@ import { api } from "../../api/client";
 import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 

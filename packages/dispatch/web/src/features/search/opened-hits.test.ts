@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, jest, type Mock, test } from "bun:test";
 import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock, settle } from "@legion/design/testing/fake-clock";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, NetworkError, type WriteBounds } from "../../api/client";
 import { keyMintedAt } from "../../lib/send-key";

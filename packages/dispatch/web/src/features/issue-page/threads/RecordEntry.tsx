@@ -1,12 +1,7 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { CSSProperties, ReactNode, Ref } from "react";
-
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";

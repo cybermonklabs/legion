@@ -1,18 +1,17 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
-
-import { api, apiErrorMessage } from "../../api/client";
-import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, textMutedOnCanvas } from "../../theme/classes";
+import { primaryButtonDisabled, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
   inputClasses,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { api, apiErrorMessage } from "../../api/client";
+import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,

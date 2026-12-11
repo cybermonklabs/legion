@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 
-import { realClock } from "../__tests__/fake-clock";
+import { realClock } from "@legion/design/testing/fake-clock";
 import type * as BrowserTimings from "./browser-timings";
 import * as rum from "./rum";
 

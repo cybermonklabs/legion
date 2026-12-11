@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -216,6 +217,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
 		alsoStatement: gateVersionProbe},
 	"GET /api/v1/me/answers": {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
+	"GET /api/v1/me/reviews": {target: "/api/v1/me/reviews", statement: statementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		alsoStatement: gateVersionProbe,
 		volatile:      []volatileMember{{"as_of", readTime}}},
@@ -578,7 +580,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
 	world := &driveWorld{raw: storetest.Open(t), tracer: &poolStatements{}}
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{store: world.raw, tracer: world.tracer, agentStream: source})
-	world.rig.served.readWorkers = &backgroundWork{}
+	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork
 	viewer := personalSend("a person-scoped token", personalTokenHolding(t, world.raw, model.ScopePerson))
 	world.tracer.settle(t, "before requesting history")

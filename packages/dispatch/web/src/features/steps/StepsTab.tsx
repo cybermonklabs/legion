@@ -1,10 +1,4 @@
-import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
-
-import { issueStepsQuery } from "../../api/queries";
-import { ownQuery } from "../../api/query-refresh";
-import { EmptyState } from "../../components/EmptyState";
-import { QueryError } from "../../components/QueryError";
+import { EmptyState } from "@legion/design/components/EmptyState";
 import {
   TableBody,
   TableCell,
@@ -12,20 +6,25 @@ import {
   TableHeadCell,
   TableRow,
   TableShell,
-} from "../../components/TableShell";
-import { shortCommit } from "../../lib/commits";
+} from "@legion/design/components/TableShell";
 import {
   badgeMed,
   successText,
   textMutedOnCanvas,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   card,
   dangerText,
   textMutedOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { issueStepsQuery } from "../../api/queries";
+import { ownQuery } from "../../api/query-refresh";
+import { QueryError } from "../../components/QueryError";
+import { shortCommit } from "../../lib/commits";
 import {
   type PlannedStep,
   type ShownState,

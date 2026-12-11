@@ -1,9 +1,8 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { jump, realClock } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-
-import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";

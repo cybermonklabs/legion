@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
+import { Chip } from "@legion/design/components/Chip";
+import { forcedColorsPressedOutline } from "@legion/design/theme/classes";
+import { dangerText, focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { forcedColorsPressedOutline, pageComposer, pageComposerControl } from "../theme/classes";
-import { dangerText, focusVisibleRing } from "../theme/shell-classes";
-import { Chip } from "./Chip";
+import { pageComposer, pageComposerControl } from "../theme/classes";
 
 /** The class tokens of `className`. */
 const tokens = (className: string): string[] => className.split(/\s+/).filter(Boolean);

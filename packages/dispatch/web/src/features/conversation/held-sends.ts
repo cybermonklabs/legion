@@ -2,6 +2,7 @@ import type { MessageWithTrees } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
 import {
   hashKey,
   type MutationKey,
@@ -10,13 +11,19 @@ import {
   type QueryKey,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
-
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
@@ -1250,10 +1257,21 @@ export function redirectedReplyTarget(
 
 /** A host's reply for its composer under `mutationKey`, as state: it starts as the reply the send
  *  the store holds there - out, or refused - was sent with, so a host that mounts again shows that
- *  send under the reply it answers, and as none otherwise. */
+ *  send under the reply it answers, and as none otherwise. The third value says the reply is still
+ *  that one, drawn again as the host mounted, with no set since - the reader's Reply, their end of
+ *  it: the composer shows it with its draft and its refusal and takes no focus for it
+ *  (`MentionComposer`'s `replyKept`), since the Reply that asked for the focus has ended. */
 export function useHeldReplyTo(
   mutationKey: MutationKey
-): [ReplyTarget | null, Dispatch<SetStateAction<ReplyTarget | null>>] {
+): [ReplyTarget | null, Dispatch<SetStateAction<ReplyTarget | null>>, boolean] {
   const store = useHeldSends();
-  return useState<ReplyTarget | null>(() => store.get(mutationKey)?.request.replyTo ?? null);
+  const [replyTo, setReplyTo] = useState<ReplyTarget | null>(
+    () => store.get(mutationKey)?.request.replyTo ?? null
+  );
+  const [kept, setKept] = useState(replyTo !== null);
+  const set = useCallback<Dispatch<SetStateAction<ReplyTarget | null>>>((next) => {
+    setKept(false);
+    setReplyTo(next);
+  }, []);
+  return [replyTo, set, kept];
 }

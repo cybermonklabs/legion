@@ -1,14 +1,6 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { nextOffsetPage } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { LabelPill } from "../../components/Pill";
-import { ShowMore } from "../../components/ShowMore";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { LabelPill } from "@legion/design/components/Pill";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -16,7 +8,14 @@ import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api } from "../../api/client";
+import { nextOffsetPage } from "../../api/queries";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { ShowMore } from "../../components/ShowMore";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath, unknownToShell } from "../refs/page-routes";
@@ -95,8 +94,6 @@ export function PersonPage(): ReactNode {
                     <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
                   ))}
                 </div>
-                {/* The line reaches the page with no tree: the person nodes read sends none, so
-                    the preview parses it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`). */}
                 <PostPreview
                   className="mt-2 text-sm"
                   deleted={deleted}
@@ -113,6 +110,7 @@ export function PersonPage(): ReactNode {
                     unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
                   )}
                   surface="person-node-title"
+                  tree={row.title_tree}
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

@@ -1,13 +1,8 @@
 import type { ReferenceReading } from "@legion/contracts";
+import { badgeMed, controlHoverBorder, surfaceRecessedBg } from "@legion/design/theme/classes";
 import { type ReactNode, useMemo, useState } from "react";
-
 import { useSettled } from "../../hooks/useSettled";
-import {
-  badgeMed,
-  controlHoverBorder,
-  referencePillBorder,
-  surfaceRecessedBg,
-} from "../../theme/classes";
+import { referencePillBorder } from "../../theme/classes";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";

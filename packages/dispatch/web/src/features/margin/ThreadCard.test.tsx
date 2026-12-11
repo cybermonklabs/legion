@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { jump, realClock } from "@legion/design/testing/fake-clock";
+import { expectSameElements } from "@legion/design/testing/same-elements";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   endAsAReload,
@@ -12,10 +13,8 @@ import {
   STOPPED_NOTES,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
-import { jump, realClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
@@ -333,7 +332,8 @@ test("the author can edit a comment and an edited comment carries its marker", a
       throw new Error("The root comment has no Edit button.");
     }
     await user.click(rootEdit);
-    expect(screen.getByRole("button", { name: "Save" })).not.toBeNull();
+    // Save names itself once the comment-body read the editor is held to is in.
+    expect(await screen.findByRole("button", { name: "Save" })).not.toBeNull();
     const field = screen.getByLabelText("Edit comment");
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");

@@ -1,6 +1,8 @@
 # The act rule of a Dispatch unit test
 
-The preload of Dispatch's unit suite (`web/src/__tests__/setup.ts`) fails a row in which React printed an act message, naming each message with its component and the frames that printed it (`web/src/__tests__/act-warnings.ts`).
+The preload of Dispatch's unit suite (`web/src/__tests__/setup.ts`) fails a row in which React printed an act message, naming each message with its component and the frames that printed it (`installActRule` of `@legion/design/testing/act-rule`, `packages/design/src/testing/act-rule.ts`).
+The design package's preload (`packages/design/tests/preload/setup.ts`) installs the same rule for the package's tests and its consumer's, and names the frames of the package's `src/` and `tests/`.
+The rules below hold there too.
 Each `web/src/` path in this section is under `packages/dispatch`.
 
 - Wrap a state update the row causes in `act`, and one that a promise settles in
@@ -30,7 +32,9 @@ Each `web/src/` path in this section is under `packages/dispatch`.
   JavaScriptCore runs that call as a tail call.
   The act rule then names the component and no frame of `web/src`, so look in that component's own hooks for a timer or a promise that ends in such a call.
 
-- `web/src/__tests__/act-warnings.test.ts` runs the act rule's six fixtures, `web/src/__tests__/act-rule*.fixture.tsx`.
+- `packages/design/tests/testing/act-warnings.test.ts` runs five fixtures of the act rule, `packages/design/tests/testing/act-rule*.fixture.tsx`, under the design package's preload.
   Four draw React's act messages.
   `act-rule-quiet-restore.fixture.tsx` proves that the preload puts back a spy of `quietConsoleError()` that a row leaves in place.
-  `act-rule-final-hook.fixture.tsx` proves that a row that the network report and the act check both fail fails with one report naming both, and that every reset and restore of the preload still runs after it, so the next row starts with nothing that row left.
+  `web/src/__tests__/act-rule-preload.test.ts` runs the package's `act-rule.fixture.tsx` under Dispatch's preload, which fails its row as the package's preload does.
+  `web/src/__tests__/act-warnings.final-hook.test.ts` runs `web/src/__tests__/act-rule-final-hook.fixture.tsx`, which stays in Dispatch because it imports Dispatch's modules.
+  It proves that a row that the network report and the act check both fail fails with one report naming both, and that every reset and restore of the preload still runs after it, so the next row starts with nothing that row left.

@@ -1,21 +1,20 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
-
-import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
-import { LabelPill, StatusPill } from "../../components/Pill";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { priorityBadge, textPrimaryOnSurface } from "../../theme/classes";
+import { AttentionBadge } from "@legion/design/components/Badge";
+import { LabelPill, StatusPill } from "@legion/design/components/Pill";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { priorityBadge, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   card,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { primarySpec } from "../../api/issue-cache";
+import { issueQuery } from "../../api/queries";
+import type { DisplayTree } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
 import { AgentName } from "./AgentName";

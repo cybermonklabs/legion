@@ -15,7 +15,7 @@
  * One failure rule, for every field: a browser that refuses storage, a full quota or a corrupt
  * value is a table with no saved preferences, never an exception out of a click.
  */
-import { readStore, writeStore } from "../../components/table-storage";
+import { readStore, writeStore } from "@legion/design/components/table-storage";
 
 /** The one key the List keeps a project's table under in the browser: the reader's layout, and
  *  the record of an action a reload interrupted. */

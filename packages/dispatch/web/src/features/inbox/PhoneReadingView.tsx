@@ -1,3 +1,5 @@
+import { placeInView, putTheBoxAt } from "@legion/design/shell/readers-place";
+import { canvasText, card } from "@legion/design/theme/shell-classes";
 import {
   type ReactNode,
   type RefCallback,
@@ -12,10 +14,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/shell-classes";
-import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
@@ -42,7 +41,8 @@ export interface PhoneMore {
  *  of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`). Only when the
  *  strip cannot hold that does the key give way down to its first character and an ellipsis.
  *  The whole text stays its accessible name and title. A thread's title keeps a zero basis and
- *  `min-w-0`. */
+ *  `min-w-0`. Its text is the Inbox's first-screen target on a phone (`FIRST_SCREEN_TARGETS`):
+ *  the view hides the list, and the pane's head stands in the hidden More panel. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
@@ -50,9 +50,13 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} fitStrip rowOwner={false} />
+        <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
       ) : (
-        <ThreadOwnerLine className="min-w-0 truncate text-sm font-semibold" thread={row.thread} />
+        <ThreadOwnerLine
+          className="min-w-0 truncate text-sm font-semibold"
+          elementTiming="inbox-content"
+          thread={row.thread}
+        />
       )}
     </div>
   );

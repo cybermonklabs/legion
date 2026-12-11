@@ -1,11 +1,10 @@
+import { dangerText } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { dangerText } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";

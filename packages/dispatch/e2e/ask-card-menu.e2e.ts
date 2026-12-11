@@ -44,8 +44,8 @@ import { asUser } from "./users";
  * Unsubscribe take a session off it. With the card, row or block in hand, `1`-`9`, Enter, `r`,
  * `b`, `n` and `a` act; inside the answer box they type.
  *
- * The check that reads the keymap registry is the web app's unit test
- * (`web/src/features/shell/keymap.test.ts`): it reads no page.
+ * The check that reads the card bindings in the keymap registry is the web app's unit test
+ * (`web/src/features/shell/keymap.page-scopes.test.ts`): it reads no page.
  *
  * At the commit before the change this file fails: the card has no split button, and `r`, `b`,
  * `n` and `a` do nothing.

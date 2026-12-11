@@ -43,6 +43,9 @@
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
+        // packages/envoy/scripts/e2e-local.sh imports it, and scripts/e2e/envoy-session-delivery.sh
+        // runs it.
+        "scripts/e2e/lib/nats-stream.ts",
         // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
         // dispatch-thread-pages.test.ts and h2-settings.test.ts.
         "scripts/e2e/lib/dispatch-keyed-comment.ts",
@@ -98,7 +101,8 @@
     },
     "packages/dispatch": {
       "entry": [
-        // web/src/__tests__/act-warnings.test.ts runs each under bun test.
+        // web/src/__tests__/act-warnings.final-hook.test.ts runs act-rule-final-hook.fixture.tsx,
+        // the one file this matches, under bun test.
         "web/src/__tests__/act-rule*.fixture.tsx",
         // package.json's test:web:cold and test:web:late-reads preload them.
         "web/src/__tests__/hold-lazy-loads.ts",
@@ -111,6 +115,12 @@
       "entry": [
         // acceptance/graph-store.sh.
         "acceptance/broker-session.ts",
+        // acceptance/outside-agent-codex.sh.
+        "acceptance/outside-agent-codex-model.ts",
+        "acceptance/outside-agent-codex-provenance.ts",
+        // acceptance/outside-agent-public.sh, acceptance/outside-agent-codex.sh and
+        // acceptance/outside-agent-peer.sh.
+        "acceptance/outside-agent-probe.ts",
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
         "fake-github.ts",
@@ -122,6 +132,8 @@
         "read-token-live.ts",
         // served-addresses.e2e.ts runs it as a process.
         "served-hosts-proxy.ts",
+        // README.md gives its command.
+        "tools/check-table-controls-coverage.ts",
         // .github/scripts/dispatch-browser-reading-rows.sh.
         "tools/leg-rows.ts",
         // __tests__/row-map.test.ts runs it as a process.
@@ -213,6 +225,37 @@
       "entry": [
         // package.json's typecheck compiles it: it has no runtime.
         "tests/upstream-boundary.ts"
+      ]
+    },
+    "packages/design": {
+      "entry": [
+        // package.json's test runs each under bun test, with the two preloads below.
+        "tests/**/*.test.{ts,tsx}",
+        // tests/testing/act-warnings.test.ts runs each under bun test, and
+        // packages/dispatch/web/src/__tests__/act-rule-preload.test.ts runs act-rule.fixture.tsx.
+        "tests/testing/act-rule*.fixture.tsx",
+        // package.json's test preloads both, and so does consumer/package.json's test.
+        "tests/preload/register-dom.ts",
+        "tests/preload/setup.ts",
+        // The command-line checks: packages/dispatch/package.json's check:font-hash and
+        // copy-search run the first two, its web/scripts/check-classes.ts the third's function.
+        "src/checks/font-hash.ts",
+        "src/checks/copy-search.ts",
+        "src/checks/classes-in-build-css.ts"
+      ]
+    },
+    "packages/design/consumer": {
+      "entry": [
+        // index.html loads it; vite.config.ts builds from that page.
+        "src/main.tsx",
+        // package.json's check scripts and run-driver.sh run it; it imports faults.ts, which
+        // dispatch-faults.sh runs too.
+        "driver.ts",
+        "faults.ts",
+        // package.json's test runs both under bun test, and bunfig.toml preloads preload.ts.
+        "families.test.tsx",
+        "design-checks.test.ts",
+        "preload.ts"
       ]
     },
     "packages/envoy/internal/dispatch/pmdoc/gen": {

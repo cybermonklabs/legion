@@ -8,15 +8,17 @@
  * placement problem, and the same pane.
  */
 
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
+import { moveTheBox, putTheBoxAt } from "@legion/design/shell/readers-place";
+import { quoteAccentBorder } from "@legion/design/theme/classes";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
-
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { quoteAccentBorder } from "../../theme/classes";
-import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import {
@@ -25,7 +27,6 @@ import {
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
-import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
 
@@ -84,8 +85,9 @@ function sectionBarOf(
     return undefined;
   }
   const contentTop = content.getBoundingClientRect().top;
-  const top = heading.getBoundingClientRect().top - contentTop;
-  const blockRect = block.getBoundingClientRect();
+  // A heading or block a fold hides is measured at its fold, where the reader sees it.
+  const top = foldAnchor(heading).getBoundingClientRect().top - contentTop;
+  const blockRect = foldAnchor(block).getBoundingClientRect();
   return { height: blockRect.top - contentTop - top + blockRect.height, top };
 }
 
@@ -101,7 +103,7 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
  * spans, and the box measured is the box of all of them. Only the column is moved, so the focus
  * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
  * which watches this same column, reads the move as the page's own rather than as the reader
- * taking the column over (`features/doc/readers-place.ts`).
+ * taking the column over (`@legion/design/shell/readers-place`).
  */
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
@@ -111,7 +113,8 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   for (const span of spans) {
-    const rect = span.getBoundingClientRect();
+    // A mark a fold hides is brought into view at its fold.
+    const rect = foldAnchor(span).getBoundingClientRect();
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
   }
@@ -142,7 +145,10 @@ export function useSettledOnDocument(artifactId: string): boolean {
 
 /** The column's frame: the head above the one scroller every flow draws in, with the section
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
- *  drew; the card flow measures nothing and passes none. */
+ *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
+ *  its body, or in a list either of them opens - arms the page's hand-off at the frame
+ *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
+ *  (`Inbox.tsx`, below `paneScroller`). */
 export function PaneFrame({
   children,
   content,
@@ -165,6 +171,7 @@ export function PaneFrame({
       className="flex h-full min-h-0 flex-col gap-3"
       data-testid="inbox-pane"
       id="inbox-pane"
+      {...ARM_ON_PRESS}
     >
       {head}
       {/* The one scroller every flow draws in is a focus stop of its own, so a reader who has
@@ -391,7 +398,8 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // `item` is what this effect is of - it holds the placement for as long as that item is the
+  // open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();

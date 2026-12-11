@@ -1,13 +1,13 @@
+import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
+import { useTooltips } from "@legion/design/components/surface";
+import { dangerText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
-
 import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { AskApproval } from "../../api/types";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
-import { useTooltips } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
-import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";

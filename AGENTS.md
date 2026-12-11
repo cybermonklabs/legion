@@ -49,6 +49,8 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - `packages/dispatch/` (guide): Dispatch's web app.
 
+- `packages/design/` (guide): the design package `@legion/design`, which Dispatch's web app imports: the theme, the Inter font, the shared controls and the design checks each app runs, with an independent consumer app (`consumer/`).
+
 - `packages/proof-editor/` (guide): Dispatch's document editor.
 
 - `packages/contracts/` (guide): the shared event contracts and Dispatch specs, and the Go generated from them.

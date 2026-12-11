@@ -1,14 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -747,17 +746,20 @@ test("a card for a target with no title shows the reference as written and parse
   await warmMarkdownRenderer();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const parses = countEngineParses();
-  const view = renderUnfurl("dispatch://role/surveyor");
   try {
-    const card = await within(view.container).findByRole("link", {
-      name: "dispatch://role/surveyor",
-    });
-    expect(card).toHaveAttribute("href", "/agents?role=surveyor");
-    expect(parses.count()).toBe(0);
+    const view = renderUnfurl("dispatch://role/surveyor");
+    try {
+      const card = await within(view.container).findByRole("link", {
+        name: "dispatch://role/surveyor",
+      });
+      expect(card).toHaveAttribute("href", "/agents?role=surveyor");
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmount();
+    }
   } finally {
-    parses.restore();
-    view.unmount();
     listAgents.mockRestore();
+    parses.restore();
   }
 });
 

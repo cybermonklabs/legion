@@ -1259,11 +1259,11 @@ type Store interface {
 	// frees nothing, so the claim's record of which abandoned session a release freed never
 	// disagrees with the names the store still holds for it.
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
-	// ReadClaim is the claim of token as the store holds it, with its pending delivery, as Claims
-	// reads each claim at a daemon start, and false with no error where the store holds no row of
-	// token. It is the read a refused claim write is followed by (settleRefusal): the machine
-	// builds itself again over what it answers, as a daemon start builds a machine over the claim
-	// it reads.
+	// ReadClaim is the claim of token as the store holds it, with its pending delivery, read as a
+	// daemon start reads each claim of its project, and false with no error where the store holds
+	// no row of token. It is the read a refused claim write is followed by (settleRefusal): the
+	// machine builds itself again over what it answers, as a daemon start builds a machine over the
+	// claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
 
@@ -1956,6 +1956,13 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+
+	// keptPlace is the position a controller's or operator's suspension or stop kept for this
+	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
+	// pacer's let-out of a returned place spends it, even if the wake event is dropped; the claim's
+	// next let-out or ready agent also ends it (wakeLetOut, spendKeptPlace, ready). IsZero reports
+	// none for a zero or spent position. It is mu's, held in memory across refused claim writes.
+	keptPlace wakepace.KeptPlace
 
 	timers map[TimerKind]armed
 	seq    uint64
@@ -3331,17 +3338,16 @@ func (c Claim) UnfinishedLaunch() bool {
 // start's own work — including when that start carries no task of its own to deliver, where
 // nothing else would ask.
 //
-// The one held task it does not send is one the start's own task supersedes (task, the request
-// the start delivers once the claim is brought back, nil for a start that carries none;
-// supersedes): a tree's root architect's task of an earlier run, or of a lower entry of the same
-// run, that carries an entry of its own and that nothing of is in the agent's hands. Sent here,
-// it would be the re-admitted architect's first prompt — a task saying what was true of a run
-// that is over (dispatch://INFRA-2614 R3) — and the start's own task, the one the transition that
-// raised the newer entry wrote (R4), would wait behind its turn. The start's delivery retires it
-// unsent instead (queue), which releases the decisions it names for the catch-up that follows to
-// tell. A start of no entry supersedes nothing, and a held task of no entry, a wake's
-// (workflow's wakeRow) among them, is superseded by nothing, so either way a held task is sent
-// at the start as before.
+// A task the start's own task supersedes is replaced before this method releases the claim lock
+// (releaseHeld, queue). This includes a root architect's untaken task of an earlier run or entry,
+// and a phase worker's untaken task of another plan task in the same run
+// (Delivery.SupersededByPlanTask). Otherwise a ready between StartedBy and the outbox's later
+// Handle could send the old task, even if this method skipped its immediate send. queue retires
+// the old delivery and stores the replacement with its row, entry and handshake before any
+// relaunch or ready can send it. An in-flight send or outstanding prompt keeps its delivery:
+// that prompt can still start the session's next turn, which must not confirm a replacement.
+// A start of no entry supersedes nothing. A held wake's task (workflow's wakeRow) names no phase
+// and no entry, so no entry's task supersedes it and it is sent at the start.
 func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -3372,14 +3378,14 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	return m.releaseHeld(ctx, row, task)
 }
 
-// releaseHeld is StartedBy's send of the pending task, which it skips for a task the start's own
-// task supersedes (supersedes, the one rule queue applies when that task arrives).
+// releaseHeld installs a superseding start's task through queue while StartedBy still holds the
+// claim lock. Otherwise it sends the task the claim already holds.
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
 	if p := m.claim.Pending; p != nil && task != nil && m.supersedes(*p, *task) {
-		m.log.Info("supervise: the start's own task supersedes the held task, so the held task is not sent; the start's delivery retires it",
+		m.log.Info("supervise: the start's own task supersedes the held task; installing the replacement before releasing the claim lock",
 			"row", row, "held", p.ID, "heldGeneration", p.Generation, "heldEntry", p.Entry,
 			"generation", task.Generation, "entry", task.Entry)
-		return nil
+		return m.queue(ctx, storetext.Strings(*task))
 	}
 	return m.sendPending(ctx)
 }
@@ -6339,6 +6345,12 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	// Only the controller's or operator's suspension or stop keeps a waiting launch's position.
+	// Other ends leave an earlier unspent position as it stands; the pacer's let-out of a returned
+	// place spends it whatever the cause (wakepace.KeptPlace.IsZero).
+	if keepsWakePlace(cause) {
+		m.keepWakePlace()
+	}
 	m.recordEnd(ctx, cause, "", false, false, false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil

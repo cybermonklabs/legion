@@ -1,6 +1,5 @@
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
 import type { ComponentProps, ReactNode, Ref, RefObject, SubmitEvent } from "react";
-
-import { ARM_ON_PRESS } from "../../components/focus-place";
 import type { usePressCapture } from "../../lib/usePressCapture";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 

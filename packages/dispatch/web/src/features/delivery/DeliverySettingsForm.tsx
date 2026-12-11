@@ -1,18 +1,17 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
+import { heldField } from "@legion/design/components/held-press";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { borderDefault } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import { isLiveQuery } from "../../api/query-refresh";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault } from "../../theme/shell-classes";
 import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";

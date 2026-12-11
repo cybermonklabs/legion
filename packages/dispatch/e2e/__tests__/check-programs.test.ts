@@ -10,7 +10,7 @@ import { committed, json, type Tree } from "./committed-tree";
 // `scripts/check-programs.ts`, the census, run as `check:programs` runs it, over a small
 // repository each row commits: the census reads the tracked files through `git ls-files`, the
 // programs through TypeScript's parse of the project files, and the projects CI compiles through
-// the test targets of the two packages' BUILD.bazel files and the package scripts they run, so
+// the test targets of the checked packages' BUILD.bazel files and the package scripts they run, so
 // each row writes stand-ins of those BUILD files and the few manifest, project and source files
 // its claim needs, and reads the lines the census printed.
 
@@ -59,17 +59,38 @@ const clean: Tree = {
   }),
   "packages/proof-editor/tsconfig.check.json": json({ include: ["src/**/*.ts"] }),
   "packages/proof-editor/src/editor.ts": "export const editor = 1;\n",
+  "packages/design/BUILD.bazel": build(
+    target("typecheck"),
+    target("consumer_typecheck", 'directory = "packages/design/consumer"', 'script = "typecheck"')
+  ),
+  "packages/design/package.json": json({ scripts: { typecheck: "tsc --noEmit -p ." } }),
+  "packages/design/tsconfig.json": json({
+    include: ["src/**/*", "tests/**/*"],
+    exclude: ["consumer/**"],
+  }),
+  "packages/design/src/control.ts": "export const control = 1;\n",
+  "packages/design/tests/control.test.ts": "export const checked = 1;\n",
+  "packages/design/consumer/package.json": json({ scripts: { typecheck: "tsc --noEmit -p ." } }),
+  "packages/design/consumer/tsconfig.json": json({ include: ["src/**/*", "*.ts", "*.tsx"] }),
+  "packages/design/consumer/src/main.tsx": "export const consumer = 1;\n",
+  "packages/design/consumer/driver.ts": "export const driver = 1;\n",
 };
+
+const designPrograms = [
+  "program packages/design/tsconfig.json, root files: 2",
+  "program packages/design/consumer/tsconfig.json, root files: 2",
+];
 
 /** What the census prints of `clean`'s programs, in the order it reads them. */
 const cleanPrograms = [
   "program packages/dispatch/web/tsconfig.app.json, root files: 2",
   "program packages/dispatch/e2e/tsconfig.json, root files: 1",
   "program packages/proof-editor/tsconfig.check.json, root files: 1",
+  ...designPrograms,
 ];
 
 const counts = (files: number, held: number): string =>
-  `tracked TypeScript files of the two packages: ${files}, in a program: ${held}`;
+  `tracked TypeScript files of the checked packages: ${files}, in a program: ${held}`;
 
 /** The census over `repo`: its exit status and the lines it printed, the repository's path in
  *  them written `<repo>`. It prints nothing on stderr. */
@@ -89,7 +110,7 @@ test(
   async () => {
     expect(await census(committed(scratch, clean))).toEqual({
       code: 0,
-      lines: [...cleanPrograms, counts(4, 4)],
+      lines: [...cleanPrograms, counts(8, 8)],
     });
   },
   rowLimit("short")
@@ -101,7 +122,7 @@ test(
     const tree = { ...clean, "packages/dispatch/web/orphan.ts": "export const orphan = 1;\n" };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 1,
-      lines: [...cleanPrograms, counts(5, 4), "in no program: packages/dispatch/web/orphan.ts"],
+      lines: [...cleanPrograms, counts(9, 8), "in no program: packages/dispatch/web/orphan.ts"],
     });
   },
   rowLimit("short")
@@ -120,7 +141,8 @@ test(
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
         "program packages/dispatch/e2e/tsconfig.json, root files: 2",
         "program packages/proof-editor/tsconfig.check.json, root files: 1",
-        counts(4, 4),
+        ...designPrograms,
+        counts(8, 8),
         "in 2 programs: packages/dispatch/web/src/app.ts" +
           " (packages/dispatch/web/tsconfig.app.json, packages/dispatch/e2e/tsconfig.json)",
       ],
@@ -143,7 +165,7 @@ test(
       code: 1,
       lines: [
         ...cleanPrograms,
-        counts(6, 4),
+        counts(10, 8),
         "in no program: packages/dispatch/web/src/view.tsx",
         "in no program: packages/proof-editor/src/editor.d.ts",
         "one base name: packages/dispatch/web/src/view.ts and packages/dispatch/web/src/view.tsx",
@@ -168,7 +190,7 @@ test(
       code: 1,
       lines: [
         ...cleanPrograms,
-        counts(4, 4),
+        counts(8, 8),
         "a program no CI target compiles: packages/dispatch/e2e/tsconfig.json",
       ],
     });
@@ -192,7 +214,7 @@ test(
       code: 1,
       lines: [
         ...cleanPrograms,
-        counts(4, 4),
+        counts(8, 8),
         "a project a CI target compiles that is no program: packages/dispatch/tsconfig.json" +
           " (//packages/dispatch:typecheck_solution)",
       ],
@@ -215,7 +237,7 @@ test(
       code: 1,
       lines: [
         ...cleanPrograms,
-        counts(4, 4),
+        counts(8, 8),
         "a project the CI targets compile 2 times: packages/proof-editor/tsconfig.check.json" +
           " (//packages/proof-editor:typecheck, //packages/proof-editor:typecheck_again)",
       ],
@@ -252,7 +274,8 @@ test(
         "program packages/dispatch/e2e/tsconfig.json, root files: 1",
         "program packages/dispatch/web/tsconfig.test.json, root files: 1",
         "program packages/proof-editor/tsconfig.check.json, root files: 1",
-        counts(5, 5),
+        ...designPrograms,
+        counts(9, 9),
       ],
     });
   },
@@ -275,7 +298,7 @@ test(
     };
     expect(await census(committed(scratch, named))).toEqual({
       code: 0,
-      lines: [...cleanPrograms, counts(4, 4)],
+      lines: [...cleanPrograms, counts(8, 8)],
     });
     const unnamed = {
       ...named,
@@ -287,7 +310,8 @@ test(
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
         "program packages/dispatch/e2e/tsconfig.json, root files: 1",
         "program packages/proof-editor/tsconfig.json, root files: 1",
-        counts(4, 4),
+        ...designPrograms,
+        counts(8, 8),
       ],
     });
   },
@@ -311,7 +335,8 @@ test(
           ` Specified 'include' paths were '["**/*.tsx"]' and 'exclude' paths were '[]'.`,
         "UNKNOWN: packages/dispatch/e2e/tsconfig.json has 0 root files",
         "program packages/proof-editor/tsconfig.check.json, root files: 1",
-        counts(4, 3),
+        ...designPrograms,
+        counts(8, 7),
         "in no program: packages/dispatch/e2e/walk.ts",
       ],
     });
@@ -341,7 +366,8 @@ test(
       lines: [
         "program packages/dispatch/tsconfig.json, root files: 3",
         "program packages/proof-editor/tsconfig.check.json, root files: 1",
-        counts(4, 4),
+        ...designPrograms,
+        counts(8, 8),
       ],
     });
   },
@@ -377,7 +403,8 @@ test(
         "program packages/dispatch/e2e/tsconfig.json, root files: 1",
         "program packages/dispatch/web/tsconfig.scripts.json, root files: 3",
         "program packages/proof-editor/tsconfig.check.json, root files: 1",
-        counts(7, 7),
+        ...designPrograms,
+        counts(11, 11),
       ],
     });
   },
@@ -388,7 +415,7 @@ test(
 // test program lists its fixtures and the scripts program `scripts/third-party-notices.ts`; the
 // parse holds both, and the census counts neither.
 test(
-  "CP13: JSON roots and root files outside the two packages are not counted",
+  "CP13: JSON roots and root files outside the checked packages are not counted",
   async () => {
     const tree = {
       ...clean,
@@ -407,7 +434,7 @@ test(
         join(repo, "scripts/notices.ts"),
       ])
     );
-    expect(await census(repo)).toEqual({ code: 0, lines: [...cleanPrograms, counts(4, 4)] });
+    expect(await census(repo)).toEqual({ code: 0, lines: [...cleanPrograms, counts(8, 8)] });
   },
   rowLimit("short")
 );
@@ -424,7 +451,65 @@ test(
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 0,
-      lines: [...cleanPrograms, counts(4, 4)],
+      lines: [...cleanPrograms, counts(8, 8)],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "CP15: the design package and consumer each own their tracked files exactly once",
+  async () => {
+    const tree = {
+      ...clean,
+      "packages/design/src/extra.tsx": "export const extra = 1;\n",
+      "packages/design/consumer/families.test.tsx": "export const family = 1;\n",
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 0,
+      lines: [
+        ...cleanPrograms.slice(0, -2),
+        "program packages/design/tsconfig.json, root files: 3",
+        "program packages/design/consumer/tsconfig.json, root files: 3",
+        counts(10, 10),
+      ],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "CP16: a design file outside both programs fails",
+  async () => {
+    const tree = { ...clean, "packages/design/orphan.ts": "export const orphan = 1;\n" };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [...cleanPrograms, counts(9, 8), "in no program: packages/design/orphan.ts"],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "CP17: a consumer file also owned by design fails",
+  async () => {
+    const tree = {
+      ...clean,
+      "packages/design/tsconfig.json": json({
+        include: ["src/**/*", "tests/**/*", "consumer/src/main.tsx"],
+        exclude: [],
+      }),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 1,
+      lines: [
+        ...cleanPrograms.slice(0, -2),
+        "program packages/design/tsconfig.json, root files: 3",
+        "program packages/design/consumer/tsconfig.json, root files: 2",
+        counts(8, 8),
+        "in 2 programs: packages/design/consumer/src/main.tsx" +
+          " (packages/design/tsconfig.json, packages/design/consumer/tsconfig.json)",
+      ],
     });
   },
   rowLimit("short")
@@ -433,7 +518,7 @@ test(
 // The census reads a target's script from a literal alone, so one it cannot read refuses the
 // census rather than leaving a step out.
 test(
-  "CP15: a CI target whose script is no literal is UNKNOWN and fails",
+  "CP18: a CI target whose script is no literal is UNKNOWN and fails",
   async () => {
     const tree = {
       ...clean,
@@ -443,7 +528,7 @@ test(
       code: 1,
       lines: [
         ...cleanPrograms,
-        counts(4, 4),
+        counts(8, 8),
         "UNKNOWN: the Bazel targets cannot be read: packages/dispatch/BUILD.bazel:" +
           " bun_script_test's script is no literal: _TYPECHECK",
       ],
@@ -453,7 +538,7 @@ test(
 );
 
 test(
-  "CP16: a package with no BUILD.bazel is UNKNOWN and fails",
+  "CP19: a package with no BUILD.bazel is UNKNOWN and fails",
   async () => {
     const tree = Object.fromEntries(
       Object.entries(clean).filter(([path]) => path !== "packages/proof-editor/BUILD.bazel")
@@ -462,7 +547,7 @@ test(
       code: 1,
       lines: [
         ...cleanPrograms,
-        counts(4, 4),
+        counts(8, 8),
         "UNKNOWN: packages/proof-editor has no BUILD.bazel, so the census reads none of its CI targets",
         "a program no CI target compiles: packages/proof-editor/tsconfig.check.json",
       ],

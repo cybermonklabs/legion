@@ -1,12 +1,6 @@
-import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
-
-import { api } from "../../api/client";
-import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import type { UserState } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { PinButton } from "../../components/PinButton";
-import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
+import { heldPress } from "@legion/design/components/held-press";
+import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
   linkText,
@@ -14,12 +8,18 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useMemo } from "react";
+import { api } from "../../api/client";
+import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import type { UserState } from "../../api/types";
+import { PinButton } from "../../components/PinButton";
+import { newDividerLine } from "../../theme/classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
 import { buildActivityItems, dateKey } from "./activity-model";
 

@@ -182,7 +182,7 @@ async function loadAtFont(
 // classes that place the sidebar, its rail and the compact bar compile to
 // `@media (width >= 80rem)`, and a media query's rem is the browser's default font size; the
 // compact bar with its Menu is drawn while `COMPACT_VIEWPORT_QUERY` holds
-// (`web/src/features/shell/useDialog.ts`). Were that query written in pixels, a reader at a
+// (`web/src/features/shell/viewport-queries.ts`). Were that query written in pixels, a reader at a
 // 20 px default font would meet neither the sidebar nor the Menu from 1280 to 1599 px, and one at
 // 12 px neither from 960 to 1279 px. This row reads, at those fonts inside those bands and at the
 // browser's own 16 px either side of 1280 px, that the Menu, the rail or the sidebar is drawn, on

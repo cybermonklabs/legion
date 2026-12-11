@@ -1,8 +1,8 @@
+import type { BarActionProps } from "@legion/design/components/BarAction";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { columnFilterChips } from "@legion/design/components/filter-chips";
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
-import type { BarActionProps } from "../../components/BarAction";
-import { ControlRow } from "../../components/ControlRow";
-import { columnFilterChips } from "../../components/filter-chips";
 
 /**
  * The control bar a table of these pages draws its controls in (`ControlRow`), handed each

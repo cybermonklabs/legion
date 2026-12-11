@@ -1,4 +1,20 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { DataTable, DataTableCells, useDataTable } from "@legion/design/components/DataTable";
+import { DisplayMenu } from "@legion/design/components/DisplayMenu";
+import { causedByReader } from "@legion/design/components/focus-place";
+import { PanelTrigger } from "@legion/design/components/PanelTrigger";
+import { ROW_MARKER } from "@legion/design/components/row-marker";
+import { SelectionBar } from "@legion/design/components/SelectionBar";
+import { useTableLayout } from "@legion/design/components/table-layout";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { disarm } from "@legion/design/testing/armed-press";
+import { layOutBar, layOutLine } from "@legion/design/testing/chips-line";
+import { DEPLOY_NAMES, DEPLOY_NOUN } from "@legion/design/testing/deploy-table";
+import { jump, realClock, settle } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { panelOf } from "@legion/design/testing/list-picks";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   ColumnDef,
@@ -12,19 +28,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { disarm } from "../__tests__/armed-press";
-import { layOutBar, layOutLine } from "../__tests__/chips-line";
-import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
-import { jump, realClock, settle } from "../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../__tests__/frames";
-import { panelOf } from "../__tests__/list-picks";
 import {
   type FakeLiveSocket,
   installFakeLiveSockets,
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
-import { installResizeObserver } from "../__tests__/scroll-box";
 import { ApiError, api } from "../api/client";
 import type {
   Agent,
@@ -42,18 +50,9 @@ import { stateForIssue } from "../features/issue/pins";
 import { claimIssue } from "../features/issue-page/issue-fixtures";
 import { MarginProvider } from "../features/margin/margin-context";
 import { IssuesTable } from "../features/project/IssuesTable";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { PendingWritesIndicator } from "../features/writes/PendingWritesIndicator";
 import { plainWrite, writesOf } from "../features/writes/write-store";
-import { ControlRow } from "./ControlRow";
-import { DataTable, DataTableCells, useDataTable } from "./DataTable";
-import { DisplayMenu } from "./DisplayMenu";
-import { causedByReader } from "./focus-place";
-import { PanelTrigger } from "./PanelTrigger";
-import { ROW_MARKER } from "./row-marker";
-import { SelectionBar } from "./SelectionBar";
-import { useTableLayout } from "./table-layout";
 
 // The inventory of the component hand-offs' presses (`armHandOff`): every component that hands
 // its focus off arms that hand-off at its own root (`armOnPress`), so that a loss its press causes
@@ -203,7 +202,7 @@ test("ControlRow: an item of More - Mark all read, kept there, and an action the
   }
 });
 
-/** A row that is not an issue, as `DataTable.test.tsx` draws one. */
+/** A row that is not an issue, as `packages/design/tests/components/DataTable.test.tsx` draws one. */
 interface Deploy {
   readonly id: string;
   readonly service: string;
@@ -215,7 +214,7 @@ const DEPLOY_COLUMNS: ColumnDef<Deploy>[] = [
 ];
 
 /** A caller of the table core whose every row draws Roll back in its trailing cell, which goes
- *  once it has run while the row stays, as `DataTable.test.tsx`'s deploys do. */
+ *  once it has run while the row stays, as `packages/design/tests/components/DataTable.test.tsx`'s deploys do. */
 function Deploys(): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>([]);
@@ -353,7 +352,7 @@ test("DisplayMenu: a choice in its panel, made through PanelTrigger, arms the pa
 });
 
 /** Three rows of a list, each carrying the row marker and its mark, and the bar over them with
- *  Clear selection, as `SelectionBar.test.tsx`'s marked table draws them. */
+ *  Clear selection, as `packages/design/tests/components/SelectionBar.test.tsx`'s marked table draws them. */
 function MarkedRows(): ReactNode {
   return (
     <>

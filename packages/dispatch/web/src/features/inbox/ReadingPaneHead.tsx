@@ -1,6 +1,11 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  linkHoverText,
+  linkText,
+  secondaryButtonCompact,
+} from "@legion/design/theme/shell-classes";
 import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
-
 import type {
   ApprovalGateLine,
   Artifact,
@@ -8,10 +13,8 @@ import type {
   InboxRow,
   MyReplyRow,
 } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { issueProject } from "../../lib/issue-key";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
@@ -265,7 +268,10 @@ export function ReadingPaneHead({
 
   return (
     <PaneHead>
-      <InboxOwnerLink ask={ask} rowOwner />
+      {/* The owner's text is the Inbox's first-screen target in the pane (`FIRST_SCREEN_TARGETS`):
+          below 1280 px the reading view hides the list, whose rows' ages are that target. On a
+          phone this head stands in the hidden More panel, and the strip's title is the target. */}
+      <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
           Open page
@@ -374,8 +380,10 @@ export function ThreadPaneHead({
         );
   return (
     <PaneHead>
+      {/* The Inbox's first-screen target in the pane, as `ReadingPaneHead`'s owner is. */}
       <ThreadOwnerLine
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+        elementTiming="inbox-content"
         thread={thread}
       />
       <WorkspaceLink

@@ -3,14 +3,14 @@
  *  (`e2e/layout-seed.ts`), read for one fact the layout rule's own rows
  *  (`e2e/layout-rule.stub.e2e.ts`) do not read: from the moment the reader opens the approval
  *  until its document's text is drawn, the pane's content never grows shorter, so nothing
- *  above a reader's place in it moves (point 6 of "Layout" in `web/src/AGENTS.md`). The row
+ *  above a reader's place in it moves (point 6 of "Layout" in `packages/design/AGENTS.md`). The row
  *  reads what the page draws from its answers, so it runs against its recording
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record after a change to the
  *  stress layer or to what the page reads: `bun run e2e:stub:record -- inbox-approval-layout.stub`. */
-import { expect, type Page } from "@playwright/test";
 
+import { pinFontFaces } from "@legion/design/layout/check";
+import { expect, type Page } from "@playwright/test";
 import { expectTimeout } from "./expect-timeout";
-import { pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
@@ -20,7 +20,7 @@ import { stubbed } from "./stub/stub-test";
 const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
 
 // The row measures text, so it draws it as the layout rows do: in the pinned faces
-// (`e2e/layout-check.ts`), in `en-US` and UTC, so a run on any machine reads the heights CI reads.
+// (`@legion/design/layout/check`), in `en-US` and UTC, so a run on any machine reads the heights CI reads.
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
 /** One frame of the opened approval: how tall the pane's content and the request's question are,

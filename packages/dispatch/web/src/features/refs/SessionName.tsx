@@ -4,14 +4,12 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
+import { useTooltips } from "@legion/design/components/surface";
+import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { MouseEventHandler, ReactNode } from "react";
-
 import type { Actor } from "../../api/types";
-import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
   liveDotBg,
   offlineDotBorder,
   pageInkText,
@@ -304,7 +302,14 @@ export function SessionAgentName({
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {fallbackMark === undefined || attribution === "" ? (
+      {variant.kind === "control" && attribution !== "" ? (
+        <span
+          data-agent-attribution=""
+          {...(fallbackMark === undefined ? undefined : page?.authorText)}
+        >
+          {attribution}
+        </span>
+      ) : fallbackMark === undefined || attribution === "" ? (
         attribution
       ) : (
         <span {...page?.authorText}>{attribution}</span>

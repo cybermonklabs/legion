@@ -1,14 +1,14 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   ArchitectureSource,
@@ -333,24 +333,29 @@ test("IssueComponentsLine shows a none attachment with its reason, drawn as the 
 test("IssueComponentsLine draws a none attachment's reason from the tree the issue read sends", async () => {
   const reasonTree = displayTree("hiring, **not** code, for now");
   const parses = countEngineParses();
-  const view = renderLine(
-    { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
-    undefined,
-    reasonTree
-  );
   try {
-    // The line is the value of the Components row of the header's Details, which names it, and
-    // once the project's sources answered that there are none it says why it is read-only.
-    await waitFor(() =>
-      expect(view.q.getByTestId("issue-components").textContent).toBe(
-        `None — hiring, not code, for now${NO_SOURCE} ${ADD_SOURCE}`
-      )
+    const view = renderLine(
+      { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
+      undefined,
+      reasonTree
     );
-    expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe("STRONG");
-    expect(parses.count()).toBe(0);
+    try {
+      // The line is the value of the Components row of the header's Details, which names it, and
+      // once the project's sources answered that there are none it says why it is read-only.
+      await waitFor(() =>
+        expect(view.q.getByTestId("issue-components").textContent).toBe(
+          `None — hiring, not code, for now${NO_SOURCE} ${ADD_SOURCE}`
+        )
+      );
+      expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe(
+        "STRONG"
+      );
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmountAll();
+    }
   } finally {
     parses.restore();
-    view.unmountAll();
   }
 });
 

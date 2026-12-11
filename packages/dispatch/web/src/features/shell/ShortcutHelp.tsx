@@ -1,16 +1,19 @@
-import { type ReactNode, useRef, useState } from "react";
-
-import { SearchBox } from "../../components/SearchBox";
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { SearchBox } from "@legion/design/components/SearchBox";
+import {
+  type KeyBindingDescription,
+  type KeymapScope,
+  keyTokens,
+} from "@legion/design/shell/keymap";
+import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   kbdHint,
   textMutedOnSurface,
-} from "../../theme/shell-classes";
-import { type KeyBindingDescription, type KeymapScope, keyTokens } from "./keymap";
-import { useCloseOnNavigation, useDialog } from "./useDialog";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useRef, useState } from "react";
 
 /** Every scope's heading in `?`; the compiler checks this record covers `KeymapScope`. */
 export const SCOPE_LABELS: Record<KeymapScope, string> = {

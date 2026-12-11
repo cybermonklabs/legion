@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { DISPATCH_TIMING_ID_HEADER } from "@legion/contracts/dispatch-api-limits";
 
-import { nextFrame } from "../__tests__/frames";
+import { nextFrame } from "@legion/design/testing/frames";
 import { createApiClient } from "../api/client";
 import {
   beginNamedPress,

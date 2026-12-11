@@ -442,21 +442,21 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "not-architectural-reason",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a reply turn's body",
     record: true,
     rendered: true,
     surface: "conversation-reply",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a message turn's body",
     record: true,
     rendered: true,
     surface: "conversation-message",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
     reach: "/issues/<ISSUE>/conversation, a targeted message turn's body",
     record: true,
     rendered: true,
@@ -464,7 +464,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card opened on its body",
     reason:
       "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
@@ -473,7 +473,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "conversation-handoff-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
+    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
     reach: "/issues/<ISSUE>/conversation, a handoff card's field of JSON",
     reason:
       "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
@@ -950,7 +950,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {
     files: ["packages/dispatch/web/src/features/issue/SpecToolbar.tsx"],
-    reach: "/issues/<ISSUE>/spec, the options of the version pick (`components/MultiSelect.tsx`)",
+    reach:
+      "/issues/<ISSUE>/spec, the options of the version pick (`packages/design/src/components/MultiSelect.tsx`)",
     reason: `A version's summary names the version it was given to. ${ONE_LINE_FIELD_REASON}`,
     record: false,
     rendered: false,
@@ -1197,13 +1198,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "artifacts-reference-name",
   },
   // A person's page: each node they wrote or that reached them, by the first line of its text,
-  // which the person nodes read cuts and sends with no tree of it.
+  // which the person nodes read cuts and sends with its tree (`title_tree`).
   {
     files: ["packages/dispatch/web/src/features/people/PersonPage.tsx"],
-    proof: {
-      file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
-      test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
-    },
+    proof: [
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn through the renderer, its marks drawn and a reference read as its target",
+      },
+      {
+        file: "packages/dispatch/web/src/features/people/PersonPage.test.tsx",
+        test: "a node's line is drawn from the tree the person nodes read sends of it",
+      },
+    ],
     reach: "/people/<LOGIN>, a node's line",
     record: true,
     rendered: true,
@@ -1347,7 +1354,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // can hold no markup, and the shared pick's own option, which takes its label as a string.
   {
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    reach: "/agents, the options of a row composer's issue pick (`components/MultiSelect.tsx`)",
+    reach:
+      "/agents, the options of a row composer's issue pick (`packages/design/src/components/MultiSelect.tsx`)",
     reason:
       "The shared pick takes each option's label as a string (`optionLabel`) and draws it as the characters it is, so an issue's key and title are that one line; the plain-text projection (`PlainText`) is for a record's own markdown, which a title is not.",
     record: false,

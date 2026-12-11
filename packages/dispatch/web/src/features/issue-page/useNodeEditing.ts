@@ -1,9 +1,9 @@
+import { abortOnReaderAct } from "@legion/design/components/reader-acts";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { focusOnDocument } from "@legion/design/shell/roving";
 import type { EditorView } from "@legion/proof-editor";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-
 import type { Artifact, DisplayTree } from "../../api/types";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { focusOnDocument } from "../shell/roving";
 import type { DocumentAdmissions } from "./document-admission";
 import { documentOfNode, type NodeDocument } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
@@ -22,7 +22,6 @@ import {
 } from "./node-caret";
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
-import { abortOnReaderAct } from "./reader-acts";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
@@ -150,7 +149,7 @@ export function nodeEditable(
  *
  * Escape leaves the caret for the row it came from. The editor calls `preventDefault` on the
  * key before it reaches the page's keyboard registry, which drops every binding of the press
- * (`features/shell/keymap.ts`'s `handleKeyDown`), so the row listens for it in the capture
+ * (`@legion/design/shell/keymap#appKeymap.handleKeyDown`), so the row listens for it in the capture
  * phase while it is being edited in - before the editor sees it - for an Escape pressed inside
  * the row, its editor's box included. Any other Escape in the tree is left to the registry: on
  * another row it leaves the outline, and on a link or a control `f` stopped on it gives that

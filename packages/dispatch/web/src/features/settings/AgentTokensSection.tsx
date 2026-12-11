@@ -1,17 +1,5 @@
 import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
-
-import { api } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { heldPress } from "@legion/design/components/held-press";
 import {
   TableBody,
   TableCell,
@@ -20,16 +8,15 @@ import {
   TableHeadCell,
   TableRow,
   TableShell,
-} from "../../components/TableShell";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { compareTimestamps } from "../../lib/timestamps";
+} from "@legion/design/components/TableShell";
+import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import {
   checkboxAccent,
   dangerHoverText,
   successText,
   textMutedOnCanvas,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -42,7 +29,19 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useState } from "react";
+import { api } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
+import type {
+  AgentToken,
+  CreatedAgentToken,
+  DispatchScope,
+  DispatchTokenScope,
+} from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { compareTimestamps } from "../../lib/timestamps";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";

@@ -1,6 +1,5 @@
+import { approvalPill } from "@legion/design/theme/classes";
 import type { ReactNode } from "react";
-
-import { approvalPill } from "../../theme/classes";
 
 /** The met / missed / no-data pill a delivery card wears against its target: the measures panel's
  *  KPI cards and the Pipeline page's two lead-time cards. `met` is null when there is nothing to

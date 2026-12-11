@@ -2,12 +2,12 @@
 // document and presses Define on the selection bar, `d`, or the editor's own chord; what the
 // words mean there is drawn beside them (`DefinePopover`). The live document and a past version
 // both offer it, wherever they are drawn, for a document of an issue and of a project alike.
-import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 
+import type { KeyBinding } from "@legion/design/shell/keymap";
+import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 import type { Artifact, Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
-import type { KeyBinding } from "../shell/keymap";
 import type { EditorHandle } from "./editor";
 
 /** Where words of `artifact` stand: the document itself, by its id, which Dispatch reads at its

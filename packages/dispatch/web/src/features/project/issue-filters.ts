@@ -1,7 +1,6 @@
+import type { FilterChip } from "@legion/design/components/filter-chips";
 import { useCallback } from "react";
-
 import type { IssueSummary } from "../../api/types";
-import type { FilterChip } from "../../components/filter-chips";
 import {
   cappedTextParam,
   flagParam,

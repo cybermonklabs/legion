@@ -1,11 +1,10 @@
-import { type ReactNode, useMemo } from "react";
-
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { highlightRing, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
+import { type ReactNode, useCallback, useMemo } from "react";
 import type { Ask } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
-import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
@@ -87,9 +86,10 @@ interface CommentsTabProps {
  *  the document whatever unmounts the composer. On a closed issue a comment compose - one the
  *  selection bar opened by quote, since the closed document takes no mark - shows and sends; a
  *  suggestion or ask compose shows only its send or its refusal. While a newer selection-bar
- *  action waits on its send, it says so. It takes focus the first time it is on screen: a compose
- *  mounts it before the margin has opened the compact sheet, left its rail or the Pinned tab for
- *  it, and a field out of sight takes no focus. */
+ *  action waits on its send, it says so. A compose request, its live arrival, or an explicit reader
+ *  opening grants its first autofocus (`composeFocus`). It waits until the composer is on screen:
+ *  a compose can mount before the compact sheet, rail or Comments tab opens. Later openings keep
+ *  the composer's autofocus-once state. See the module doc of `components/focus-place.ts`. */
 export function MarginComposerSlot({
   composer,
   hidden,
@@ -107,7 +107,12 @@ export function MarginComposerSlot({
    *  Comments tab shows. */
   onScreen: boolean;
 }): ReactNode {
-  const { anchorRefusal } = useMargin();
+  const { anchorRefusal, composeFocus } = useMargin();
+  const artifact = composer.anchor.artifact;
+  const takeAutoFocus = useCallback(
+    () => composeFocus?.artifact === artifact && composeFocus.take(),
+    [artifact, composeFocus]
+  );
   const sendKey = useMemo(
     () => marginComposeSendKey(composer.anchor.artifact),
     [composer.anchor.artifact]
@@ -157,6 +162,7 @@ export function MarginComposerSlot({
         owner={composer.owner}
         replyTo={null}
         stoppedAside={stoppedAside}
+        takeAutoFocus={takeAutoFocus}
         onKindChange={(kind) => onKindChange(composer.anchor.artifact, kind)}
       />
     </div>

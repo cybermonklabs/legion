@@ -1,10 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
 import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {

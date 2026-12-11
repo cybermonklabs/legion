@@ -1,10 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import { pickNamed } from "@legion/design/testing/list-picks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-
-import { pickNamed } from "../../__tests__/list-picks";
 import { plannerAgent } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { AgentRecipientList } from "./AgentRecipientList";

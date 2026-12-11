@@ -1,6 +1,6 @@
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import {
@@ -29,7 +29,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { Identifier, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
@@ -666,7 +666,7 @@ function Turn({
             onClick={() => {
               // On a phone Details covers the outline whose foot the line is at, so it closes
               // for the reader to write there.
-              if (phone) drawer?.setOpen(false);
+              if (phone) drawer?.setOpen(false, "reader");
               writer.replyTo({
                 author: turn.author,
                 id: turn.id,

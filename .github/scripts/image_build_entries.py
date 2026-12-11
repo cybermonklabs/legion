@@ -18,7 +18,8 @@ Each entry of STAGES is (dockerfile, stage, root, step, builds):
                 ("reported", directory, module, functions): each function of `module`
                     (relative to `directory`), called with a scratch directory, builds into it and
                     returns the absolute path of every file it read; for a build whose entries are
-                    the build script's own constant, which a hand-kept list here would go stale on
+                    the build script's own constant, which a hand-kept list here would go stale on,
+                    or one that reads more than `bun build` can follow
 
 The steps are few and kept by hand; what each build reads is derived. A new RUN that runs a Bun
 build in any Dockerfile and is no step here fails the check until a row names it.
@@ -57,12 +58,15 @@ CLAUDE_ENVOY_BUILDS = [
 # The listener image's web stage: the contracts' Go code generator, then Vite's build of the
 # dashboard. Vite resolves `@legion/contracts` and the proof editor to their sources through each
 # package's own exports (`packages/contracts/package.json#browser` for the first), and the `bun`
-# condition gives Bun the same sources. Each Web
-# Worker the page starts with `new Worker(new URL(...))` is a bundle of its own that Bun does not
-# follow from the page, so each is a row; so is the config, which Vite loads, with its packages
-# left out since `bun install` puts them in place.
+# condition gives Bun the same sources. The page is a reported build: Bun's CSS bundler refuses
+# web/src/styles.css, whose `@import`s stand where Tailwind expands them, so
+# web/scripts/page-build-inputs.ts follows the page's modules with Bun and its style sheets and
+# their `url()`s as Tailwind does (its header says how). Each Web Worker the page starts with
+# `new Worker(new URL(...))` is a bundle of its own that Bun does not follow from the page, so each
+# is a row; so is the config, which Vite loads, with its packages left out since `bun install` puts
+# them in place.
 WEB_BUILDS = [
-    ("bundle", "packages/dispatch", "web/src/main.tsx", ["--target", "browser", "--conditions", "bun"]),
+    ("reported", "packages/dispatch", "web/scripts/page-build-inputs.ts", ["pageBuildInputs"]),
     ("bundle", "packages/dispatch", "web/src/features/refs/markdown-parse.worker.ts",
      ["--target", "browser", "--conditions", "bun"]),
     ("bundle", "packages/dispatch", "web/src/features/refs/mermaid-render.worker.ts",

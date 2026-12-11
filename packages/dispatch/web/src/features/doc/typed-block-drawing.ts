@@ -4,11 +4,11 @@ import {
   askOpeners,
   parseBlockPointerValue,
 } from "@legion/contracts/dispatch-block-ref";
+import { askUrgencyAccent, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
-
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
-import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { askBlockTint } from "../../theme/classes";
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 

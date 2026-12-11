@@ -5,8 +5,8 @@
  * no intersection, so a component's on-screen rule only runs where a test says what is on screen.
  */
 
+import { jump } from "@legion/design/testing/fake-clock";
 import { act } from "@testing-library/react";
-import { jump } from "./fake-clock";
 
 /** How an element sits on a screen, in pixels; by default a 100 px element wholly on an 800 px
  *  screen. */

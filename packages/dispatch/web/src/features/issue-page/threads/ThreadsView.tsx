@@ -1,16 +1,16 @@
+import { useKeymap } from "@legion/design/shell/keymap";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { useKeymap } from "../../shell/keymap";
-import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
@@ -61,7 +61,11 @@ interface DrawnRecord {
  * It draws no outline, no children's section, none of the issue's three sentences and no version
  * control (R1): only the two columns, in the outline's measure.
  */
-export function ThreadsView({ issue, route }: SlotProps): ReactNode {
+export function ThreadsView({
+  addressActs,
+  issue,
+  route,
+}: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
@@ -127,7 +131,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // itself, as long as Threads stays open, so each mark that lands, and each event that moves
   // it, reads it again at once, while a record is open or not, and the next record opened
   // finds it fresh and sends no read of its own.
-  const human = useIsHuman(EVENT_FRESH);
+  const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
@@ -173,6 +177,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
             issue={issue}
             key={opened.id}
             record={opened}
+            {...(addressActs === undefined ? {} : { addressActs })}
             thread={thread}
           />
         ) : lookup.kind === "missing" ? (

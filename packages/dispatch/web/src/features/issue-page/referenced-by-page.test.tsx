@@ -1,22 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
-import { primarySpec } from "../../api/issue-cache";
-import { issueQuery, userStateQuery } from "../../api/queries";
-import type { GraphEdge, GraphReferences, IssueDetails, UserState } from "../../api/types";
 import {
   borderDefault,
   linkHoverText,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../api/client";
+import { primarySpec } from "../../api/issue-cache";
+import { issueQuery, userStateQuery } from "../../api/queries";
+import type { GraphEdge, GraphReferences, IssueDetails, UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as marginIssue } from "../margin/margin-fixture";
@@ -31,6 +30,7 @@ import type { IssueField } from "./IssueFieldForms";
 import { IssueMarginPanel } from "./IssueMargin";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
@@ -299,11 +299,13 @@ function renderDetails(drawer: MarginDrawer) {
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawer={drawer}>
-            <NoTooltips>
-              <CachedIssue>
-                {(details, state) => <Details issue={details} state={state} />}
-              </CachedIssue>
-            </NoTooltips>
+            <FollowingReaderActsProvider>
+              <NoTooltips>
+                <CachedIssue>
+                  {(details, state) => <Details issue={details} state={state} />}
+                </CachedIssue>
+              </NoTooltips>
+            </FollowingReaderActsProvider>
           </MarginSlotProvider>
         </MarginProvider>
       </QueryClientProvider>
@@ -359,7 +361,12 @@ test("Details' Referenced by reads no count until its list is read, then the row
   const listReads = () =>
     getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
       .length;
-  const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: true,
+    setOpen: () => undefined,
+    setPage: () => undefined,
+  };
   const { unmount } = renderDetails(drawer);
 
   try {
@@ -487,7 +494,12 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
     ],
     node: READ.node,
   });
-  const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open: true,
+    setOpen: () => undefined,
+    setPage: () => undefined,
+  };
   const { unmount } = renderDetails(drawer);
 
   try {

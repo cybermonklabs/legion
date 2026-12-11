@@ -56,11 +56,14 @@
  * file answers for to a test above or to one of them.
  */
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, settle, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { type MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { appQueryClient } from "./__tests__/app-query-client";
+import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
   commentA,
   commentB,
@@ -69,10 +72,8 @@ import {
   planner,
   replyField,
 } from "./__tests__/draft-matrix-fixture";
-import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { answerRequests } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
-import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
@@ -290,6 +291,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

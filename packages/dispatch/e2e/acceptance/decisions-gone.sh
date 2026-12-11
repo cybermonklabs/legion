@@ -44,7 +44,8 @@
 # zero over the checkout is never the reading of a search that cannot find a production line.
 #
 # The third sweep is R11's: `git grep -n` for the word decisions in double quotes over
-# packages/contracts/src, packages/dispatch/web/src and packages/dispatch/e2e. It admits a line by
+# packages/contracts/src, packages/dispatch/web/src, packages/dispatch/e2e and packages/design,
+# including the shared controls and their tests. It admits a line by
 # its text, never a whole file, and only a line that serves what R11 keeps: the Decisions view, its
 # tab, its dispatch://KEY/decisions route and its query key; GATED_STEPS and DocumentRoleSchema,
 # which keep the value for one release as a value they read; and the generated step types, since
@@ -351,7 +352,7 @@ pass literal "the sweep found $literal_seen lines in the checkout outside $resea
 pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions or DesignStepDecisions"
 
 # ---------------------------------------------------------------------------------------------
-# The third sweep: R11's, over the contracts, the web app and the e2e tree.
+# The third sweep: R11's, over the contracts, the web app, the e2e tree and the design package.
 # ---------------------------------------------------------------------------------------------
 # enclosing_declaration PATH NUMBER: the name of the declaration that line NUMBER of PATH, under
 # sweep_root, stands in: the nearest line at or above it that opens one at the left margin (`const`,
@@ -403,7 +404,7 @@ step_admission() {
   case "$path" in
     packages/dispatch/web/src/features/issue/issue-tab-list.ts)
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'the Decisions tab' ;;
-    packages/dispatch/web/src/components/Tabs.test.tsx)
+    packages/design/tests/components/Tabs.test.tsx)
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'test material: the Decisions tab' ;;
     packages/dispatch/web/src/features/issue/IssuePage.tsx)
       [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
@@ -610,7 +611,7 @@ step_sweep() {
   local hit path rest number text serves
   step_hits=()
   step_admitted=0
-  sweep_grep "$quoted_word" packages/contracts/src packages/dispatch/web/src packages/dispatch/e2e
+  sweep_grep "$quoted_word" packages/contracts/src packages/dispatch/web/src packages/dispatch/e2e packages/design
   while IFS= read -r hit; do
     path="${hit%%:*}"
     rest="${hit#*:}"

@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap } from "@legion/design/shell/keymap";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerAskAnswers } from "../../__tests__/send-answers";
@@ -19,8 +20,6 @@ import type {
 } from "../../api/types";
 import { selectWords } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { AnswersPage } from "./AnswersPage";
 
 // A row builds the trees it hands the page with `displayTree`, which parses with the page's own
@@ -74,6 +73,8 @@ function answerRow(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     edited_at: null,
     kind: "answer",
     owner: { issue: { key: "CORE-1", title: "Release train" } },
+    project: "CORE",
+    root: "CORE-1",
     question: "Which release path?",
     ref: "/issues/CORE-1/asks/ask-1",
     ...overrides,

@@ -14,7 +14,7 @@
  * beside it moves the selection with `j` and `k`, and a window-wide reading would end the next
  * item's placement before its document had drawn. The scroll the placement itself writes is
  * nobody's press: it goes through the one call that records where the page's own place-keeping
- * left a box (`moveTheBox`, `features/doc/readers-place.ts`), so the document's own landing
+ * left a box (`moveTheBox`, `@legion/design/shell/readers-place`), so the document's own landing
  * correction, which watches the same column, reads it as the page holding the reader still
  * rather than as the reader taking the column over.
  */

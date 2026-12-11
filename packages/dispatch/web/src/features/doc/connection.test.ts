@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
+import { jump, onFakeClock, onRealTurns } from "@legion/design/testing/fake-clock";
 import {
   artifactId,
   authenticatedFrame,
@@ -24,9 +26,6 @@ import * as transport from "@legion/proof-editor/transport";
 import { render, waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 import { createElement } from "react";
-
-import { quietConsoleError } from "../../__tests__/act-warnings";
-import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";

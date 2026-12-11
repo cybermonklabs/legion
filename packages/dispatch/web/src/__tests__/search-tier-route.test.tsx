@@ -1,9 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
-
 import { api } from "../api/client";
 import { searchAnswer } from "../features/search/search-fixture";
 import {
@@ -11,7 +11,6 @@ import {
   MEANING_PAUSE_MS,
   useTieredSearch,
 } from "../features/search/useTieredSearch";
-import { onFakeClock, tick } from "./fake-clock";
 import { answerRequests } from "./network";
 
 // The keystroke's tier asks for the keyword leg alone (`useTieredSearch`, `keywords_only: true`),

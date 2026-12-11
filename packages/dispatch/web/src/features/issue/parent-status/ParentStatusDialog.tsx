@@ -1,7 +1,5 @@
-import { type ReactNode, useId, useRef } from "react";
-
-import type { StatusChangeEntry } from "../../../api/types";
-import { textPrimaryOnSurface } from "../../../theme/classes";
+import { useCloseOnNavigation, useDialog } from "@legion/design/shell/useDialog";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -10,9 +8,10 @@ import {
   secondaryButton,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useId, useRef } from "react";
+import type { StatusChangeEntry } from "../../../api/types";
 import { IN_WORK_STATUSES, statusText } from "../../project/board-model";
-import { useCloseOnNavigation, useDialog } from "../../shell/useDialog";
 import type {
   ParentStatusChoice,
   ParentStatusOption,

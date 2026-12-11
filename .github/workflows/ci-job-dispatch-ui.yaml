@@ -14,9 +14,11 @@ name: CI job dispatch-ui
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
-# asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
-# typecheck, the census of the two packages' programs and the dashboard's e2e/__tests__ lane. The
-# caller's result is the result of both.
+# asset checks and the clone gate, and the design package's tests, its independent consumer's
+# build and checks and the copy search of both apps; dispatch-ui-harness runs the contracts build,
+# the dashboard's, the design package's and its consumer's typechecks, the census of the three
+# packages' programs and the dashboard's e2e/__tests__ lane. The caller's result is the result of
+# both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -48,6 +50,11 @@ jobs:
         //packages/dispatch:bun_test
         //packages/dispatch:bun_test_web_sign_out
         //packages/dispatch:build
+        //packages/dispatch:copy_search
+        //packages/design:bun_test
+        //packages/design:bun_test_consumer
+        //packages/design:consumer_build
+        //packages/design:consumer_copy_search
         //.github/ci/jobs:dispatch-ui_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +62,7 @@ jobs:
           persist-credentials: false
       # The census and the clone gate below run in the checkout, not as Bazel targets: the census
       # reads every file git tracks (the guidance group each one that names the package README's
-      # path, the scripts group each workflow's steps and the two packages' BUILD files), and the
+      # path, the scripts group each workflow's steps and the three packages' BUILD files), and the
       # clone gate reads the base commit's baseline out of git's history, fetching the commit where
       # this checkout lacks it; on a merge group that base is main's commit under the group, which
       # .github/scripts/edited-migrations-base.sh finds and fetches
@@ -63,7 +70,7 @@ jobs:
       # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
       # holds what the two read beyond the files this job's targets hold.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
@@ -79,8 +86,10 @@ jobs:
       # second runs the rest of web/src), each of which holds the script to its four commands first
       # (its BUILD file's _SAME_TEST_SCRIPT), in random order (bunfig.toml; each lane prints its own
       # ` --seed=<n>`, and docs/testing/a-dispatch-unit-test-runs-in-random-order.md says how a
-      # red row is reproduced); and the dashboard's build with its chunk, route-budget, class and
-      # asset-size checks, in that order (scripts/build-checks.sh), on Bazel's own Bun and install.
+      # red row is reproduced); the dashboard's build with its font, chunk, route-budget, class and
+      # asset-size checks (scripts/build-checks.sh); and the design package's tests, its consumer's
+      # tests, build and built-output checks, and both apps' copy searches, on Bazel's own Bun and
+      # install.
       - name: Run the reached dispatch-ui targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -92,7 +101,7 @@ jobs:
       # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
       # edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the gate's ratchet runs
       # that script there.
-      - name: Check the dashboard and the proof editor for new copies of code
+      - name: Check the dashboard, proof editor and design package for new copies of code
         if: ${{ !cancelled() }}
         timeout-minutes: 4
         run: bun run check:clones
@@ -121,6 +130,8 @@ jobs:
         //packages/dispatch:bun_test_harness
         //packages/dispatch:typecheck
         //packages/dispatch:check_programs
+        //packages/design:typecheck
+        //packages/design:consumer_typecheck
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

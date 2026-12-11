@@ -1,8 +1,7 @@
+import { heldPress } from "@legion/design/components/held-press";
+import { dangerText, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
-import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
   /** Whether the line is a live alert (`role="alert"`). `true` by default; `false` for a kept note

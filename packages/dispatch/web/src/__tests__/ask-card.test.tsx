@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
@@ -6,7 +8,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import type {
   AnswerAskInput,
@@ -26,9 +27,9 @@ import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { commentDeliveryFields } from "./comment-fixture";
-import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
@@ -40,7 +41,6 @@ import {
   answerIssueComments,
 } from "./send-answers";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
-import { userOnFakeClock } from "./user";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1445,6 +1445,60 @@ for (const variant of ["full", "compact"] as const) {
   });
 }
 
+// A press whose refusal comes after the reader moved the focus out of the card, to a control a
+// live update then takes away: the focus fell to the body for no act of the press's, and the
+// refusal leaves it there rather than move it to Answer. On both surfaces Answer is held while the
+// answer is out (`RefusableButton`'s `busy`: `aria-disabled`, never `disabled`), so it keeps the
+// focus, and the reader moves on from Answer.
+for (const surface of ["inside", "outside"] as const) {
+  test(`a form refusal of a card ${surface} NoTooltips that comes after a live update took away the control the reader moved to leaves the focus on the body`, async () => {
+    const user = userEvent.setup();
+    const refused = Promise.withResolvers<Ask>();
+    const input = ask({
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
+    });
+    answerAskAnswers().mockReturnValue(refused.promise);
+    const card = (
+      <div data-testid="row" tabIndex={-1}>
+        <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
+      </div>
+    );
+    const page = (elsewhere: boolean) => (
+      <>
+        {surface === "inside" ? <NoTooltips>{card}</NoTooltips> : card}
+        {elsewhere ? <button type="button">Elsewhere</button> : null}
+      </>
+    );
+    const { queryClient, view } = renderCard(page(true));
+
+    try {
+      const shown = view.getByTestId("ask-ask-1");
+      await user.click(await within(shown).findByRole("radio", { name: /^Approve/ }));
+      const answer = within(shown).getByRole("button", { name: "Answer" });
+      await user.click(answer);
+      await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeTruthy());
+      expect(document.activeElement).toBe(answer);
+
+      await user.click(view.getByRole("button", { name: "Elsewhere" }));
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>{page(false)}</QueryClientProvider>
+        </MemoryRouter>
+      );
+      expect(document.activeElement).toBe(document.body);
+
+      await act(async () => refused.reject(specFormRefusal()));
+      expect((await within(shown).findByRole("alert")).textContent).toBe(cardRefusal);
+      await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeNull());
+      await act(async () => {});
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("a form refusal keeps focus on the reason field when the reader moves there while Answer is pending", async () => {
   const user = userEvent.setup();
   const input = ask({
@@ -1546,7 +1600,7 @@ test("a card of the request that the person did not press shows Dispatch's form 
     act(() =>
       setFormRefusal("ask:ask-1", {
         error: specFormRefusal(),
-        press: { at: Number.MAX_SAFE_INTEGER, surface: 0, versions: undefined },
+        press: { at: Number.MAX_SAFE_INTEGER, byReader: true, surface: 0, versions: undefined },
       })
     );
 

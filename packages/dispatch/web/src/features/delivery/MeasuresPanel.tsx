@@ -7,11 +7,8 @@
 // response's computed_at; and the cards and the strip lay themselves out for the panel's own
 // width, since Dispatch's sidebar leaves it narrower than the prototype's page and a phone
 // narrower still, where the prototype is desktop-only.
-import { type ReactNode, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 
-import type { DeliveryMeasuresResponse } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
 import {
   TableBody,
   TableCell,
@@ -20,13 +17,13 @@ import {
   TableRow,
   TableShell,
   type TableTone,
-} from "../../components/TableShell";
+} from "@legion/design/components/TableShell";
 import {
   successText,
   textMutedOnCanvas,
   textPrimaryOnSurface,
   textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -35,7 +32,10 @@ import {
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import type { DeliveryMeasuresResponse } from "../../api/types";
 import { buildIssuePath } from "../refs/page-routes";
 import { formatMinutes, pct } from "./lib/format";
 import { Sparkbars } from "./Sparkbars";

@@ -1,6 +1,8 @@
+import { SurfaceProvider } from "@legion/design/components/surface";
 import type { ReactNode } from "react";
 
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
+import { PAGE_SURFACE_LOOKS } from "./page-looks";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 
@@ -26,5 +28,9 @@ const WORDS: PageWords = {
  * today's pages load names this module.
  */
 export function NoTooltips({ children }: { children: ReactNode }): ReactNode {
-  return <PageWordsProvider words={WORDS}>{children}</PageWordsProvider>;
+  return (
+    <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+      <PageWordsProvider words={WORDS}>{children}</PageWordsProvider>
+    </SurfaceProvider>
+  );
 }

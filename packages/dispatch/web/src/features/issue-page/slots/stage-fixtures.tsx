@@ -1,4 +1,5 @@
 import { expect, type Mock, spyOn } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -11,18 +12,17 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
 import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
-import { FAILED_READ_RETRY } from "./failed-read-line";
+import { FollowingReaderActsProvider } from "../reader-acts";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
 
@@ -64,7 +64,7 @@ interface StageProps extends StageViews {
  *  page's root draws it (`IssueOutlinePage.tsx`): the route read from the address at every
  *  render, and the slots `filled` and `views` give where the case gives them. `held.navigate`
  *  moves the router, as a press of a view's control does. */
-function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
+export function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search);
@@ -78,8 +78,10 @@ function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
 
 /** What the app provides above the page, around `children`: the query client, here `client`,
  *  the keymap, the margin and the names store the page publishes its references' names to, as
- *  the app's shell holds it (`app.tsx`'s `ShellProviders`). Each caller puts its own router
- *  around it. */
+ *  the app's shell holds it (`app.tsx`'s `ShellProviders`), and the watch of the reader's acts
+ *  since the address was followed that the issue page's root starts above its read
+ *  (`IssueOutlinePage.tsx`'s `FollowingReaderActsProvider`). That watch reads the router's
+ *  location, so each caller puts its own router around it. */
 export function AppProviders({
   children,
   client,
@@ -91,7 +93,9 @@ export function AppProviders({
     <QueryClientProvider client={client}>
       <KeymapProvider>
         <MarginProvider>
-          <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+          <FollowingReaderActsProvider>
+            <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+          </FollowingReaderActsProvider>
         </MarginProvider>
       </KeymapProvider>
     </QueryClientProvider>

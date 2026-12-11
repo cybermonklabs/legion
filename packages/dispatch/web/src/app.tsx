@@ -1,3 +1,14 @@
+import { armHandOff } from "@legion/design/components/focus-place";
+import { armBarFor } from "@legion/design/components/narrow-bar";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import {
+  appKeymap,
+  type KeyBindingDescription,
+  MOD_KEY_LABEL,
+  useKeymap,
+} from "@legion/design/shell/keymap";
+import { focusPageMain } from "@legion/design/shell/roving";
+import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -21,7 +32,6 @@ import {
   useNavigationType,
   useRoutes,
 } from "react-router-dom";
-
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -47,14 +57,16 @@ import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
+import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
-  type MarginDrawerPage,
   MarginSlotProvider,
+  useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
@@ -78,13 +90,6 @@ import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
-import { KeymapProvider } from "./features/shell/KeymapProvider";
-import {
-  appKeymap,
-  type KeyBindingDescription,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
@@ -93,29 +98,17 @@ import {
   SignInChannel,
   type UnsentChange,
 } from "./features/shell/sign-in-channel";
+import { useKeyboardFit } from "./features/shell/useKeyboardFit";
+import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "./features/shell/useDialog";
-import { useKeyboardFit } from "./features/shell/useKeyboardFit";
-import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
+} from "./features/shell/viewport-queries";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
-import { KeptWrites } from "./features/writes/KeptWrites";
-import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
-import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
-import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
-import { type Write, writesOf } from "./features/writes/write-store";
-import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
-import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
-import { rumTracking } from "./lib/rum";
-import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
-import { pagePaperBg } from "./theme/classes";
+import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "@legion/design/hooks/useFootInset";
 import {
   backdrop50,
   badgeBlocking,
@@ -144,15 +137,23 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
-  shellLeftRailInset,
-  shellMainInset,
-  shellRightRailInset,
   skeletonBg,
   statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
-} from "./theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { KeptWrites } from "./features/writes/KeptWrites";
+import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
+import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
+import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
+import { type Write, writesOf } from "./features/writes/write-store";
+import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { rumTracking } from "./lib/rum";
+import { ROUTES } from "./route-data";
+import { ROUTE_COMPONENTS } from "./route-table";
+import { pagePaperBg } from "./theme/classes";
+import { shellLeftRailInset, shellMainInset, shellRightRailInset } from "./theme/shell-classes";
 
 type ScreenHandle = { screen: BrowserScreen };
 
@@ -607,23 +608,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // so does every move to another issue. Leaving the issue forgets it in the same render, so
   // coming back to it - by a link or by Back - finds it closed, as a load does.
   const detailsIssue = parseIssuePath(location.pathname)?.key;
-  const [detailsFor, setDetailsFor] = useState<string | undefined>(undefined);
-  if (detailsFor !== undefined && detailsFor !== detailsIssue) setDetailsFor(undefined);
-  // What the new page's root hands Details: its words and its address rule
-  // (`features/issue-page/drawer-page.ts`), so that this file imports neither.
-  const [drawerPage, setDrawerPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const detailsDrawer = useMemo<MarginDrawer | undefined>(
-    () =>
-      issueFrame
-        ? {
-            open: detailsFor !== undefined && detailsFor === detailsIssue,
-            page: drawerPage,
-            setOpen: (open: boolean) => setDetailsFor(open ? detailsIssue : undefined),
-            setPage: setDrawerPage,
-          }
-        : undefined,
-    [detailsFor, detailsIssue, drawerPage, issueFrame]
-  );
+  const drawerState = useMarginDrawerState(detailsIssue);
+  const detailsDrawer = issueFrame ? drawerState : undefined;
   // The shell reserves a gutter for a rail only where that rail exists. The collapsed-margin
   // rail exists only where the route has a margin, so it is reserved from exactly the answer
   // `features/margin/Margin.tsx` renders from; two answers that disagree leave 80 px of
@@ -731,13 +717,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
+  // The status corner is the one float of the foot's status layer (`@legion/design/hooks/useFootInset` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
   // top layer's floats keep clear of the whole corner rather than sit over the pending-writes
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
-  const isFirstRender = useRef(true);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -766,7 +751,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
-  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
+  // Each binding says what it does to the reader (`effect`, `@legion/design/shell/keymap`): every
   // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
   // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
   // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
@@ -867,7 +852,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
-      run: () => setSidebarHidden(!sidebarHidden),
+      run: () => {
+        const focused = document.activeElement;
+        const region = workspace.area.current?.parentElement;
+        // This shortcut can disable the focused workspace control without changing the viewport.
+        if (workspace.shown && focused !== null && region?.contains(focused)) {
+          armHandOff(focused, region);
+        }
+        // A bar action this narrows into More keeps the focus there, as the reader's own act
+        // (`armBarFor`); the module doc of `components/focus-place.ts` states the rule.
+        armBarFor(focused);
+        setSidebarHidden(!sidebarHidden);
+      },
       // Below `xl` the sidebar is a sheet with its own Menu control, and the preference is inert;
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
@@ -882,7 +878,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-margin",
           keys: "Shift+M",
           label: "Toggle margin",
-          run: () => setMarginHidden(!marginHidden),
+          run: () => {
+            // As the sidebar's toggle above arms the bar (`armBarFor`).
+            armBarFor(document.activeElement);
+            setMarginHidden(!marginHidden);
+          },
           // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
           // preference only from `xl`, so a toggle there would change nothing on screen and flip
           // it for later.
@@ -894,7 +894,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
         },
   ]);
   const login = user.login;
@@ -950,23 +950,30 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   //
   // Whether the page is asking the other tabs what a sign-out would discard there.
   const [askingTabs, setAskingTabs] = useState(false);
-  // Tabs within the same issue manage their own focus (roving tabindex); only a
-  // genuine page change — a different issue, or a different top-level route —
-  // should move focus to the main region.
+  // Track each page identity with its router entry, so another tab's stored preference cannot
+  // trigger a landing at an unchanged location. The module doc of `components/focus-place.ts`
+  // gives the focus rule.
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
+  // A page's own replacement of its address that goes on with a following whose landing had
+  // ended lands nowhere (`continuesExpiredFollowing`); Back and Forward to that entry, and every
+  // other move, land as any page change does. The same module doc says why.
+  const continuesExpired = replaced && continuesExpiredFollowing(location);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
+  const previousPage = useRef(pageIdentity);
+  const previousLocation = useRef(location.key);
   useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      return;
-    }
+    const pageChanged = previousPage.current !== pageIdentity;
+    const navigated = previousLocation.current !== location.key;
+    previousPage.current = pageIdentity;
+    previousLocation.current = location.key;
+    if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
-    mainRef.current?.focus();
-  }, [pageIdentity]);
+    if (continuesExpired) return;
+    focusPageMain(mainRef.current);
+  }, [continuesExpired, location.key, pageIdentity, workspace.shown]);
 
   const navigation = (
     <NavigationContents
@@ -1030,7 +1037,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         </a>
         {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
             cannot keep for a reload above the connection pill. It is a float of the foot's status
-            layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
+            layer (`@legion/design/hooks/useFootInset` lists the foot's layers and the elements in each): it
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
@@ -1205,7 +1212,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             hover (R6). Outside the frame, on a page that does not fill the screen, `main`
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
             column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
-            `hooks/useFootInset.ts` says why). */}
+            `@legion/design/hooks/useFootInset` says why). */}
         <main
           className={
             issueFrame
@@ -1220,6 +1227,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           ref={mainRef}
           tabIndex={-1}
         >
+          <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
               {dashboardPage}

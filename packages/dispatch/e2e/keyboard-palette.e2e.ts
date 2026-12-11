@@ -685,7 +685,7 @@ test("a row whose control has gone since the palette opened does nothing", async
   }
 });
 
-// `$mod` is Cmd on a Mac and Control elsewhere (`matchesCombo`, web/src/features/shell/keymap.ts).
+// `$mod` is Cmd on a Mac and Control elsewhere (`@legion/design/shell/keymap#matchesCombo`).
 // A Mac's text field keeps Control+K, which deletes to the end of the line, so under a Mac's user
 // agent Control+K in the Inbox's search box opens no bar and the box keeps the focus, and Cmd+K
 // opens the bar. The app reads the Mac from the page's user agent (`IS_MAC`), so this row sets

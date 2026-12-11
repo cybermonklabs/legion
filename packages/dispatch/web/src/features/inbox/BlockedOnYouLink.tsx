@@ -6,12 +6,12 @@
  * needs only the rule imports it without this component. Only the project page
  * (`ProjectPage.tsx`) draws this.
  */
+
+import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "@legion/design/theme/classes";
+import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { InboxRow } from "../../api/types";
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
-import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { waitingOnYou } from "./BlockedOnYou";
 
 /** The project page's `Blocked on you · N` pill, linking to the Inbox: the reader's own

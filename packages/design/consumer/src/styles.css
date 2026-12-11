@@ -1,0 +1,6 @@
+@import "tailwindcss";
+@import "@legion/design/css/theme.css";
+
+[data-consumer] {
+  font-family: "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", sans-serif;
+}

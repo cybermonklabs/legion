@@ -1,20 +1,21 @@
-import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
-import { useMemo } from "react";
-import { Link } from "react-router-dom";
-import type { UserState } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
-import { StatusPill } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
-import type { LayoutColumns } from "../../components/table-layout";
-import { issueNumber, issueProject } from "../../lib/issue-key";
-import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
+import "@legion/design/components/table-meta";
+import { AttentionBadge } from "@legion/design/components/Badge";
+import { StatusPill } from "@legion/design/components/Pill";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import type { LayoutColumns } from "@legion/design/components/table-layout";
+import { checkboxAccent, textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ColumnDef, FilterFn } from "@tanstack/react-table";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
+import { Link } from "react-router-dom";
+import type { UserState } from "../../api/types";
+import { issueNumber, issueProject } from "../../lib/issue-key";
+import { compareTimestamps } from "../../lib/timestamps";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
@@ -41,25 +42,31 @@ import {
 import { LabelsGroup } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 
-declare module "@tanstack/react-table" {
-  interface ColumnMeta<TData extends RowData, TValue> {
-    /** A facet value as the reader sees it. */
-    show?: (value: string) => string;
-    /** The facet values in the order the filter lists them; by count when absent. */
-    order?: readonly string[];
-    /** The values the filter offers whatever the loaded rows hold. */
-    always?: readonly string[];
-    /** Filter by typed text instead of picking values: for a column of free text. */
-    text?: boolean;
-    /** A column of counts: its header's words stand at its right edge, over its numbers, and
-     *  wrap rather than be cut (`DataTable`'s header). */
-    numeric?: boolean;
-    /** A header whose words wrap onto a second line rather than be cut, in a column narrower
-     *  than its words on one line. */
-    wrap?: boolean;
-    /** The types for the declaration's own parameters, which it does not otherwise use. */
-    value?: [TData, TValue];
-  }
+/** Whether every issue of the table's listing is in (`ListingRead.allIn`), which `IssuesTable`
+ *  provides: the one channel its Queue cells, its rows' Start next and its selection bar read,
+ *  and the one place the rule of what waits for it is written. A listing read in pages draws its
+ *  first page while its whole read is out, and until that read is in nothing answers over part of
+ *  the listing as if over all of it:
+ *  - a view that sorts, filters, searches, groups, narrows the rows any other way or shows a page
+ *    past the rows in draws no row, and every sort and filter says it waits (`IssuesTable`,
+ *    `ISSUE_ROWS_WAIT`);
+ *  - nothing counts the rows: the status bar, the pager, the filters' counts;
+ *  - no Queue cell draws a place and no row draws Start next: a queue counted over part of the
+ *    listing would name the wrong head, and the rows would gain or lose the button when the rest
+ *    arrives;
+ *  - the selection bar draws no "Select all N matching", which counts the rows the filters match,
+ *    and its Start next, which places issues in Legion's whole queue, says it waits and cannot be
+ *    pressed. */
+export const AllInContext = createContext(true);
+
+/** A row's place in Legion's queue, drawn once every issue is in (`AllInContext`). */
+function QueuePlace({ place }: { readonly place: number | undefined }): ReactNode {
+  const allIn = useContext(AllInContext);
+  return !allIn || place === undefined ? null : (
+    <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
+      #{place}
+    </span>
+  );
 }
 const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
   matchesFilters(row.original, [{ id, value }]);
@@ -119,14 +126,7 @@ const renderings = (
     accessorFn: (item) => item.queue,
     sortUndefined: "last",
     sortDescFirst: false,
-    cell: ({ getValue }) => {
-      const place = getValue<number | undefined>();
-      return place === undefined ? null : (
-        <span className="font-semibold tabular-nums" title="Legion starts issues in this order">
-          #{place}
-        </span>
-      );
-    },
+    cell: ({ getValue }) => <QueuePlace place={getValue<number | undefined>()} />,
   },
   key: {
     header: "Key",

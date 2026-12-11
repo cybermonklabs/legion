@@ -1,9 +1,10 @@
+import { useTooltips } from "@legion/design/components/surface";
+import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useState } from "react";
-
 import type { Subscriber } from "../../api/types";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { pageLabelChip } from "../../theme/classes";
-import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { Timestamp } from "../refs/Timestamp";
@@ -37,6 +38,9 @@ export interface SubscribedAgentsProps {
  * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) the session's own id is no
  * tooltip, and a subscription wider than this owner says so in the page's words in place of
  * "via" and its topic, because a disabled Unsubscribe raises no tooltip that could say why.
+ *
+ * Each row's session id keys its Details keeper item (`data-details-property`); see the module
+ * doc of `components/focus-place.ts`.
  */
 export function SubscribedAgents({
   onUnsubscribe,
@@ -66,6 +70,7 @@ export function SubscribedAgents({
         {subscribers.map((subscriber) => (
           <li
             className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
+            data-details-property={`subscriber:${subscriber.session_id}`}
             key={subscriber.session_id}
           >
             <span title={tooltips ? subscriber.session_id : undefined}>

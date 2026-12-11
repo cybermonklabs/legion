@@ -1,6 +1,5 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import type { KeyboardEvent } from "react";
-
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 
 /** The keys that only move the focus or the caret, which a send's hold on the composer lets
  *  through: the reader can still move about the draft, and leave the composer by keyboard. */

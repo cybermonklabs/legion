@@ -1,16 +1,16 @@
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
-import type { PriorityRow } from "../../api/types";
 import {
   DataTable,
   DataTableGroupRow,
   type DataTableNames,
   type RowNoun,
   useDataTable,
-} from "../../components/DataTable";
-import type { PagerOptions } from "../../components/Pager";
-import { useTableLayout } from "../../components/table-layout";
+} from "@legion/design/components/DataTable";
+import type { PagerOptions } from "@legion/design/components/Pager";
+import { useTableLayout } from "@legion/design/components/table-layout";
+import { textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import type { PriorityRow } from "../../api/types";
 import { useTableAddress } from "../../lib/page-address";
-import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
@@ -94,7 +94,7 @@ const ROW_TEXTS: readonly EditedText[] = ["description"];
  * Its groups, in this order, each on a line of its own: Toolbar (search, filters, columns and New
  * priority), Kept texts (the reader's texts kept for rows the view leaves out,
  * `ChangedMeanwhile`) and Table (the rows, in their own box that scrolls sideways with its key
- * columns pinned at the left, the data-table exception of the Layout rule in `web/src/AGENTS.md`,
+ * columns pinned at the left, the data-table exception of the Layout rule in `packages/design/AGENTS.md`,
  * then the pager).
  */
 export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): ReactNode {

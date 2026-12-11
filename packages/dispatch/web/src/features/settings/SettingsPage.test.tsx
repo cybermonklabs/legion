@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
@@ -78,7 +78,7 @@ const SECTION_TOP_UNDER_GRANTS = 1300;
 
 /** The page's layout and its own scroll. happy-dom lays nothing out and scrolls nothing, so the
  *  rectangle the placement measures and the page's scroll are stated here: Settings brings the
- *  section into view through `placeInView` (`features/doc/readers-place.ts`), which measures
+ *  section into view through `placeInView` (`@legion/design/shell/readers-place`), which measures
  *  what the browser's own `scrollIntoView()` would do and writes it through the page's
  *  `scrollBy`. `placements` is where each of those writes left the page. */
 function installPageLayout(): { placements: number[]; restore: () => void } {

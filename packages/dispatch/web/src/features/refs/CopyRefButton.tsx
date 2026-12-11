@@ -1,6 +1,5 @@
+import { CopyButton } from "@legion/design/components/CopyButton";
 import type { ReactNode } from "react";
-
-import { CopyButton } from "../../components/CopyButton";
 import { buildDispatchReference, type DispatchReferenceRoute } from "./routes";
 
 /** Matches the copy-reference control inside a row or card, for a keymap that clicks it. */

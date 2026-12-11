@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import { onFakeClock, realClock, settle, tick } from "@legion/design/testing/fake-clock";
 import {
   onlineManager,
   QueryClient,
@@ -7,8 +8,6 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
-import { onFakeClock, realClock, settle, tick } from "../__tests__/fake-clock";
 import { REQUEST_DEADLINE_MS } from "./client";
 import { DispatchQueryClient, waitingForPausedReads } from "./query-client";
 import { readWithinBound, useListReadBound, useReadBound } from "./read-bound";

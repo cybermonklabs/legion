@@ -1,6 +1,5 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import type { KeyboardEvent } from "react";
-
-import { inputMethodKey } from "./inputMethodKey";
 
 /**
  * The one key rule of every Dispatch text box: Ctrl/Cmd+Enter sends or saves, and Enter alone
