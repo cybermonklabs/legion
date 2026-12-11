@@ -439,9 +439,9 @@ function verdictOf(reading: Reading, expected: Expected) {
   };
 }
 
-/** Waits until the surface `read` reads holds every phrase the row keeps, which the writers'
- *  updates bring each surface in their own time, then asserts all of `expected` of it. A surface
- *  that never holds them fails naming what it last read. */
+/** Waits until one reading holds every required phrase, no forbidden phrase and no rule when
+ *  requested. Each surface receives the writers' updates in its own time; a surface that never
+ *  reaches the full expected state fails naming what it last read. */
 async function expectSurface(
   what: string,
   read: () => Promise<Reading>,
@@ -454,20 +454,19 @@ async function expectSurface(
         async () => {
           const reading = await read();
           last = reading.text;
-          return verdictOf(reading, expected).missing;
+          return verdictOf(reading, expected);
         },
-        { message: `${what} holds ${expected.has.join(", ")}` }
+        { message: `${what} meets the full expected state` }
       )
-      .toEqual([]);
+      .toEqual({
+        missing: [],
+        present: [],
+        ...(expected.rule === false ? { rule: false } : {}),
+      });
   } catch (error) {
     if (error instanceof Error) error.message += `\n${what} last read ${JSON.stringify(last)}`;
     throw error;
   }
-  expect(verdictOf(await read(), expected), what).toEqual({
-    missing: [],
-    present: [],
-    ...(expected.rule === false ? { rule: false } : {}),
-  });
 }
 
 /** Asserts `expected` of every surface: each writer's editor, the stored Markdown of each
