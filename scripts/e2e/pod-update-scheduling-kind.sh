@@ -32,6 +32,8 @@ check=prerequisites
 started=$SECONDS
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 export GOCACHE=$work/cache/go-build GOMODCACHE=$work/cache/go-mod
+# The EXIT trap removes $work; Go otherwise makes its module cache read-only.
+export GOFLAGS=-modcacherw
 mkdir -p "$GOCACHE" "$GOMODCACHE"
 note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }

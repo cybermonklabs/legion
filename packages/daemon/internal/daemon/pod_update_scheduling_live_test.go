@@ -106,15 +106,13 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		slowSteps: []map[string]any{}, snapshots: []map[string]any{}}
 	r.logger = slog.New(slog.NewJSONHandler(r.log, nil))
 	dir := filepath.Join(r.work, "configuration")
-	path := writeBurstableLiveConfig(t, dir, schedulingProject, "0.0.0.0", os.Getenv("LEGION_E2E_IMAGE"),
-		os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT"), schedulingResources)
+	path := writeBurstableLiveConfig(t, dir, schedulingProject, os.Getenv("LEGION_E2E_STREAM_HOST"),
+		os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT"), schedulingResources)
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.PostgresDSN = os.Getenv("LEGION_E2E_STORE_DSN")
-	cfg.DaemonURL = "http://" + net.JoinHostPort(os.Getenv("LEGION_E2E_STREAM_HOST"), "13370")
-	cfg.AdvertiseHost = os.Getenv("LEGION_E2E_STREAM_HOST")
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	cfg.PodUpdateGrace = schedulingGrace
 	cfg.WorkerWakesPerMinute = 0

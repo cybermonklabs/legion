@@ -39,6 +39,8 @@ Boot still builds the actual Sandbox runtime, binds its launch-round, replacemen
 The wrapper delegates the optional pod, workspace and act-reading interfaces.
 Only the no-process-hold variant deliberately omits `IssuePodReplacer`.
 
+The driver writes the script's `LEGION_E2E_STREAM_HOST` into `bind` and `daemon_url`, so the worker stream and HTTP API use the daemon host's reachable address.
+
 Postgres, the outbox, supervisor machines, NATS, the runtime, Agent Sandbox's controller, gVisor pods, launchers, worker shims and clocks are real.
 The driver independently reads the API server to confirm each issue pod's UID and `gvisor` RuntimeClass.
 The small public repository `octocat/Hello-World` is cloned by actual workspace provisioning.
@@ -221,3 +223,4 @@ A failed control must still print its named missing-ask, decision or hold-crossi
 The evidence keeps each case's driver output, actual daemon JSON log, independent claim snapshots, captured enqueue rows and publication times, runtime-call intervals and cohort report input.
 On failure it also keeps the cluster dump.
 The script deletes its cluster, containers, archive trees, binaries and caches on exit.
+The script sets `GOFLAGS=-modcacherw` so Go leaves the module cache writable for the EXIT trap to remove.
