@@ -4,6 +4,7 @@ import {
   badgeOf,
   keptRewrite,
   openSurface,
+  PICTURE_URL,
   QUESTION,
   REWRITTEN,
   rewriteRule,
@@ -14,7 +15,19 @@ import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, test } from "./test";
+
+// The rewrite fixtures contain an image; keep its load independent of external DNS.
+test.beforeEach(async ({ page }) => {
+  await page.route(PICTURE_URL, (route) =>
+    route.fulfill({
+      body: Buffer.from(ONE_PIXEL_PNG, "base64"),
+      contentType: "image/png",
+      status: 200,
+    })
+  );
+});
 
 for (const width of [1280, 390]) {
   for (const position of ["top", "partway"] as const) {
@@ -237,6 +250,8 @@ test("rewriting and toggling the original wording leave the reader's place alone
     rewriteRule(await keptRewrite(seeded.askId, (question) => question.replace(QUESTION, longer))),
   ]);
   const hand = await openSurface(page, "reading pane", seeded);
+  const picture = hand.question.getByRole("img", { name: "Flip rate" });
+  await expect(picture).toHaveJSProperty("naturalWidth", 1);
   const badge = badgeOf(hand.frame);
   await hand.grab();
   const questionBefore = await hand.question.evaluate(
@@ -244,6 +259,7 @@ test("rewriting and toggling the original wording leave the reader's place alone
   );
   await page.keyboard.press("r");
   await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
+  await expect(picture).toHaveJSProperty("naturalWidth", 1);
   await frameAndTask(page);
   const questionAfter = await hand.question.evaluate(
     (element) => element.getBoundingClientRect().top
@@ -298,6 +314,10 @@ test("a later reply preserves Answer after a rewrite @firefox @webkit", async ({
   await page.keyboard.press("r");
   await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
   await expect(hand.question).toContainText(longer);
+  await expect(hand.question.getByRole("img", { name: "Flip rate" })).toHaveJSProperty(
+    "naturalWidth",
+    1
+  );
   await frameAndTask(page);
   const pane = inboxPane(page);
   const answer = pane.locator(`[data-ask-card="${seeded.askId}"] [data-ask-action]`);

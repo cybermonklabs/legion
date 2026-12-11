@@ -59,15 +59,19 @@ function column(contentHeight = 1000, withTurn = true) {
     }) as DOMRect;
   form.getBoundingClientRect = () =>
     ({ top: 400 + growth - scroll, bottom: 500 + growth + formGrowth - scroll }) as DOMRect;
+  let headerResized: (() => void) | undefined;
   const observed = new Set<Element>();
   globalThis.ResizeObserver = class {
+    private readonly fire: () => void;
     constructor(callback: ResizeObserverCallback) {
-      resized = () => {
+      this.fire = () => {
         notices += 1;
         callback([], this as unknown as ResizeObserver);
       };
     }
     observe(element: Element) {
+      if (element === header) headerResized = this.fire;
+      else resized = this.fire;
       observed.add(element);
     }
     unobserve(element: Element) {
@@ -89,6 +93,9 @@ function column(contentHeight = 1000, withTurn = true) {
     growHeader(amount: number) {
       growth += amount;
       headerGrowth += amount;
+    },
+    settleHeader() {
+      if (observed.has(header)) headerResized?.();
     },
     growAboveThread(amount: number) {
       growth += amount;
@@ -146,6 +153,9 @@ test("a reply after a question change uses the reader's new answer position", ()
   const c = column();
   try {
     c.growHeader(49);
+    c.settleHeader();
+    expect(c.notices()).toBe(1);
+    expect(c.scroll()).toBe(0);
     c.grow(80);
     expect(c.scroll()).toBe(80);
   } finally {
@@ -153,6 +163,17 @@ test("a reply after a question change uses the reader's new answer position", ()
   }
 });
 
+test("a reply concurrent with question growth holds the full movement", () => {
+  const c = column();
+  try {
+    c.growHeader(24);
+    c.grow(80);
+    c.settleHeader();
+    expect(c.scroll()).toBe(104);
+  } finally {
+    c.stop();
+  }
+});
 test("a waiting line above the thread does not move the answer", () => {
   const c = column();
   try {

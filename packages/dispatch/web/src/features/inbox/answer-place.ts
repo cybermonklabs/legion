@@ -13,7 +13,6 @@ export function keepAnswerPlace(
   spacer: HTMLElement
 ): () => void {
   let top = 0;
-  let headerBottom = 0;
   let visible = false;
   let readerActing = false;
   let releaseAction = 0;
@@ -21,7 +20,6 @@ export function keepAnswerPlace(
     const port = scroller.getBoundingClientRect();
     const answer = form.getBoundingClientRect();
     top = answer.top - port.top;
-    headerBottom = header.getBoundingClientRect().bottom - port.top + scroller.scrollTop;
     visible = answer.bottom > port.top + scroller.clientTop && answer.top < port.bottom;
   };
   const check = () => {
@@ -31,10 +29,7 @@ export function keepAnswerPlace(
     }
     if (theReaderIsScrolling()) return;
     const port = scroller.getBoundingClientRect();
-    // Question changes belong to the reader; do not undo them when a later reply arrives.
-    const headerMoved =
-      header.getBoundingClientRect().bottom - port.top + scroller.scrollTop - headerBottom;
-    const moved = form.getBoundingClientRect().top - port.top - top - headerMoved;
+    const moved = form.getBoundingClientRect().top - port.top - top;
     if (visible && moved !== 0) {
       // A short card has no scroll range. Add only the room the correction needs, after the
       // answer, so neither the answer nor the thread changes its own layout.
@@ -95,12 +90,15 @@ export function keepAnswerPlace(
     }
   });
   baseline.observe(card, options);
+  const headerSize = new ResizeObserver(take);
+  headerSize.observe(header);
   scroller.addEventListener("scroll", take, { passive: true });
   const releaseScroll = watchTheReadersScroll((scrolled) => {
     if (scrolled) take();
     else check();
   });
   return () => {
+    headerSize.disconnect();
     baseline.disconnect();
     changes.disconnect();
     sizes.disconnect();
