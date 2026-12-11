@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,11 +56,20 @@ func forcedName(start SessionConsumerStart, _ string) string { return start.Name
 
 // forcedPull pulls the consumer a call answered as start, for sessionID, once its info shows a
 // leader. A registration can answer a candidate before its members apply the assignment, so a
-// read starts on that fact, not on the registration's answer.
+// read starts on that fact, not on the registration's answer. An INFO sent across the consumer's
+// election can draw no answer, so each send waits at most storedMessageWait, the bus's own wait for
+// a request that carries no deadline, inside ctx: an unanswered send ends alone and the shared
+// wait reads again, while ctx, every caller's testwait.Context, keeps its give-up. A read whose
+// send or ctx ended reads no leader.
 func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
 	t.Helper()
 	testwait.Until(t, "consumer "+start.Name+" to have a leader", func() (string, bool) {
-		info, err := consumers.info(ctx, start.Name)
+		attempt, cancel := clock.WithShownTimeout(clock.Real(), ctx, storedMessageWait)
+		info, err := consumers.info(attempt, start.Name)
+		if err == nil {
+			err = attempt.Err()
+		}
+		cancel()
 		return fmt.Sprintf("info %+v, error %v", info, err), err == nil && consumerLed(consumers, info)
 	})
 	return consumers.Pull(ctx, sessionID, start.Name)

@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
@@ -88,8 +89,14 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 		t.Fatalf("remove %s from outside: %v", name, err)
 	}
 	ctx := testnats.Context(t)
+	// Keep legacy ConsumerInfo's five-second per-send wait, inside the unchanged shared context.
 	testwait.Until(t, "the cluster to answer that consumer "+name+" is gone", func() (error, bool) {
-		_, err := js.ConsumerInfo(Stream, name, natsgo.Context(ctx))
+		attempt, cancel := clock.WithShownTimeout(clock.Real(), ctx, 5*time.Second)
+		_, err := js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+		if ended := attempt.Err(); ended != nil {
+			err = ended
+		}
+		cancel()
 		return err, errors.Is(err, natsgo.ErrConsumerNotFound)
 	})
 }
@@ -514,8 +521,14 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	if got.start.Name != fresh {
 		t.Fatalf("the registration answered %s, want the fresh candidate %s", got.start.Name, fresh)
 	}
+	// An unanswered INFO ends only its send, at the legacy client's five seconds or readCtx's end.
 	testwait.Until(t, "the held candidate "+held+" to be applied after the release", func() (error, bool) {
-		_, err := js.ConsumerInfo(Stream, held, natsgo.Context(readCtx))
+		attempt, cancel := clock.WithShownTimeout(clock.Real(), readCtx, 5*time.Second)
+		_, err := js.ConsumerInfo(Stream, held, natsgo.Context(attempt))
+		if ended := attempt.Err(); ended != nil {
+			err = ended
+		}
+		cancel()
 		return err, err == nil
 	})
 	if current, _, retired := forcedSelection(t, readCtx, r.conn, s.id); current != fresh || !slices.Contains(retired, held) {
