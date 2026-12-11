@@ -73,8 +73,9 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
-	// ScopeIssueCreate is read before the sign-in and exchange flows can grant it. Keeping its
-	// word separate from ConsentableScopes lets resource servers deploy before those writers.
+	// ScopeIssueCreate lets a Dispatch sign-in create issues within its existing project access,
+	// without granting person or bypassing the P0 rules. Its grant does not depend on Dispatch's
+	// default-off DISPATCH_ISSUE_CREATE_SCOPE enforcement setting.
 	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
@@ -357,16 +358,18 @@ const (
 // order a page lists them. ScopePerson lets the token act as its person on the routes a
 // person's own credential reaches, and ScopeP0 lets it make work P0: set P0, or move, clear or
 // file work under a P0 issue. Dispatch's page starts ScopeP0 unticked, so a sign-in holds it only
-// where its person ticks it. Every other word is outside the set, Dispatch's approve first: it
-// settles what only the person settles, so no token traded from a Dispatch sign-in holds it. The
+// where its person ticks it. ScopeIssueCreate lets it create issues within its existing project
+// access, without granting ScopePerson or bypassing P0 rules, regardless of Dispatch's
+// issue-creation enforcement setting. Every other word is outside the set, Dispatch's approve
+// first: it settles what only the person settles, so no token traded from a Dispatch sign-in
+// holds it. The
 // one broker token that holds approve is the approve capability's, which the broker mints and
 // holds itself for a person's own sign-in (oauth.Provider.grantApprove), and which no Dispatch
 // sign-in is traded for.
 //
 // It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
 // packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that
-// ask for them hold one writer list. Resource-server readers can accept a scope before this list
-// lets a sign-in grant it (ciphertoken's consentedReadScopes).
+// ask for them hold one list.
 var ConsentableScopes = contracts.DispatchSignInScopes
 
 // Consentable reports whether word is one of ConsentableScopes.

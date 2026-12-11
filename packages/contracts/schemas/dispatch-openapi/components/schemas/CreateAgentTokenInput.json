@@ -9,6 +9,7 @@
           "person",
           "approve",
           "p0",
+          "issue-create",
           "read"
         ],
         "type": "string"

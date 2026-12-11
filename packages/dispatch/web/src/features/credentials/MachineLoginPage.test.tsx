@@ -264,6 +264,46 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
   }
 });
 
+test("a Dispatch sign-in requesting only issue-create offers and approves only Create issues", async () => {
+  const user = userEvent.setup();
+  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(
+    machineRecord({ dispatch_scopes: ["issue-create"] })
+  );
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+    credential_id: "cred-9",
+    state: "approved",
+  });
+
+  try {
+    renderPage();
+    await user.click(screen.getByLabelText("Code shown on the machine"));
+    await user.paste("abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+
+    const createIssues = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Create issues",
+    });
+    expect(createIssues.checked).toBe(true);
+    expect(screen.queryByRole("checkbox", { name: "Act as you" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Set P0" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(approveCredentialRecord).toHaveBeenCalledWith(
+        "req-2",
+        { code: "ABCD-1234", scopes: ["issue-create"] },
+        keyedAttempt
+      )
+    );
+  } finally {
+    cleanup();
+    lookupMachineCredential.mockRestore();
+    getMachineLogins.mockRestore();
+    approveCredentialRecord.mockRestore();
+  }
+});
+
 test("an approved Dispatch sign-in names the scopes Approve sent, not the ones it asked", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });

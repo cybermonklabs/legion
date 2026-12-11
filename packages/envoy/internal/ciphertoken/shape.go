@@ -78,8 +78,8 @@ const (
 // anything else would read as an ordinary token whose scope a reader of ordinary tokens ignores.
 //
 // A consented token is consented.go's: it names its person and its sign-in, no service, no read
-// and no cut, and each scope word is in consentedReadScopes. Its projects are read under its
-// person scope.
+// and no cut, and each scope word is in oauthwire.ConsentableScopes. Its projects are read under
+// its person scope.
 //
 // A token that names no person and is no read-only token — a job's, or an account entry's naming
 // no person — holds no OAuth scope at all, since the broker grants neither one, and no cut, since

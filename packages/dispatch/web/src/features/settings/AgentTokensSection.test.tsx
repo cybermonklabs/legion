@@ -328,12 +328,13 @@ const LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   person: "Act as you",
   approve: "Approve and control credentials",
   p0: "Set P0",
+  "issue-create": "Create issues",
   read: "Read only",
 };
 
 /** Each word the mint form offers, by the label of its box, in the form's order. */
 const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
-  ["person", "approve", "p0", "read"] as const
+  ["person", "approve", "p0", "issue-create", "read"] as const
 ).map((scope) => [scope, LABELS[scope]] as const);
 
 /** The Set P0 box for `subject`, or null where none is drawn: the box is drawn only once whoami
@@ -347,12 +348,26 @@ function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
   return screen.findByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
-/** The mint form's boxes drawn now, each with its word, in the form's order. Every box but Set
- *  P0 is drawn from the start, and `box` fails the row where one is missing; Set P0 is drawn
- *  only once whoami names p0, and a form that draws none holds no p0. */
+function issueCreateBox(subject: string): HTMLInputElement | null {
+  return screen.queryByRole<HTMLInputElement>("checkbox", {
+    name: `${LABELS["issue-create"]} (${subject})`,
+  });
+}
+
+function drawnIssueCreateBox(subject: string): Promise<HTMLInputElement> {
+  return screen.findByRole<HTMLInputElement>("checkbox", {
+    name: `${LABELS["issue-create"]} (${subject})`,
+  });
+}
+
+/** The mint form's boxes drawn now, in form order. Set P0 and Create issues appear only once
+ *  whoami names their scopes; every other box must be drawn from the start. */
 function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
-    const drawn = id === "p0" ? setP0Box("new token") : box(label, "new token");
+    const drawn =
+      id === "p0" || id === "issue-create"
+        ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` })
+        : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
   });
 }
@@ -371,6 +386,10 @@ const SETUP: Record<string, readonly DispatchTokenScope[]> = {
   "person,approve": [],
   "person,approve,p0": ["p0"],
   p0: ["p0", "person"],
+  "person,approve,issue-create": ["issue-create"],
+  "person,issue-create": ["approve", "issue-create"],
+  "issue-create": ["issue-create", "person"],
+  "person,approve,p0,issue-create": ["p0", "issue-create"],
   read: ["person", "read"],
   "person,read": ["approve", "read"],
 };
@@ -395,9 +414,11 @@ function renderMintForm(listed: AgentToken[] = []): () => void {
  *  browser, or a failure. */
 type WhoamiAnswer = { readonly scopes: readonly string[] } | "failed";
 
-/** A person at a browser, as a Dispatch with the p0 scope answers one: every scope of a person's
- *  own credential, p0 among them. */
-const NAMES_P0: WhoamiAnswer = { scopes: ["person", "approve", "p0"] };
+/** A browser whoami answer naming person, approve, p0 and issue-create. */
+const NAMES_P0: WhoamiAnswer = { scopes: ["person", "approve", "p0", "issue-create"] };
+
+/** A browser whoami answer naming person, approve and p0, but no issue-create. */
+const NAMES_NO_ISSUE_CREATE: WhoamiAnswer = { scopes: ["person", "approve", "p0"] };
 
 /** The same person, as a build before p0 answers one: the two scopes it knew. */
 const NAMES_NO_P0: WhoamiAnswer = { scopes: ["person", "approve"] };
@@ -427,14 +448,9 @@ function answerWhoami(
   return { asked: () => asked, release: () => gate.resolve() };
 }
 
-// The mint form's state table, one test a row: from the state the row names, the one press it
-// names leaves the boxes holding the result it names. A read-only token holds read alone or beside
-// person and never beside approve or p0, so ticking Read only clears Approve and Set P0, ticking
-// Approve clears Read only and ticks Act as you, and ticking Set P0 clears Read only; clearing Act
-// as you clears Approve and leaves Set P0. No box is ever disabled for these rules: each press is
-// taken, and the other boxes follow it. Whoami names p0 in every row, and a row that holds or
-// presses Set P0 starts once the box is drawn. The rows that submit the form are the tests after
-// this loop.
+// Each row presses one real checkbox and checks the resulting set. Read only excludes Approve,
+// Set P0 and Create issues in both directions; clearing Act as you keeps independent scopes.
+// Whoami names both opt-in scopes, and the row waits for the boxes before its setup presses.
 const STATE_TABLE: readonly {
   state: string;
   holds: readonly DispatchTokenScope[];
@@ -494,6 +510,60 @@ const STATE_TABLE: readonly {
     result: ["p0"],
   },
   { state: "with p0 on alone", holds: ["p0"], press: "p0", result: [] },
+  {
+    state: "at its start (person and approve on)",
+    holds: ["person", "approve"],
+    press: "issue-create",
+    result: ["person", "approve", "issue-create"],
+  },
+  {
+    state: "with read on alone",
+    holds: ["read"],
+    press: "issue-create",
+    result: ["issue-create"],
+  },
+  {
+    state: "with read and person on",
+    holds: ["person", "read"],
+    press: "issue-create",
+    result: ["person", "issue-create"],
+  },
+  {
+    state: "with issue-create on alone",
+    holds: ["issue-create"],
+    press: "read",
+    result: ["read"],
+  },
+  {
+    state: "with person and issue-create on",
+    holds: ["person", "issue-create"],
+    press: "read",
+    result: ["person", "read"],
+  },
+  {
+    state: "with person, approve, p0 and issue-create on",
+    holds: ["person", "approve", "p0", "issue-create"],
+    press: "read",
+    result: ["person", "read"],
+  },
+  {
+    state: "with person, approve and issue-create on",
+    holds: ["person", "approve", "issue-create"],
+    press: "person",
+    result: ["issue-create"],
+  },
+  {
+    state: "with person, approve, p0 and issue-create on",
+    holds: ["person", "approve", "p0", "issue-create"],
+    press: "person",
+    result: ["p0", "issue-create"],
+  },
+  {
+    state: "with issue-create on alone",
+    holds: ["issue-create"],
+    press: "issue-create",
+    result: [],
+  },
 ];
 
 for (const row of STATE_TABLE) {
@@ -505,9 +575,8 @@ for (const row of STATE_TABLE) {
     answerWhoami(NAMES_P0);
     const restore = renderMintForm();
     try {
-      if ([...row.holds, row.press, ...row.result].includes("p0")) {
-        await drawnSetP0Box("new token");
-      }
+      await drawnSetP0Box("new token");
+      await screen.findByRole("checkbox", { name: "Create issues (new token)" });
       for (const scope of SETUP[row.holds.join(",")] ?? []) {
         await user.click(box(LABELS[scope], "new token"));
       }
@@ -911,6 +980,168 @@ test("with whoami naming p0, the mint form after a mint with Set P0 ticked is ba
   } finally {
     restore();
     createAgentToken.mockRestore();
+  }
+});
+
+test("whoami can offer Create issues without Set P0, and the mint still starts with person and approve", async () => {
+  answerWhoami({ scopes: ["person", "approve", "issue-create"] });
+  const restore = renderMintForm();
+
+  try {
+    const createIssues = await drawnIssueCreateBox("new token");
+    expect(createIssues.checked).toBe(false);
+    expect(setP0Box("new token")).toBeNull();
+    expect(formHolds()).toEqual(["person", "approve"]);
+  } finally {
+    restore();
+  }
+});
+
+for (const row of [
+  { name: "alone", press: ["person"], scopes: ["issue-create"] },
+  { name: "beside person", press: ["approve"], scopes: ["person", "issue-create"] },
+  { name: "beside person and approve", press: [], scopes: ["person", "approve", "issue-create"] },
+] as const) {
+  test(`the mint form grants issue-create ${row.name} only when ticked, then resets to the unchanged defaults`, async () => {
+    const user = userEvent.setup();
+    answerWhoami(NAMES_P0);
+    const createAgentToken = answerMints();
+    const restore = renderMintForm();
+
+    try {
+      await user.click(await drawnIssueCreateBox("new token"));
+      for (const scope of row.press) await user.click(box(LABELS[scope], "new token"));
+      expect(formHolds()).toEqual([...row.scopes]);
+      await pressNewToken(user, "creator");
+      await waitFor(() =>
+        expect(createAgentToken).toHaveBeenCalledWith(
+          { name: "creator", scopes: [...row.scopes] },
+          keyedAttempt
+        )
+      );
+      await screen.findByText(MINTED);
+      await waitFor(() => expect(formHolds()).toEqual(["person", "approve"]));
+      expect(issueCreateBox("new token")?.checked).toBe(false);
+      expect(setP0Box("new token")?.checked).toBe(false);
+    } finally {
+      restore();
+      createAgentToken.mockRestore();
+    }
+  });
+}
+
+test("a token row removes and restores issue-create by sending the whole set on each checkbox change", async () => {
+  const user = userEvent.setup();
+  answerWhoami(NAMES_P0);
+  const creator: AgentToken = { ...token, scopes: ["person", "approve", "issue-create"] };
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
+    async (id: string, scopes: WritingTokenScope[]) => ({ ...creator, id, scopes })
+  );
+  const restore = renderMintForm([creator]);
+
+  try {
+    const createIssues = await drawnIssueCreateBox("architect");
+    expect(createIssues.checked).toBe(true);
+    await user.click(createIssues);
+    await waitFor(() =>
+      expect(setAgentTokenScopes).toHaveBeenNthCalledWith(
+        1,
+        token.id,
+        ["person", "approve"],
+        keyedAttempt
+      )
+    );
+    await waitFor(() => expect(issueCreateBox("architect")?.checked).toBe(false));
+
+    await user.click(box(LABELS["issue-create"], "architect"));
+    await waitFor(() =>
+      expect(setAgentTokenScopes).toHaveBeenNthCalledWith(
+        2,
+        token.id,
+        ["person", "approve", "issue-create"],
+        keyedAttempt
+      )
+    );
+    await waitFor(() => expect(issueCreateBox("architect")?.checked).toBe(true));
+  } finally {
+    restore();
+    setAgentTokenScopes.mockRestore();
+  }
+});
+
+for (const [state, answer, held] of [
+  ["has not answered", NAMES_P0, true],
+  ["names p0 but no issue-create", NAMES_NO_ISSUE_CREATE, false],
+  ["names neither opt-in scope", NAMES_NO_P0, false],
+  ["failed", "failed", false],
+] as const) {
+  test(`while whoami ${state}, Settings hides Create issues and preserves held issue-create when Approve changes`, async () => {
+    const user = userEvent.setup();
+    const whoami = answerWhoami(answer, { held });
+    const creator: AgentToken = {
+      ...holdsP0,
+      scopes: ["person", "approve", "p0", "issue-create"],
+    };
+    const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
+      async (id: string, scopes: WritingTokenScope[]) => ({ ...creator, id, scopes })
+    );
+    const createAgentToken = answerMints();
+    const restore = renderMintForm([creator]);
+
+    try {
+      await screen.findByRole("cell", { name: "dsp_PlNr5678…" });
+      await waitFor(() => expect(whoami.asked()).toBeGreaterThan(0));
+      expect(issueCreateBox("new token")).toBeNull();
+      expect(issueCreateBox("planner")).toBeNull();
+      await user.click(box(LABELS.approve, "planner"));
+      await waitFor(() =>
+        expect(setAgentTokenScopes).toHaveBeenCalledWith(
+          creator.id,
+          ["person", "p0", "issue-create"],
+          keyedAttempt
+        )
+      );
+      await waitFor(() => expect(box(LABELS.approve, "planner").checked).toBe(false));
+      expect(issueCreateBox("planner")).toBeNull();
+
+      await pressNewToken(user, "default");
+      await waitFor(() =>
+        expect(createAgentToken).toHaveBeenCalledWith(
+          { name: "default", scopes: ["person", "approve"] },
+          keyedAttempt
+        )
+      );
+      await screen.findByText(MINTED);
+      expect(issueCreateBox("new token")).toBeNull();
+      expect(formHolds()).toEqual(["person", "approve"]);
+
+      if (held) {
+        await act(async () => whoami.release());
+        expect((await drawnIssueCreateBox("planner")).checked).toBe(true);
+        expect((await drawnIssueCreateBox("new token")).checked).toBe(false);
+      }
+    } finally {
+      restore();
+      whoami.release();
+      setAgentTokenScopes.mockRestore();
+      createAgentToken.mockRestore();
+    }
+  });
+}
+
+test("a read-only token's row never offers Create issues even when whoami names it", async () => {
+  answerWhoami(NAMES_P0);
+  const reader: AgentToken = { ...token, name: "reader", scopes: ["read", "person"] };
+  const restore = renderMintForm([reader]);
+
+  try {
+    await drawnIssueCreateBox("new token");
+    expect(issueCreateBox("reader")).toBeNull();
+    expect(
+      within(screen.getByRole("list", { name: "What reader may do" })).queryByRole("checkbox")
+    ).toBeNull();
+  } finally {
+    restore();
   }
 });
 

@@ -47,6 +47,7 @@ import {
   ACT_AS_YOU,
   APPROVE,
   type DispatchScopeChoice,
+  ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
 } from "./dispatch-scope-choices";
@@ -90,28 +91,28 @@ const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
 ];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  ISSUE_CREATE,
   READ_ONLY,
 ];
 
-/** `offered` without Set P0: what a row and the mint form offer until Dispatch says the person at
- *  the browser holds `p0` (`offersP0` in `AgentTokensSection`). A build before p0 knows no such
- *  word, and a credential gives no scope it does not hold itself, so a box drawn before then would
- *  be a refusal waiting to happen. */
-function withoutSetP0<Id extends DispatchTokenScope>(
-  offered: readonly DispatchScopeChoice<Id>[]
+/** Offer new scopes only once whoami says the caller holds them: an older server cannot grant
+ *  a scope it does not name. Held scopes stay in the whole set sent by scopesAfterChoice. */
+function offeredScopes<Id extends DispatchTokenScope>(
+  offered: readonly DispatchScopeChoice<Id>[],
+  offersP0: boolean,
+  offersIssueCreate: boolean
 ): readonly DispatchScopeChoice<Id>[] {
-  return offered.filter(({ id }) => id !== "p0");
+  return offered.filter(
+    ({ id }) => (id !== "p0" || offersP0) && (id !== "issue-create" || offersIssueCreate)
+  );
 }
-
-const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
-
-const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
 
 /** What the mint form starts and resets to, matching Dispatch's current default mint:
  *  `person` and `approve`, independent of the scopes a writing token can hold. */
@@ -127,15 +128,11 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
 }
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
- *  Dispatch says the person at the browser holds `p0`, so a change made on a row before then
- *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
- *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
- *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve` or `p0`, since approving and setting P0 are writes, so ticking Read only clears both
- *  and ticking either clears Read only. The server refuses every such pair (400
- *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
- *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
+ *  after them each word of `held` it does not draw, kept as it is. Until whoami names `p0` or
+ *  `issue-create`, a row hides that box but keeps the scope when another box changes.
+ *  Ticking Approve ticks Act as you; clearing Act as you clears Approve but leaves the independent
+ *  Set P0 and Create issues scopes. Read only excludes Approve, Set P0 and Create issues in both
+ *  directions. No box is disabled for these rules: each press is taken, and the others follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -149,10 +146,11 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === "p0") next.delete("read");
+    if (scope === "p0" || scope === "issue-create") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
+      next.delete("issue-create");
     }
   } else {
     next.delete(scope);
@@ -247,17 +245,16 @@ export function AgentTokensSection(): ReactNode {
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
-  // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
-  // while the read has not answered, where it failed, and where a build before p0 answered it, no
-  // box is drawn and the form mints as it did before p0. A failed read says nothing on the page,
-  // since the rest of the section does not need it.
+  // New scope boxes appear only after whoami names their scopes. A pending or failed read
+  // leaves them hidden without preventing the existing token controls from working.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
   const offersP0 = callerScopes.data?.includes("p0") === true;
-  const mintScopes = offersP0 ? MINT_SCOPES : MINT_SCOPES_WITHOUT_P0;
+  const offersIssueCreate = callerScopes.data?.includes("issue-create") === true;
+  const mintScopes = offeredScopes(MINT_SCOPES, offersP0, offersIssueCreate);
+  const writingScopes = offeredScopes(WRITING_SCOPES, offersP0, offersIssueCreate);
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
@@ -455,7 +452,7 @@ export function AgentTokensSection(): ReactNode {
                           )}
                           disabled={token.revoked_at !== null}
                           held={setTokenScopes.isPending}
-                          offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
+                          offered={writingScopes}
                           onChoose={(scopes) =>
                             setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
                           }
@@ -504,8 +501,10 @@ export function AgentTokensSection(): ReactNode {
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
             session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
             P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
-            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. To ask for
-            no scope, run it with <code>--scope none</code>.
+            <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. For issue
+            creation without acting as you on other routes, run it with{" "}
+            <code>--scope issue-create</code>. To ask for no scope, run it with{" "}
+            <code>--scope none</code>.
           </p>
         </div>
       ) : null}
