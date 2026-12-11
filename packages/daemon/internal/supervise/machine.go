@@ -191,6 +191,12 @@ const (
 	SessionLossNotResumedByID SessionLoss = "not-resumed-by-id"
 	// SessionLossClaudeNoFile: a Claude Code claim records a session with no transcript file.
 	SessionLossClaudeNoFile SessionLoss = "claude-no-file"
+	// SessionLossResumeDirectoryUnknown: the runtime refused the Oh My Pi resume, having started
+	// nothing, because the pod it would keep cannot show that its Oh My Pi takes --resume-in-cwd
+	// (runtime.ErrResumeDirectoryUnknown): a pod an earlier release made on another image. Without
+	// the flag the session could run in the directory it was saved in. Nothing of the session was
+	// deleted, and its store still holds it.
+	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
 )
 
 // Claim is one role claim as the supervisor holds and persists it.
@@ -748,12 +754,12 @@ type Claim struct {
 	// in claims.agent_resume_generation.
 	AgentResumeGeneration uint64
 	// ReviewLaunchHead is the head a reviewer's launch gave it (runtime.SpawnSpec.ReviewHead, ""
-	// for a launch given none), and ReviewLaunchGeneration that launch's generation: where the
-	// clone the reviewer's process works in stands, since the launch makes or moves that clone and
-	// nothing moves it while the process runs. spawnSpec sets both for a reviewer, and they reach
-	// the store with the write that records the process the launch started (launchNow), so a
-	// daemon that restarts and re-adopts a live reviewer knows where its clone stands
-	// (reviewHeadHolds). A generation other than the claim's own — 0 on a row whose columns hold
+	// for a launch given none), and ReviewLaunchGeneration that launch's generation: the one
+	// commit the reviewer's process reads (LEGION_REVIEW_HEAD), which nothing changes while the
+	// process runs. spawnSpec sets both for a reviewer, and they reach the store with the write
+	// that records the process the launch started (launchNow), so a daemon that restarts and
+	// re-adopts a live reviewer knows which head its process reads (reviewHeadHolds). A
+	// generation other than the claim's own — 0 on a row whose columns hold
 	// null, as a release before this one leaves them, which the store reads as "" and 0 — says
 	// nothing of the process the claim records, whose next task waits for a launch at the record's
 	// head. Every other role leaves both empty. The store keeps them in the nullable
@@ -1484,21 +1490,14 @@ type Deps struct {
 	// IssueInTurn names a claim of issue other than except whose turn or send holds adoption,
 	// and reports whether there is one. nil holds no delivery back.
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
-	// DeliveryWaits is the wait c's pending task waits on, unsent, for a reason of the daemon's
-	// that nothing of the claim records, and nil where it waits on none: a reviewer works only in
-	// an issue pod at or above the contract floor, so a task for a reviewer whose process runs in
-	// a pod below the floor waits for the pod that replaces it (internal/daemon's reviewerPods,
-	// whose wait names the pod and its update round). The task stays pending and charged nothing,
-	// and the next decision asks again (sendPending). A message the daemon holds for a reviewer
-	// waits on it too (internal/daemon's deliverHeld). nil holds no delivery back.
-	DeliveryWaits func(c Claim) error
 	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's
-	// task is for. A reviewer works only in a clone of its own made at the head its launch's spec
-	// gave it (runtime.SpawnSpec.ReviewHead), which nothing moves while its process runs, so a
-	// reviewer's task, and a message the daemon holds for it (ReviewHeadHolds), goes only to a
-	// process launched at the head this answers, and a process launched at another is replaced
-	// first, on its session (reviewHeadHolds, ReviewHeadMoved). It is asked only of a reviewer.
+	// task is for. A reviewer's launch is given the head its spec names
+	// (runtime.SpawnSpec.ReviewHead) as the commit it reviews, and nothing changes that while its
+	// process runs, so a reviewer's task, and a message the daemon holds for it (ReviewHeadHolds),
+	// goes only to a process launched at the head this answers, and a process launched at another
+	// is replaced first, on its session (reviewHeadHolds, ReviewHeadMoved), as is one that ran a
+	// turn while this answered another head (reviewTurnEnded). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string) (string, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
@@ -2174,8 +2173,8 @@ type Machine struct {
 	// the record's head the last relaunch was raised for, at the generation it was raised over,
 	// so a launch since that still gave another head raises none again (reviewHeadHolds), and
 	// reviewRefused the head that refusal was last logged for. All three are memory only: a
-	// machine a restart rebuilt raises again at most once. Where the reviewer's clone stands is
-	// the claim's own record (Claim.ReviewLaunchHead), which a restart reads back.
+	// machine a restart rebuilt raises again at most once. The head the reviewer's process reads
+	// is the claim's own record (Claim.ReviewLaunchHead), which a restart reads back.
 	reviewRaising   bool
 	reviewRaisedFor reviewAt
 	reviewRefused   string
@@ -4690,6 +4689,18 @@ type launchTry struct {
 	charged, exempt, requested, waiting bool
 }
 
+// ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
+// yet or a service that did not answer: a reviewer's launch whose GitHub read of the pull request
+// got no answer, an outage or a rate limit, or a head the store has not recorded yet. It says
+// nothing about the claim, so launchTries charges nothing for it and tries the same launch again
+// at the probe interval (relaunchAtProbe). A builder wraps it only for such a wait: a refusal the
+// next try would meet again is an error of its own, which the launch budget charges.
+var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+// launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
+// (ErrLaunchWaits).
+const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again at the probe interval, charging nothing"
+
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
 // claim was written with, and the hold of the pod it was granted.
 type podGrant struct {
@@ -4805,6 +4816,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return errors.Join(err, m.persist(starting))
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, ErrLaunchWaits) {
+			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
+			// started, nothing about the claim refused it, so nothing is charged, and the same
+			// launch is tried again at the probe interval. The failure stays on the claim, so an
+			// operator reading a claim that waits sees what it waits for.
+			err = errors.Join(err, m.stopPrevious(starting))
+			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation)
+			m.relaunchAtProbe(l)
+			return errors.Join(err, m.persist(starting))
+		}
 		if errors.Is(err, runtime.ErrSessionStore) {
 			return m.startWaitsForStore(starting, err, l.charged, l.exempt)
 		}
@@ -4940,9 +4961,10 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 // relaunchAtProbe leaves the launch launchTries was making to be tried again at the probe
 // interval (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind
 // that launch waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin
-// lane keeps the refresh credit that launch was admitted on. It is the retry of the two tries
+// lane keeps the refresh credit that launch was admitted on. It is the retry of the three tries
 // that started nothing and were refused by nothing about the claim: a write the store did not
-// take, and a hold of the session the store did not answer (launchTries).
+// take, a hold of the session the store did not answer, and a spec that waits for what it reads
+// (ErrLaunchWaits, launchTries).
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchLater(m.deps.Timeouts.Probe, l.intent.waitsUnder(), m.launchFromTop(l))
 }
@@ -5308,6 +5330,18 @@ const (
 // session of its own (startFresh, SessionLossGone). It is charged nothing: a store that lost a
 // session is not the claim failing.
 //
+// A Resume the runtime answers with runtime.ErrResumeDirectoryUnknown was never sent either: the
+// pod the runtime would keep cannot show that its Oh My Pi takes --resume-in-cwd, which every Oh
+// My Pi resume carries, and a resume without it could run the session in the directory it was
+// saved in. The session is still in its store, but no resume of it in that pod is safe, so the
+// same try forgets it and spawns a fresh agent in the pod's launch directory, charged nothing and
+// told in words that say the session was not lost (startFresh,
+// SessionLossResumeDirectoryUnknown). That Spawn, and every launch of the fresh agent until it is
+// ready, carries runtime.SpawnSpec.InPlaceOfResume (spawnSpec), so the current plugin pair is
+// installed into the kept pod and the fresh agent registers on this daemon's contract: the
+// stale-plugin relaunch a registration on the image's older plugin would raise is a Resume the
+// runtime would refuse again. It is the same for a resume by the file and by the id (resumeByID).
+//
 // A store that could not answer at all is not that fact and never gets here: it wraps
 // runtime.ErrSessionStore and the caller waits for the store (startWaitsForStore). Any other
 // refusal of a Resume is a launch failure the caller charges, and the claim keeps its session: a
@@ -5342,15 +5376,20 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
-	if !errors.Is(err, runtime.ErrSessionFileMissing) {
-		return loc, wayFile, spec.Repository, err
+	switch {
+	case errors.Is(err, runtime.ErrSessionFileMissing):
+		return m.startFresh(ctx, token, SessionLossGone, err)
+	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
-	return m.startFresh(ctx, token, SessionLossGone, err)
+	return loc, wayFile, spec.Repository, err
 }
 
 // resumeByID is start's resume of the session a claim records with no file, by its id alone,
 // once the names it runs under are held to the claim (holdByID). A Resume the runtime answers
-// with runtime.ErrSessionFileMissing forgets the session, as a missing file does (start).
+// with runtime.ErrSessionFileMissing forgets the session, as a missing file does, and one it
+// answers with runtime.ErrResumeDirectoryUnknown forgets it as a resume by the file does (start),
+// whichever of the two Resumes below answers it.
 //
 // One it answers with runtime.ErrSessionLookupUnavailable was never sent: the pod's launcher is
 // older than the lookup and has not said in its hello that it can make it (dispatch://INFRA-4108
@@ -5384,6 +5423,8 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
+	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
@@ -5395,6 +5436,9 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
 	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
+		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+	}
 	if err != nil {
 		return loc, wayAgentLookup, spec.Repository, err
 	}
@@ -5416,7 +5460,10 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 // itself (resumeByID), and the builder adds the sentence that the workspace may have been
 // recreated. The claim the machine keeps is marked only once that start has succeeded, after its
 // build, and each later try moves the generation before it builds, so no other build finds the
-// mark equal to the generation.
+// mark equal to the generation. A launch that follows a forget whose resume the runtime refused
+// for a pod that cannot show its Oh My Pi takes --resume-in-cwd (SessionLossResumeDirectoryUnknown)
+// carries runtime.SpawnSpec.InPlaceOfResume, so its Spawn keeps the plugin pair the builder gives
+// it for that cause (start).
 func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (runtime.SpawnSpec, error) {
 	building := m.claim
 	building.SessionLost = m.lostCause
@@ -5431,6 +5478,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
@@ -5522,15 +5570,18 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 // forgetLine is the warning line of a forget for cause (startFresh). For a session no store holds
 // it keeps the words it had before there was a cause, with the prefix a production check reads
 // ("supervise: the recorded session is found nowhere"). startFresh writes the runtime's answer
-// beside it, which for a session the pod's launcher could not look up names the pod, and writes
-// none for a Claude Code claim's session with no file (SessionLossClaudeNoFile): the runtime was
-// asked nothing.
+// beside it, which for a session the pod's launcher could not look up names the pod, and for a pod
+// that cannot show its Oh My Pi takes --resume-in-cwd names the pod, its image and its record of
+// its maker, and writes none for a Claude Code claim's session with no file
+// (SessionLossClaudeNoFile): the runtime was asked nothing.
 func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossClaudeNoFile:
 		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
+	case SessionLossResumeDirectoryUnknown:
+		return "supervise: the pod cannot show that its Oh My Pi takes --resume-in-cwd, so the claim does not resume the recorded session there, forgets it and starts a fresh agent in the pod's launch directory, charged nothing"
 	}
 	return "supervise: the recorded session is found nowhere the runtime can resume it, so the claim starts a fresh agent, charged nothing"
 }
@@ -5543,7 +5594,10 @@ func forgetLine(cause SessionLoss) string {
 // look up, neither says that the session was lost or that no store holds it, and neither carries
 // the answer, which could: nothing of the session was deleted, and a store may still hold it. For
 // a Claude Code claim's session with no file (SessionLossClaudeNoFile), both say that the claim
-// recorded the session with no transcript file.
+// recorded the session with no transcript file. For a session the runtime would not resume in a
+// pod that cannot show its Oh My Pi takes --resume-in-cwd (SessionLossResumeDirectoryUnknown),
+// both say why it was not resumed, neither says it was lost, and neither carries the answer: the
+// store still holds the session, and the workspace's files are where they were.
 func forgetWords(cause SessionLoss, session, answer string) (why, detail string) {
 	switch cause {
 	case SessionLossNotResumedByID:
@@ -5552,6 +5606,9 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossClaudeNoFile:
 		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
 			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
+	case SessionLossResumeDirectoryUnknown:
+		return fmt.Sprintf("the pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s was not resumed there: without that option it could run in the directory it was saved in rather than the workspace", session),
+			fmt.Sprintf("the pod this claim runs in, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, so the session %s this claim recorded was not resumed there, since without that option it could run in the directory it was saved in rather than the workspace; the session and the workspace's files are kept, and it runs a fresh agent in the workspace that has read none of its own earlier turns", session)
 	}
 	return "no session store the runtime could resume it from holds it any more: " + answer,
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)
