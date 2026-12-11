@@ -143,6 +143,7 @@ func (r *adoptionRig) completion(fact intake.HandoffComplete) *intake.Refusal {
 	if err != nil {
 		r.t.Fatalf("apply the completion of %s: %v", fact.Claim, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 	return result.Refusal
 }
 
@@ -154,6 +155,7 @@ func (r *adoptionRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
 	if err != nil {
 		r.t.Fatalf("apply the move back by %s: %v", fact.By, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 	return result.Refusal
 }
 

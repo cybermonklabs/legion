@@ -227,7 +227,8 @@ const exchangeDelimiterText = "Ünïcödé “q” \"quoted\" & <b> \\ ::::dispa
 
 // exchangeHeldValues is the values the schema fixture holds attribute, of the typed block named
 // block, in: every choice of an enum, both bools, an empty and a marked-up string, an empty list and
-// a full one, and for an actor, a timestamp or an ask, values of that kind's form.
+// a full one, zero, hours with minutes and the largest whole minutes for a minutes attribute, and
+// for an actor, a timestamp or an ask, values of that kind's form.
 func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []any {
 	t.Helper()
 	switch attribute.Kind {
@@ -252,6 +253,8 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 			return []any{[]string{}, []string{"dispatch://CORE-1/artifact/plan-md#b-t1"}}
 		}
 		return []any{[]string{}, []string{"dispatch://CORE-1/spec#b-r1", "dispatch://CORE-1/artifact/plan-md#b-t1"}}
+	case BlockAttributeMinutes:
+		return []any{float64(0), float64(90), float64(maxWholeMinutes)}
 	case BlockAttributeAsk:
 		return []any{"dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"}
 	}

@@ -21,8 +21,8 @@ type taskDirCase struct {
 	Refused   bool   `json:"refused,omitempty"`
 }
 
-// TestTheTaskDirFixture keeps the plugins' directory derivation tied to the shim's adoptionDir:
-// IssueWorkspace before TaskDir, retaining a reviewer's own clone on the issue's own branch.
+// TestTheTaskDirFixture keeps the plugins' directory derivation tied to TaskDir,
+// which derives task working copies from the issue's own working copy.
 func TestTheTaskDirFixture(t *testing.T) {
 	t.Parallel()
 	const workspace = "/state/workspaces/acme/widgets/widgets-42"
@@ -77,11 +77,7 @@ func TestTheTaskDirFixture(t *testing.T) {
 	var refused int
 	for i := range fixture.Cases {
 		row := &fixture.Cases[i]
-		issue := IssueWorkspace(row.Workspace)
-		dir, err := TaskDir(issue, row.Branch)
-		if err == nil && dir == issue {
-			dir = row.Workspace
-		}
+		dir, err := TaskDir(row.Workspace, row.Branch)
 		if err != nil {
 			row.Refused = true
 			refused++

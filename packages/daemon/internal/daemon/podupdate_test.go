@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -235,19 +234,12 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
 // machines. It is set before the boot restores the first machine, as paused is. nil writes a
 // pause's stop through the plain claim write.
-//
-// reviewerPods is the Sandbox runtime's reading of the contract the issue's live pod records,
-// built over the rig's runtime: with it the supervision holds the reviewer floor rule the daemon
-// ships (newReviewerPods over sandboxContracts) and every machine holds a reviewer's task by it
-// (supervise.Deps.DeliveryWaits), as openSupervision wires them, set before the boot restores the
-// first machine, since a machine takes its deps then. nil holds no reviewer, as before this rule.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
 	paused         func() (int64, bool)
 	pod            podFacts
 	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
-	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -333,7 +325,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// issue's record holds among them, so a supervision this rig relaunches keeps it: it
 		// copies the plan (podUpdateRig.restart).
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
-			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue)},
+			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
@@ -353,6 +345,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
 		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		StepStands: w.stepStands,
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
 		ClaimActivity:  st.ClaimActivity,
@@ -372,11 +365,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: store.ForConcurrentWorker,
-	}
-	if opts.reviewerPods != nil {
-		s.reviewerPods = newReviewerPods(rt, sandboxContracts(), log)
-		s.reviewerPods.pods = opts.reviewerPods(rt)
-		sup.deps.DeliveryWaits = s.reviewerPods.waits
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)

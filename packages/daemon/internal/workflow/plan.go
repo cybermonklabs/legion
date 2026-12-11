@@ -98,9 +98,10 @@ func takesNoPlan(group record.Assignment) bool {
 // starts it (gateOpened) and before the start reads it, so each run that starts its work in this
 // release has plan rows. A plan an earlier owner gave is passed over first
 // (passOverEarlierOwners), so nothing below carries one. A run whose generation then holds plan
-// rows, the owner's own or a hand-over's carried plan, keeps them. One whose generation holds none
-// takes the newest plan its owner gave, of any generation, generation 0 among them, which holds a
-// plan given before the daemon recorded the issue (record.OwnersNewestPlan), carried from
+// rows, the owner's own or a hand-over's carried plan, keeps them. Except on a next change
+// (ownersPlanForFirstStep), one whose generation holds none takes the newest plan its owner gave,
+// of any generation, including generation 0 for a plan given before the daemon recorded the issue
+// (record.OwnersNewestPlan), carried from
 // its start (CarryPlan without carried): each task waits at no act, and the gate's opening starts
 // each task whose needs are done at the first step of its line (startReady). Where the owner gave
 // none, the run takes the project's default steps (defaultRows). Nothing is passed over in silence,
@@ -136,16 +137,22 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
 	}
-	// A next change runs the steps of the plan its owner gives for it, and never the last plan
-	// again by itself (D7, B09): the owner's newest plan of another generation is the plan of the
-	// work that merged, so a generation that is a next change (record.OnNextChange) takes it not,
-	// and with no plan of its own it runs the project's default steps.
-	if stored == nil && !record.OnNextChange(issue) {
-		if stored, err = record.OwnersNewestPlan(ctx, e.store, tx, issue); err != nil {
+	if stored == nil {
+		if stored, err = e.ownersPlanForFirstStep(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
 	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
+}
+
+// ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds
+// none. A next change takes no earlier generation's plan, since that plan describes the work that
+// merged, so without its own plan it takes the project's default steps.
+func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
+	if record.OnNextChange(issue) {
+		return nil, nil
+	}
+	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's

@@ -362,7 +362,7 @@ type tasksPod struct {
 	// creates is each pod the runtime created, `<sandbox> <pod>`, in order.
 	creates []string
 	// launches is each launch, its claim, method and pod, in order.
-	launches []podLaunch
+	launches []tasksPodLaunch
 	// copies is each task's working copy an adoption made, by its branch.
 	copies map[string]podCopy
 	// adoptions is each adoption, `<claim> <branch> -> <dir>` or its error, in order.
@@ -372,8 +372,8 @@ type tasksPod struct {
 	refusedResumes []string
 }
 
-// podLaunch is one launch into a pod.
-type podLaunch struct {
+// tasksPodLaunch is one launch into the tasks rig's pod.
+type tasksPodLaunch struct {
 	claim  claim.Token
 	method string
 	pod    string
@@ -429,7 +429,7 @@ func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locato
 		p.creates = append(p.creates, name+" "+pod)
 		p.ScriptIssuePod(spec.Issue, pod)
 	}
-	p.launches = append(p.launches, podLaunch{claim: spec.Claim, method: method, pod: pod})
+	p.launches = append(p.launches, tasksPodLaunch{claim: spec.Claim, method: method, pod: pod})
 	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: name, PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}}, nil
 }
@@ -558,7 +558,7 @@ func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 }
 
 // podLaunches is every launch so far, and every pod the runtime created.
-func (r *tasksRig) podLaunches() ([]podLaunch, []string) {
+func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
 	return slices.Clone(r.pod.launches), slices.Clone(r.pod.creates)

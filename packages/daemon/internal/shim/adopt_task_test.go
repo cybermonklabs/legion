@@ -150,64 +150,6 @@ func TestTheAdoptionRefusesABranchOfAnotherIssue(t *testing.T) {
 	}
 }
 
-// The reviewer's LEGION_WORKSPACE is its own clone (workspace.ReviewLocation), not the issue's
-// workspace. Its adoption of a task's branch derives the task's working copy from the issue's
-// workspace (workspace.IssueWorkspace), making and adopting that task's working copy in the
-// issue's clone rather than building anything on the reviewer's clone. For "" and for the issue's
-// own branch, the reviewer keeps adopting its own clone.
-func TestTheReviewersAdoptionOfATasksBranchTakesItsWorkingCopyInTheIssuesClone(t *testing.T) {
-	testbin.RequireJJFilters(t)
-	pod := newTaskPod(t)
-	reviewDir := pod.withReviewClone(t)
-	warmed := &warmedDirs{}
-	p := pod.shimAt(t, reviewDir, warmed.record)
-
-	for _, branch := range []string{"legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
-		got := pod.adopt(t, p, branch)
-		if !got.OK {
-			t.Fatalf("the reviewer's adoption of %s answered %#v", branch, got)
-		}
-		dir, err := workspace.TaskDir(pod.issue, branch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if author := pod.jj(t, dir, "log", "-R", dir, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != adoptEmail {
-			t.Fatalf("the working copy of %s is authored by %q, want the frame's %s", branch, author, adoptEmail)
-		}
-		if parent := pod.jj(t, dir, "log", "-R", dir, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id"); parent != pod.heads[branch] {
-			t.Fatalf("the working copy of %s starts at %s, want the branch's head on origin %s", branch, parent, pod.heads[branch])
-		}
-		warmed.require(t, dir)
-	}
-	if author := pod.jj(t, reviewDir, "log", "-R", reviewDir, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != pod.email {
-		t.Fatalf("the reviewer's own clone is authored by %q after task adoptions, want %q untouched", author, pod.email)
-	}
-	if entries, err := os.ReadDir(filepath.Dir(reviewDir)); err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(reviewDir) {
-		t.Fatalf("entries under the reviews directory after task adoptions = %v (%v), want only %s", entries, err, filepath.Base(reviewDir))
-	}
-	if author := pod.jj(t, pod.issue, "log", "-R", pod.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != pod.email {
-		t.Fatalf("the issue's own working copy is authored by %q after reviewer task adoptions, want %q untouched", author, pod.email)
-	}
-
-	for _, branch := range []string{"", "legion/INFRA-1"} {
-		t.Run("own clone for branch "+branch, func(t *testing.T) {
-			ownPod := newTaskPod(t)
-			ownReview := ownPod.withReviewClone(t)
-			rp := ownPod.shimAt(t, ownReview, nil)
-			if got := ownPod.adopt(t, rp, branch); !got.OK {
-				t.Fatalf("the reviewer's adoption of %q answered %#v", branch, got)
-			}
-			if author := ownPod.jj(t, ownReview, "log", "-R", ownReview, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != adoptEmail {
-				t.Fatalf("the reviewer's own clone is authored by %q after adopting %q, want %s", author, branch, adoptEmail)
-			}
-			if author := ownPod.jj(t, ownPod.issue, "log", "-R", ownPod.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != ownPod.email {
-				t.Fatalf("the issue's own working copy is authored by %q, want %q untouched", author, ownPod.email)
-			}
-			ownPod.requireNoTaskCopy(t)
-		})
-	}
-}
-
 const (
 	adoptUser  = "legion-implementer[bot]"
 	adoptEmail = "implementer@example.test"
@@ -217,16 +159,16 @@ const (
 // remote and the issue's working copy, a workspace of it, with the task branches the daemon made
 // on the remote when each task started.
 type taskPod struct {
-	state, remote, home, clone, issue string
-	user, email                       string
-	heads                             map[string]string
+	remote, home, clone, issue string
+	user, email                string
+	heads                      map[string]string
 }
 
 func newTaskPod(t *testing.T) *taskPod {
 	t.Helper()
 	root := t.TempDir()
 	state := filepath.Join(root, "state")
-	pod := &taskPod{state: state, remote: filepath.Join(root, "remote"), home: filepath.Join(root, "home"), user: "tester", email: "tester@example.test", heads: map[string]string{}}
+	pod := &taskPod{remote: filepath.Join(root, "remote"), home: filepath.Join(root, "home"), user: "tester", email: "tester@example.test", heads: map[string]string{}}
 	remote, seed := pod.remote, filepath.Join(root, "seed")
 	located, err := workspace.Location(state, ghrepo.MustParse("acme/widgets"), "INFRA-1")
 	if err != nil {
@@ -289,38 +231,16 @@ func newTaskPod(t *testing.T) *taskPod {
 	return pod
 }
 
-// withReviewClone makes a reviewer's own clone at workspace.ReviewLocation for the pod's issue.
-func (pod *taskPod) withReviewClone(t *testing.T) string {
-	t.Helper()
-	review, err := workspace.ReviewLocation(pod.state, ghrepo.MustParse("acme/widgets"), "INFRA-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(review), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pod.git(t, pod.state, "clone", "--quiet", "--no-local", pod.remote, review)
-	pod.jj(t, review, fixturegit.JJInit(review, true)[1:]...)
-	return review
-}
-
 // shim runs a shim whose LEGION_WORKSPACE is the issue's working copy, with warm as its CodeGraph
 // warm-up, and answers the daemon's end of its stream.
 func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
-	t.Helper()
-	return pod.shimAt(t, pod.issue, warm)
-}
-
-// shimAt runs a shim whose LEGION_WORKSPACE is dir, with warm as its CodeGraph warm-up, and
-// answers the daemon's end of its stream.
-func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
 	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
 	cfg.Env = append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+dir)
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+pod.issue)
 	cfg.WarmCodegraph = warm
 	run(t, cfg, newClock())
 	p := daemon.accept(t)
