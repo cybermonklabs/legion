@@ -15,7 +15,13 @@
     "notifications.envoy.exceptions.>",
     "notifications.envoy.kept.>",
     "notifications.envoy.resume.>",
-    "notifications.envoy.takeover.>"
+    "notifications.envoy.takeover.>",
+    "notifications.envoy.fanout.owner.>",
+    "notifications.envoy.context.>",
+    "notifications.envoy.authority.>",
+    "notifications.envoy.deadletter.>",
+    "notifications.envoy.writer.>",
+    "notifications.envoy.agentinput.cut"
   ],
   "builders": [
     {
@@ -71,6 +77,70 @@
     { "role": "legion-ßk-controller", "project": "_" }
   ],
   "subjectProject": [
+    { "subject": "notifications.envoy.fanout.owner.0", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.context.PRIV.ctx_a", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.authority.repository.acme.widgets",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.authority.pass", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.deadletter.PRIV.ctx_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.writer.role-service.0",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.agentinput.cut", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.fanout.owner.0",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.context.PRIV.ctx_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.authority.repository.acme.widgets",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.authority.pass",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.deadletter.PRIV.ctx_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.writer.role-service.0",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.agentinput.cut",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     {
       "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
       "project": "PRIV",

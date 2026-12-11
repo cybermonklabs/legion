@@ -960,6 +960,17 @@ bucket's) changes the rendered users of every hub with a `listener`, a `machineI
 once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)). Apply the
 topology to the hub (`envoy-infra topology apply`) before the upgrade.
+The release that reserves `notifications.envoy.fanout.owner.>`, `notifications.envoy.context.>`,
+`notifications.envoy.authority.>`, `notifications.envoy.deadletter.>`, `notifications.envoy.writer.>`
+and the literal `notifications.envoy.agentinput.cut` adds them to the publish deny of every set
+built on the listener grant: `ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerHostPermissions`, `HostPermissions` and `DispatchPermissions`.
+That changes the rendered users of every hub with a `listener`, a `machineId`, a
+`listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub replaces its VM once,
+with the outage below, and a hub with none of them keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release also moves the topology to version 3, so apply the topology to the hub
+(`envoy-infra topology apply`) before the upgrade.
 Each program then opens the stores the apply made.
 A required store missing at the start prevents serving; the program sends no create or raise.
 The cloud-config is the instance

@@ -1585,8 +1585,9 @@ func publisherSourceRefusal(source string) string {
 
 // publishHandler rejects a body under a source one publisher alone writes (publisherSourceRefusal),
 // on every topic, agent-targeted topics (must use /v1/messages/send instead), Dispatch's lane and
-// GitHub's lane (publisherLanes), the Legion wake subject and the listener's own lanes, the kept,
-// resume and takeover ones, and sends the envelope. A role topic is forwarded to its holder,
+// GitHub's lane (publisherLanes), the Legion wake subject, the listener's own kept, resume and
+// takeover lanes (bus.ListenerOwnLaneOf), and the reserved store-service records
+// (bus.StoreServiceLaneOf), and sends the envelope. A role topic is forwarded to its holder,
 // answered once confirmed or when publishDeliveryWindow from the request's arrival has passed
 // (sendToRole in confirmed.go); a topic the stream captures is answered once the stream stored it,
 // with the counts of the sessions it is for (recipientCounts), or, where the publish goes over
@@ -1760,6 +1761,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 				"cannot publish to "+lane+" topics; that lane is the listener's own, holding the copies it keeps for a role's next holder with the cursors of its drains, or its record of where a deleted session consumer stopped, and the listener alone writes it", "topic")
+			return
+		}
+		// Store-service lanes carry protocol records rather than notifications. A caller of
+		// this route must not write a copy fence, authority record or cut barrier.
+		if lane := bus.StoreServiceLaneOf(request.Topic); lane != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+lane+"; that lane is reserved for store-service records", "topic")
 			return
 		}
 		message, field, bodyExpectsReply := validateMessageBody(request.MessageBody)
@@ -4191,7 +4199,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		warnings := make([]string, 0)
 		for _, topic := range requested {
 			if bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) {
-				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a Legion controller notice lane, or an internal protocol record). A session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 					topic, contracts.LegacyAgentSubject(body.SessionID)))
 				continue
 			}

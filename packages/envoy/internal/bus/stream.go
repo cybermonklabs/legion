@@ -650,9 +650,9 @@ func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, o
 // is generated.
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
-// streamSubjects are the notification subjects the stream carries, and the list every consumer
-// filter over them takes (StreamSubjects). The stream carries two subjects more, the listener's
-// own kept and resume lanes (listenerOwnStreamLanes, streamCarriedSubjects).
+// streamSubjects are the notification subjects every consumer filter takes (StreamSubjects).
+// The stream also carries the listener's own lanes and the store-service lanes, which no
+// consumer filter takes (streamCarriedSubjects).
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
@@ -724,19 +724,48 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-// streamCarriedSubjects is every subject the stream itself carries: the notification subjects
-// and the listener's own lanes (listenerOwnStreamLanes).
-var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
+// storeServiceStreamLanes are the native store's copy fence, context records, authority records,
+// dead letters, writer fences and agent-input cut barrier. They are protocol records, not
+// notification envelopes: the stream carries them, no session consumer takes them, and no
+// session may register an interest reaching them. No publisher in this build writes them.
+var storeServiceStreamLanes = []string{
+	"notifications.envoy.fanout.owner.>",
+	"notifications.envoy.context.>",
+	"notifications.envoy.authority.>",
+	"notifications.envoy.deadletter.>",
+	"notifications.envoy.writer.>",
+	"notifications.envoy.agentinput.cut",
+}
 
-// privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
-// one agent session's private payload, read from the code that publishes it. A session may register
-// no interest reaching one but its own agent subject and its own project's controller notice lane
-// (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
-// interest is any topic a caller names and the stored topics drive both the listener's fan-out and
-// the session's own consumer filter. Every other stream subject is deliberately absent, which
-// TestEveryStreamSubjectIsClassifiedForInterestRegistration names one by one, so a new stream
-// subject carrying a session's payload cannot be added without listing it here.
-var privateStreamSubjects = []string{
+// StoreServiceLanes returns the store-service subject patterns, including the literal cut barrier.
+func StoreServiceLanes() []string {
+	return slices.Clone(storeServiceStreamLanes)
+}
+
+// StoreServiceLaneOf names the store-service lane containing topic, or "" for none. Families
+// are named by their prefix and the cut barrier by its exact subject, so a publish refusal
+// names what it refused without treating a subject beside the barrier as part of it.
+func StoreServiceLaneOf(topic string) string {
+	for _, lane := range storeServiceStreamLanes {
+		if prefix, ok := capturesLiterally(lane, topic); ok {
+			return prefix
+		}
+	}
+	return ""
+}
+
+// streamCarriedSubjects is every subject the stream itself carries: the notification subjects,
+// the listener's own lanes and the store-service lanes.
+var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, storeServiceStreamLanes)
+
+// privateStreamSubjects are the carried subjects reserved for one session's payload or for
+// internal protocol records. A session may register no interest reaching one but its own agent
+// subject and its own project's controller notice lane (ReachesPrivateStreamSubject, which
+// POST /v1/interests/subscribe applies). Stored topics drive both the listener's fan-out and
+// the session's own consumer filter. TestEveryStreamSubjectIsClassifiedForInterestRegistration
+// names every other stream subject deliberately left out of this list, so a new subject cannot
+// enter the stream without an interest-registration rule.
+var privateStreamSubjects = slices.Concat([]string{
 	// Each session's own inbox: Dispatch's routes, follower and author copies, and every
 	// message sent to one session (contracts.AgentSubject, and contracts.LegacyAgentSubject in
 	// the old form).
@@ -764,7 +793,15 @@ var privateStreamSubjects = []string{
 	// previous holder's role messages has read (TakeoverSubject): the listener alone reads the
 	// lane, and no session may register a topic under it.
 	TakeoverSubjectPrefix + ">",
-}
+}, storeServiceStreamLanes)
+
+var privateStreamSubjectTokens = func() [][]string {
+	tokens := make([][]string, len(privateStreamSubjects))
+	for i, subject := range privateStreamSubjects {
+		tokens[i] = strings.Split(subject, ".")
+	}
+	return tokens
+}()
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
 func PrivateStreamSubjects() []string {
@@ -856,38 +893,50 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 // ReachesPrivateStreamSubject asks, so a topic it answers false for reaches no session's private
 // subject, whatever session or roles a caller would weigh it for.
 func OverlapsPrivateStreamSubject(topic string) bool {
-	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
+	tokens := strings.Split(topic, ".")
+	for _, private := range privateStreamSubjectTokens {
+		if TokensOverlap(tokens, private) {
+			return true
+		}
+	}
+	return false
 }
 
-// StreamSubjects reports the notification subjects the stream carries, excluding the role lanes
-// and the listener's own lanes, the kept one and the resume one: the list every consumer filter
-// built over the notification subjects uses. The stream's own list, which carries both of those
-// lanes too, is StreamCarriedSubjects.
+// StreamSubjects reports the notification subjects every consumer filter takes. Role lanes,
+// the listener's own lanes and store-service records are excluded. StreamCarriedSubjects names
+// everything retained by the stream, including its non-deliverable records.
 func StreamSubjects() []string {
 	return slices.Clone(streamSubjects)
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects and the listener's own kept and resume lanes. A caller that builds or
-// checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// notification subjects, the listener's own lanes and store-service records. A caller that
+// builds or checks the stream takes it; a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reports whether the stream retains a publish to topic. Each compiled subject is
+// a literal prefix followed by `.>`, or a literal subject
+// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), so no subject needs splitting. A topic
+// is read literally: a `*` or `>` in it is a character, not a wildcard.
 func StreamCaptures(topic string) bool {
 	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
+		if _, ok := capturesLiterally(subject, topic); ok {
 			return true
 		}
 	}
 	return false
+}
+
+// capturesLiterally matches a literal subject or a literal prefix followed by `.>` against topic,
+// read literally, and returns the subject without its trailing wildcard.
+func capturesLiterally(subject, topic string) (prefix string, ok bool) {
+	prefix, wildcard := strings.CutSuffix(subject, ">")
+	if !wildcard {
+		return prefix, topic == subject
+	}
+	return prefix, len(topic) > len(prefix) && strings.HasPrefix(topic, prefix)
 }
 
 // subjectsCapture reports whether a stream carrying subjects retains a publish to topic: some

@@ -5853,8 +5853,8 @@ It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
-  publish straight onto NATS (one the stream does not capture), but the two lanes its publish
-  deny names (below);
+  publish straight onto NATS (one the stream does not capture), but the lanes its publish deny
+  names (below);
 - the stream's `$JS.API.STREAM.INFO`, its stored-message get
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, its durable consumer `listener-<m>`'s
   `$JS.API.CONSUMER.INFO` and `CREATE`, the durable's acknowledgements
@@ -5970,8 +5970,8 @@ and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
-Its publish deny names the two lanes of `notifications.>` that one user alone publishes, so the
-server refuses both to every other set built on these entries:
+Its publish deny includes the two publisher-owned lanes of `notifications.>`, so the server
+refuses each to every other set built on these entries:
 
 - `notifications.dispatch.>`, Dispatch's lane. Only Dispatch's user publishes it: `envoy-dispatch`'s
   outbox publishes every issue, document and project event there. `DispatchPermissions` takes
@@ -5981,6 +5981,14 @@ server refuses both to every other set built on these entries:
   event there. `WebhookListenerHostPermissions` takes this lane off its deny, and so does the auth
   service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
   deny.
+
+The base grant also denies every native store-service lane: `notifications.envoy.fanout.owner.>`,
+`notifications.envoy.context.>`, `notifications.envoy.authority.>`, `notifications.envoy.deadletter.>`,
+`notifications.envoy.writer.>` and the literal `notifications.envoy.agentinput.cut`.
+Dispatch and the webhook listener keep these denies.
+No current grant publishes these protocol records directly, and these reservations grant no future service write authority.
+The listener's publish route refuses them with 400, and interest registration leaves them out.
+The deny does not close the JetStream reply-subject route described below.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on either lane by

@@ -1014,7 +1014,7 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, golden.Projects)
 	grant := edge(t, golden.MachineID, golden.Projects...)
 	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, golden.PublishDeny)
+	require.Equal(t, listenerDeny, golden.PublishDeny)
 	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
 }

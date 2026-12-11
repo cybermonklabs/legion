@@ -55,6 +55,13 @@ var subjectProjectCensus = map[string][]string{
 	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
+	// Store-service protocol records, kept outside notification consumer filters.
+	"notifications.envoy.fanout.owner.>": {"notifications.envoy.fanout.owner.>"},
+	"notifications.envoy.context.>":      {"notifications.envoy.context.>"},
+	"notifications.envoy.authority.>":    {"notifications.envoy.authority.>"},
+	"notifications.envoy.deadletter.>":   {"notifications.envoy.deadletter.>"},
+	"notifications.envoy.writer.>":       {"notifications.envoy.writer.>"},
+	"notifications.envoy.agentinput.cut": {"notifications.envoy.agentinput.cut"},
 	// The role lanes and their exception twin, which travel over core NATS (roleLaneSubjects).
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},

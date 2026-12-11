@@ -479,8 +479,45 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	if found := notificationStreamFaults(stores); len(found) > 0 {
 		t.Fatalf("the streams %v hold subjects under notifications.", found)
 	}
-	if got, want := rowNamed(t, topology.Stream).Stream.Subjects, bus.StreamCarriedSubjects(); !slices.Equal(got, want) {
+	subjects := rowNamed(t, topology.Stream).Stream.Subjects
+	if got, want := subjects, bus.StreamCarriedSubjects(); !slices.Equal(got, want) {
 		t.Fatalf("ENVOY_NOTIFICATIONS carries %v, internal/bus %v", got, want)
+	}
+	// Native store records are retained without widening the stream to the mailbox namespace.
+	captures := func(patterns []string, topic string) bool {
+		return slices.ContainsFunc(patterns, func(pattern string) bool { return bus.SubjectContains(pattern, topic) })
+	}
+	for _, topic := range []string{
+		"notifications.envoy.fanout.owner.0",
+		"notifications.envoy.context.ses_a.ctx_a",
+		"notifications.envoy.authority.repository.acme.widgets",
+		"notifications.envoy.authority.pass",
+		"notifications.envoy.deadletter.ses_a.ctx_a",
+		"notifications.envoy.writer.role-service.0",
+		"notifications.envoy.agentinput.cut",
+		"notifications.legion.infra.input.v1.ses_a.message",
+	} {
+		count := 0
+		for _, subject := range subjects {
+			if bus.SubjectContains(subject, topic) {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("ENVOY_NOTIFICATIONS captures %s with %d subjects, want exactly one", topic, count)
+		}
+	}
+	for _, topic := range []string{
+		"notifications.envoy.mailbox.ses_a.ctx_a",
+		"notifications.envoy.agentinput.cut.extra",
+		"notifications.envoy.agentinput.cutaway",
+	} {
+		if captures(subjects, topic) {
+			t.Errorf("ENVOY_NOTIFICATIONS captures %s, want it excluded", topic)
+		}
+	}
+	if !captures(append(slices.Clone(subjects), "notifications.envoy.>"), "notifications.envoy.mailbox.ses_a.ctx_a") {
+		t.Fatal("fault control: a broad envoy wildcard does not capture a mailbox subject")
 	}
 	stream := func(name string, subjects ...string) topology.Store {
 		return topology.Store{Stream: &nats.StreamConfig{Name: name, Subjects: subjects}}

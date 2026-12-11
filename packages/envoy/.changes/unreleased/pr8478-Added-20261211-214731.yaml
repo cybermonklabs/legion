@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Reserve the native store's copy-fence, context, authority, dead-letter and writer-fence
+  families and the exact agent-input cut barrier on ENVOY_NOTIFICATIONS. Consumer filters
+  exclude these protocol records, interest registration leaves them out, the listener's
+  publish route refuses them with 400, and current grants deny direct publishes to them.
+  Mailbox subjects remain outside the notification stream. Daemon agent input keeps its
+  existing notifications.legion. subject family. These reservations grant no future service
+  write authority and do not close the JetStream reply-subject route.
+time: 2026-12-11T21:47:31Z
+custom:
+  Issue: pr8478

@@ -170,6 +170,14 @@ func init() {
 			}
 			return RoleProject(rest[0]), ""
 		}},
+		// Store-service protocol records name no project, including repository authority:
+		// its repository tokens identify an authority record, not a repository event.
+		{family: "notifications.envoy.fanout.owner.>", read: noProject},
+		{family: "notifications.envoy.context.>", read: noProject},
+		{family: "notifications.envoy.authority.>", read: noProject},
+		{family: "notifications.envoy.deadletter.>", read: noProject},
+		{family: "notifications.envoy.writer.>", read: noProject},
+		{family: "notifications.envoy.agentinput.cut", read: noProject},
 	}
 }
 
@@ -187,19 +195,27 @@ func SubjectProjectFamilies() []string {
 // stream carries (bus.StreamCarriedSubjects) and for the role lanes, which the stream does not:
 // the issue, document, project and server families of notifications.dispatch (the document and
 // project families already carry the project as token 4, so neither is renamed); agent; role; the
-// legion notice and wake lanes; the exception, kept and resume lanes, each taking the project of
-// the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo,
-// resolved against the private-projects bucket. Every other family the stream carries - slack,
-// whatsapp, ghostwispr, team - and any subject this build does not know answer NoProject, never
-// "unknown": a reader that cannot name a family must not be free to guess. A wildcard where a
-// project would be answers NoProject too. ok is false only for a subject that is no notification
-// topic at all (it does not begin notifications.), which no delivery carries.
+// legion notice and wake lanes; the exception, kept, resume and takeover lanes, each taking the
+// project of the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name"
+// in repo, resolved against the private-projects bucket. Every other family the stream carries -
+// slack, whatsapp, ghostwispr, team, the store-service fanout.owner, context, authority, deadletter
+// and writer families and the literal agentinput.cut - and any subject this build does not know
+// answer NoProject, never "unknown": a reader that cannot name a family must not be free to guess.
+// A wildcard where a project would be answers NoProject too. ok is false only for a subject that
+// is no notification topic at all (it does not begin notifications.), which no delivery carries.
 func SubjectProject(subject string) (project, repo string, ok bool) {
 	if !strings.HasPrefix(subject, "notifications.") {
 		return "", "", false
 	}
 	for _, row := range subjectProjectRows {
-		prefix := strings.TrimSuffix(row.family, ">")
+		prefix, wildcard := strings.CutSuffix(row.family, ">")
+		if !wildcard {
+			if subject == prefix {
+				project, repo = row.read(nil)
+				return project, repo, true
+			}
+			continue
+		}
 		if len(subject) > len(prefix) && strings.HasPrefix(subject, prefix) {
 			project, repo = row.read(strings.Split(subject[len(prefix):], "."))
 			return project, repo, true

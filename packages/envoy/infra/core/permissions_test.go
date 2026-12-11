@@ -19,7 +19,7 @@ import (
 
 // listenerBasePublish is the publish grant every user that runs a listener holds for
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
-// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
+// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the
 // lanes listenerDeny names, the stream (its info and its stored-message get,
 // `bus.Client.NextStoredMessage`) and its own durable, then each bucket in turn, then the listener
 // state bucket's stream info and its reads and writes of the machine's own lease, hand-back marks
@@ -144,10 +144,18 @@ var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish,
 // role lanes in the machine's queue group and in the one every listener shares.
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
-// listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
-// Dispatch's user alone publishes, and GitHub's lane, which the user of the listener that receives
-// GitHub's webhook alone publishes. Each of those two sets takes its own lane off.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"}
+// The base grant denies the two publisher-owned lanes and every store-service record.
+// Store-service denies remain on Dispatch's and the webhook listener's grants too.
+var storeServiceDeny = []string{
+	"notifications.envoy.fanout.owner.>",
+	"notifications.envoy.context.>",
+	"notifications.envoy.authority.>",
+	"notifications.envoy.deadletter.>",
+	"notifications.envoy.writer.>",
+	"notifications.envoy.agentinput.cut",
+}
+
+var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny)
 
 func TestListenerPermissions(t *testing.T) {
 	t.Parallel()
@@ -173,7 +181,7 @@ func TestListenerHostPermissions(t *testing.T) {
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: []string{"notifications.dispatch.>"}},
+		Publish:   core.Rules{Allow: listenerPublish, Deny: slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny)},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -387,7 +395,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"dispatch.rooms.>",
 	)
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"})},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -533,7 +541,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"}), again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
@@ -547,7 +555,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	// either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny), core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 

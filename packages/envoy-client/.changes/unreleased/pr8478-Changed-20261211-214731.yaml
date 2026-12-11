@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Omit native store-service subjects from session registration and replay follows, matching
+  the listener's private-subject rule. The copy-fence, context, authority, dead-letter and
+  writer-fence families and the exact agent-input cut barrier are reserved protocol records,
+  not notification subscriptions.
+time: 2026-12-11T21:47:31Z
+custom:
+  Issue: pr8478

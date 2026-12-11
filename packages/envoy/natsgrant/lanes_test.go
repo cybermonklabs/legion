@@ -10,10 +10,19 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// listenerDeny is the publish deny of every grant built on the listener grant: Dispatch's lane,
-// which Dispatch's user alone publishes, and GitHub's lane, which the user of the listener that
-// receives GitHub's webhook alone publishes. Each of those grants takes its own lane off.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"}
+// storeServiceDeny pins each reserved protocol lane independently of the bus's list, so a
+// misspelled or missing lane cannot make both its grant and its test forget it.
+var storeServiceDeny = []string{
+	"notifications.envoy.fanout.owner.>",
+	"notifications.envoy.context.>",
+	"notifications.envoy.authority.>",
+	"notifications.envoy.deadletter.>",
+	"notifications.envoy.writer.>",
+	"notifications.envoy.agentinput.cut",
+}
+
+// listenerDeny is the base grant's deny before a lane's publisher removes its own lane.
+var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny)
 
 // publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
 // allow entry matches the subject, and no deny entry does.
@@ -117,9 +126,9 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Listener":            {natsgrant.Listener(id), listenerDeny},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny},
 			"Host":                {natsgrant.Host(id), listenerDeny},
-			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}},
-			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}},
+			"WebhookListener":     {natsgrant.WebhookListener(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny)},
+			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny)},
+			"Dispatch":            {natsgrant.Dispatch(id), slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"})},
 			"Edge":                {edge, listenerDeny},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -161,10 +170,48 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, listenerDeny, natsgrant.Host(id).PublishDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.envoy.resume.>"}), natsgrant.Dispatch(id).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, natsgrant.WebhookListenerHost(id).PublishDeny)
+	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny), natsgrant.WebhookListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.ListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.Listener(id).PublishDeny)
+}
+
+// Direct publish permissions are checked here, not the server's replies to JetStream requests.
+// Every exported constructor and its callout answer must refuse every store-service lane.
+func TestNoGrantMayPublishStoreServiceRecords(t *testing.T) {
+	grants := grantTable(t)
+	requireTheTableNamesEveryGrant(t, grants)
+	require.Equal(t, storeServiceDeny, bus.StoreServiceLanes())
+	subjects := []string{
+		"notifications.envoy.fanout.owner.0",
+		"notifications.envoy.context.ses_a.ctx_a",
+		"notifications.envoy.authority.repository.acme.widgets",
+		"notifications.envoy.authority.pass",
+		"notifications.envoy.deadletter.ses_a.ctx_a",
+		"notifications.envoy.writer.role-service.0",
+		"notifications.envoy.agentinput.cut",
+	}
+	for name, grant := range withCalloutAnswers(grants) {
+		t.Run(name, func(t *testing.T) {
+			for _, subject := range subjects {
+				require.False(t, publishes(grant, subject), "%s directly publishes %s", name, subject)
+			}
+			for _, lane := range storeServiceDeny {
+				if slices.ContainsFunc(grant.Publish, func(entry string) bool { return bus.SubjectsOverlap(entry, lane) }) {
+					require.Contains(t, grant.PublishDeny, lane, "%s allows a publish overlapping %s without its explicit deny", name, lane)
+				}
+			}
+		})
+	}
+	// Removing these denies from a broad listener grant must open every record subject:
+	// otherwise a broken matcher could make every negative assertion above pass.
+	faulted := natsgrant.Listener("example-host-a")
+	faulted.PublishDeny = slices.DeleteFunc(faulted.PublishDeny, func(entry string) bool {
+		return slices.Contains(storeServiceDeny, entry)
+	})
+	for _, subject := range subjects {
+		require.True(t, publishes(faulted, subject), "fault control: the listener still refuses %s without its store-service deny", subject)
+	}
 }

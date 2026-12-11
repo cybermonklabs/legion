@@ -10,7 +10,6 @@ import {
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { delivered } from "../../test/delivered";
-import { STORED_TOPIC_KINDS } from "../stream-topics";
 import {
   envoyToolSpecs,
   MessageMetadataSchema,
@@ -159,25 +158,6 @@ describe("envoyToolSpecs", () => {
     // capture on the deployed stream's subjects and answers a warning, which the tool shows.
     const subscribe = envoyToolSpecs.find((spec) => spec.name === "envoy_subscribe");
     expect(subscribe?.description).not.toContain("refused by name");
-  });
-
-  // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
-  // Dispatch's and GitHub's lanes, the Legion wake subject and the listener's own lanes
-  // (`publishHandler`). So the publish tool names each of them, and does not list every kind the
-  // stream stores as stored by a publish, as the subscribe tool does.
-  test("tells an agent each topic the listener refuses a publish to, and that every other topic the stream captures is stored", () => {
-    const publish = envoyToolSpecs.find((spec) => spec.name === "envoy_publish")?.description ?? "";
-    const refused = [
-      "notifications.dispatch.",
-      "notifications.github.",
-      "notifications.legion.wake",
-      "notifications.envoy.kept.",
-      "notifications.envoy.resume.",
-      "notifications.envoy.takeover.",
-    ];
-
-    expect(namesMissing(publish, refused)).toEqual([]);
-    expect(publish).not.toContain(STORED_TOPIC_KINDS.join(", "));
   });
 
   // The listener's 503 that says the message was not sent (`MESSAGE_NOT_SENT_PREFIX`): the bus

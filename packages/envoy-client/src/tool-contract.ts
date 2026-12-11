@@ -61,10 +61,13 @@ export const STORED_DELIVERY = storedDelivery(
   STORED_TOPIC_KINDS
 );
 
-// The listener's publish route refuses these topics by name (`publishHandler`, R7 of
-// dispatch://INFRA-3589): the agent topics, Dispatch's and GitHub's lanes, which no NATS grant can
-// refuse an HTTP caller of a listener whose own user holds one, the Legion wake subject, and the
-// listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
+// The listener's publish route refuses agent topics, Dispatch's and GitHub's lanes, the Legion
+// wake subject, its own kept, resume and takeover lanes (`bus.ListenerOwnLaneOf`), and the
+// store-service lanes (`bus.StoreServiceLaneOf`): fanout.owner, context, authority, deadletter
+// and writer under notifications.envoy., plus the literal notifications.envoy.agentinput.cut.
+// Those six lanes are reserved for store-service records. A NATS grant cannot refuse an HTTP
+// caller whose listener holds a publisher's lane, so the route refuses it itself. The publish
+// tool lists none of these topics as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
 /** What a publish reaches, in envoy_publish's text: the topics it refuses, and every other kind
@@ -74,9 +77,12 @@ export const PUBLISHED_DELIVERY =
   "topic, since envoy_send sends to one session; a topic under notifications.dispatch., since " +
   "only Dispatch publishes on Dispatch's lane; a topic under notifications.github., since only " +
   "the listener that receives GitHub's webhook publishes on GitHub's lane; " +
-  "notifications.legion.wake, since only the listener reports a Legion pod wake; and a topic " +
+  "notifications.legion.wake, since only the listener reports a Legion pod wake; a topic " +
   "under notifications.envoy.kept., notifications.envoy.resume. or notifications.envoy.takeover., " +
-  `since those lanes are the listener's own. ${storedDelivery(
+  "since those lanes are the listener's own; and a topic under notifications.envoy.fanout.owner., " +
+  "notifications.envoy.context., notifications.envoy.authority., notifications.envoy.deadletter. " +
+  "or notifications.envoy.writer., or the exact notifications.envoy.agentinput.cut, since these " +
+  `are reserved for store-service records. ${storedDelivery(
     "Every other topic the stream captures is stored",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
   )}`;

@@ -74,7 +74,13 @@
     ],
     "deny": [
       "notifications.dispatch.>",
-      "notifications.github.>"
+      "notifications.github.>",
+      "notifications.envoy.fanout.owner.>",
+      "notifications.envoy.context.>",
+      "notifications.envoy.authority.>",
+      "notifications.envoy.deadletter.>",
+      "notifications.envoy.writer.>",
+      "notifications.envoy.agentinput.cut"
     ]
   },
   "subscribe": {

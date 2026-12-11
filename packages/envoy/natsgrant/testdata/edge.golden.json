@@ -75,5 +75,14 @@
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>"
   ],
-  "publish_deny": ["notifications.dispatch.>", "notifications.github.>"]
+  "publish_deny": [
+    "notifications.dispatch.>",
+    "notifications.github.>",
+    "notifications.envoy.fanout.owner.>",
+    "notifications.envoy.context.>",
+    "notifications.envoy.authority.>",
+    "notifications.envoy.deadletter.>",
+    "notifications.envoy.writer.>",
+    "notifications.envoy.agentinput.cut"
+  ]
 }

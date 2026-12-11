@@ -152,6 +152,13 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
       project: rest.length === 4 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? ""),
     }),
   },
+  // Store-service protocol records name no project; repository authority is no repository event.
+  { family: "notifications.envoy.fanout.owner.>", read: none },
+  { family: "notifications.envoy.context.>", read: none },
+  { family: "notifications.envoy.authority.>", read: none },
+  { family: "notifications.envoy.deadletter.>", read: none },
+  { family: "notifications.envoy.writer.>", read: none },
+  { family: "notifications.envoy.agentinput.cut", read: none },
 ];
 
 /** The families `subjectProject` has a row for, each as the pattern naming all of it. */
@@ -168,9 +175,13 @@ export function subjectProjectFamilies(): string[] {
 export function subjectProject(subject: string): SubjectProject {
   if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   for (const row of SUBJECT_PROJECT_ROWS) {
-    const prefix = row.family.slice(0, -1);
-    if (subject.length > prefix.length && subject.startsWith(prefix)) {
-      const read = row.read(subject.slice(prefix.length).split("."));
+    const wildcard = row.family.endsWith(">");
+    const prefix = wildcard ? row.family.slice(0, -1) : row.family;
+    if (
+      (wildcard && subject.length > prefix.length && subject.startsWith(prefix)) ||
+      (!wildcard && subject === row.family)
+    ) {
+      const read = row.read(wildcard ? subject.slice(prefix.length).split(".") : []);
       return { project: read.project, repo: read.repo ?? "", ok: true };
     }
   }

@@ -419,6 +419,14 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	t.Parallel()
 	_, daemonKey := testnats.User(t)
+	storeLanes := []string{
+		"notifications.envoy.fanout.owner.>",
+		"notifications.envoy.context.>",
+		"notifications.envoy.authority.>",
+		"notifications.envoy.deadletter.>",
+		"notifications.envoy.writer.>",
+		"notifications.envoy.agentinput.cut",
+	}
 	for _, row := range []struct {
 		kind string
 		user int
@@ -439,14 +447,24 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		require.NoError(t, err)
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
 		require.Contains(t, publish.Allow, "notifications.>")
-		require.Equal(t, []string{"notifications.dispatch.>"}, publish.Deny,
-			"the webhook listener's user may publish notifications.github.>, and not Dispatch's lane")
+		require.Equal(t, core.WebhookListenerHostPermissions("example-listener-a").Publish.Deny, publish.Deny,
+			"the webhook listener's user retains every deny except GitHub's lane")
+		require.Contains(t, publish.Deny, "notifications.dispatch.>")
+		require.NotContains(t, publish.Deny, "notifications.github.>")
+		for _, lane := range storeLanes {
+			require.Contains(t, publish.Deny, lane)
+		}
 	})
 	t.Run("unset beside listenerMachineId", func(t *testing.T) {
 		doc, _, err := gcp.CloudConfigOf(exampleArgs())
 		require.NoError(t, err)
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
-		require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, publish.Deny)
+		require.Equal(t, core.ListenerHostPermissions("example-listener-a").Publish.Deny, publish.Deny)
+		require.Contains(t, publish.Deny, "notifications.dispatch.>")
+		require.Contains(t, publish.Deny, "notifications.github.>")
+		for _, lane := range storeLanes {
+			require.Contains(t, publish.Deny, lane)
+		}
 	})
 }
 

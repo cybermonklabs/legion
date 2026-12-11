@@ -37,8 +37,9 @@ import (
 // The names of the stores the table declares, and the metadata keys of the notification stream,
 // each spelled here once: internal/bus, natsgrant and every other package take them from here.
 const (
-	// Stream is the notification stream: every notification Envoy stores, and the listener's own
-	// kept, resume and takeover lanes (internal/bus.StreamCarriedSubjects).
+	// Stream is the notification stream: every notification Envoy stores, the listener's own
+	// kept, resume and takeover lanes, and the reserved store-service records
+	// (internal/bus.StreamCarriedSubjects).
 	Stream = "ENVOY_NOTIFICATIONS"
 	// StreamIDMetadataKey holds a stream's identity. Apply gives a new stream its identity;
 	// streams update fills a missing one. A restore or explicit new-epoch command changes it,
@@ -130,11 +131,11 @@ const (
 // Version is the version of the table's rules, which every store's rendered configuration carries
 // under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
 // testdata/version-<Version>.json (TestTheTopologyEqualsItsVersionsPinnedRendering).
-const Version = "2"
+const Version = "3"
 
 // StreamGeneration is 1000 plus Version, stamped on Stream under StreamGenerationMetadataKey.
 // This range is above the retired owning builds' generations, so they leave the stream unchanged.
-const StreamGeneration = "1002"
+const StreamGeneration = "1003"
 
 // The metadata keys the table stamps on every store's rendered configuration (Config).
 const (

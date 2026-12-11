@@ -63,8 +63,8 @@ func WebhookListenerHost(machineID string) Permissions {
 	return publishing(ListenerHost(machineID), githubLane)
 }
 
-// publishing is grant with lane taken off its publish deny: the grant of lane's one publisher.
-// listenerGrant builds the deny afresh at each call, so this changes no other grant.
+// publishing removes only lane, the grant's own publisher lane, from its publish deny.
+// Store-service denies remain. listenerGrant builds a fresh deny, so no other grant changes.
 func publishing(grant Permissions, lane string) Permissions {
 	grant.PublishDeny = slices.DeleteFunc(grant.PublishDeny, func(entry string) bool { return entry == lane })
 	return grant

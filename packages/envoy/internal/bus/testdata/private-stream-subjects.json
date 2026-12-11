@@ -1,4 +1,21 @@
 [
+  { "sessionID": "ses_a", "topic": "notifications.envoy.fanout.owner.0", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.context.ses_a.ctx_a", "want": true },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.authority.repository.acme.widgets",
+    "want": true
+  },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.authority.pass", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.deadletter.ses_a.ctx_a", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.writer.role-service.0", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.agentinput.cut", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.agentinput.*", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.writer.>", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.*.cut", "want": true },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.agentinput.cut.extra", "want": false },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.agentinput.cutaway", "want": false },
+  { "sessionID": "ses_a", "topic": "notifications.envoy.mailbox.ses_a.ctx_a", "want": false },
   {
     "sessionID": "ses_a",
     "topic": "notifications.agent.ses_a",
