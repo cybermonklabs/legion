@@ -2032,16 +2032,23 @@ the trade and the command exits 1 naming the refusal. With no Dispatch or no cre
 exits 2, naming those variables. It keeps no session's state there, since no session runs it:
 only a refusal made before a credential is resolved, a usage error or AskGate's refusal of a
 write, goes to the ledger of the session the environment names, if any, and a failure of the
-credential, the broker's refusal of the trade among them, or of the request records nothing. For
-a write, the AskGate record of every session the environment names
+credential, the broker's refusal of the trade among them, or of the request records nothing.
+A `GET` and an exact `POST /api/v1/markdown/round-trip` with no query read no AskGate record.
+That POST writes nothing and reads no row: it returns the markdown Dispatch would store for the
+JSON body's `markdown`, through the normal authenticated client.
+The exception includes no other POST, not even `markdown/file-round-trip`, and no path suffix or query.
+For every other request with `--method`, the AskGate record of every session the environment names
 (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`, `CODEX_THREAD_ID`) is read,
-host or no host. Where any of them is on, or cannot be read, it sends only `GET`, and refuses
-every other method before any request with exit 1, naming the `dispatch` command that makes that
-write (`WRITE_ROUTES`), which AskGate reviews; the gate sits in the command itself, under a host
-and with none, and the refusal's ledger line carries AskGate's mark, so pi-envoy counts it. For a
-write, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_` or `-`) is a
-usage error that names the variable; a `GET` reads no AskGate record. Where every record is off,
-or the environment names no session (CI, a terminal, a script), every method is sent.
+host or no host.
+Where any record is on, or cannot be read, the command refuses the request before any request or
+credential trade with exit 1, naming the `dispatch` command that makes that write (`WRITE_ROUTES`),
+which AskGate reviews.
+The gate sits in the command itself, under a host and with none, and the refusal's ledger line
+carries AskGate's mark, so pi-envoy counts it.
+For such a request, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_`
+or `-`) is a usage error that names the variable.
+Where every record is off, or the environment names no session (CI, a terminal, a script), every
+method is sent.
 
 A GitHub Actions job runs it with no host plugin. The command is the `bin/dispatch` of
 `@sjawhar/codex-envoy`, which is that package's npm `bin`

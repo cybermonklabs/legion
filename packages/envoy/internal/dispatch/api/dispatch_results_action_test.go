@@ -588,6 +588,28 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		if call := ci.On.WorkflowCall; call == nil || len(call.Secrets) != 1 || call.Secrets["DISPATCH_RESULTS"].Required == nil || *call.Secrets["DISPATCH_RESULTS"].Required {
 			t.Errorf("ci.yaml's on.workflow_call is %+v, want the one secret DISPATCH_RESULTS, with required: false", call)
 		}
+		// The three secrets of the Bazel remote cache, which a job of ci.yaml passes by name to a
+		// called file whose jobs use the cache (.github/ci-notes/ci-caches.md#the-remote-cache), are
+		// that rule's; this one holds what a job passes beside them.
+		cacheSecrets := map[string]bool{"LEGION_CACHE_BUCKET": true, "LEGION_CACHE_REGION": true, "LEGION_CACHE_WRITER_ROLE": true}
+		// resultsSecrets is what a job's secrets: holds beside the cache's three: a mapping less
+		// those keys, nil where none is left, and any other value (`inherit`) as it is.
+		resultsSecrets := func(secrets any) any {
+			named, ok := secrets.(map[string]any)
+			if !ok {
+				return secrets
+			}
+			rest := map[string]any{}
+			for name, value := range named {
+				if !cacheSecrets[name] {
+					rest[name] = value
+				}
+			}
+			if len(rest) == 0 {
+				return nil
+			}
+			return rest
+		}
 		reporters := 0
 		for id, job := range ci.Jobs {
 			called, ok := strings.CutPrefix(job.Uses, "./.github/workflows/")
@@ -614,14 +636,14 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 				}
 			}
 			if !reports {
-				if job.Secrets != nil {
-					t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds no step of the action", id, job.Secrets, called)
+				if rest := resultsSecrets(job.Secrets); rest != nil {
+					t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds no step of the action", id, rest, called)
 				}
 				continue
 			}
 			reporters++
-			if want := map[string]any{"dispatch_results": passed}; !reflect.DeepEqual(job.Secrets, want) {
-				t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds a step of the action, want %v", id, job.Secrets, called, want)
+			if want := map[string]any{"dispatch_results": passed}; !reflect.DeepEqual(resultsSecrets(job.Secrets), want) {
+				t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds a step of the action, want %v beside the cache's", id, job.Secrets, called, want)
 			}
 			if file.On.WorkflowCall == nil || file.On.WorkflowCall.Secrets["dispatch_results"].Required == nil {
 				t.Errorf("%s declares no secret dispatch_results for workflow_call", called)

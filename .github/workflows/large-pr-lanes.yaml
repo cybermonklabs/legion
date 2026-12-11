@@ -152,7 +152,9 @@ jobs:
     # pull_request run of ci.yaml gets this secret already, and runs the pull request's own
     # ci.yaml too, so passing it on its approval run gives the pull request's code nothing new; a
     # fork's review run gets no secret from GitHub. ci.yaml reads GITHUB_TOKEN beside it, which it
-    # receives anyway.
+    # receives anyway. The three cache secrets ci.yaml's jobs pass by name are not passed, since a
+    # pull request can change ci.yaml, so they are empty here and this approval run's jobs run
+    # uncached (.github/ci-notes/ci-caches.md#the-remote-cache).
     secrets:
       DISPATCH_RESULTS: ${{ secrets.DISPATCH_RESULTS }}
     uses: ./.github/workflows/ci.yaml

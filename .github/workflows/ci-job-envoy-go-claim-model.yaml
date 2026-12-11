@@ -16,6 +16,19 @@ name: CI job envoy-go-claim-model
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
+      dispatch_results:
+        description: >-
+          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
+          which reports this job's results of the spec checks to Dispatch.
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -23,12 +36,6 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
-    secrets:
-      dispatch_results:
-        description: >-
-          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
-          which reports this job's results of the spec checks to Dispatch.
-        required: false
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -50,7 +57,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -98,6 +105,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-claim-model
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The mention sender's claim model (TestTheMentionSenderClaimModel) and the test that holds
       # the four claim rules to the SQL they restate (TestTheClaimModelsRulesAreTheSQLsRules), both
       # `//go:build !race`, in //packages/envoy/internal/dispatch/api:api_claim_model_test.
