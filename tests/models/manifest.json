@@ -52,6 +52,7 @@
       "quint": { "main": "ci_fold.qnt", "module": "ci_fold", "tests": ["ci_fold.qnt"] },
       "properties": [
         { "name": "neverBackward", "kind": "hold" },
+        { "name": "passNeverHidesEvidence", "kind": "hold" },
         { "name": "expiredAndMadeAgain", "kind": "witness" },
         { "name": "readAnswered", "kind": "witness" },
         { "name": "crashBetweenPublishAndMark", "kind": "witness" },
@@ -68,6 +69,11 @@
           "name": "publish-gate-removed",
           "patch": "tests/models/ci-fold/faults/publish-gate-removed.patch",
           "violates": "neverBackward"
+        },
+        {
+          "name": "restore-legacy-only",
+          "patch": "tests/models/ci-fold/faults/restore-legacy-only.patch",
+          "violates": "passNeverHidesEvidence"
         }
       ],
       "depths": {
