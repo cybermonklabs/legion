@@ -308,7 +308,6 @@ function EligibleLensControl({
           aria-busy={catalogue.isFetching || undefined}
           data-lens-catalogue-state={catalogueState.phase}
           ref={menu}
-          role="group"
         >
           {catalogueItems}
         </div>

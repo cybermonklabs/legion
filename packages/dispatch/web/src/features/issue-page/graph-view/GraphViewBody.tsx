@@ -205,8 +205,7 @@ export function GraphViewBody({
   const lenses = useCanonicalLensControls(issueKey, view);
   const writer = useOutlineWriter();
   // Only an explicit conversion flag can infer native ownership; absent metadata stays read-only.
-  const ownerMode =
-    givenOwnerMode ?? (source?.pages[0]?.converted === true ? "node" : "document");
+  const ownerMode = givenOwnerMode ?? (source?.pages[0]?.converted === true ? "node" : "document");
   const whole = useMemo(
     () =>
       source === undefined
