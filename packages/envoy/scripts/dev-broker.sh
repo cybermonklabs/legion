@@ -737,13 +737,32 @@ if [ -z "$ISSUER_URL" ]; then
   exit 1
 fi
 
+# issuer_value reads the marked value from the issuer's own line for a token file. The file path is
+# compared as literal text, not interpolated into a regular expression: TMPDIR may contain regex
+# characters as well as spaces and quotes.
+issuer_value() {
+  ISSUER_FILE="$1" ISSUER_MARKER="$2" awk '
+    {
+      prefix = "dev-oidc-issuer: " ENVIRON["ISSUER_FILE"] " holds "
+      if (index($0, prefix) != 1) next
+      rest = substr($0, length(prefix) + 1)
+      marker = " (" ENVIRON["ISSUER_MARKER"] " "
+      at = index(rest, marker)
+      if (at && substr(rest, length(rest), 1) == ")") {
+        print substr(rest, at + length(marker), length(rest) - at - length(marker))
+        exit
+      }
+    }
+  ' "$ISSUER_LOG"
+}
+
 # The uid dev-oidc-issuer bound to the pod it minted POD_TOKEN_FILE for, off its own line for
 # that file: `<file> holds <account>'s token for audience <audience> (pod <uid>)`. An enrolment
 # of that pod names it, so the banner below prints the one command that takes
 # DEMO_SERVICE_TOKEN rather than leaving a reader to find the uid in the issuer's log. The
 # issuer writes every token file and logs every such line before it logs its URL, so the line is
 # there by now.
-POD_UID="$(sed -n "s#^dev-oidc-issuer: ${POD_TOKEN_FILE} holds .* (pod \(.*\))\$#\1#p" "$ISSUER_LOG" | head -n1)"
+POD_UID="$(issuer_value "$POD_TOKEN_FILE" pod)"
 if [ -z "$POD_UID" ]; then
   echo "dev-broker: dev-oidc-issuer logged no pod uid for $POD_TOKEN_FILE" >&2
   exit 1
@@ -751,7 +770,7 @@ fi
 # The workflow run's request URL, off the issuer's own line for its request token file:
 # `<file> holds the request token of <run>'s Actions run (request URL <URL>)`, logged before its
 # URL as the token lines are. The banner prints it, as GitHub hands it to a job.
-ACTIONS_REQUEST_URL="$(sed -n "s#^dev-oidc-issuer: ${ACTIONS_REQUEST_TOKEN_FILE} holds the request token of .* (request URL \(.*\))\$#\1#p" "$ISSUER_LOG" | head -n1)"
+ACTIONS_REQUEST_URL="$(issuer_value "$ACTIONS_REQUEST_TOKEN_FILE" 'request URL')"
 if [ -z "$ACTIONS_REQUEST_URL" ]; then
   echo "dev-broker: dev-oidc-issuer logged no request URL for $ACTIONS_REQUEST_TOKEN_FILE" >&2
   exit 1
@@ -977,20 +996,24 @@ if [ -n "${DEV_BROKER_GITHUB_PERMISSIONS:-}" ]; then
   GITHUB_HOLDS="$DEV_BROKER_GITHUB_PERMISSIONS"
 fi
 
+# Each path an export or a command below names is printed with printf %q, so it is one shell word
+# for the shell that sources or runs the line, whatever TMPDIR's own name holds.
+# The last line below is DEV_BROKER_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
+# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-broker: ready.
 
   export AGENT_SECRETS_URL=$PUBLIC_URL
-  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE
+  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(printf %q "$ACCOUNT_TOKEN_FILE")
   export AGENT_SECRETS_APPROVER=$APPROVER_LOGIN
-  export AGENT_SECRETS_HELPER_SOCK=$WORK_DIR/helper.sock
-  export AGENT_SECRETS_OPERATOR_FILE=$OPERATOR_FILE
-  export AGENT_SECRETS_MACHINE_FILE=$WORK_DIR/machine.json
-  export AGENT_SECRETS_STATE_FILE=$WORK_DIR/sessions.json
-  export AGENT_SECRETS_SIGNIN_DIR=$WORK_DIR/signins
+  export AGENT_SECRETS_HELPER_SOCK=$(printf %q "$WORK_DIR/helper.sock")
+  export AGENT_SECRETS_OPERATOR_FILE=$(printf %q "$OPERATOR_FILE")
+  export AGENT_SECRETS_MACHINE_FILE=$(printf %q "$WORK_DIR/machine.json")
+  export AGENT_SECRETS_STATE_FILE=$(printf %q "$WORK_DIR/sessions.json")
+  export AGENT_SECRETS_SIGNIN_DIR=$(printf %q "$WORK_DIR/signins")
   export AGENT_SECRETS_MACHINE_IDENTITY=
-  export DEV_BROKER_DIR=$WORK_DIR
+  export DEV_BROKER_DIR=$(printf %q "$WORK_DIR")
   export DEV_BROKER_METRICS_URL=$METRICS_URL
   export DEV_BROKER_POD_UID=$POD_UID
   export DEV_BROKER_SERVICE=$SERVICE
@@ -1009,9 +1032,9 @@ dev-broker: ready.
   export DEV_BROKER_GITHUB_PROXIED_URL=$GITHUB_PROXIED_URL
   export DEV_BROKER_GITHUB_TLS_RECORDS_URL=$GITHUB_TLS_RECORDS_URL
   export DEV_BROKER_GITHUB_COMMIT=$GITHUB_COMMIT_SHA
-  export DEV_BROKER_PROFILES_FILE=$PROFILES_FILE
+  export DEV_BROKER_PROFILES_FILE=$(printf %q "$PROFILES_FILE")
   export DEV_BROKER_PROXY_URL=$PROXY_URL
-  export PATH=$BIN_DIR:\$PATH
+  export PATH=$(printf %q "$BIN_DIR"):\$PATH
 
   binaries:            $BIN_DIR  (broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper, agent-secrets-devrelay)
   secret store:        $STORE_LINE
@@ -1075,7 +1098,7 @@ dev-broker: ready.
 
     KEYS=\$(mktemp -d)
     dev-airlock-stands enroll-pod --url $PUBLIC_URL --service $SERVICE \\
-      --token-file $REGISTRAR_TOKEN_FILE --pod-token-file $POD_TOKEN_FILE --pod-uid $POD_UID \\
+      --token-file $(printf %q "$REGISTRAR_TOKEN_FILE") --pod-token-file $(printf %q "$POD_TOKEN_FILE") --pod-uid $POD_UID \\
       --thumbprint "\$(agent-secrets keygen --out "\$KEYS")" | jq -r .enrollment_id >"\$KEYS/enrollment"
     AGENT_SECRETS_KEY_DIR=\$KEYS agent-secrets DEMO_SERVICE_TOKEN -- printenv DEMO_SERVICE_TOKEN
     AGENT_SECRETS_KEY_DIR=\$KEYS agent-secrets $GITHUB_SECRET -- \\

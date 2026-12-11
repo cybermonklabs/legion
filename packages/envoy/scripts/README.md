@@ -162,6 +162,10 @@ Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container f
 It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
+`lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
+`approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
+A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
+
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
