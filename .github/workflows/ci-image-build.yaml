@@ -79,6 +79,10 @@ jobs:
     # context, which it never is, since a dispatch carries no pull_request payload and takes
     # github.sha.
     env:
+      BAZEL_UNIT: browser-image/browser-image
+      BAZEL_TARGETS: //:browser_image //.github/ci/jobs:browser-image_steps
+      BAZEL_UNIT_2: pgvector-textsearch-image/pgvector-textsearch-image
+      BAZEL_TARGETS_2: //:pgvector_textsearch_image //.github/ci/jobs:pgvector-textsearch-image_steps
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     outputs:
       publish: ${{ steps.decide.outputs.publish }}

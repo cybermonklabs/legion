@@ -1,4 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
+load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
 # `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
@@ -527,6 +528,47 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+    ],
+)
+
+# Native CI image builds; each caller's _steps target holds its complete recipe context.
+# keep
+step_test(
+    name = "browser_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/docker/browser.Dockerfile",
+        "--provenance=false",
+        ".github/docker",
+    ],
+    data = [".github/docker/browser.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# keep
+step_test(
+    name = "pgvector_textsearch_image",
+    timeout = "long",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile",
+        "--provenance=false",
+        ".github/pgvector-textsearch",
+    ],
+    data = [".github/pgvector-textsearch/pgvector-textsearch.Dockerfile"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

@@ -71,10 +71,9 @@
 # passes. One case holds that the job's if: skips it on that merge group's second attempt, and one
 # reads ci.yaml for the job's needs: changes alone, and no job but ci-ok needing it.
 #
-# The browser and pgvector-textsearch image jobs are native whole-job checks instead: their
-# policy-only outputs admit both on a merge group even when no target was reached or the
-# selector failed, and ci-ok refuses a skip, failure or cancellation of either admitted job.
-# Both specialized alone dispatches exclude the images, and ci-ok accepts those policy skips.
+# Browser preview and both CI image jobs read the existing graph answer. Unrelated changes skip
+# them, reached work retains its producers, and ci-ok refuses any selected caller that did not
+# succeed. Every-job, specialized-alone and image fail-open admission keep their event policy.
 #
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
 # CI runs it in ci.yaml's test job.
@@ -196,10 +195,10 @@ for label in lane:dispatch_ui lane:dispatch_browser_pr lane:dispatch_browser_ext
 done
 got=$(outputs --event pull_request --label lane:dispatch_browser --verdicts false)
 check "the full lane still needs a reached target" "$(is "$(value "$got" dispatch_browser)" false)"
-check "the native ask-card caller does not need a reached target" "$(is "$(value "$got" dispatch_browser_pr)" true)"
+check "the preview lane also needs a reached target" "$(is "$(value "$got" dispatch_browser_pr)" false)"
 
 echo "case: an answer for an output the select step does not write is refused"
-for name in no_such_output test browser_image pgvector_textsearch_image; do
+for name in no_such_output test; do
   set +e
   err=$("$script_dir/ci_router_outputs.py" "$repo/.github/workflows/ci.yaml" \
     --event pull_request --verdict "$name=false" 2>&1 >/dev/null)
@@ -220,24 +219,20 @@ got=$(outputs --event merge_group)
 check "by default bazel_units is {} and selector_failed false" \
   "$(is "$(value "$got" bazel_units)/$(value "$got" selector_failed)" "{}/false")"
 
-# copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of this repository's
-# ci.yaml, the two workflows whose steps the step gates gate (ci-job-lint.yaml,
-# ci-job-dispatch-two-builds.yaml) and the two whose sub-jobs carry the fail-open term
-# (ci-job-daemon-go.yaml, ci-job-text-checks.yaml) under <dir>, the one named <file> with each
-# <text> replaced by its <replacement>, in order; echoes the copy's ci.yaml. It is the one way a
-# case here changes a workflow. A <text> that the file does not hold exactly once, after the pairs
-# before it, a replacement that is its own text, and a <file> that is none of the five stop the
-# harness, naming the file and the text, since a case run over an unchanged copy would test
-# ci.yaml as it is.
+# copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of ci.yaml and
+# the called workflows these cases evaluate, with each pair replaced in the named file.
+# It echoes the copied ci.yaml. Each text must occur exactly once and change the file, so a
+# mutation that no longer applies stops the harness instead of testing an unchanged copy.
 copy_with() {
   local dir=$1 file=$2
   shift 2
   mkdir -p "$dir/.github/workflows"
   cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-lint.yaml" \
     "$repo/.github/workflows/ci-job-dispatch-two-builds.yaml" "$repo/.github/workflows/ci-job-daemon-go.yaml" \
-    "$repo/.github/workflows/ci-job-text-checks.yaml" "$dir/.github/workflows/"
+    "$repo/.github/workflows/ci-job-text-checks.yaml" "$repo/.github/workflows/dispatch-browser.yaml" \
+    "$dir/.github/workflows/"
   if [ ! -f "$dir/.github/workflows/$file" ]; then
-    echo "copy_with: $file is none of ci.yaml, ci-job-lint.yaml, ci-job-dispatch-two-builds.yaml, ci-job-daemon-go.yaml and ci-job-text-checks.yaml, so there is nothing to change" >&2
+    echo "copy_with: $file is not one of the copied workflows, so there is nothing to change" >&2
     return 1
   fi
   python3 - "$dir/.github/workflows/$file" "$@" <<'PY'
@@ -1503,19 +1498,19 @@ case "$*" in
 esac
 GH
 chmod +x "$work/verdict-bin/gh"
-# image_verdict <EVENT> <outputs JSON> <image result> [job]: ci-ok.sh run as ci.yaml's verdict
-# step runs it with that EVENT (verdict_event's for the run), over verdict_needs; sets verdict_out
-# and verdict_status. The job defaults to worker-image.
-image_verdict() {
-  local needs_json
-  needs_json=$(verdict_needs "$2" "$3" "${4:-worker-image}")
+# verdict_for_needs <EVENT> <NEEDS JSON>: the verdict step's real environment and command, with
+# its outputs retained for assertions. image_verdict supplies the usual one-job result fixture.
+verdict_for_needs() {
   : > "$work/verdict-summary"
   set +e
-  verdict_out=$(env "${verdict_env[@]}" PATH="$work/verdict-bin:$PATH" NEEDS="$needs_json" \
+  verdict_out=$(env "${verdict_env[@]}" PATH="$work/verdict-bin:$PATH" NEEDS="$2" \
     EVENT="$1" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
     HEAD_SHA=abc123 GITHUB_STEP_SUMMARY="$work/verdict-summary" "$script_dir/ci-ok.sh" 2>&1)
   verdict_status=$?
   set -e
+}
+image_verdict() {
+  verdict_for_needs "$1" "$(verdict_needs "$2" "$3" "${4:-worker-image}")"
 }
 
 echo "case: on a merge group, worker-image's build and report step run, and its Bazel steps where the answer lists its unit"
@@ -1609,28 +1604,99 @@ check "a second attempt of a merge group whose change reaches the image's target
   "$(is "$(value "$("$script_dir/ci_router_outputs.py" "$ci" --event merge_group --verdicts false \
     --verdict worker_image=true --run-attempt 2 --ci-jobs)" worker-image)" false)"
 
-echo "case: native CI image jobs run whole on admitted events and ci-ok requires their success"
-native_image_jobs=(browser-image pgvector-textsearch-image)
-for failed in false true; do
-  args=(--event merge_group --verdicts false --verdict "selector_failed=$failed")
+echo "case: unrelated changes skip browser preview and both image callers without failing ci-ok"
+graph_jobs=(dispatch-browser-pr browser-image pgvector-textsearch-image)
+graph_jobs_json=$(printf '%s\n' "${graph_jobs[@]}" | jq -R . | jq -sc .)
+for event in pull_request merge_group; do
+  args=(--event "$event" --verdicts false)
+  got=$(raw_outputs "${args[@]}")
+  callers=$(outputs "${args[@]}" --ci-jobs)
+  for job in "${graph_jobs[@]}"; do
+    check "$event: $job's graph output is false" "$(is "$(value "$got" "${job//-/_}")" false)"
+    check "$event: $job's caller skips" "$(is "$(value "$callers" "$job")" false)"
+  done
+  got_json=$(outputs_json "$ci" "$got")
+  skipped_needs=$(verdict_needs "$got_json" success | jq -c --argjson jobs "$graph_jobs_json" \
+    'reduce $jobs[] as $job (. ; .[$job].result = "skipped")')
+  verdict_for_needs "$event" "$skipped_needs"
+  check "$event: ci-ok accepts all three unselected skips together" "$(is "$verdict_status" 0)"
+  check "  no skipped caller is blamed" "$(is "$(contains "$verdict_out" '^::error::')" false)"
+
+  failed_outputs=$(outputs_json "$ci" "$(raw_outputs "${args[@]}" --verdict typecheck=true)")
+  failed_needs=$(jq -c --argjson outputs "$failed_outputs" \
+    '.changes.outputs = $outputs | .typecheck.result = "failure"' <<<"$skipped_needs")
+  verdict_for_needs "$event" "$failed_needs"
+  check "$event: an unrelated selected failure still fails ci-ok" "$(is "$verdict_status" 1)"
+  check "  typecheck is named, not any of the three unselected jobs" \
+    "$(is "$(grep '^::error::' <<<"$verdict_out" | grep -vc '^::error::typecheck ' || true)" 0)"
+  check "  typecheck's selected failure is reported" \
+    "$(contains "$verdict_out" '^::error::typecheck ended failure, but changes selected it')"
+done
+
+echo "case: each reached browser or image caller alone is selected and must succeed"
+for event in pull_request merge_group; do
+  for job in "${graph_jobs[@]}"; do
+    [ "$event/$job" != merge_group/dispatch-browser-pr ] || continue
+    args=(--event "$event" --verdicts false --verdict "${job//-/_}=true")
+    got=$(raw_outputs "${args[@]}")
+    callers=$(outputs "${args[@]}" --ci-jobs)
+    for other in "${graph_jobs[@]}"; do
+      want=false
+      [ "$other" != "$job" ] || want=true
+      check "$event selecting $job: $other's output is $want" \
+        "$(is "$(value "$got" "${other//-/_}")" "$want")"
+      check "  its caller is $want" "$(is "$(value "$callers" "$other")" "$want")"
+    done
+    got_json=$(outputs_json "$ci" "$got")
+    image_verdict "$event" "$got_json" success "$job"
+    check "$event: selected $job succeeds" "$(is "$verdict_status" 0)"
+    for result in skipped failure cancelled absent; do
+      image_verdict "$event" "$got_json" "$result" "$job"
+      check "$event: selected $job cannot be $result" "$(is "$verdict_status" 1)"
+      error="ended $result, but changes selected it"
+      [ "$result" != absent ] || error="is absent from NEEDS"
+      check "  the error names $job $result" "$(contains "$verdict_out" "^::error::$job $error")"
+      check "  no other job is blamed" \
+        "$(is "$(grep '^::error::' <<<"$verdict_out" | grep -vc "^::error::$job " || true)" 0)"
+    done
+  done
+done
+
+echo "case: image callers preserve every-job, specialized-alone and fail-open admission"
+for mode in schedule every-job; do
+  args=(--event schedule --verdicts false)
+  [ "$mode" != every-job ] || args=(--event workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false)
   got=$(outputs "${args[@]}")
-  native_jobs=$(outputs "${args[@]}" --ci-jobs)
-  check "selector_failed=$failed: no graph unit is selected" "$(is "$(value "$got" bazel_units)" "{}")"
-  check "  both native image policy outputs are true" \
-    "$(is "$(value "$got" browser_image)/$(value "$got" pgvector_textsearch_image)" "true/true")"
-  for job in "${native_image_jobs[@]}"; do
-    check "  $job still runs" "$(is "$(value "$native_jobs" "$job")" true)"
+  callers=$(outputs "${args[@]}" --ci-jobs)
+  for job in browser-image pgvector-textsearch-image; do
+    check "$mode: $job is selected" "$(is "$(value "$got" "${job//-/_}")" true)"
+    check "  its caller starts" "$(is "$(value "$callers" "$job")" true)"
   done
 done
-got_json=$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")
-for job in "${native_image_jobs[@]}"; do
-  image_verdict merge_group "$got_json" success "$job"
-  check "$job: ci-ok passes with no graph unit and a successful native job" "$(is "$verdict_status" 0)"
-  for result in skipped failure cancelled; do
-    image_verdict merge_group "$got_json" "$result" "$job"
-    check "$job: ci-ok fails with the native job $result" "$(is "$verdict_status" 1)"
+for input in two-builds-previous=v1 formal-models-deep=true; do
+  args=(--event workflow_dispatch --ref refs/heads/feature --input "$input" --verdicts false)
+  got=$(raw_outputs "${args[@]}")
+  got_json=$(outputs_json "$ci" "$got")
+  for job in "${graph_jobs[@]}"; do
+    check "$input: $job stays unselected" "$(is "$(value "$got" "${job//-/_}")" false)"
+    image_verdict workflow_dispatch "$got_json" skipped "$job"
+    check "  ci-ok accepts its specialized-alone skip" "$(is "$verdict_status" 0)"
   done
 done
+for event in pull_request merge_group; do
+  callers=$(outputs --event "$event" --verdicts false --changes-result failure --ci-jobs)
+  for job in browser-image pgvector-textsearch-image; do
+    check "$event: $job admits a failed changes job" "$(is "$(value "$callers" "$job")" true)"
+  done
+done
+for job in browser-image pgvector-textsearch-image; do
+  check "$job still skips a merge group's second attempt" \
+    "$(is "$(value "$(outputs --event merge_group --verdicts false --verdict "${job//-/_}=true" --run-attempt 2 --ci-jobs)" "$job")" false)"
+done
+got_json=$(outputs_json "$ci" "$(raw_outputs --event pull_request --verdicts false --verdict selector_failed=true)")
+image_verdict pull_request "$got_json" success
+check "selector_failed still fails ci-ok with otherwise successful jobs" "$(is "$verdict_status" 1)"
+check "  the error names the selector failure" "$(contains "$verdict_out" '^::error::changes could not answer')"
 
 echo "case: complete native fallbacks are admitted independently of graph reach"
 for output in "${native_outputs[@]}"; do
@@ -1661,19 +1727,106 @@ for output in "${native_outputs[@]}"; do
   check "the statement succeeds" "$(is "$said_status" 0)"
 done
 
-echo "case: native ask-card keeps the PR lane's event policy without its graph gate"
-check "an unrelated PR starts the caller" \
-  "$(is "$(value "$(outputs --event pull_request --verdicts false --ci-jobs)" dispatch-browser-pr)" true)"
-check "a merge group does not start the PR-only caller" \
-  "$(is "$(value "$(outputs --event merge_group --verdicts false --ci-jobs)" dispatch-browser-pr)" false)"
-check "the native ask-card job runs on that PR" \
-  "$(is "$(value "$(jobs_of "$ci" dispatch-browser-pr --event pull_request --verdicts false)" ask-card)" true)"
-got_json=$(outputs_json "$ci" "$(raw_outputs --event pull_request --verdicts false)")
-for result in skipped failure cancelled absent; do
-  image_verdict pull_request "$got_json" "$result" dispatch-browser-pr
-  check "the required native caller cannot be $result" "$(is "$verdict_status" 1)"
+echo "case: browser producers follow each selected consumer and its lane"
+browser_jobs=(binaries dashboard shard alone multiprocess embedder ask-card visual merge merge-references)
+# <lane>|<only selected unit, or none>|<jobs that must run>
+browser_rows=(
+  "pull-request|none|"
+  "pull-request|ask-card|dashboard ask-card"
+  "pull-request|embedder|dashboard embedder"
+  "pull-request|shard|binaries dashboard shard merge"
+  "pull-request|references|binaries dashboard shard merge-references"
+  "full|visual|dashboard visual"
+  "full|multiprocess|dashboard multiprocess"
+  "full|alone|binaries dashboard alone merge"
+  "full|shard|binaries dashboard shard merge"
+  "full|embedder|dashboard embedder"
+  "full|references|"
+  "full|ask-card|"
+  "pull-request|alone|"
+)
+for row in "${browser_rows[@]}"; do
+  IFS='|' read -r lane unit wanted <<<"$row"
+  caller=dispatch-browser event=merge_group
+  [ "$lane" != pull-request ] || { caller=dispatch-browser-pr; event=pull_request; }
+  units='{}'
+  [ "$unit" = none ] || units=$(jq -cn --arg caller "$caller" --arg unit "$unit" \
+    '{($caller): {($unit): [1]}}')
+  got=$(jobs_of "$ci" "$caller" --event "$event" --verdicts false --verdict "bazel_units=$units")
+  for sub in "${browser_jobs[@]}"; do
+    want=false
+    [[ " $wanted " != *" $sub "* ]] || want=true
+    check "$lane with only $unit: $sub is $want" "$(is "$(value "$got" "$sub")" "$want")"
+  done
 done
-image_verdict merge_group "$(outputs_json "$ci" "$(raw_outputs --event merge_group --verdicts false)")" skipped dispatch-browser-pr
-check "ci-ok accepts its non-PR event skip" "$(is "$verdict_status" 0)"
+
+echo "case: references-only work runs no normal shard step or normal artifacts"
+references_unit='bazel_units={"dispatch-browser-pr":{"references":[1]}}'
+refs=$(steps_of "$ci" dispatch-browser-pr --event pull_request --verdicts false --verdict "$references_unit")
+check "the references browser step runs" \
+  "$(is "$(running "$refs" | grep -c '^Browser-test the reference rows' || true)" 1)"
+check "neither normal Bazel shard step runs" \
+  "$(is "$(grep -c '^Browser-test dispatch dashboard .*of.*=true$' <<<"$refs" || true)" 0)"
+check "both normal Bazel shard steps are skipped" \
+  "$(is "$(grep -c '^Browser-test dispatch dashboard .*of.*)=false$' <<<"$refs" || true)" 2)"
+check "all three normal shard blob, record and trace uploads are skipped" \
+  "$(is "$(grep -c '^actions/upload-artifact@.*=false$' <<<"$refs" || true)" 3)"
+check "the normal shard record is not collected" \
+  "$(contains "$refs" '^What the run left behind=false$')"
+shards=$(steps_of "$ci" dispatch-browser-pr --event pull_request --verdicts false \
+  --verdict 'bazel_units={"dispatch-browser-pr":{"shard":[1]}}')
+check "selected normal shard work runs its browser step" \
+  "$(is "$(running "$shards" | grep -c '^Browser-test dispatch dashboard .*of.*)$' || true)" 1)"
+check "selected normal shard work retains its three uploads" \
+  "$(is "$(grep -c '^actions/upload-artifact@.*=true$' <<<"$shards" || true)" 3)"
+
+browser_units="fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
+broken=$(copy_with "$work/browser-no-ask-card-producer" dispatch-browser.yaml \
+  "$browser_units['references'] != null || $browser_units['ask-card'] != null" \
+  "$browser_units['references'] != null")
+got=$(jobs_of "$broken" dispatch-browser-pr --event pull_request --verdicts false \
+  --verdict 'bazel_units={"dispatch-browser-pr":{"ask-card":[1]}}')
+check "a dashboard gate missing ask-card loses its producer" "$(is "$(value "$got" dashboard)" false)"
+check "  while ask-card itself is still admitted" "$(is "$(value "$got" ask-card)" true)"
+broken=$(copy_with "$work/browser-merge-without-shard" dispatch-browser.yaml \
+  "(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || $browser_units['shard'] != null))" \
+  "needs.shard.result != 'skipped'")
+got=$(jobs_of "$broken" dispatch-browser-pr --event pull_request --verdicts false --verdict "$references_unit")
+check "a merge gate missing shard selection wrongly admits references-only work" "$(is "$(value "$got" merge)" true)"
+
+echo "case: direct browser calls with empty changes still run their lane"
+for lane in pull-request full; do
+  caller=dispatch-browser event=merge_group
+  wanted="binaries dashboard shard alone multiprocess embedder visual merge"
+  if [ "$lane" = pull-request ]; then
+    caller=dispatch-browser-pr event=pull_request
+    wanted="binaries dashboard shard embedder ask-card merge"
+  fi
+  direct=$(copy_with "$work/browser-direct-$lane" ci.yaml \
+    "job: $caller"$'\n'"      ci-ok-changes: \${{ toJSON(needs.changes) }}" \
+    "job: $caller"$'\n'"      ci-ok-changes: ''")
+  got=$(jobs_of "$direct" "$caller" --event "$event" --verdicts false)
+  for sub in "${browser_jobs[@]}"; do
+    want=false
+    [[ " $wanted " != *" $sub "* ]] || want=true
+    check "direct $lane call: $sub is $want" "$(is "$(value "$got" "$sub")" "$want")"
+  done
+done
+
+echo "case: selected standalone browser failures still fail ci-ok when merging is skipped"
+for unit in ask-card embedder; do
+  args=(--event pull_request --verdicts false --verdict dispatch_browser_pr=true \
+    --verdict "bazel_units={\"dispatch-browser-pr\":{\"$unit\":[1]}}")
+  got=$(jobs_of "$ci" dispatch-browser-pr "${args[@]}")
+  check "$unit alone: the selected job runs" "$(is "$(value "$got" "$unit")" true)"
+  check "  shard and merge are skipped" "$(is "$(value "$got" shard)/$(value "$got" merge)" false/false)"
+  got_json=$(outputs_json "$ci" "$(raw_outputs "${args[@]}")")
+  for result in failure cancelled; do
+    image_verdict pull_request "$got_json" "$result" dispatch-browser-pr
+    check "$unit's caller $result still fails ci-ok without a merge job" "$(is "$verdict_status" 1)"
+    check "  the error names the selected caller" \
+      "$(contains "$verdict_out" "^::error::dispatch-browser-pr ended $result, but changes selected it")"
+  done
+done
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, the fail-open jobs' sub-jobs run on every leg when changes did not succeed, and the worker-image job runs on a merge group whose change reaches its target alone"

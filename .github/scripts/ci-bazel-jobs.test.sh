@@ -378,10 +378,11 @@ def without_comments(text):
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def code_text(path):
+def code_text(path, dockerfile=None):
     """The lines of a script that are code: a comment line says what a file is for, not what it
     reads. Python is read as its string constants, less each docstring, and the module file of
-    each import that is a file beside it (bun_test_run.py imports bun_test_record)."""
+    each import that is a file beside it (bun_test_run.py imports bun_test_record).
+    A literal image caller reads only its own BUILT_IMAGES entry in ci_images.py."""
     text = Path(path).read_text(errors="replace")
     if path.endswith(".py"):
         import ast
@@ -390,6 +391,20 @@ def code_text(path):
             tree = ast.parse(text)
         except SyntaxError:
             return text
+        if path == ".github/scripts/ci_images.py" and dockerfile is not None:
+            for node in tree.body:
+                if (
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(target, ast.Name) and target.id == "BUILT_IMAGES" for target in node.targets)
+                    and isinstance(node.value, ast.Dict)
+                ):
+                    entries = [
+                        (key, value)
+                        for key, value in zip(node.value.keys, node.value.values)
+                        if not isinstance(key, ast.Constant) or key.value == dockerfile
+                    ]
+                    node.value.keys = [key for key, _ in entries]
+                    node.value.values = [value for _, value in entries]
         docstrings = set()
         imported = []
         for node in ast.walk(tree):
@@ -489,13 +504,21 @@ def step_files(name):
 
     jobs, _, _ = ci_context()
     tracked_files = tracked()
+    caller = jobs[name]
+    dockerfile = (caller.get("with") or {}).get("dockerfile")
+    if (
+        caller.get("uses") != "./.github/workflows/ci-image-build.yaml"
+        or not isinstance(dockerfile, str)
+        or "${{" in dockerfile
+    ):
+        dockerfile = None
 
     def add_action(directory, reason):
         for path in sorted(tracked_files):
             if path.startswith(directory + "/"):
                 add(path, reason)
 
-    for step in job_steps(jobs[name]):
+    for step in job_steps(caller):
         uses = step.get("uses")
         if isinstance(uses, str) and uses.startswith("./"):
             add_action(uses[2:].rstrip("/"), f"its steps use {uses}")
@@ -511,7 +534,7 @@ def step_files(name):
                 add(path, f"a step's with: names it ({uses or 'run'})")
     while queue:
         path = queue.pop()
-        for named in named_paths(code_text(path), os.path.dirname(path)):
+        for named in named_paths(code_text(path, dockerfile), os.path.dirname(path)):
             add(named, f"{path} names it")
         if path.endswith(("action.yml", "action.yaml")):
             for step in (load(path).get("runs") or {}).get("steps") or []:
