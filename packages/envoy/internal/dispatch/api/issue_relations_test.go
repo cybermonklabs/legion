@@ -51,15 +51,17 @@ func TestIssueDependencySpellingsShareAnswersAndEvents(t *testing.T) {
 		for _, spelling := range []string{"blocked_by", "needs", "both", "ignored malformed blocked_by"} {
 			body := func(target string) map[string]any {
 				fields := map[string]any{}
-				if spelling == "blocked_by" {
+				switch spelling {
+				case "blocked_by":
 					fields["blocked_by"] = []string{target}
-				} else {
+				case "both":
 					fields["needs"] = []string{target}
-					if spelling == "both" {
-						fields["blocked_by"] = []string{keys[2]}
-					} else if spelling == "ignored malformed blocked_by" {
-						fields["blocked_by"] = 42
-					}
+					fields["blocked_by"] = []string{keys[2]}
+				case "ignored malformed blocked_by":
+					fields["needs"] = []string{target}
+					fields["blocked_by"] = 42
+				default:
+					fields["needs"] = []string{target}
 				}
 				return fields
 			}
