@@ -21,6 +21,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/editor-attributes";
 import {
   DetailsErrorLine,
   type RetryHandOff,
@@ -381,6 +382,25 @@ function boundLeft(afterTheBody: boolean): number {
     : Math.max(0, FIRST_SCREEN_LIMIT_MS - performance.now());
 }
 
+/** Whether `main` still holds a displayed live document whose editor has not finished drawing
+ *  every block (`DOCUMENT_DRAWN_ATTRIBUTE`). Hidden documents and final load errors are not
+ *  pending. */
+function hasPendingLiveDocument(main: Element | null | undefined): boolean {
+  if (main == null) return false;
+  for (const article of main.querySelectorAll(
+    'section[aria-label="Document editor"] > article.dispatch-doc'
+  )) {
+    if (
+      article.closest("[hidden]") === null &&
+      article.parentElement?.querySelector(':scope > p[role="alert"]') === null &&
+      !article.hasAttribute(DOCUMENT_DRAWN_ATTRIBUTE)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Whether what stands above the Review group has landed, so a control drawn in it now is drawn
  * in the place it will keep (row 26; the owner, 2026-12-02 04:44Z: "'Approve,' 'Approved V1,'
@@ -404,7 +424,9 @@ function boundLeft(afterTheBody: boolean): number {
  *   `[data-dashboard]`) to mount its lazy content, for the shared Markdown engine to finish
  *   loading, and for the host's Markdown bodies to finish painting (`MarkdownBody`'s
  *   `data-markdown-pending`). A stored tree can still be waiting for that engine without a
- *   pending mark (`renderWithEngine`).
+ *   pending mark (`renderWithEngine`). Active live documents wait until their editors finish
+ *   drawing every block (`DOCUMENT_DRAWN_ATTRIBUTE`); hidden documents and final load errors do
+ *   not hold the wait.
  */
 function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | null>): boolean {
   const reads = useQueryClient();
@@ -433,9 +455,9 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
       window.clearTimeout(bound);
       watching.disconnect();
     };
-    // A quiet box with no fetch can still be waiting for either page's Dashboard chunk, or for
-    // the Markdown engine to paint its cards after their reads have answered. Those bodies carry
-    // their own pending mark until the paint lands; a quiet interval is no completion signal.
+    // A quiet box with no fetch can still be waiting for either page's Dashboard chunk, for the
+    // Markdown engine to paint its cards, or for a live document's editor to finish building.
+    // Those bodies carry pending or drawn marks; a quiet interval is no completion signal.
     const landed = () => {
       const dashboard = afterTheBody
         ? document.querySelector("#issue-dashboard-panel:not([hidden]), [data-dashboard]")
@@ -445,7 +467,8 @@ function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | n
         (!markdownReady ||
           reads.isFetching() > 0 ||
           dashboard?.childElementCount === 0 ||
-          dashboard?.querySelector("[data-markdown-pending]") != null)
+          dashboard?.querySelector("[data-markdown-pending]") != null ||
+          hasPendingLiveDocument(box.current?.closest("main")))
       ) {
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
         return;

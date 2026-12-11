@@ -80,6 +80,7 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./editor-attributes";
 import type { Highlight } from "./highlight";
 import {
   blockOffsets,
@@ -101,19 +102,6 @@ import { VersionView } from "./VersionView";
 /** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
  *  Dispatch (⌘⌥D is the Dock's); Y is Google Docs' Define key. */
 const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
-
-/**
- * The mark the drawn document carries once its editor has built every one of its blocks, which
- * the `<article>` below stamps.
- *
- * The build draws the document a batch of blocks at a time
- * (`@legion/proof-editor`'s `progressive-build.ts`), so a document already holding blocks says
- * nothing about a block it has not reached yet. A reader of the drawn document that has to tell
- * a block this document does not hold from one the build is still on its way to - the Inbox's
- * column, which falls back where the block it was opened at is not there
- * (`inbox/PaneDocument.tsx`) - waits for this mark before it decides.
- */
-export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
  *  or more do (`uniquePrefixMatch`). The editor's own rendered blocks are the answer, the same

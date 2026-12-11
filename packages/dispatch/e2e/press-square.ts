@@ -20,10 +20,12 @@ import { expect, type Locator } from "./test";
  */
 export async function expectPressSquare(locator: Locator): Promise<void> {
   await expect(locator).toBeVisible();
-  await locator.evaluate((element) => {
-    element.scrollIntoView({ block: "center", inline: "nearest" });
-  });
-  const result = await settledValue(`${locator}'s press square`, () => readSquare(locator), [0]);
+  const result = await settledValue(`${locator}'s press square`, async () => {
+    await locator.evaluate((element) => {
+      element.scrollIntoView({ block: "center", inline: "nearest" });
+    });
+    return readSquare(locator);
+  }, [0]);
   expect(result.squareWidth).toBeGreaterThanOrEqual(43.5);
   expect(result.squareHeight).toBeGreaterThanOrEqual(43.5);
   expect(result.boxHeight).toBeGreaterThanOrEqual(result.ownBox ? 43.5 : 35.5);

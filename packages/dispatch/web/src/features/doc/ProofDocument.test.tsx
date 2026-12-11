@@ -23,7 +23,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
-import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./editor-attributes";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
