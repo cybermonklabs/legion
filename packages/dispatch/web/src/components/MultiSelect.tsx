@@ -797,10 +797,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // name is a hidden element beside the trigger, outside it so the trigger's text stays the words
   // it shows, and what it shows is the element that holds that text, so words a host hides from
   // assistive technology there - a badge beside the `sr-only` words that read it - stay out of the
-  // name. A trigger that shows the list's own name is named by that name once. The trigger also
-  // carries the list's name in `CONTROL_NAME_ATTRIBUTE`, outside its accessible name: a name
-  // given by `aria-labelledby` is no attribute of the trigger's own, so code that finds a control
-  // by the name its host gave it reads it there, as it reads a multi-select's `aria-label`.
+  // name. A trigger that shows the list's own name is named by that name once.
   const triggerName = triggerAriaLabel ?? label;
   const namedBy = !single
     ? undefined
