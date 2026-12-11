@@ -752,7 +752,8 @@ export function AskBody({
     </>
   );
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
-  // The options, and under them the answer box.
+  // The options, and under them the answer box. `data-ask-answer-form` is also how the reading
+  // column's answer keeper finds the form it holds still (`answer-place.ts`).
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
@@ -870,7 +871,8 @@ export function AskBody({
   );
   // The caller's thread, in a block of its own beside the form. The block hides while no element
   // in it holds anything (every one `:empty`), as an open ask's thread with no replies holds
-  // nothing, so the hidden block leaves no gap where it stands.
+  // nothing, so the hidden block leaves no gap where it stands. `data-ask-answer-thread` is how
+  // the reading column's answer keeper finds the thread it watches (`answer-place.ts`).
   const threadBlock =
     thread === undefined ? null : (
       <div
@@ -952,7 +954,8 @@ export function AskBody({
         />
       )}
       {/* Whose turn it is where it is not the reader's own, and who last handed the question on
-          (`AskTurnLine`). */}
+          (`AskTurnLine`). The wrapper draws no box; `data-ask-turn-region` is how the reading
+          column's answer keeper finds the line, which a question back draws (`answer-place.ts`). */}
       <div className="contents" data-ask-turn-region="">
         <AskTurnLine
           agentNames={agentNames}

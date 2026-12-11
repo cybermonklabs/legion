@@ -35,6 +35,7 @@ import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -170,20 +171,16 @@ export function AskCard({
   const dense = useContext(ReadingViewSlotsContext) !== null;
   // The card's element, which says whether an Inbox row stands around it (`tabIndex` below).
   const [article, setArticle] = useState<HTMLElement | null>(null);
-  const [answerRoom, setAnswerRoom] = useState<HTMLDivElement | null>(null);
+  // The room the answer keeper grows on either side of the card (`keepAnswerPlace`), drawn only
+  // for the Inbox's question card in the reading column: a decision block's card sits inside its
+  // document, where room would open in the middle of the text.
+  const [roomAbove, setRoomAbove] = useState<HTMLDivElement | null>(null);
+  const [roomBelow, setRoomBelow] = useState<HTMLDivElement | null>(null);
+  const keepsAnswer = !inBlock && article?.closest(PANE_SCROLLER_SELECTOR) != null;
   useEffect(() => {
-    if (!article || !answerRoom) return;
-    const scroller = article.closest<HTMLElement>("[data-inbox-pane-scroller]");
-    const content = scroller?.firstElementChild;
-    const header = article.querySelector<HTMLElement>("[data-ask-header]");
-    const turn = article.querySelector<HTMLElement>("[data-ask-turn-region]");
-    const thread = article.querySelector<HTMLElement>("[data-ask-answer-thread]");
-    const form = article.querySelector<HTMLElement>("[data-ask-answer-form]");
-    if (!scroller || !(content instanceof HTMLElement) || !header || !turn || !thread || !form) {
-      return;
-    }
-    return keepAnswerPlace(scroller, content, article, header, turn, thread, form, answerRoom);
-  }, [article, answerRoom]);
+    if (!article || !roomAbove || !roomBelow) return;
+    return keepAnswerPlace(article, { above: roomAbove, below: roomBelow });
+  }, [article, roomAbove, roomBelow]);
   // The elements whose places say whether the card is near the screen: an open card's own, and a
   // settled card's record and thread (`settledRef` below), since a settled card draws no element of
   // its own.
@@ -351,6 +348,7 @@ export function AskCard({
 
   return (
     <>
+      {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
         className={
@@ -381,9 +379,7 @@ export function AskCard({
         )}
         {referencedByNode}
       </article>
-      {article?.closest("[data-inbox-pane-scroller]") ? (
-        <div aria-hidden="true" key={ask.id} ref={setAnswerRoom} />
-      ) : null}
+      {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
 }

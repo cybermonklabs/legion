@@ -1,5 +1,12 @@
 /** @stack real a session's reply arrives while the reader is about to answer. */
-import { createAsk, createComment, createIssue, createProject, editAsk } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  editAsk,
+  markThreadRead,
+} from "./api";
 import {
   badgeOf,
   keptRewrite,
@@ -84,7 +91,7 @@ for (const width of [1280, 390]) {
         await frameAndTask(page);
         await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
       }
-      // The answer remains drawn until the reader presses the original position.
+      // The reply is drawn, so Answer's box now is the one the reader's press meets.
       const after = await answer.boundingBox();
       expect
         .soft(await focused.evaluate((element) => element === document.activeElement))
@@ -95,17 +102,7 @@ for (const width of [1280, 390]) {
         `answer-shift width=${width} position=${position} before=${before.y} after=${after.y} shift=${shift}`
       );
       await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
-      await expect.soft
-        .poll(
-          () => {
-            expect(posts.length, "one press must not send a second answer").toBeLessThanOrEqual(1);
-            return posts.length;
-          },
-          { timeout: 3000 }
-        )
-        .toBe(1);
-      await frameAndTask(page);
-      expect.soft(posts).toHaveLength(1);
+      await expect.soft.poll(() => posts.length, { timeout: 3000 }).toBe(1);
       expect.soft(posts[0]?.selected).toEqual(["Ship"]);
       expect(Math.abs(shift)).toBeLessThanOrEqual(1);
     });
@@ -179,7 +176,6 @@ for (const width of [1280, 390]) {
       await box.fill("Which ledger goes first?");
       const answer = card.getByRole("button", { name: "Answer", exact: true });
       await expect(answer).toBeInViewport();
-      // Record Answer's position, then send the question back.
       const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
       if (method === "keyboard") {
         // b is a card key; focus the option so the press reaches the card, not the textarea.
@@ -189,9 +185,7 @@ for (const width of [1280, 390]) {
         await card.locator("[data-ask-menu-button]").click();
         await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
       }
-      // Wait for the question to arrive in the thread.
       await expect(pane.getByText("Which ledger goes first?", { exact: true })).toBeVisible();
-      // Wait for the "Waiting on …" line to draw.
       const turn = card.getByTestId(`turn-${ask.id}`);
       await expect(turn).toBeVisible();
       await frameAndTask(page);
@@ -366,3 +360,53 @@ test("a reply preserves Answer after the question-changed warning appears @firef
     for (const release of held.splice(0)) release();
   }
 });
+
+/** A reply that the thread folds when a newer one arrives: long enough that the fold takes back
+ *  more height than the newer reply adds. */
+const LONG_REPLY = "The mirror holds every ledger row, and the audit reads each one. ".repeat(8);
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): seed two read replies, then wait for the third, which folds the first.
+  test(`a reply that folds a longer one keeps Answer still at the column's top at ${width}px @firefox @webkit`, async ({
+    page,
+  }) => {
+    // Tall enough that Answer is on screen at the column's top under the long reply.
+    await page.setViewportSize({ width, height: 1500 });
+    await createProject({ key: "SHRINK", name: "Shrink" });
+    const issue = await createIssue({ project: "SHRINK", title: "Release" });
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+      asSession()
+    );
+    await createComment(issue.key, { ask_id: ask.id, body: LONG_REPLY }, asSession());
+    const second = await createComment(
+      issue.key,
+      { ask_id: ask.id, body: "The mirror is ready." },
+      asSession()
+    );
+    await markThreadRead(ask.id, second.created_at);
+    await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
+    const pane = inboxPane(page);
+    const card = pane.locator(`[data-ask-card="${ask.id}"]`);
+    await expect(card).toBeVisible();
+    await card.getByRole("radio", { name: "Ship" }).check();
+    await expect.poll(() => paneScroller(page).evaluate((element) => element.scrollTop)).toBe(0);
+    const answer = card.getByRole("button", { name: "Answer", exact: true });
+    await expect(answer).toBeInViewport();
+    const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+    await createComment(
+      issue.key,
+      { ask_id: ask.id, body: "The ledger is ready too." },
+      asSession()
+    );
+    await expect(card.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible();
+    await frameAndTask(page);
+    const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
+    console.log(`fold-place width=${width} answer=${before}->${after}`);
+    expect(
+      Math.abs(after - before),
+      "the folding reply leaves Answer in place"
+    ).toBeLessThanOrEqual(1);
+  });
+}

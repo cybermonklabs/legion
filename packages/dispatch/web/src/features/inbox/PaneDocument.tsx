@@ -201,7 +201,9 @@ export function PaneFrame({
               style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
             />
           )}
-          <div className="pl-3" ref={content}>
+          {/* `data-inbox-pane-content` is how the question card's answer keeper finds this box
+              (`PANE_CONTENT_SELECTOR`, `answer-place.ts`). */}
+          <div className="pl-3" data-inbox-pane-content="" ref={content}>
             {children}
           </div>
         </div>
