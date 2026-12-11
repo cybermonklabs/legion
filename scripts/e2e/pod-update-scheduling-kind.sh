@@ -85,10 +85,12 @@ cp -a "$work/base/." "$work/partial/"
 # Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
 tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules --exclude=bazel-out --exclude=bazel-bin --exclude=out -cf - . | tar -C "$work/holdgate" -xf -
 
-# Mutations are restricted to scratch trees. Base/partial receive only the two nil-default test
-# seams, absent from the historical daemon. The partial-fix loop deliberately leaves runtime
-# replacements inline in unchanged reconcilePodUpdates. The H mutant bypasses the preserved
-# suspension gate shared by the new scheduling entry point; the runtime's final check stays real.
+# Mutations are restricted to scratch trees. Base/partial receive only three nil-default test
+# seams the historical daemon lacks: the Sandbox agent options, the post-probe runtime wrapper,
+# and the image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already
+# has. The partial-fix loop deliberately leaves runtime replacements inline in unchanged
+# reconcilePodUpdates. The H mutant bypasses the preserved suspension gate shared by the new
+# scheduling entry point; the runtime's final check stays real.
 bun - "$work/base" "$work/partial" "$work/holdgate" <<'JS'
 import {readFileSync,writeFileSync} from "node:fs";
 const [base,partial,holdgate]=process.argv.slice(2);
@@ -113,6 +115,11 @@ for(const tree of [base,partial]){
   source=readFileSync(kube,"utf8");
   source=replaceOne(source,"\topts := reads.opts",`\topts := reads.opts
   if o.sandboxOptions != nil { o.sandboxOptions(&opts) }`,"Sandbox agent seam");
+  source=replaceOne(source,"\t\treturn sandboxed.ProbeImage(ctx, boot.probe)\n\t}\n\treturn nil\n}",`\t\treturn sandboxed.ProbeImage(ctx, boot.probe)
+\t}
+\tif o.probe != nil { p.probe = o.probe }
+\treturn nil
+}`,"image probe stand-in seam");
   writeFileSync(kube,source);
 }
 const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";

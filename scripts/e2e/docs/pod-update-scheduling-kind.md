@@ -33,9 +33,13 @@ The worker-image build route is described in `.github/ci-notes/ci-job-worker-ima
 ## Real parts and substitutions
 
 The driver calls `startDaemonLoggingFor`, which calls `run`, the function used by `legion start`.
-Two package-private, nil-default test seams substitute the agent command and decorate the configured runtime.
+Three package-private, nil-default test seams substitute the agent command, stand in for the worker-image probe and decorate the configured runtime.
 They do not replace the configured factory.
-Boot still builds the actual Sandbox runtime, binds its launch-round, replacement-record, memory and volume hooks, and runs the actual image probe on the original concrete runtime before applying the wrapper.
+The worker-image probe needs a model route for the roles' models, which a kind cluster lacks.
+In the base and partial controls it would also refuse the head's worker image, whose plugin speaks a newer daemon API contract than the base daemon requires.
+The probe is not on the pod-update path, and the roles run the Bun stub agent, so no Oh My Pi runs in any pod.
+Boot still builds the actual Sandbox runtime and binds its launch-round, replacement-record, memory and volume hooks.
+The probe stand-in refuses the boot unless it is handed that concrete runtime, and the wrapper is applied to that runtime after the stand-in.
 The wrapper delegates the optional pod, workspace and act-reading interfaces.
 Only the no-process-hold variant deliberately omits `IssuePodReplacer`.
 
@@ -133,7 +137,7 @@ The script builds four static e2e-tagged test binaries, one at a time.
 
 - `head`: the checkout's working source.
 
-- `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its two nil-default boot seams, not a scheduler fix.
+- `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its three nil-default boot seams, not a scheduler fix.
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 

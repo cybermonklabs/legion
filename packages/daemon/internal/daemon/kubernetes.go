@@ -242,6 +242,11 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		}
 		return sandboxed.ProbeImage(ctx, boot.probe)
 	}
+	// A live proof whose roles run a stub agent, never Oh My Pi, stands in for the image probe
+	// (overrides.probe); the runtime it is handed is still the one built above.
+	if o.probe != nil {
+		p.probe = o.probe
+	}
 	return nil
 }
 

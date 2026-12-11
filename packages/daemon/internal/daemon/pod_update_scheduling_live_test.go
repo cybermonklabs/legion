@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -39,9 +40,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The daemon, image probe, Postgres, Sandbox runtime, launchers, shims and gVisor pods are real.
+// The daemon, Postgres, Sandbox runtime, launchers, shims and gVisor pods are real.
 // Only agents and external APIs are stand-ins. No case calls a reconcile/walk helper manually.
-// The nil-default boot seams retain the configured factory's launch hooks and concrete probe.
+// The nil-default boot seams retain the configured factory's launch hooks. The probe seam stands in
+// for the image probe on that concrete runtime: the roles run the stub agent, never Oh My Pi.
 type schedulingRig struct {
 	t               *testing.T
 	ctx             context.Context
@@ -325,6 +327,13 @@ func (r *schedulingRig) boot() {
 		workflowTokens: schedulingTokens{&workflowTokenRecorder{}}, githubAPI: r.github,
 		controllerFirstWake: time.Hour,
 		sandboxOptions:      func(opts *sandbox.Options) { opts.Agent = schedulingAgent(r.control, api.DaemonAPIVersion()) },
+		probe: func(_ context.Context, built runtime.Runtime) (bootprobe.ImageReport, error) {
+			if _, ok := built.(*sandbox.Runtime); !ok {
+				return bootprobe.ImageReport{}, fmt.Errorf("the image probe stand-in was handed %T, not the *sandbox.Runtime boot built", built)
+			}
+			r.logger.Info("scheduling proof: the image probe is stood in for; roles run the stub agent and no Oh My Pi")
+			return bootprobe.ImageReport{}, nil
+		},
 		wrapRuntime: func(actual runtime.Runtime) runtime.Runtime {
 			real, ok := actual.(*sandbox.Runtime)
 			if !ok {

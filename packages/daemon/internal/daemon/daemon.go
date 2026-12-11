@@ -245,14 +245,16 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
-	// none. With the Agent Sandbox runtime, the probe is always the real one.
+	// probe stands in for the worker image probe under kubernetes. When runtime is replaced, nil is
+	// none. With the Agent Sandbox runtime, nil is the real probe, and a probe replaces it while
+	// boot still builds the real runtime and hands it to the probe.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// sandboxOptions adjusts a test's configured Sandbox runtime before boot builds it. Nil
-	// leaves the production options unchanged, including its image probe and launch hooks.
+	// leaves the production options unchanged, including its launch hooks.
 	sandboxOptions func(*sandbox.Options)
-	// wrapRuntime decorates a test's runtime after its concrete worker-image probe, before
-	// any claim is restored. Nil keeps the configured runtime throughout supervision.
+	// wrapRuntime decorates a test's runtime after the worker-image probe of its concrete runtime,
+	// real or stood in for (probe), before any claim is restored. Nil keeps the configured runtime
+	// throughout supervision.
 	wrapRuntime func(runtime.Runtime) runtime.Runtime
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
