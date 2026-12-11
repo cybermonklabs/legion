@@ -157,7 +157,7 @@ This workflow has no `pull_request` or `merge_group` trigger of its own.
 No pull request calls it, and a merge group's run is `ci.yaml`'s call on `merge_group`, which gets this same token.
 The legion version tag and the release note run in `release.yaml`'s own `worker_image_release` job.
 The release note needs `contents: write`.
-The attestation's `id-token` and `attestations: write` belong to the `.github/workflows/worker-image.yaml#attest` job alone, which a merge group's run skips.
+The build job signs in to its Bazel cache with `id-token: write` (.github/ci-notes/ci-caches.md#the-remote-cache), and the `attest` job's attestation needs it too; `attestations: write` is the `.github/workflows/worker-image.yaml#attest` job's alone, which a merge group's run skips.
 
 A merge group whose change drops that `if:` gets those scopes too.
 Its attestation is still refused because its certificate names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), never `refs/heads/main`.
@@ -437,8 +437,8 @@ The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worke
 
 ## Why a kind proof dispatches the build of its own head first
 
-Four hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
-They are shared-clone-kind.sh, cache-remake-kind.sh, issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh, which runs issue-pod-start-kind.sh with --small.
+Five hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
+They are shared-clone-kind.sh, shared-review-kind.sh, cache-remake-kind.sh, issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh, which runs issue-pod-start-kind.sh with --small.
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
 The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to what scripts/e2e calls: it fails for a script that calls kind_sandbox_worker_image, or execs one that does, and is not on it.
 
