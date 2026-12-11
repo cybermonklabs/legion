@@ -91,7 +91,7 @@ import {
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
-import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
@@ -7178,10 +7178,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       // claim's transport attempts. So the row holds the clock they run on (Bun's fake timers)
       // and moves it a millisecond a turn until the command gives up, and the stand-ins answer in
       // memory between: the tries wait as long as the product says, and the row spends none of it.
-      // A claim that never gives up fails, by name, once the real time left before the row's
-      // deadline (`timeLeft`, read before the fake clock starts) has passed.
+      // A claim that never gives up fails, by name, at the row's deadline read in real time.
       await loggedWarnings(async () => {
-        const boundMs = timeLeft();
         jest.useFakeTimers();
         try {
           let ended = false;
@@ -7194,8 +7192,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
               ended = true;
             }
           );
-          await turnsUntil(() => ended, "the typed claim to give up after its counted tries", {
-            boundMs,
+          await turnsUntil("the typed claim to give up after its counted tries", () => ended, {
             each: () => jest.advanceTimersByTime(1),
             state: () => `${claims} role claims answered 503, ${notices.length} notices`,
           });
@@ -8705,7 +8702,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       natsSubscribeObserver = (subject) => {
         if (subject === relaySubject) reopened.resolve();
       };
-      const boundMs = timeLeft();
       jest.useFakeTimers();
       natsConnectGates.set("omp-ses_controller_first", async () => undefined);
       failingConnect.reject(new Error("nats: connection refused"));
@@ -8719,10 +8715,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         reopenedYet = true;
       });
       // turnsUntil takes a turn of the event loop after each move; a relay that never comes back
-      // fails, by name, once the real time left before the row's deadline (`timeLeft`, read before
-      // the fake clock starts) has passed.
-      await turnsUntil(() => reopenedYet, "the relay subject subscribed again", {
-        boundMs,
+      // fails, by name, at the row's deadline read in real time.
+      await turnsUntil("the relay subject subscribed again", () => reopenedYet, {
         each: () => {
           if (jest.getTimerCount() > 0) jest.advanceTimersByTime(60_000);
         },

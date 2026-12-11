@@ -59,18 +59,17 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the two transactions that end
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
--- database stopped, before the earlier image is pinned. Which blocks run depends on the release
--- the rollback goes to, and so does which ways back run before them:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback runs the way back of each
--- migration that the store recorded and that release does not hold, newest first, whatever its
--- version: a version number does not say which release added a migration, so one below this one,
--- such as 20261201090000_run_retro_beside_merge, can be one of them. At this one's place in that
--- order, after the ways back of the migrations above it and before those below it, block A runs
--- once for each project, with <PROJECT> its key, in any order. Block B runs once, after block A
--- ran for every project, only where that release does not hold 20261201223437 either: a release
--- that holds 20261201223437 reads every column and value that block B drops.
+-- database stopped, before the earlier image is pinned, in its place among the ways back of the
+-- rollback ("The ways back a rollback runs" in docs/kubernetes.md). Block A runs once for each
+-- project, with <PROJECT> its key, in any order. Block B runs once, after block A ran for every
+-- project, only in a rollback to a release that does not hold 20261201223437: a release that holds
+-- it reads every column and value that block B drops. No release that holds this migration and not
+-- 20261204000400_tree_run moves an issue into verifying or queues a row that block A deletes: the
+-- release of 20261204000400_tree_run is the first that does, and a release before it fails such a
+-- row at every attempt and moves no issue out of verifying. So a rollback to a release that holds
+-- 20261201223437 and not 20261204000400_tree_run runs block A alone, once for each project, at this
+-- migration's place in the order, although the command that prints the ways back prints none of
+-- this migration.
 --
 -- Block A first prints the list that a person keeps, as two notices: the issues of the project that
 -- stand in verifying, and the open defects of the project. psql prints each notice: keep both. On

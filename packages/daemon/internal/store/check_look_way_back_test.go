@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// checkLookWayBackExtract is the committed copy of the way back
-// docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md gives.
-// internal/textcheck's TestTheCheckLookWayBackExtractIsTheGuidesWayBackBlock holds it to that
-// page's block, so this file reads the copy and not the page.
-const checkLookWayBackExtract = "check_look_way_back_extract.txt"
+// checkLookWayBackSQL is the procedure's executable artifact, shared with operators.
+const checkLookWayBackSQL = "check_look_way_back.sql"
 
 // This exercises the operator's SQL and its scope, not the previous daemon's route. That
 // route needs the previous binary; this tree only holds the new explicit-field route.
@@ -44,7 +41,7 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Pool().Exec(t.Context(), wayBackExtractFor(t, checkLookWayBackExtract, "LEGION")); err != nil {
+	if _, err := s.Pool().Exec(t.Context(), procedureSQL(t, checkLookWayBackSQL, "LEGION")); err != nil {
 		t.Fatal(err)
 	}
 	for _, fixture := range []struct {
