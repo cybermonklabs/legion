@@ -910,6 +910,8 @@ job_steps_test(
         "//packages/envoy:go.sum",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
+        "//packages/envoy/infra/scripts:heldport-socket-control.py",
+        "//packages/envoy/infra/scripts:heldport-socket-control.sh",
         "//packages/envoy/infra/scripts:quoted-path-control.jq",
         "//packages/envoy/infra/scripts:quoted-path-control.sh",
         "//tools:go.mod",

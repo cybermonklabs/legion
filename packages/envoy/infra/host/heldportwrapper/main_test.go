@@ -200,6 +200,7 @@ func requireFailedNaming(t *testing.T, process *cmdtest.Process, socket string) 
 // process on the machine may take once the socket is closed.
 func requireTheTestsAlone(t *testing.T, held net.Listener) {
 	t.Helper()
+	pinHeldSocketForControl(t, held)
 	addr := held.Addr().String()
 	inode := listeningInode(t, held.Addr().(*net.TCPAddr).Port)
 	for pid, fds := range holdersOf(t, inode) {
