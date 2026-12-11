@@ -383,9 +383,6 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 	}
 }
 
-// TestTheReleasedShapeOfAnAzureLogin is the azure-login row of the shape table, which needs a
-// person's approval before its minter ever runs (release refuses an automatic one), so it cannot
-// share that table's automatic grant.
 func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 	t.Parallel()
 	const azureMint = `{"tenant_id":"tenant","client_id":"client","federated_token":"real-federated-token","expires_at":"2100-01-01T00:00:00Z"}`

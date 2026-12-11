@@ -19,6 +19,8 @@ body: |-
   calls retry under the minters' one retry budget and are counted in
   `broker_mint_attempts_total` under the type `azure-login`, where the first release's `404` to
   the get, and a `409` to a create another release made first, each count as a `refused` attempt.
+  A Kubernetes `403` stays `refused` even when its diagnostic message repeats a secret name such
+  as `azure.example.ratelimit`; only HTTP `429` counts as `rate_limited` and fails `upstream`.
   The new setting `BROKER_AZURE_ISSUER` names the issuer of the cluster's tokens: the broker
   refuses to start on a set value that is not an absolute `https` URL or that holds a user name,
   a password, a query or a fragment; while it is empty, every such release is refused with no

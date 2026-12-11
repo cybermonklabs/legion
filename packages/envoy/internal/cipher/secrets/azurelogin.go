@@ -123,22 +123,17 @@ const (
 	azureTokenSeconds    = 3600
 )
 
-// kubernetesObjectMeta is the name and namespace of an object the minter creates.
 type kubernetesObjectMeta struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace"`
 }
 
-// kubernetesServiceAccount is the create of one ServiceAccount: what Kubernetes needs of it, and
-// nothing more.
 type kubernetesServiceAccount struct {
 	APIVersion string               `json:"apiVersion"`
 	Kind       string               `json:"kind"`
 	Metadata   kubernetesObjectMeta `json:"metadata"`
 }
 
-// kubernetesTokenRequest is one TokenRequest: the audiences its token is for and the seconds it
-// lives.
 type kubernetesTokenRequest struct {
 	APIVersion string                     `json:"apiVersion"`
 	Kind       string                     `json:"kind"`
@@ -194,7 +189,6 @@ func (m AzureLogin) mintServiceAccountToken(ctx context.Context, req MintRequest
 	_, err = cluster.call(ctx, mint, http.MethodGet, account, nil, "get the Azure login's ServiceAccount", http.StatusOK)
 	var status *mintStatusError
 	if errors.As(err, &status) && status.code == http.StatusNotFound {
-		// Marshalling a struct of strings cannot fail, so its error is dropped.
 		created, _ := json.Marshal(kubernetesServiceAccount{
 			APIVersion: "v1", Kind: "ServiceAccount",
 			Metadata: kubernetesObjectMeta{Name: name, Namespace: azureNamespace},

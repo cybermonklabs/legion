@@ -900,3 +900,76 @@ func TestAzureTokenRequestErrorsQuoteNoTokenOrPath(t *testing.T) {
 		}
 	})
 }
+
+// Kubernetes's echoed ServiceAccount names are not rate-limit signals. A 429 is still upstream
+// and rate_limited, even with no body; with no named wait its default minute is past the mint's
+// retry budget, so it stops without sleeping.
+func TestAzureKubernetesRateLimitsUseTheHTTPStatus(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                   string
+		status                 int
+		answer, class, outcome string
+	}{
+		{
+			name: "a forbidden name containing ratelimit", status: http.StatusForbidden,
+			answer: `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"serviceaccounts azure.example.ratelimit is forbidden","reason":"Forbidden","details":{"name":"azure.example.ratelimit","kind":"serviceaccounts"},"code":403}`,
+			class:  "refused", outcome: "refused",
+		},
+		{
+			name: "a Kubernetes rate limit", status: http.StatusTooManyRequests,
+			answer: `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"TooManyRequests","code":429}`,
+			class:  "upstream", outcome: "rate_limited",
+		},
+		{
+			name: "a rate limit with no body", status: http.StatusTooManyRequests,
+			class: "upstream", outcome: "rate_limited",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			file, _ := azureProjectedTokenFile(t)
+			cluster := newKubernetesStand(t)
+			const name = "azure.example.ratelimit"
+			cluster.set(func(s *kubernetesStand) {
+				s.accounts[name] = true
+				s.tokenStatus, s.tokenAnswer = row.status, row.answer
+			})
+			retry, clock, registry := testRetry(atTheTop)
+			minter := tokenRequestMinter(file, cluster)
+			minter.Retry = retry
+			minted, err := minter.Mint(t.Context(), azureRequest(name, name, false, "client-id"))
+			if minted.Value != "" || secrets.MintErrorClass(err) != row.class || secrets.MintAttempts(err) != 1 {
+				t.Fatalf("Mint returned class %s, value present %t, %d attempts; want %s, no value and one attempt", secrets.MintErrorClass(err), minted.Value != "", secrets.MintAttempts(err), row.class)
+			}
+			tokenCall := requestToken(name)
+			tokenCall.Status = row.status
+			want := []kubernetesCall{getAccount(name, http.StatusOK), tokenCall}
+			if calls := cluster.recorded(); !reflect.DeepEqual(calls, want) {
+				t.Fatalf("the mint called %+v; want %+v", calls, want)
+			}
+			if waits := clock.slept(); len(waits) != 0 {
+				t.Fatalf("the mint waited %v; want no wait", waits)
+			}
+			samples := attemptSamples(registry)
+			sample := `broker_mint_attempts_total{type="azure-login",outcome="` + row.outcome + `",attempt="1"} 1`
+			if strings.Count(samples, "broker_mint_attempts_total{") != 2 ||
+				!strings.Contains(samples, `broker_mint_attempts_total{type="azure-login",outcome="ok",attempt="1"} 1`+"\n") ||
+				!strings.Contains(samples, sample+"\n") {
+				t.Fatalf("the attempts counter holds\n%s\nwant the get's ok and the token request's sample %s alone", samples, sample)
+			}
+		})
+	}
+}
+
+func TestReviewKubernetesNameDoesNotTurnARefusalIntoRateLimit(t *testing.T) {
+	file, _ := azureProjectedTokenFile(t)
+	cluster := newKubernetesStand(t)
+	cluster.set(func(s *kubernetesStand) {
+		s.tokenStatus = http.StatusForbidden
+		s.tokenAnswer = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"serviceaccounts azure.example.ratelimit is forbidden","reason":"Forbidden","details":{"name":"azure.example.ratelimit","kind":"serviceaccounts"},"code":403}`
+	})
+	minted, err := tokenRequestMinter(file, cluster).Mint(t.Context(), azureRequest("azure.example.ratelimit", "azure.example.ratelimit", false, "client-id"))
+	if got := secrets.MintErrorClass(err); got != "refused" || minted.Value != "" {
+		t.Fatalf("a Kubernetes RBAC 403: class=%s, value present=%t, error=%v; want refused, not a rate limit", got, minted.Value != "", err)
+	}
+}

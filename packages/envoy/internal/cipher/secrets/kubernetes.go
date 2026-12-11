@@ -83,7 +83,6 @@ func (k *KubernetesAPI) connect() (*kubernetesConnection, error) {
 	if !pool.AppendCertsFromPEM(authority) {
 		return nil, fmt.Errorf("%w: the cluster's CA file holds no PEM certificate", ErrMintUpstream)
 	}
-	// The minters' own transport settings, with the cluster's CA as the one root and no proxy.
 	transport := newOwnTransport()
 	transport.Proxy = nil
 	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}

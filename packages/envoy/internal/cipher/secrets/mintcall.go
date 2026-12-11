@@ -126,13 +126,17 @@ func answeredStatus(err error) int {
 	return 0
 }
 
-// rateLimited reports whether response, whose body is body, says it is a rate limit, without
-// quoting either: a 429; GitHub's X-RateLimit-Remaining of 0, which its primary rate limit's 403
-// or 429 carries; or a body naming a rate limit, as GitHub's secondary rate limit does ("rate limit")
-// and Google's usage limits do (the reasons rateLimitExceeded and userRateLimitExceeded,
-// RATE_LIMIT_EXCEEDED). Google sends no X-RateLimit-Remaining, so only the status and the body
-// reach a Google answer.
-func rateLimited(response *http.Response, body []byte) bool {
+// rateLimited reports whether response from who, whose body is body, says it is a rate limit,
+// without quoting either. Kubernetes uses HTTP 429 alone: its diagnostic body echoes arbitrary
+// ServiceAccount names. For other upstreams it reads a 429; GitHub's X-RateLimit-Remaining of 0,
+// which its primary rate limit's 403 or 429 carries; or a body naming a rate limit, as GitHub's
+// secondary rate limit does ("rate limit") and Google's usage limits do (the reasons
+// rateLimitExceeded and userRateLimitExceeded, RATE_LIMIT_EXCEEDED). Google sends no
+// X-RateLimit-Remaining, so only the status and the body reach a Google answer.
+func rateLimited(who string, response *http.Response, body []byte) bool {
+	if who == "Kubernetes" {
+		return response.StatusCode == http.StatusTooManyRequests
+	}
 	if response.StatusCode == http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
 		return true
 	}
@@ -246,7 +250,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
 	}
 	if response.StatusCode != want {
-		limited := rateLimited(response, body)
+		limited := rateLimited(who, response, body)
 		wait, named := serverWait(response.Header, limited, now())
 		return body, &mintStatusError{what: what, who: who, code: response.StatusCode, rateLimited: limited, wait: wait, waitNamed: named}
 	}
