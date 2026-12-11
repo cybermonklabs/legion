@@ -1,12 +1,15 @@
 # Dispatch load test (`loadtest/`)
 
 This package reproduces the load of the 2026-10-26 Dispatch outage on one 2-core machine. It runs
-a local stack (Postgres, a latency proxy, NATS, the Envoy listener and Dispatch, all built from this
-checkout), puts a measured load on it and writes tables of what happened.
+a local stack (native Postgres, a latency proxy, NATS, the Envoy listener and Dispatch),
+puts a measured load on it and writes tables of what happened.
 
 - The outage-load reproduction report of 2026-10-27 (the root report, below), which ran on a
   2-vCPU pod, is the source of the tables' shape. This harness is the committed form of the
   harness that report used.
+
+The recorded measurements below are historical, not measurements of the current PostgreSQL 18 stack.
+Local PostgreSQL 16.2 measurements predate the native-server transition.
 
 The harness measures. It changes no Dispatch, listener or outbox code. A fix of the outage runs the
 same step before and after its change, and compares the two rows.
@@ -125,7 +128,7 @@ same step before and after its change, and compares the two rows.
 | `*_test.go` | Unit tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | The captured, scrubbed fixtures of the open-documents commands' tests: Cloud Logging and Cloud Monitoring pages, Dispatch's own stderr text and an artifact answer. Its `README.md` gives the command that captured each file and what the scrub replaced. |
 | `testdata/route-cost/` | The `route-cost` tests' fixtures: access lines of a real stack step on the synthetic seed, priming's 304s among them, the fields of its `meta.json` the reducer reads, a priming window drawn around the real lines, and expected rows computed apart from the reducer; its `README.md` gives the capture, the selection and the versions. |
-| `run-step.test.sh` | The test of the run lock, and of the refusals a step makes before its build: a `--replay` step's flags, CPU lists that overlap or that `taskset` refuses, a generator list too wide for the pod's CPU quota, and a `LOADTEST_GOMAXPROCS` (`--gomaxprocs`) other than the server list's CPU count; on a faked `stack.sh`, that a step beside the server list under a CPU quota runs `loadgen run` on the generator list `auto` gives, its list unset or `auto`, and on none without a quota; that a step `loadgen run` refused for a `GOMAXPROCS` other than that count closes on that refusal; that a step refused at a flag, at the lock another run holds, in its build, by its setup, at that refusal, or whose `loadgen run` ended before its window, leaves its not-run record, which never makes a later run of the step refuse it; that `wait_for_window` gives the start of the window a step opens, or the record within a second of the end of a step that opens none; and that the quiet-box gate, its readings faked through the faked `stack.sh`'s `loadgen box-busy`, starts a step on a quiet box at once, waits for a busy one and starts naming its readings, refuses one still busy past `LOADTEST_QUIET_WAIT` with every reading, the bar and the wait in its not-run record, and follows `LOADTEST_MAX_BUSY_BEFORE` and `LOADTEST_QUIET_WAIT`. It fakes `go` and `uv` and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
+| `run-step.test.sh` | Tests the run lock, step refusals, CPU limits, quiet-box gate and `--before-window`; it also checks that an old Postgres data directory is left unchanged, that stop does not signal another root's process, and that stop does stop the root's own postgres. It fakes `go` and PostgreSQL 18 prerequisite metadata and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
 | `cluster/cluster.sh` | The load test on a full-size copy in a Kubernetes namespace (Running on a cluster copy, below) |
 | `cluster/manifests/` | The copy's templates: `postgres.yaml`, `dispatch.yaml`, `listener.yaml`, `oidc-issuer.yaml` (the copy's own token issuer, Dispatch's identity at the copy's listener, below), `runner.yaml`, `secrets.yaml.tmpl`, and `nats.yaml`, the committed render of chart `nats/nats` 2.15.1 |
 | `cluster/manifests/drive.yaml` | The Job the open-documents drive runs in on the cluster copy: one pod of 4 CPUs and 8Gi, apart from the runner (Open documents, below) |
@@ -160,19 +163,52 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 - One run at a time on a `LOADTEST_ROOT` (One run at a time, below).
 - The Go toolchain (`go`). `stack.sh setup` builds the binaries and installs `nats-server` with it.
   `loadgen tables` uses `go tool pprof`.
-- `uv`. `stack.sh setup` installs Python 3.12 and the `pgserver` wheel (0.1.4) with it. The wheel
-  holds Postgres 16.2 and pgvector. The harness uses no Docker.
-- `gcc`, the compiler the wheel's `pg_config` names. The wheel holds no contrib extension, and
-  Dispatch's migrations create `btree_gin`, so `stack.sh setup` builds it from PostgreSQL 16.2's
-  source (each file checked against a pinned sha256) into the wheel's Postgres.
+- A native PostgreSQL 18 installation with `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore` in one bin directory.
+  The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images.
+  Another installed PostgreSQL 18 can be selected with `LOADTEST_PG_BINDIR`.
+  Its extension directory must supply `vector`, contrib `btree_gin`, and `pg_textsearch` with default version **1.5.1**.
+  `setup` checks their control files and shared libraries through that installation's own `pg_config`.
+  It also checks `pg_textsearch--1.5.1.sql`.
+  The image definitions are `packages/daemon/docker/worker.Dockerfile` and `.github/docker/browser.Dockerfile`.
+  On another machine, install these server, client and extension files before setup.
+  The harness installs or modifies none of them.
+  It needs no Docker, Python, `uv`, extension compiler or wheel.
 - `jq`, `curl` and `flock` (util-linux), and `taskset` (util-linux) when a CPU list is set
   (Environment, below).
 - `find` from GNU findutils 4.9+ (for `-files0-from`), to identify processes holding a port.
 - `git` is optional. Without it, `meta.json` and `seed.meta.json` record the build commit as
   `unknown`.
-- Disk space under `LOADTEST_ROOT`. In the measured runs, each step directory held 20-25 MB, most
+- Disk space under `LOADTEST_ROOT`. In the historical PostgreSQL 16.2 runs, each step directory held 20-25 MB, most
   of it `heap.txt`, and the Postgres data directory held about 520 MB: the seed template and the
-  step's copy of it.
+  step's copy of it. These sizes are not PostgreSQL 18 measurements.
+
+### Existing roots
+
+Do not start PostgreSQL 18 on an existing PostgreSQL 16 data directory.
+`setup`, `start` and database commands refuse an incompatible data major, recorded version or binary directory before they change the stack.
+They do not delete or reinitialize the data.
+`stop` and `status` still recognize a running old server by its recorded executable.
+For a root without `pg_bindir`, they recognize the old wheel's executable path for process cleanup only.
+They do not require that executable to remain installed.
+
+Prefer a fresh root and reseed it:
+
+```bash
+# Preserve the old root. Stop its processes by their recorded pids.
+LOADTEST_ROOT=/path/to/old-root packages/envoy/loadtest/stack.sh stop
+
+# Choose a new, unused path. The old data and results remain unchanged.
+export LOADTEST_ROOT=/path/to/new-pg18-root
+packages/envoy/loadtest/stack.sh setup
+packages/envoy/loadtest/stack.sh start
+packages/envoy/loadtest/stack.sh seed
+```
+
+For data that must be retained, use PostgreSQL's logical dump/restore upgrade procedure into a separate, initialized PostgreSQL 18 root.
+Run the old server with its matching binaries only for the export.
+Use the new installation's `pg_dump` and `pg_restore` for the logical transfer.
+Keep the old root until the new databases and their seed/replay records have been verified.
+Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into the new root.
 
 ### Environment
 
@@ -181,6 +217,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_ROOT` | `${TMPDIR:-/tmp}/dispatch-loadtest` | The directory that holds all the stack's state, binaries and step output. On a Legion pod, `$TMPDIR` is `/legion/scratch/tmp`, the issue's volume. |
 | `LOADTEST_SRC` | The checkout that holds the script | The checkout that `stack.sh setup` builds `envoy-listener` and `loadgen` from, and `envoy-dispatch` unless `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT` names another. |
 | `LOADTEST_DISPATCH_SRC` | `LOADTEST_SRC` | The checkout that `stack.sh setup` builds `envoy-dispatch` from. It need not hold this package (Before and after across commits, below). `build-info`, `meta.json` and `seed.meta.json` record its commit. |
+| `LOADTEST_PG_BINDIR` | `stack.json`'s `pg_bindir`, else `/usr/lib/postgresql/18/bin` | A native PostgreSQL 18 bin directory with the server, clients and required extensions. `setup` records its physical path as `pg_bindir` and its server version as `postgres_version`. Later setup/start/reset/replay and shared SQL calls reuse it with the override unset. A conflicting override is refused. No wheel or system-client fallback is used. |
 | `LOADTEST_PG_PORT` | `B + 10k` | The Postgres port. |
 | `LOADTEST_PROXY_PORT` | `B + 1 + 10k` | The latency proxy port. |
 | `LOADTEST_PROXY_STATS_PORT` | `B + 8 + 10k` | The latency proxy's wire-count port (`GET /stats`, Document rooms, below). |
@@ -933,7 +970,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Installs Postgres with pgvector from the `pgserver` wheel, and builds `btree_gin` into it. Runs `initdb`. Writes `stack.json`. Each run does it again, incrementally. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -953,11 +990,18 @@ run at a time, above).
 
 The processes:
 
-- **Postgres** 16.2 with pgvector, from the `pgserver` wheel, and `btree_gin` built from
-  PostgreSQL 16.2's source. `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
-  `log_min_duration_statement 50ms`, `log_lock_waits on`. It also adds
-  `track_commit_timestamp = on`, for the delivery latency from commit, and
+- **Postgres** 18 from the selected native installation, with `vector`, contrib `btree_gin` and `pg_textsearch` 1.5.1.
+  `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
+  `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
+  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
+  Every owned server start passes `-c shared_preload_libraries=pg_textsearch`, independent of the installation's sample config.
+  A running server must include `pg_textsearch` in its preload list.
+  Other libraries in that list do not cause a refusal.
+  If the library is absent, run `stack.sh stop` and `stack.sh start`.
+  This is the load test's own durable server and superuser, not `legion-testpg` or a supplied DSN.
+  `psql`, shared `sql_dispatch`, replay's `pg_dump` and replay's `pg_restore` use only this installation's PostgreSQL 18 clients.
+  A missing or wrong-major client is an error, never a reason to use a system wrapper.
 - **The latency proxy**, `loadgen proxy -rtt 1ms -stats 127.0.0.1:<proxy_stats>`. It holds each
   chunk for half the round trip in each direction. Dispatch reaches Postgres through it. In the
   root report, `-rtt 1ms` added about 4 ms per round trip: `select 1` took 4.18 ms p50 through the
@@ -986,9 +1030,13 @@ The processes:
   Dispatch's `ENVOY_URL` names it; `loadgen` reaches the listener directly. `reset` starts it
   before Dispatch, and stops an earlier one first. Its log is `$LOADTEST_ROOT/logs/envoy-proxy.out`.
 
-`stack.json` holds the stack name (`loadtest-<random>`), the two random tokens, every port
-(`ports.metrics` included) and every pid, and how the running Dispatch was started: `pg_direct`,
-`envoy_rtt` and `dispatch_log`. It is mode 600. `loadgen` reads every endpoint and token from it.
+`stack.json` holds the stack name (`loadtest-<random>`), the two random tokens, every port,
+every pid, `pg_bindir` and `postgres_version` (the version observed at setup).
+It also records how the running Dispatch was started: `pg_direct`, `envoy_rtt` and `dispatch_log`.
+A patch upgrade within PostgreSQL 18 at the recorded binary directory is allowed.
+The data major and installation identity must still match.
+Postgres process identity also checks `-D` against this root's data directory because native executables are shared across roots.
+The file is mode 600. `loadgen` reads every endpoint and token from it.
 
 ## The seed
 
@@ -3898,13 +3946,14 @@ Give `-nats-server-name` to keep the NATS check. The sampler gets no pids. `meta
 - **gVisor.** Every syscall costs more in the sandbox. In the root report, `Syscall6` was 16-61% of
   Dispatch's CPU samples. INFERENCE: Dispatch's CPU per operation here is higher than in
   production, if the production node is not gVisor.
-- **The database.** Local Postgres 16.2 with pgvector, from the `pgserver` wheel, with the settings
-  above. Dispatch reaches it through the latency proxy at `-rtt 1ms`, which adds about 4 ms per
-  round trip, not 1 ms. `LOADTEST_PG_DIRECT=1` removes the proxy.
-- **Postgres 16, not 18.** The harness runs PostgreSQL 16.2 (the `pgserver` wheel), while
-  production Dispatch runs PostgreSQL 18 since 2026-10-28 (`gcp:Dispatch`'s default database
-  version is `POSTGRES_18`). So the harness compares a fix's before and after on one version, and
-  absolute numbers on 18 come from the cluster load test.
+- **The database.** Local native PostgreSQL 18 with the extensions and durable settings above, not the production database service.
+  Dispatch reaches it through the latency proxy at `-rtt 1ms`.
+  In the historical root report, that proxy added about 4 ms per round trip, not 1 ms.
+  `LOADTEST_PG_DIRECT=1` removes the proxy.
+- **Historical PostgreSQL 16 measurements.** Earlier local runs used PostgreSQL 16.2 from the `pgserver` wheel.
+  Production Dispatch used PostgreSQL 18 from 2026-10-28 (`gcp:Dispatch`'s default database version is `POSTGRES_18`).
+  Those local before/after comparisons used one PostgreSQL 16 version.
+  Their observed numbers remain historical and must not be read as PostgreSQL 18 results.
 - **Header identity.** A person's request names the person in `X-Dispatch-User`. Each such request
   also writes a `people` row. Production uses cookie identity. Agents use the shared bearer token
   and a session actor.

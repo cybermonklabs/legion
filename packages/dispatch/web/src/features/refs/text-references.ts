@@ -16,8 +16,8 @@ import { storeAddressReference } from "./store-address";
 import { type ReferenceTargetKind, referenceTargetKind, routeInBound } from "./target-id";
 
 /**
- * The dashboard's one reader of what a text cites, the twin of the server's `text.Mentions`
- * (`packages/envoy/internal/dispatch/text/mentions.go`), tested row for row against the table
+ * The dashboard's one reader of what a text cites, the twin of the server's `mentions.Mentions`
+ * (`packages/envoy/internal/dispatch/text/mentions/mentions.go`), tested row for row against the table
  * both share (`DISPATCH_TEXT_REFERENCES` in `@legion/contracts`, whose header states the whole
  * grammar). Everything on the web that turns words into references reads through it: the link
  * pass over a rendered body (`RefLink.tsx`), the unfurl cards, and the document editors' host
@@ -213,7 +213,7 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
 }
 
 /** The characters of a question block's id, as an `:::ask{#id}` line declares it (the server's
- *  `text.IsBlockIDByte`). */
+ *  `mentions.IsBlockIDByte`). */
 const blockIdCharacter = /[A-Za-z0-9_-]/;
 
 /** The whitespace that ends a reference, spelled out rather than written `\s`: JavaScript's
