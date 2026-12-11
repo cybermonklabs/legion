@@ -3235,6 +3235,11 @@ const cases: {
     file: "features/consumer/Consumer.tsx",
     source: `import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; const empty = "No status matches that."; export function Pick() { return <MultiSelect emptyMessage={empty} label="Status" mode="single" open={1 > 2} optionLabel={statusText} searchLabel={\`Search \${empty}\`} size={2 * 4}>Status</MultiSelect>; }`,
   },
+  {
+    name: "a choice-label function beside one const read twice in a template passes",
+    file: "features/consumer/Consumer.tsx",
+    source: `import {MultiSelect} from "../../components/MultiSelect"; import {statusText} from "../project/board-model"; const noun = "status"; export function Pick() { return <MultiSelect label={\`\${noun} \${noun}\`} optionLabel={statusText} />; }`,
+  },
 ];
 for (const row of cases)
   test(
