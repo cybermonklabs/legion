@@ -1,0 +1,157 @@
+package docs
+
+import (
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+// collectedDeletedBlockUpdate is what a Yjs client sends a room that lacks a paragraph the client
+// holds as added and then deleted: the client's state from the room's state vector on, as a
+// provider's SyncStep2 answers a room's SyncStep1. A document that collects deleted content (gc,
+// on by default in Yjs and in ygo) carries that paragraph as deleted content with no type
+// (crdt.ContentDeleted); one that does not carries it as a deleted element. parent names the
+// element the paragraph was added to, "" for the document fragment.
+func collectedDeletedBlockUpdate(t *testing.T, state []byte, parent string, gc bool) []byte {
+	t.Helper()
+	writer := newDocumentCopy(crdt.WithClientID(830), crdt.WithGC(gc))
+	testcleanup.Add(t, writer.Destroy)
+	if err := decodeStoredState(writer, state); err != nil {
+		t.Fatal(err)
+	}
+	roomState := writer.StateVector()
+	fragment := writer.GetXmlFragment(fragmentName)
+	var element *crdt.YXmlElement
+	if parent != "" {
+		element = elementOfType(t, fragment, parent)
+	}
+	docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		if element == nil {
+			fragment.InsertElement(tx, fragment.Len(), crdt.NewYXmlElement("paragraph"))
+		} else {
+			element.InsertElement(tx, element.Len(), crdt.NewYXmlElement("paragraph"))
+		}
+	})
+	docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		if element == nil {
+			fragment.Delete(tx, fragment.Len()-1, 1)
+		} else {
+			element.Delete(tx, element.Len()-1, 1)
+		}
+	})
+	return crdt.EncodeStateAsUpdateV1(writer, roomState)
+}
+
+// collectedAttributeUpdate is what a Yjs client sends a room that lacks two values the client set
+// in turn on the attribute urgency of the document's ask: the first value, which the second
+// replaced, is deleted, and a document that collects deleted content carries it as deleted content
+// (crdt.ContentDeleted) under that key.
+func collectedAttributeUpdate(t *testing.T, state []byte, gc bool) []byte {
+	t.Helper()
+	writer := newDocumentCopy(crdt.WithClientID(830), crdt.WithGC(gc))
+	testcleanup.Add(t, writer.Destroy)
+	if err := decodeStoredState(writer, state); err != nil {
+		t.Fatal(err)
+	}
+	roomState := writer.StateVector()
+	ask := elementOfType(t, writer.GetXmlFragment(fragmentName), "ask")
+	for _, value := range []string{"high", "med"} {
+		docspeer.Transact(writer, func(tx *crdt.Transaction) { ask.SetAttributeValue(tx, "urgency", value) })
+	}
+	return crdt.EncodeStateAsUpdateV1(writer, roomState)
+}
+
+// insertedUnder applies update in a judged apply to a copy of state, and answers the content of
+// each item the apply inserted directly under the node of type parent ("" for the fragment), as
+// the page update check's view (crdt.ApplyView.Inserted) gives it.
+func insertedUnder(t *testing.T, state, update []byte, parent string) []any {
+	t.Helper()
+	scratch := newDocumentCopy(crdt.WithClientID(831))
+	testcleanup.Add(t, scratch.Destroy)
+	if err := decodeStoredState(scratch, state); err != nil {
+		t.Fatal(err)
+	}
+	fragment := scratch.GetXmlFragment(fragmentName)
+	var target crdt.SharedType = fragment
+	if parent != "" {
+		target = elementOfType(t, fragment, parent)
+	}
+	judged := &struct{ _ byte }{}
+	var contents []any
+	scratch.SetJudgedOrigins(func(origin any) bool { return origin == judged })
+	scratch.SetApplyCheck(func(_ any, view *crdt.ApplyView) error {
+		for _, item := range view.Inserted(target) {
+			contents = append(contents, item.Content)
+		}
+		return nil
+	})
+	if err := crdt.ApplyUpdateV1(scratch, update, judged); err != nil {
+		t.Fatal(err)
+	}
+	return contents
+}
+
+// A page update that carries a block its Yjs client added and then deleted, as a reconnect's
+// SyncStep2 does to a room that lacks that block, inserts nothing: R1 refuses only what an update
+// inserts, and R3 applies such an update as main does. A browser page's Y.Doc collects what other
+// clients deleted at once, and what its own edits deleted once the server answers them
+// (proof-editor's transport.ts, gcFilter), so it carries such a block as deleted content.
+func TestAPageUpdateCarryingACollectedDeletedBlockApplies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, seed, parent string
+		gc, step2, value   bool
+	}{
+		{name: "collected paragraph at the top level in an Update", gc: true},
+		{name: "collected paragraph at the top level in a SyncStep2", gc: true, step2: true},
+		{name: "collected paragraph in a requirement in an Update", parent: "requirement", gc: true},
+		{name: "collected paragraph in an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", gc: true, step2: true},
+		// The same paragraph, not collected, arrives as a deleted element, which the check skips.
+		{name: "uncollected paragraph at the top level in an Update"},
+		{name: "uncollected paragraph in a requirement in a SyncStep2", parent: "requirement", step2: true},
+		// An ask's urgency set twice: the replaced value is deleted, and collected where gc is on.
+		{name: "collected replaced attribute value of an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", gc: true, step2: true, value: true},
+		{name: "uncollected replaced attribute value of an ask in a SyncStep2", seed: ":::ask{#ask}\nQuestion?\n:::\n", parent: "ask", step2: true, value: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, room, page, _, logs := pageCheckRoom(t, row.seed)
+			state := crdt.EncodeStateAsUpdateV1(page.doc, nil)
+			var update []byte
+			if row.value {
+				update = collectedAttributeUpdate(t, state, row.gc)
+			} else {
+				update = collectedDeletedBlockUpdate(t, state, row.parent, row.gc)
+			}
+			collected := false
+			for _, content := range insertedUnder(t, state, update, row.parent) {
+				if _, ok := content.(*crdt.ContentDeleted); ok {
+					collected = true
+				}
+			}
+			if collected != row.gc {
+				t.Fatalf("the update carries deleted content under %q as collected content: %t, want %t", row.parent, collected, row.gc)
+			}
+			if row.step2 {
+				page.sendSync(encodeSyncStep2Update(update))
+			} else {
+				page.sendSync(ygsync.EncodeUpdate(update))
+			}
+			page.readTheAnswers("the room's answer to the page's update")
+			if last := len(page.statuses) - 1; page.ended != nil || page.statuses[last] != 1 {
+				t.Fatalf("the room refused an update that inserts nothing: statuses %v, close %v, stateless %q, log %s",
+					page.statuses, page.ended, page.stateless, logs.Lines("dispatch: refuse"))
+			}
+			if lines := logs.Lines("dispatch: refuse"); lines != "" {
+				t.Fatalf("refusal logged: %s", lines)
+			}
+			waitForLandedAppends(t, s, room)
+			if !pageHolds(t, s.srv.GetDoc(room), update) {
+				t.Fatal("the room does not hold the update")
+			}
+		})
+	}
+}
