@@ -19,6 +19,11 @@
 #   - then its shard of the witness file's rows, with `--workers=1 --max-failures=0`, so a row that
 #     fails stops no other one.
 #
+# After its controls and again after its rows, each Job copies the witness records they wrote into
+# its results, each copy a step of its own in its statuses (controls-records, collect-records). A
+# failed copy leaves no whole set of records: the Job could not run unless one of its controls or
+# rows failed, and the row coverage and the comparison below read its collected records as absent.
+#
 # The head side runs the README's head commands on the commit's own build. The base side builds the
 # merge base's server and dashboard with packages/envoy/scripts/build-dispatch-build.sh --commit
 # <base> from the commit's checkout, and runs the commit's harness against them with
@@ -115,16 +120,16 @@
 #
 # Exit statuses:
 #
-#   0  every row and control passed in every Job, every shard's record is the commit and script this
-#      driver named, the shards together ran every row each file lists, and compare-controls.ts
-#      exited 0 for each process count. summary.json says whether the run is a check run: one with
-#      --grep, or with one side alone, is not.
+#   0  every row and control passed in every Job, every Job kept its witness records, every shard's
+#      record is the commit and script this driver named, the shards together ran every row each
+#      file lists, and compare-controls.ts exited 0 for each process count. summary.json says
+#      whether the run is a check run: one with --grep, or with one side alone, is not.
 #   1  the Jobs ran and a row, a control or a comparison failed, or a Job's record names another
 #      commit or script than this driver's.
 #   2  the harness could not run: a usage error, a missing input, this file not committed at HEAD,
 #      a manifest the namespace refused, a Job that started no pod, a Job that stopped before its
-#      controls or its rows, missing results, or shards that together did not run every row.
-#      Nothing is proved either way.
+#      controls or its rows, a Job that could not keep its witness records, missing results, or
+#      shards that together did not run every row. Nothing is proved either way.
 #   3  a Job reached no verdict inside its deadline. Nothing is proved either way.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
@@ -566,11 +571,16 @@ structural_witness_base_build() {
   (cd "$SRC" && packages/envoy/scripts/build-dispatch-build.sh --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
     cp "$BASE_BUILD/COMMIT" "$OUT/base-build-commit"
 }
-structural_witness_keep_results() { # structural_witness_keep_results <label> <output directory, from packages/dispatch>: its records
-  mkdir -p "$OUT/results/$1"
+# structural_witness_keep_results <label> <output directory, from packages/dispatch>: copies the
+# witness records the directory holds to results/<label>, and returns nonzero when the copy failed,
+# so a caller never reads a partial set as the whole one. A directory that does not exist holds no
+# records, so it is a copy of nothing that succeeds; the destination is made either way, so an empty
+# set is an empty directory in the results.
+structural_witness_keep_results() {
+  mkdir -p "$OUT/results/$1" || return 1
   [ -d "$SRC/packages/dispatch/$2" ] || return 0
   (cd "$SRC/packages/dispatch" &&
-    find "$2" -name '*.json' -not -path '*/attachments/*' -exec cp --parents -t "$OUT/results/$1" {} +) || true
+    find "$2" -name '*.json' -not -path '*/attachments/*' -exec cp --parents -t "$OUT/results/$1" {} +)
 }
 
 structural_witness_step checkout structural_witness_clone_at "$SRC" "$SWJ_COMMIT" cloned-commit || exit 2
@@ -610,15 +620,22 @@ grep_args=()
 structural_witness_step rows env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/rows.json" bunx playwright test \
   --config e2e/playwright.config.ts --project=chromium --list --reporter=json "$spec" "${grep_args[@]}"
 
-# The observer and store-gate controls first; no witness is collected when either fails.
+# The observer and store-gate controls first; no witness is collected when either fails. Their
+# records are copied as a step of their own, whose status the driver reads: a failed control stays
+# a failure, and controls that passed but whose records could not be kept prove nothing.
 structural_witness_step controls env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/controls-report.json" bunx playwright test \
   --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list,json \
   --output="e2e/test-results/witness-controls/$count" "$spec" --grep 'witness control:(observer|store-gate)'
 controls=$?
-structural_witness_keep_results controls "e2e/test-results/witness-controls/$count"
+structural_witness_step controls-records structural_witness_keep_results controls "e2e/test-results/witness-controls/$count"
+controls_records=$?
 if [ "$controls" -ne 0 ]; then
   echo 'a control failed, so no witness is collected'
   exit 1
+fi
+if [ "$controls_records" -ne 0 ]; then
+  echo "the controls passed, but their records could not be kept (controls-records=$controls_records), so no witness is collected" >&2
+  exit 2
 fi
 
 # This Job's shard of the rows, in the background so its records are uploaded as they come.
@@ -636,7 +653,10 @@ while kill -0 "$runner" 2> /dev/null; do
   sleep 10 &
   wait "$!"
   if [ $((SECONDS - kept)) -ge 300 ]; then
-    structural_witness_keep_results collect "$collected"
+    # Best effort: a record the rows are still writing can vanish before cp reads it, or be copied
+    # half-written; the copy after the rows, a step of its own, is the one the driver reads.
+    structural_witness_keep_results collect "$collected" ||
+      echo 'a periodic copy of the collected records failed; the copy after the rows decides' >&2
     structural_witness_checkpoint || echo 'a checkpoint failed' >&2
     kept=$SECONDS
   fi
@@ -644,8 +664,15 @@ done
 wait "$runner"
 collect=$(cat "$OUT/collect.rc" 2> /dev/null || echo missing)
 printf 'collect=%s\n' "$collect" | tee -a "$OUT/statuses"
-structural_witness_keep_results collect "$collected"
+structural_witness_step collect-records structural_witness_keep_results collect "$collected"
+collect_records=$?
+# A failed row is a failure whatever the copy did; rows that passed but whose records could not be
+# kept prove nothing.
 [ "$collect" = 0 ] || exit 1
+if [ "$collect_records" -ne 0 ]; then
+  echo "the rows passed, but their records could not be kept (collect-records=$collect_records)" >&2
+  exit 2
+fi
 exit 0
 IN_JOB_SCRIPT
 
@@ -964,7 +991,8 @@ declare -A collected_part=() listed_part=() ran_part=()
 # structural_witness_judge_part <part>: verdict.json of one Job, from its own results.
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
-  local cloned base_cloned base_built ran_sha controls collect controls_report collect_report rows ran verdict
+  local cloned base_cloned base_built ran_sha controls controls_records collect collect_records
+  local controls_report collect_report rows ran verdict
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
@@ -979,7 +1007,9 @@ structural_witness_judge_part() {
   base_built=$(structural_witness_read_file "$dir/base-build-commit")
   ran_sha=$(structural_witness_read_file "$dir/job-script.sha256")
   controls=$(structural_witness_status_of "$dir" controls)
+  controls_records=$(structural_witness_status_of "$dir" controls-records)
   collect=$(structural_witness_status_of "$dir" collect)
+  collect_records=$(structural_witness_status_of "$dir" collect-records)
   if [ ! -f "$dir/statuses" ]; then
     case "$state" in
       no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline, and no record of any step") ;;
@@ -1022,6 +1052,9 @@ structural_witness_judge_part() {
         cannot=1
         reasons+=("the controls passed but wrote no report")
       fi
+    elif [ "$controls_records" != 0 ]; then
+      cannot=1
+      reasons+=("the controls passed, but the Job could not keep their records (controls-records=${controls_records:-unrecorded})")
     elif [ -z "$collect" ]; then
       case "$state" in
         no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline: the rows had not finished") ;;
@@ -1031,12 +1064,20 @@ structural_witness_judge_part() {
       cannot=1
       reasons+=("the rows wrote no Playwright report (collect=$collect)")
     else
-      collected_part[$part]=1
       ran=$(structural_witness_ran_of "$collect_report")
       ran_part[$part]=$ran
       if [ "$collect" != 0 ] || [ "$(structural_witness_clean_of "$collect_report")" != 1 ]; then
         fail=1
         reasons+=("a row failed (collect=$collect); unexpected_titles and flaky_titles name each")
+      fi
+      # The copy after the rows is the one whole set of the Job's records. A part whose copy failed,
+      # or left no status, holds no set the coverage or the comparison can read, so it stays out of
+      # collected_part and both read its records as absent.
+      if [ "$collect_records" = 0 ]; then
+        collected_part[$part]=1
+      else
+        cannot=1
+        reasons+=("the Job could not keep its collected records (collect-records=${collect_records:-unrecorded}), so they count as absent")
       fi
     fi
   fi
