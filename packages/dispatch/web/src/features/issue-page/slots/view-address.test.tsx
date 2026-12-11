@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
 import { nextFrame } from "../../../__tests__/frames";
@@ -8,12 +11,14 @@ import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/typ
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import { TWO_THREADS } from "../outline-fixtures";
+import { framesByHand, TWO_THREADS } from "../outline-fixtures";
 import { STATE_LINES } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import {
+  AddressedStage,
+  AppProviders,
   commentGone,
   drawAtBrowserEntry,
   drawnSlot,
@@ -22,6 +27,7 @@ import {
   GONE_COMMENT,
   goneLineTakesFocus,
   REFUSED,
+  renderAtBrowserEntry,
   retryTakesFocus,
   rowTakesFocus,
   stubReads,
@@ -90,8 +96,9 @@ const BLOCKS: Readonly<Record<string, readonly ArtifactBlock[]>> = {
 /** Answers the reads the tree and the Verification view are drawn from for `verifiedIssue`: the
  *  coverage read with the statement, each document's blocks, the results read with the check,
  *  and the issue's two threads. Each spy is the one `stubReads` set, which `spyOn` hands back,
- *  so the `afterEach` that restores those restores it. */
-function answerVerificationReads(): void {
+ *  so the `afterEach` that restores those restores it. `looseCheck` leaves the check at the
+ *  issue level, where its own node id is also its row id. */
+function answerVerificationReads({ looseCheck = false }: { looseCheck?: boolean } = {}): void {
   spyOn(api, "getIssueCoverage").mockResolvedValue({
     gaps: [],
     has_plan: true,
@@ -99,7 +106,7 @@ function answerVerificationReads(): void {
     requirements: [
       {
         block_id: STATEMENT,
-        checks: 1,
+        checks: looseCheck ? 0 : 1,
         gaps: [],
         plan_tasks: 1,
         ref: specRef(STATEMENT),
@@ -108,7 +115,11 @@ function answerVerificationReads(): void {
     ],
     spec_artifact_id: "artifact-spec",
   });
-  spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) => [...(BLOCKS[id] ?? [])]);
+  spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
+    looseCheck && id === VERIFICATION_DOCUMENT.id
+      ? [typedBlock(CHECK, "check")]
+      : [...(BLOCKS[id] ?? [])]
+  );
   spyOn(api, "getIssueResults").mockResolvedValue({
     checks: [check({ block_id: CHECK })],
     issue: KEY,
@@ -223,12 +234,9 @@ test("a comment of the issue, named on the Plan view's address, draws the outlin
   ).toBeNull();
 });
 
-// A key pressed on the Plan view's step is an act of the following too, but the step it leaves the
-// focus on leaves the page with the view where the view then draws no node the address names.
-// The outline drawn in the view's place lands as it does where the reader pressed nothing: with
-// the comments read out the view draws the task's step with the focus, `j` is pressed there, and
-// once the comments answer, the outline lands on the comment's row.
-test("`j` on the Plan view's step, before it draws the outline in its place for a comment of the issue named on its address, leaves the focus on the comment's row", async () => {
+// A key on the step ends the address's landing before the outline replaces the view;
+// see the module doc of `components/focus-place.ts`.
+test("`j` on the Plan view's step ends the landing before the outline replaces the view for a comment", async () => {
   answerVerificationReads();
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
@@ -240,7 +248,8 @@ test("`j` on the Plan view's step, before it draws the outline in its place for 
     );
   });
   await act(async () => commentsOut.resolve([...TWO_THREADS]));
-  await rowTakesFocus(view, COMMENT_ROW, "the comments answering after `j`");
+  await waitFor(() => expect(view.container.querySelector(COMMENT_ROW)).not.toBeNull());
+  expect(document.activeElement).toBe(document.body);
 });
 
 // Every entry the browser makes has the key "default", so each fragment it changes under the Plan
@@ -297,10 +306,10 @@ test("a fragment the browser changes under one key, from a block the tree holds 
   await waitFor(() => expect(heading).toHaveFocus());
 });
 
-// The outline lands on the address's node until the reader's first act since they followed the
-// address, which a watch of the following's own stops (`ReaderActsWatch`). A fragment the browser
-// changes under the one key "default", after the reader pressed a key, is a following of its own,
-// with a watch of its own, so the outline lands on the new node as it landed on the first.
+// `FollowingReaderActsProvider` starts the original following's watch above the issue read;
+// its keyed layout watch precedes the page and views. See `components/focus-place.ts`'s module
+// doc. A browser fragment change under the one key "default" is a new following with its own
+// watch, so the new node lands as the first did.
 test("after the reader pressed a key, a fragment the browser changes under one key lands on its row of the outline", async () => {
   answerVerificationReads();
   const conversation = presetPath(KEY, "conversation");
@@ -671,3 +680,207 @@ test("an approval request marked on the Spec view's address draws the view, with
     "0"
   );
 });
+
+test("a Spec address whose absent line arrives after the reader's act and a live loss keeps focus on the body", async () => {
+  answerVerificationReads();
+  const comments = Promise.withResolvers<Comment[]>();
+  spyOn(api, "listComments").mockReturnValue(comments.promise);
+  const view = drawStage("#b-no-such-block", {
+    issue: { ...issueDetails(), artifacts: [], primary_artifact_id: "" },
+    preset: "spec",
+  });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    await waitFor(() => expect(view.container.querySelector("[data-spec-body]")).not.toBeNull());
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => comments.resolve([]));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "No row for this block" })).toBeDefined()
+    );
+    expect(view.container.querySelector("[data-spec-body]")).toBeNull();
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    control.remove();
+    view.unmount();
+  }
+});
+
+test.each([
+  ["conversation", "reader stays"],
+  ["conversation", "unrelated focus loss"],
+  ["spec", "reader stays"],
+  ["spec", "unrelated focus loss"],
+  ["verification", "reader stays"],
+  ["verification", "unrelated focus loss"],
+] as const)("a %s address's held row frame respects a %s", async (preset, after) => {
+  answerVerificationReads();
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const frames = framesByHand();
+  const elsewhere = document.createElement("button");
+  elsewhere.textContent = "Elsewhere";
+  const view = drawStage("?comment=head-b", { client, issue: verifiedIssue(), preset });
+  try {
+    const selector =
+      preset === "spec"
+        ? SPEC_COMMENT_ROW
+        : preset === "verification"
+          ? `[data-verification-body] ${nodeRowSelectorOf("head-b")}`
+          : COMMENT_ROW;
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(selector);
+      if (found === null) throw new Error("the held address drew no comment row");
+      return found;
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(row, "the address took its row before the held frame").not.toHaveFocus();
+    expect(frames.asked(), "the address queued no held frame").not.toHaveLength(0);
+    if (after === "unrelated focus loss") {
+      document.body.append(elsewhere);
+      act(() => elsewhere.focus());
+      expect(elsewhere).toHaveFocus();
+      act(() => elsewhere.remove());
+      expect(document.body).toHaveFocus();
+    }
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(
+      document.activeElement,
+      "the addressed row frame ignored the original following's focus permission"
+    ).toBe(after === "reader stays" ? row : document.body);
+  } finally {
+    view.unmount();
+    client.clear();
+    elsewhere.remove();
+    frames.restore();
+  }
+});
+
+test.each([
+  ["spec", "reader stays", STATEMENT, SPEC_STATEMENT_ROW],
+  ["spec", "unrelated focus loss", STATEMENT, SPEC_STATEMENT_ROW],
+  [
+    "verification",
+    "reader stays",
+    CHECK,
+    `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(VERIFICATION_SLUG, CHECK))}`,
+  ],
+  [
+    "verification",
+    "unrelated focus loss",
+    CHECK,
+    `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(VERIFICATION_SLUG, CHECK))}`,
+  ],
+] as const)("a %s addressed row frame respects a %s", async (preset, after, block, selector) => {
+  answerVerificationReads({ looseCheck: preset === "verification" });
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const frames = framesByHand();
+  const held: { navigate?: NavigateFunction } = {};
+  const source = document.createElement("button");
+  source.textContent = "Follow the address";
+  const elsewhere = document.createElement("button");
+  elsewhere.textContent = "Elsewhere";
+  const view = drawStage("", { client, held, issue: verifiedIssue(), preset });
+  try {
+    await waitFor(() => expect(view.container.querySelector<HTMLElement>(selector)).not.toBeNull());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    for (let frame = 0; frame < 3; frame += 1) await frames.run();
+    document.body.append(source);
+    act(() => source.focus());
+    expect(source).toHaveFocus();
+    const navigate = held.navigate;
+    if (navigate === undefined) throw new Error("the view supplied no address navigation");
+    act(() => navigate(`${presetPath(KEY, preset)}#b-${block}`));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const row = view.container.querySelector<HTMLElement>(selector);
+    if (row === null) throw new Error("the address drew no statement or check row");
+    if (preset === "verification") {
+      expect(row, "the addressed check is not a loose row").toHaveAttribute(
+        "data-verification-loose"
+      );
+      expect(row).toHaveAttribute("data-verification-row", blockNodeId(VERIFICATION_SLUG, block));
+      expect(row, "the address did not select the check's actual row").toHaveAttribute(
+        "tabindex",
+        "0"
+      );
+    }
+    expect(row, "the addressed row took focus before its held frame").not.toHaveFocus();
+    expect(frames.asked(), "the addressed row queued no held frame").not.toHaveLength(0);
+    if (after === "unrelated focus loss") {
+      document.body.append(elsewhere);
+      act(() => elsewhere.focus());
+      expect(elsewhere).toHaveFocus();
+      act(() => elsewhere.remove());
+      expect(document.body).toHaveFocus();
+    }
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(
+      document.activeElement,
+      "the view's addressed row frame ignored its following's focus permission"
+    ).toBe(after === "reader stays" ? row : document.body);
+  } finally {
+    view.unmount();
+    client.clear();
+    source.remove();
+    elsewhere.remove();
+    frames.restore();
+  }
+});
+
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a Spec view mounted after the original following's %s leaves focus on the body",
+  async (after) => {
+    answerVerificationReads();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const frames = framesByHand();
+    const held: { mount?: () => void } = {};
+    function HeldStage(): ReactNode {
+      const [mounted, setMounted] = useState(false);
+      held.mount = () => setMounted(true);
+      return mounted ? <AddressedStage held={{}} issue={verifiedIssue()} /> : null;
+    }
+    const view = renderAtBrowserEntry(
+      presetPath(KEY, "spec"),
+      <AppProviders client={client}>
+        <HeldStage />
+      </AppProviders>
+    );
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    try {
+      expect(view.container.querySelector("[data-spec-body]")).toBeNull();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+      }
+      expect(document.body).toHaveFocus();
+      const mount = held.mount;
+      if (mount === undefined) throw new Error("the held issue supplied no mount callback");
+      act(mount);
+      await waitFor(() => expect(view.container.querySelector(SPEC_STATEMENT_ROW)).not.toBeNull());
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      for (let frame = 0; frame < 4; frame += 1) await frames.run();
+      expect(document.activeElement, "the delayed view revived its expired following").toBe(
+        document.body
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+      elsewhere.remove();
+      frames.restore();
+    }
+  }
+);

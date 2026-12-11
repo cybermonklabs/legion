@@ -806,15 +806,20 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // steps on steps, pack-check and history-check.
 func verifyCache(ctx context.Context, run Runner, clock Clock, steps *Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool) error {
 	steps.Begin("pack-check")
-	packs, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "pack-*.pack"))
-	if err != nil {
-		return err
-	}
+	packDir := filepath.Join(gitDir, "objects", "pack")
+	// A missing or unreadable pack directory contributes no pack, but never skips
+	// the repository format and history checks below.
+	entries, _ := os.ReadDir(packDir)
 	hash, err := objectHash(ctx, run, gitDir)
 	if err != nil {
 		return err
 	}
-	for _, pack := range packs {
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "pack-") || !strings.HasSuffix(name, ".pack") {
+			continue
+		}
+		pack := filepath.Join(packDir, name)
 		index := strings.TrimSuffix(pack, ".pack") + ".idx"
 		indexed, err := pathExists(index)
 		if err != nil {
@@ -822,19 +827,19 @@ func verifyCache(ctx context.Context, run Runner, clock Clock, steps *Steps, git
 		}
 		if indexed {
 			if err := packChecksums(pack, index, hash); err != nil {
-				return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", filepath.Base(pack), err)
+				return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 			}
 			continue
 		}
 		if !indexHere {
-			return fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", filepath.Base(pack))
+			return fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", name)
 		}
-		left, err := remaining(clock, deadline, whose, bound, "indexing the repository cache's pack "+filepath.Base(pack))
+		left, err := remaining(clock, deadline, whose, bound, "indexing the repository cache's pack "+name)
 		if err != nil {
 			return err
 		}
 		if _, err := CacheGitWithin(ctx, run, gitDir, left, "index-pack", pack); err != nil {
-			return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", filepath.Base(pack), err)
+			return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 		}
 	}
 	steps.Begin("history-check")
@@ -1089,20 +1094,25 @@ type gitHubTransfer struct {
 
 // stageBeside is the temporary sibling of destination a repository that lacks it is filled in.
 // Fetch uses it for the repository cache, and ensureRepoClone uses it for an issue pod's clone.
-// A sibling an earlier attempt left — killed before it renamed or removed it — is removed first and
-// logged: a killed fill of a large repository left on a volume of fixed size would fill it.
+// A sibling an earlier attempt left — killed before it renamed or removed it — whose name begins
+// with destination's base name and cloneSuffix is removed first and logged: a killed fill of a
+// large repository left on a volume of fixed size would fill it.
 func stageBeside(destination string, log func(string)) (string, error) {
-	stale, err := filepath.Glob(destination + cloneSuffix + "*")
-	if err != nil {
-		return "", err
-	}
-	for _, left := range stale {
+	parent := filepath.Dir(destination)
+	prefix := filepath.Base(destination) + cloneSuffix
+	entries, _ := os.ReadDir(parent)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		left := filepath.Join(parent, name)
 		if err := rolefile.RemoveTree(left); err != nil {
 			return "", fmt.Errorf("remove the clone an earlier fetch left at %s: %w", left, err)
 		}
 		log("removed the clone an earlier fetch left at " + left)
 	}
-	staging, err := os.MkdirTemp(filepath.Dir(destination), filepath.Base(destination)+cloneSuffix)
+	staging, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return "", fmt.Errorf("create the clone's temporary directory beside %s: %w", destination, err)
 	}
