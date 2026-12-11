@@ -224,7 +224,9 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	payload := bytes.Repeat([]byte("a nonempty body\n"), 50_000)
 	bodyStore, err := bodycontract.Open(receiverJS, bus.IntakeBodiesBucket)
 	require.NoError(t, err)
-	bodyName := delivery.ObjectName(delivery.GitHub, "receiver-deletes", strings.Repeat("a", 64), "attempt")
+	identity, err := delivery.NewIdentity(delivery.GitHub, "receiver-deletes", strings.Repeat("a", 64))
+	require.NoError(t, err)
+	bodyName := delivery.ObjectName(identity, "attempt")
 	require.NoError(t, bodyStore.Put(testwait.Context(t), bodyName, payload))
 	require.NoError(t, bodyStore.Delete(testwait.Context(t), bodyName))
 	dispatch, dispatchErrs := intakeSeedConnection(t, server.URL(), seeds.dispatch)
@@ -257,12 +259,14 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 			require.Equal(t, payload, got)
 
 			for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
-				subject := delivery.Subject(route, "example-sender", fmt.Sprintf("attempt-%d", pass))
-				_, err := receiverJS.Publish(subject, []byte(name), nats.Context(testwait.Context(t)))
+				identity, err := delivery.NewIdentity(route, "example-sender", strings.Repeat("a", 64))
+				require.NoError(t, err)
+				subject := delivery.Subject(identity, fmt.Sprintf("attempt-%d", pass))
+				_, err = receiverJS.Publish(subject, []byte(name), nats.Context(testwait.Context(t)))
 				require.NoError(t, err)
 				requireWrongLastSequence(t, intakeFence(t, processor.Conn, bus.IntakeDeliveryFenceSubject, subject, 0),
 					"the delivery fence over an attempt the stream stores")
-				require.NoError(t, intakeFence(t, processor.Conn, bus.IntakeDeliveryFenceSubject, delivery.Subject(route, "example-sender", fmt.Sprintf("unstored-%d", pass)), 0),
+				require.NoError(t, intakeFence(t, processor.Conn, bus.IntakeDeliveryFenceSubject, delivery.Subject(identity, fmt.Sprintf("unstored-%d", pass)), 0),
 					"the delivery fence over an attempt the stream does not store")
 				stored, err := js.GetLastMsg(bus.IntakeDeliveriesStream, subject, nats.Context(testwait.Context(t)))
 				require.NoError(t, err)
@@ -272,7 +276,7 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 			}
 			intakeDeleteObject(t, js, admin, bus.IntakeBodiesBucket, name)
 
-			copySubject := bus.IntakeCIPendingSubjects + ".github." + delivery.Token("example-sender") + fmt.Sprintf(".attempt-%d.copy-%d", pass, pass)
+			copySubject := bus.IntakeCIPendingSubjects + ".github." + bus.SenderToken("example-sender") + fmt.Sprintf(".attempt-%d.copy-%d", pass, pass)
 			copied := &nats.Msg{Subject: copySubject, Header: nats.Header{"X-GitHub-Event": {"workflow_job"}}, Data: []byte("a pending copy")}
 			_, err = js.PublishMsg(copied, nats.ExpectStream(bus.IntakeCIPendingStream), nats.Context(testwait.Context(t)))
 			require.NoError(t, err)
@@ -319,7 +323,7 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 				_, err = kv.Create("deleted", []byte("after"))
 				require.NoError(t, err, "an unmarked Create over a delete marker reads %s through MSG.GET", bucket)
 				if bucket == bus.IntakeHeldBucket {
-					heldKey := string(delivery.GitHub) + "." + delivery.Token("example-sender")
+					heldKey := string(delivery.GitHub) + "." + bus.SenderToken("example-sender")
 					held, err := kv.Put(heldKey, []byte("a held delivery"))
 					require.NoError(t, err)
 					fence := "$KV." + bucket + "." + bus.IntakeHeldFenceKey

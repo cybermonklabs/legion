@@ -42,6 +42,15 @@ body: |-
   at parse time, reconcile progress keys escape dotted repository names, sweep HTTP calls refuse
   redirects, lease completion suppresses only completion-driven renewal cancellation, and pod
   enrollment retries honor the broker's 503 Retry-After header.
+  Valid Slack objects without an exact-case non-empty string `event_id` are acknowledged as
+  processed without publishing,
+  holding or CI-pending copies, emit one INFO diagnostic per handling for missing-ID
+  `event_callback` receipts, and log their validated receipt token in `delivery` across all
+  valid empty-sender log sites. Stored Slack non-objects (including `null`) and malformed JSON
+  are treated as malformed on incoming processing and as failed retries on held replay.
+  Held-key readers, compact key recovery and object reclaim share the route-aware token
+  validator, treating absent valid Slack body-token held keys as ordinary absence while keeping
+  corrupt or identity-mismatched held records as errors that never authorize deletion.
   The processor image builds from its complete source closure. CI keeps its formatting and
   binary-packaging steps, and checks the settlement example against the daemon's decoder.
 custom:

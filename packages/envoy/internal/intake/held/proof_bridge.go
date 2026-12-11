@@ -74,7 +74,7 @@ func (ProofBridge) Warm(ctx context.Context, kv bus.KeyValue) error {
 			if err != nil {
 				return err
 			}
-			if Key(r.Delivery.Route, r.Delivery.SenderID) != key {
+			if !matchesRecordIdentity(r.Delivery, key) {
 				return fmt.Errorf("baseline record identity differs from %s", key)
 			}
 			runtime.KeepAlive(entry)

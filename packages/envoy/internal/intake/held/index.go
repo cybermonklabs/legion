@@ -36,6 +36,7 @@ func (a exactTime) time() time.Time {
 type identity struct {
 	token [16]byte
 	route uint8
+	body  bool // Slack's 14-byte digest prefix; occupies existing entry padding.
 }
 
 func routeNumber(route delivery.Route) uint8 {
@@ -57,33 +58,50 @@ func routeName(route uint8) delivery.Route {
 func identify(key string) (identity, bool) {
 	route, token, ok := strings.Cut(key, ".")
 	id := identity{route: routeNumber(delivery.Route(route))}
-	if !ok || id.route == 0 || len(token) != 32 {
+	if !ok || !delivery.ValidToken(delivery.Route(route), token) {
 		return identity{}, false
 	}
-	for i := range id.token {
-		hi, highOK := tokenNibble(token[2*i])
-		lo, lowOK := tokenNibble(token[2*i+1])
-		if !highOK || !lowOK {
-			return identity{}, false
-		}
-		id.token[i] = hi<<4 | lo
+	if strings.HasPrefix(token, "body") {
+		id.body = true
+		token = token[4:]
+	}
+	for i := range len(token) / 2 {
+		id.token[i] = tokenNibble(token[2*i])<<4 | tokenNibble(token[2*i+1])
 	}
 	return id, true
 }
-func tokenNibble(c byte) (byte, bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0', true
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
-	default:
-		return 0, false
+
+// The shared grammar has already checked each nibble.
+func tokenNibble(c byte) byte {
+	if c <= '9' {
+		return c - '0'
+	}
+	return c - 'a' + 10
+}
+func (id identity) encodeToken(out *[32]byte) {
+	if id.body {
+		copy(out[:4], "body")
+		hex.Encode(out[4:], id.token[:14])
+	} else {
+		hex.Encode(out[:], id.token[:])
 	}
 }
 func (id identity) key() string {
 	var token [32]byte
-	hex.Encode(token[:], id.token[:])
+	id.encodeToken(&token)
 	return string(routeName(id.route)) + "." + string(token[:])
+}
+func (a identity) less(b identity) bool {
+	if a.route != b.route {
+		return a.route < b.route
+	}
+	if a.body == b.body {
+		return bytes.Compare(a.token[:], b.token[:]) < 0
+	}
+	var at, bt [32]byte
+	a.encodeToken(&at)
+	b.encodeToken(&bt)
+	return bytes.Compare(at[:], bt[:]) < 0
 }
 func (id identity) shard() int   { return (int(id.route)-1)*256 + int(id.token[0]) }
 func (id identity) hash() uint64 { return binary.LittleEndian.Uint64(id.token[8:]) }
@@ -249,7 +267,7 @@ func (x *heldIndex) less(a, b handle) bool {
 	if ea.due != eb.due {
 		return ea.due.before(eb.due)
 	}
-	return bytes.Compare(ea.id.token[:], eb.id.token[:]) < 0
+	return ea.id.less(eb.id)
 }
 func (x *heldIndex) swap(route uint8, a, b int) {
 	q := x.heaps[route]

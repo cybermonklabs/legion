@@ -157,13 +157,8 @@ func parseSubject(subject string) (token, attempt, copyID string, err error) {
 	if strings.Contains(copyID, ".") {
 		return "", "", "", errors.New("the copy id must not hold a dot")
 	}
-	if len(token) != tokenLength {
+	if !delivery.ValidToken(delivery.GitHub, token) {
 		return "", "", "", fmt.Errorf("the token must be %d bytes of lowercase hex", tokenLength)
-	}
-	for i := range len(token) {
-		if c := token[i]; !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
-			return "", "", "", errors.New("the token must be lowercase hex")
-		}
 	}
 	if len(attempt) == 0 || len(attempt) > subjectIDLimit {
 		return "", "", "", fmt.Errorf("the attempt id must be 1 to %d bytes", subjectIDLimit)
@@ -383,6 +378,10 @@ func (l *Lane) copy(ctx context.Context, stored *nats.Msg, d delivery.Delivery) 
 		l.gap(d, DurableAbsent, errDurableAbsent, slog.LevelError)
 		return nil
 	}
+	identity, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+	if err != nil {
+		return err
+	}
 	copyID := nuid.Next()
 	body := ""
 	if d.Object != "" {
@@ -408,7 +407,7 @@ func (l *Lane) copy(ctx context.Context, stored *nats.Msg, d delivery.Delivery) 
 	}
 	writing, cancel := context.WithTimeout(ctx, WriteBound)
 	defer cancel()
-	_, err := l.config.Bus.JS().PublishMsg(copyMessage(stored, d, copyID, body), nats.Context(writing))
+	_, err = l.config.Bus.JS().PublishMsg(copyMessage(stored, d, identity, copyID, body), nats.Context(writing))
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -443,8 +442,8 @@ func (l *Lane) dropBody(ctx context.Context, d delivery.Delivery, body string) {
 // copyMessage is the copy copyID of d, stored being its message of the delivery stream: stored's
 // content and headers, but for NATS's own, under its own message id, expecting the pending stream,
 // and naming body, its pending body, where it has one.
-func copyMessage(stored *nats.Msg, d delivery.Delivery, copyID, body string) *nats.Msg {
-	token := delivery.Token(d.SenderID)
+func copyMessage(stored *nats.Msg, d delivery.Delivery, identity delivery.Identity, copyID, body string) *nats.Msg {
+	token := identity.Token()
 	header := ownHeaders(stored.Header)
 	header.Set(nats.MsgIdHdr, string(delivery.GitHub)+"."+token+"."+d.Attempt+"."+copyID)
 	header.Set(nats.ExpectedStreamHdr, bus.IntakeCIPendingStream)

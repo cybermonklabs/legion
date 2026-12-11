@@ -37,6 +37,7 @@ go_test(
         "behavior_test.go",
         "contract_test.go",
         "firstbyte_test.go",
+        "identity_test.go",
         "lifecycle_test.go",
         "pipeline_test.go",
         "routes_test.go",

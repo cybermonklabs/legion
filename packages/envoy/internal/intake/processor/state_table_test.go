@@ -162,7 +162,7 @@ func awaitObjects(t *testing.T, rig *proctest.Rig, n int) []string {
 // the sender's token and the body's digest, and never the sender's id itself.
 func requireObjectOf(t *testing.T, name string, d githubDelivery) {
 	t.Helper()
-	for _, part := range []string{string(delivery.GitHub), delivery.Token(d.id), d.digest()} {
+	for _, part := range []string{string(delivery.GitHub), bus.SenderToken(d.id), d.digest()} {
 		require.Contains(t, name, part, "the object %s is not named by the route, the sender's token and the digest", name)
 	}
 	require.NotContains(t, name, d.id, "the object %s names the sender's id", name)
@@ -289,8 +289,9 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		require.Equal(t, uint64(1), rig.Stored(t), "the 2xx came before the stream held the delivery")
 		stored, err := rig.JS.GetLastMsg(bus.IntakeDeliveriesStream, delivery.Filter(delivery.GitHub))
 		require.NoError(t, err)
-		require.Equal(t, delivery.MessageID(delivery.GitHub, d.id), stored.Header.Get(natsgo.MsgIdHdr), "the delivery's message id")
-		require.True(t, strings.HasPrefix(stored.Subject, strings.TrimSuffix(delivery.Filter(delivery.GitHub), ">")+delivery.Token(d.id)+"."),
+		identity := intaketest.Identity(t, delivery.GitHub, d.id, d.digest())
+		require.Equal(t, delivery.MessageID(identity), stored.Header.Get(natsgo.MsgIdHdr), "the delivery's message id")
+		require.True(t, strings.HasPrefix(stored.Subject, strings.TrimSuffix(delivery.Filter(delivery.GitHub), ">")+identity.Token()+"."),
 			"the delivery's subject %s is not its route's and its sender's token's", stored.Subject)
 		require.NotContains(t, stored.Subject, d.id, "the delivery's subject names the sender's id")
 		for name, values := range stored.Header {
@@ -523,7 +524,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery")
 		running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refusedForGood})
 		awaitAcknowledged(t, rig)
-		require.Equal(t, []string{held.Key(delivery.GitHub, d.id)}, rig.HeldKeys(t), "the delivery was acknowledged with no held record")
+		require.Equal(t, []string{held.Key(intaketest.Identity(t, delivery.GitHub, d.id, d.digest()))}, rig.HeldKeys(t), "the delivery was acknowledged with no held record")
 		require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Held}))
 	})
 

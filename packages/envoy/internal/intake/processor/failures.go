@@ -17,7 +17,7 @@ const failuresKept = 4096
 // messages (`github publish refused`, `slack publish failed`, ...), is logged at ERROR, and each
 // later failure of the same delivery under the same message is logged at WARN, which no filter
 // counts, so a step tried again each minute raises no alert each minute. A delivery is remembered
-// by its route and its sender's token (delivery.Token), so a sender's id of any length takes a key
+// by its validated route and receipt token, so a sender's id of any length takes a key
 // of a fixed size. The memory is the process's own: each start of a processor logs a delivery's
 // first failure once.
 type failureLines struct {
@@ -47,11 +47,11 @@ func newFailureLines(kept int, age time.Duration) *failureLines {
 	return &failureLines{kept: kept, age: age, now: time.Now, logged: map[failureLine]struct{}{}}
 }
 
-// first records the failure of the delivery of route from senderID under message, and reports
-// whether it was not already recorded. It first forgets the failures older than f.age, and the
-// oldest one when f.kept are held.
-func (f *failureLines) first(route delivery.Route, senderID, message string) bool {
-	failure := failureLine{route: route, token: delivery.Token(senderID), message: message}
+// first records the receipt's failure under message, and reports whether it was
+// not already recorded. It first forgets failures older than f.age and the oldest
+// one when f.kept are held.
+func (f *failureLines) first(identity delivery.Identity, message string) bool {
+	failure := failureLine{route: identity.Route(), token: identity.Token(), message: message}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.now()

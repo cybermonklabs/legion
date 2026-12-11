@@ -256,8 +256,8 @@ func materializedBytes(r Record) uint64 {
 //
 // Each descriptor includes its type/field names and mandatory framing. Charging
 // every integer and frame length only one byte deliberately understates user
-// type IDs. The value has the shortest route, one-byte attempt/sender, a digest,
-// and a 15-byte received time. Empty inline bodies are permitted by storage;
+// type IDs. The value has the shortest route, a one-byte attempt, an empty
+// Slack sender, a digest and a 15-byte received time. Empty inline bodies are permitted by storage;
 // reason, hook, event, tries and NextTry may be omitted. This is a lower bound,
 // not a claim that a processor would hold that otherwise malformed delivery.
 // A bodyless object record additionally needs its size and complete object name.
@@ -272,7 +272,6 @@ func MinimumEncodedRecordBytes() (inline, object uint64) {
 		3 + // value frame, type ID, and Record.Delivery field delta
 		stringField(uint64(len(delivery.Slack))) +
 		stringField(1) + // Attempt
-		stringField(1) + // SenderID
 		stringField(timeBytes) + // Received
 		stringField(64) + // Digest
 		2 // Delivery and Record terminators

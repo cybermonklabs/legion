@@ -168,7 +168,7 @@ func copiesOf(t testing.TB, rig *proctest.Rig, guid string) []*natsgo.RawStreamM
 	t.Helper()
 	var found []*natsgo.RawStreamMsg
 	for _, msg := range pendingCopies(t, rig) {
-		if strings.HasPrefix(msg.Subject, bus.IntakeCIPendingSubjects+".github."+delivery.Token(guid)+".") {
+		if strings.HasPrefix(msg.Subject, bus.IntakeCIPendingSubjects+".github."+bus.SenderToken(guid)+".") {
 			found = append(found, msg)
 		}
 	}

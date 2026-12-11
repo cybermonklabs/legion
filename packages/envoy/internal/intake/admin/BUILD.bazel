@@ -25,6 +25,7 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/held",
+        "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/proctest",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",

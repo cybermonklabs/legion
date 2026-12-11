@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/admin"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -64,10 +65,9 @@ func streamHeldStore(t *testing.T, count int) (*heldStreamProcessor, []held.Reco
 	store, err := held.Open(kv, clk)
 	require.NoError(t, err)
 	for i := range count {
-		created, err := store.Hold(t.Context(), delivery.Delivery{
-			Route: delivery.GitHub, SenderID: fmt.Sprintf("stream-record-%d", i),
-			Body: []byte(`{"fixture":"streamed held delivery"}`),
-		}, held.ReasonPublishDenied)
+		d := intaketest.Delivery(delivery.GitHub, fmt.Sprintf("stream-record-%d", i), []byte(`{"fixture":"streamed held delivery"}`))
+		d.Received = d.Received.UTC()
+		created, err := store.Hold(t.Context(), d, held.ReasonPublishDenied)
 		require.NoError(t, err)
 		require.True(t, created)
 	}
@@ -138,7 +138,7 @@ func TestTheHeldListStreamsWithinPerRecordDeadlines(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		letGo := sync.OnceFunc(func() { close(release) })
 		reads.before = func(ctx context.Context, key string) error {
-			if key == held.Key(last.Route, last.SenderID) {
+			if key == held.Key(intaketest.Identity(t, last.Route, last.SenderID, last.Digest)) {
 				close(entered)
 				select {
 				case <-release:

@@ -120,7 +120,11 @@ func largeBody(fill byte) []byte { return bytes.Repeat([]byte{fill}, delivery.In
 
 // objectName is a name of the body store's form for a body of fill under attempt.
 func objectName(attempt string) string {
-	return delivery.ObjectName(delivery.GitHub, "a1d2c3e4-0000-4000-8000-000000001299", strings.Repeat("d", 64), attempt)
+	identity, err := delivery.NewIdentity(delivery.GitHub, "a1d2c3e4-0000-4000-8000-000000001299", strings.Repeat("d", 64))
+	if err != nil {
+		panic(err)
+	}
+	return delivery.ObjectName(identity, attempt)
 }
 
 // Each delete of an object, by either program, in either body store, is two purges and writes

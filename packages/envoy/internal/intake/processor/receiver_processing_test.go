@@ -113,7 +113,9 @@ func TestAnySenderIdIsStoredUnderItsToken(t *testing.T) {
 			rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refusedForGood})
 			testwait.Until(t, "real processor to hold each permanently refused delivery", func() (int, bool) { n := len(rig.HeldKeys(t)); return n, n == len(ids) })
 			for _, id := range ids {
-				require.Contains(t, rig.HeldKeys(t), delivery.MessageID(delivery.Slack, id))
+				body := slackBody(t, id)
+				d := intaketest.Delivery(delivery.Slack, id, body)
+				require.Contains(t, rig.HeldKeys(t), delivery.MessageID(intaketest.Identity(t, d.Route, d.SenderID, d.Digest)))
 			}
 		})
 	}

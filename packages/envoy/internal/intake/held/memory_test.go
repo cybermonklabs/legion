@@ -40,20 +40,31 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 	})
 	t.Run("required fields bound inline and bodyless object records", func(t *testing.T) {
 		inline, object := MinimumEncodedRecordBytes()
-		for _, route := range delivery.Routes() {
+		for _, row := range []struct {
+			route  delivery.Route
+			sender string
+		}{
+			{delivery.GitHub, "a"},
+			{delivery.Slack, "a"},
+			{delivery.Slack, ""},
+		} {
 			for _, objectBacked := range []bool{false, true} {
 				var body []byte
 				if objectBacked {
 					body = make([]byte, delivery.InlineLimit+1)
 				}
 				sum := sha256.Sum256(body)
-				d := delivery.Delivery{Route: route, Attempt: "a", SenderID: "a",
+				d := delivery.Delivery{Route: row.route, Attempt: "a", SenderID: row.sender,
 					Received: time.Date(1, 1, 1, 0, 0, 0, 1, time.UTC),
 					Digest:   hex.EncodeToString(sum[:]), Size: int64(len(body)), Body: body}
+				receipt, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+				if err != nil {
+					t.Fatalf("shortest receipt identity is invalid: %v", err)
+				}
 				floor := inline
 				if objectBacked {
 					floor = object
-					d.Object = delivery.ObjectName(route, d.SenderID, d.Digest, d.Attempt)
+					d.Object = delivery.ObjectName(receipt, d.Attempt)
 				}
 				if _, err := d.Message(); err != nil {
 					t.Fatalf("shortest receipt is invalid: %v", err)
@@ -66,7 +77,7 @@ func TestCompactMemoryDerivationIncludesEachAllocationOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 				if floor == 0 || floor > uint64(len(data)) {
-					t.Errorf("%s object=%t: required-field floor %d exceeds encoded record of %d bytes", route, objectBacked, floor, len(data))
+					t.Errorf("%s sender=%q object=%t: required-field floor %d exceeds encoded record of %d bytes", row.route, row.sender, objectBacked, floor, len(data))
 				}
 			}
 		}

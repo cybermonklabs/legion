@@ -29,6 +29,7 @@ func TestACopyIdOverItsCapIsRefused(t *testing.T) {
 		{"uppercase token", strings.ToUpper(token), attempt, copyID, "token"},
 		{"short token", token[:31], attempt, copyID, "token"},
 		{"long token", token + "00", attempt, copyID, "token"},
+		{"Slack body token", "body" + strings.Repeat("a", 28), attempt, copyID, "token"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

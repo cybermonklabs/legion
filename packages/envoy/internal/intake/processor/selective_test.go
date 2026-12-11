@@ -107,6 +107,14 @@ func compareSelective(t testing.TB, c selectiveCase) {
 	t.Helper()
 	old, oldErr := fullBodyReference(c.body)
 	got, gotErr := decodeBody(delivery.Delivery{Body: c.body, Route: c.route, Event: c.event})
+	if c.route == delivery.Slack && (oldErr != nil || old == nil) {
+		// Slack roots deliberately differ from the old null oracle. All
+		// non-object roots, including null, must fail before mapping.
+		if gotErr == nil {
+			t.Fatalf("%s: a malformed or non-object Slack body decoded", c.name)
+		}
+		return
+	}
 	if (oldErr == nil) != (gotErr == nil) {
 		t.Fatalf("%s: full decode %v, selective %v", c.name, oldErr, gotErr)
 	}

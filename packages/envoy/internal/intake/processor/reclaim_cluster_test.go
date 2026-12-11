@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -143,7 +144,7 @@ func staleReclaimLeader(t *testing.T, heldLeader bool) {
 		require.NoError(t, msgs[0].AckSync(natsgo.Context(t.Context())))
 		cluster.Restore()
 		testwait.Until(t, "the old held leader to route the acknowledged delivery's read", func() (string, bool) {
-			_, err := probeJS.GetLastMsg(bus.IntakeDeliveriesStream, delivery.Subject(d.Route, d.SenderID, d.Attempt))
+			_, err := probeJS.GetLastMsg(bus.IntakeDeliveriesStream, delivery.Subject(intaketest.Identity(t, d.Route, d.SenderID, d.Digest), d.Attempt))
 			return fmt.Sprint(err), errors.Is(err, natsgo.ErrMsgNotFound)
 		})
 	} else {
@@ -190,7 +191,7 @@ func staleReclaimLeader(t *testing.T, heldLeader bool) {
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 		require.Equal(t, d.Object, records[0].Delivery.Object)
-		require.Contains(t, rig.HeldKeys(t), held.Key(d.Route, d.SenderID))
+		require.Contains(t, rig.HeldKeys(t), held.Key(intaketest.Identity(t, d.Route, d.SenderID, d.Digest)))
 	} else {
 		require.Equal(t, uint64(1), rig.Stored(t), "the delivery must still wait in its backlog")
 	}

@@ -23,18 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Key is the delivery's route and sender token, the same as its message id.
-func Key(route delivery.Route, senderID string) string { return delivery.MessageID(route, senderID) }
+// Key is the validated receipt's route and token, the same as its message id.
+func Key(identity delivery.Identity) string { return delivery.MessageID(identity) }
 
-// readable limits reads to route prefixes and lowercase hex tokens. The reclaim
-// fence is not a held-record key and is never logged as an invalid token.
+// readable limits reads to route prefixes and valid route-aware receipt tokens.
+// The reclaim fence is not a held-record key and is never logged as an invalid token.
 func (s *Store) readable(key string) (identity, bool) {
 	if id, valid := identify(key); valid {
 		return id, true
 	}
 	route, _, ok := strings.Cut(key, ".")
 	if ok && routeNumber(delivery.Route(route)) != 0 {
-		s.logger.Error("intake held skipped a key whose token is not 32 bytes of lowercase hex", "key", key)
+		s.logger.Error("intake held skipped a key whose token is not a valid 32-byte receipt token for its route", "key", key)
 	}
 	return identity{}, false
 }
@@ -90,6 +90,18 @@ type storedRecord struct {
 	Record
 	revision uint64
 	key      string
+}
+
+// deliveryLabel identifies a validated held record in logs without inventing a
+// sender: supplied IDs stay intact, and empty-sender receipts use their token.
+func (r storedRecord) deliveryLabel() string {
+	if r.Delivery.SenderID != "" {
+		return r.Delivery.SenderID
+	}
+	if _, token, ok := strings.Cut(r.key, "."); ok {
+		return token
+	}
+	return ""
 }
 
 type claim struct {
@@ -201,9 +213,23 @@ func (s *Store) remember(r storedRecord) {
 	s.mu.Unlock()
 }
 
+func matchesRecordIdentity(d delivery.Delivery, key string) bool {
+	receipt, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+	return err == nil && Key(receipt) == key
+}
+
 // Hold waits for Create's answer. A refused Create of a live key is an existing
 // hold, not another write; a deleted key is created over its marker's revision.
 func (s *Store) Hold(ctx context.Context, d delivery.Delivery, reason string) (bool, error) {
+	receipt, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+	if err != nil {
+		return false, fmt.Errorf("intake held: %w", err)
+	}
+	key := Key(receipt)
+	id, ok := identify(key)
+	if !ok {
+		return false, fmt.Errorf("intake held: invalid receipt key %q", key)
+	}
 	if d.Object != "" {
 		d.Body = nil
 	}
@@ -211,11 +237,6 @@ func (s *Store) Hold(ctx context.Context, d delivery.Delivery, reason string) (b
 	data, err := encode(r)
 	if err != nil {
 		return false, err
-	}
-	key := Key(d.Route, d.SenderID)
-	id, ok := identify(key)
-	if !ok {
-		return false, fmt.Errorf("intake held: invalid route %q", d.Route)
 	}
 	s.beginWrite(id)
 	defer s.endWrite(id)
@@ -239,7 +260,7 @@ func (s *Store) read(ctx context.Context, key string) (storedRecord, error) {
 	if err != nil {
 		return storedRecord{}, fmt.Errorf("intake held: decode %s: %w", key, err)
 	}
-	if Key(r.Delivery.Route, r.Delivery.SenderID) != key {
+	if !matchesRecordIdentity(r.Delivery, key) {
 		return storedRecord{}, fmt.Errorf("intake held: record identity does not match %s", key)
 	}
 	if s.afterDecode != nil {
@@ -454,11 +475,11 @@ func (s *Store) remove(ctx context.Context, key string, revision uint64) error {
 
 // SetNextTry updates a held record's next try time by reading it from the
 // bucket's leader and writing the updated record with compare-and-swap.
-func (s *Store) SetNextTry(ctx context.Context, route delivery.Route, senderID string, nextTry time.Time) error {
-	key := Key(route, senderID)
+func (s *Store) SetNextTry(ctx context.Context, receipt delivery.Identity, nextTry time.Time) error {
+	key := Key(receipt)
 	id, ok := identify(key)
 	if !ok {
-		return fmt.Errorf("intake held: invalid route %q", route)
+		return fmt.Errorf("intake held: invalid receipt identity %q", key)
 	}
 	s.beginWrite(id)
 	defer s.endWrite(id)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,7 +61,7 @@ func exerciseIndependentHeldReads(t *testing.T, server *heldServer) {
 			server.control(t, proofCommand{Operation: "fill", Shape: "minimal", Count: 0})
 			client, kv := proofClient(t, server.URL)
 			clk := clocktest.New(time.Now().UTC())
-			barrier := &heldReadBarrier{KeyValue: kv.Legacy(), kv: kv, key: held.Key(delivery.GitHub, "github"), nth: 2,
+			barrier := &heldReadBarrier{KeyValue: kv.Legacy(), kv: kv, key: "github." + bus.SenderToken("github"), nth: 2,
 				entered: make(chan struct{}), release: make(chan struct{})}
 			if row == "admin walk" {
 				barrier.nth = 1
@@ -71,7 +72,7 @@ func exerciseIndependentHeldReads(t *testing.T, server *heldServer) {
 				t.Fatal(err)
 			}
 			for _, route := range delivery.Routes() {
-				if _, err := store.Hold(t.Context(), delivery.Delivery{Route: route, SenderID: string(route)}, held.ReasonRefused); err != nil {
+				if _, err := store.Hold(t.Context(), intaketest.Delivery(route, string(route), nil), held.ReasonRefused); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -79,7 +80,7 @@ func exerciseIndependentHeldReads(t *testing.T, server *heldServer) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName + "." + delivery.Token(t.Name()), Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
+			l, err := lease.New(lease.Config{State: state.Legacy(), Name: held.LeaseName + "." + bus.SenderToken(t.Name()), Holder: t.Name(), Term: held.LeaseTerm, Clock: clk})
 			if err != nil {
 				t.Fatal(err)
 			}

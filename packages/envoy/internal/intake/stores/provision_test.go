@@ -51,7 +51,9 @@ func TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain(t *te
 		change  func(*natsgo.ConsumerConfig)
 	}{
 		{"filter_subject", func(c *natsgo.ConsumerConfig) {
-			c.FilterSubject = delivery.Subject(delivery.GitHub, "sender", "attempt")
+			identity, err := delivery.NewIdentity(delivery.GitHub, "sender", strings.Repeat("a", 64))
+			require.NoError(t, err)
+			c.FilterSubject = delivery.Subject(identity, "attempt")
 		}},
 		{"inactive_threshold", func(c *natsgo.ConsumerConfig) { c.InactiveThreshold = time.Hour }},
 		{"ack_wait", func(c *natsgo.ConsumerConfig) { c.AckWait += time.Second }},

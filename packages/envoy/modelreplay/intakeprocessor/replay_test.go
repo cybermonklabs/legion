@@ -124,7 +124,7 @@ type replayDelivery struct {
 
 // subjects filters the delivery stream's messages of d.
 func (d *replayDelivery) subjects() string {
-	return bus.IntakeDeliverySubjects + "." + string(delivery.GitHub) + "." + delivery.Token(d.id) + ".>"
+	return bus.IntakeDeliverySubjects + "." + string(delivery.GitHub) + "." + bus.SenderToken(d.id) + ".>"
 }
 
 // world is one trace's webhook intake: the rig, the wire proxy the processor reaches it through,
@@ -347,7 +347,7 @@ func (w *world) deliveryOfGUID(guid string) *replayDelivery {
 
 func (w *world) deliveryOfToken(token string) *replayDelivery {
 	for _, d := range w.deliveries {
-		if token == delivery.Token(d.id) {
+		if token == bus.SenderToken(d.id) {
 			return d
 		}
 	}
@@ -496,7 +496,7 @@ func (w *world) countGap(d *replayDelivery, failsNow bool) error {
 // writeCopy sends the processor's write of d's copy to the pending stream, which the wire proxy
 // held: as written, or naming a stream other than the pending one, which the server refuses.
 func (w *world) writeCopy(d *replayDelivery, store bool) error {
-	token := delivery.Token(d.id)
+	token := bus.SenderToken(d.id)
 	msg, err := w.wire.take(fmt.Sprintf("the processor's write of a copy of %s", d.name), &w.wire.copies, func(msg *natsgo.Msg) bool {
 		return strings.HasPrefix(msg.Subject, copyPrefix+token+".")
 	})
@@ -718,7 +718,7 @@ func (w *world) compare(want modelState) error {
 		if publications > 1 || (publications == 1) != m.ci {
 			return fmt.Errorf("ENVOY_CI_EVENTS holds %d publications of %s, the model's ci %t", publications, name, m.ci)
 		}
-		if isHeld := slices.Contains(heldKeys, held.Key(delivery.GitHub, d.id)); isHeld != m.held {
+		if isHeld := slices.Contains(heldKeys, "github."+bus.SenderToken(d.id)); isHeld != m.held {
 			return fmt.Errorf("the held bucket holds %s: %t, the model's held %t", name, isHeld, m.held)
 		}
 		if (gaps[d.id] > 0) != m.gap {

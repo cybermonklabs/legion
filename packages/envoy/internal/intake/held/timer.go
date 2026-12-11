@@ -233,7 +233,7 @@ func (t *Timer) Pass(ctx context.Context) (Report, error) {
 	return report, err
 }
 func (t *Timer) logTry(r storedRecord) {
-	t.config.Logger.Info("intake held try", "delivery", r.Delivery.SenderID, "route", string(r.Delivery.Route), "reason", r.Reason, "tries", r.Tries+1)
+	t.config.Logger.Info("intake held try", "delivery", r.deliveryLabel(), "route", string(r.Delivery.Route), "reason", r.Reason, "tries", r.Tries+1)
 }
 
 // Only publication consumes the attempt deadline. This exact pre-publication
@@ -273,7 +273,7 @@ func (t *Timer) try(ctx context.Context, r storedRecord, release func()) (bool, 
 	// failed purge leaves an unreferenced object for the reclaim to collect.
 	if !absent && r.Delivery.Object != "" && t.config.DeleteObject != nil {
 		if err := t.config.DeleteObject(ctx, r.Delivery.Object); err != nil {
-			t.config.Logger.Warn("intake held object delete failed", "delivery", r.Delivery.SenderID, "object", r.Delivery.Object, "error", err.Error())
+			t.config.Logger.Warn("intake held object delete failed", "delivery", r.deliveryLabel(), "object", r.Delivery.Object, "error", err.Error())
 		}
 	}
 	if absent {

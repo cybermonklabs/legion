@@ -25,6 +25,9 @@ func selectiveBoundaries(t testing.TB) []selectiveCase {
 			add(fmt.Sprintf("malformed gate %s %d", event, i), event, body)
 		}
 	}
+	for i, body := range []string{``, ` `, `null`, `[]`, `"text"`, `true`, `false`, `17`, `{"type":`} {
+		cases = append(cases, selectiveCase{name: fmt.Sprintf("Slack root gate %d", i), route: delivery.Slack, body: []byte(body)})
+	}
 	add("exact key case", "pull_request", `{"Action":"opened","Repository":{"full_name":"bad/repo"},"repository":{"full_name":"full/repo","name":"topic","owner":{"login":"different"}},"pull_request":{"number":"42","title":"<&>\"\\ 雪","state":"closed","head":{"sha":"abc"}}}`)
 	add("duplicate keys replace, not merge", "pull_request", `{"action":"opened","pull_request":{"title":"old","number":7},"pull_request":{"title":"new"},"repository":{"name":"old"},"repository":null}`)
 	add("escaped duplicate key", "issues", `{"action":"opened","issue":{"number":42,"title":"old","\u0074itle":"new\uD800\ufffd"}}`)

@@ -28,8 +28,12 @@ func compareScan(t testing.TB, body []byte) {
 	}
 	for _, route := range []string{"github", "slack"} {
 		_, err := Decode(body, route, "unknown")
-		if (err == nil) != (want == nil) {
-			t.Fatalf("Decode(%s): %v; Unmarshal: %v; body %q", route, err, want, body)
+		wantOK := want == nil
+		if route == "slack" {
+			wantOK = want == nil && full != nil
+		}
+		if (err == nil) != wantOK {
+			t.Fatalf("Decode(%s): %v; Unmarshal: %v (nil=%t); body %q", route, err, want, full == nil, body)
 		}
 	}
 }

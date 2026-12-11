@@ -156,6 +156,9 @@ type handling struct {
 	// malformedCounted says the delivery has been counted malformed, with its gap where it carries
 	// CI-lane publications, so a try of its acknowledgement again counts it no more.
 	malformedCounted bool
+	// callbackDiagnosed belongs to this handling, not the acknowledgement
+	// attempt or the process-wide failure cache.
+	callbackDiagnosed bool
 	// materialized drops a held replay's body and slot before network publication.
 	materialized func()
 }
@@ -220,7 +223,7 @@ func (h *handling) try(ctx context.Context) error {
 			return err
 		}
 		p.processed.Inc([2]string{"route", string(d.Route)}, [2]string{"outcome", BodyAbsent})
-		p.config.Logger.Error("intake delivery body absent", slog.String("delivery", d.SenderID),
+		p.config.Logger.Error("intake delivery body absent", slog.String("delivery", receiptLabel(d)),
 			slog.String("route", string(d.Route)), slog.String("object", d.Object))
 		return nil
 	}
@@ -278,7 +281,7 @@ func (h *handling) try(ctx context.Context) error {
 	if d.Object != "" {
 		if err := p.bodies.Delete(ctx, d.Object); err != nil {
 			p.config.Logger.Warn("intake object delete failed", slog.String("route", string(d.Route)),
-				slog.String("delivery", d.SenderID), slog.String("object", d.Object), slog.String("error", err.Error()))
+				slog.String("delivery", receiptLabel(d)), slog.String("object", d.Object), slog.String("error", err.Error()))
 		}
 	}
 	return nil
@@ -290,13 +293,26 @@ func decodeBody(d delivery.Delivery) (map[string]any, error) {
 	return selective.Decode(d.Body, string(d.Route), d.Event)
 }
 
+// receiptLabel never invents a sender. Only validated empty-sender receipts
+// have a token to use in logs; unreadable messages retain their subject/error.
+func receiptLabel(d delivery.Delivery) string {
+	identity, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+	if err != nil {
+		return ""
+	}
+	if d.SenderID != "" {
+		return d.SenderID
+	}
+	return identity.Token()
+}
+
 // judgeAge counts d by its hook where the processor takes it more than LateCopyAge after the
 // receiver stored it: ENVOY_NOTIFICATIONS keeps a publication id no longer than that, so such a
 // copy's envelopes can publish again.
 func (p *Processor) judgeAge(d delivery.Delivery) {
 	if age := p.config.Clock.Now().Sub(d.Received); age > LateCopyAge {
 		p.lateCopies.Inc([2]string{"hook", d.Hook})
-		p.config.Logger.Warn("intake late copy", slog.String("route", string(d.Route)), slog.String("delivery", d.SenderID),
+		p.config.Logger.Warn("intake late copy", slog.String("route", string(d.Route)), slog.String("delivery", receiptLabel(d)),
 			slog.String("hook", d.Hook), slog.Duration("age", age))
 	}
 }
@@ -425,6 +441,12 @@ func (h *handling) slack(ctx context.Context, d delivery.Delivery, payload map[s
 	kind, _ := payload["type"].(string)
 	eventID, _ := payload["event_id"].(string)
 	if kind != "event_callback" || eventID == "" {
+		if kind == "event_callback" && !h.callbackDiagnosed {
+			p.config.Logger.Info("intake slack callback without event id", slog.String("route", string(d.Route)),
+				slog.String("delivery", receiptLabel(d)))
+			h.callbackDiagnosed = true
+		}
+		h.mapped(ctx, &d)
 		return nil, nil
 	}
 	items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
@@ -494,8 +516,9 @@ func (h *handling) malformed(ctx context.Context, d delivery.Delivery, why error
 	if !h.malformedCounted {
 		p.lane.Malformed(d, why)
 		p.processed.Inc([2]string{"route", string(h.route)}, [2]string{"outcome", Malformed})
-		p.config.Logger.Warn(MalformedLine, slog.String("route", string(h.route)), slog.String("delivery", d.SenderID),
-			slog.String("event", d.Event), slog.String("subject", h.msg.Subject), slog.String("error", why.Error()))
+		p.config.Logger.Warn(MalformedLine, appendDeliveryAttr(d,
+			slog.String("route", string(h.route)), slog.String("event", d.Event),
+			slog.String("subject", h.msg.Subject), slog.String("error", why.Error()))...)
 		h.malformedCounted = true
 	}
 	return h.acknowledge(ctx, d)
@@ -512,7 +535,7 @@ func (h *handling) hold(ctx context.Context, d delivery.Delivery, refusal error)
 			p.heldBucketFull(d.Route, err, !h.fullHeld)
 			h.fullHeld = true
 		}
-		p.config.Logger.Warn("intake hold failed", slog.String("route", string(d.Route)), slog.String("delivery", d.SenderID),
+		p.config.Logger.Warn("intake hold failed", slog.String("route", string(d.Route)), slog.String("delivery", receiptLabel(d)),
 			slog.String("reason", refusal.Error()), slog.String("error", err.Error()))
 		return err
 	}
@@ -533,8 +556,9 @@ func (h *handling) hold(ctx context.Context, d delivery.Delivery, refusal error)
 // counted only once its durable has taken the acknowledgement.
 func (h *handling) acknowledge(ctx context.Context, d delivery.Delivery) error {
 	if err := h.msg.AckSync(nats.Context(ctx)); err != nil {
-		h.p.config.Logger.Warn("intake acknowledgement failed", slog.String("route", string(h.route)),
-			slog.String("delivery", d.SenderID), slog.String("error", err.Error()))
+		h.p.config.Logger.Warn("intake acknowledgement failed", appendDeliveryAttr(d,
+			slog.String("route", string(h.route)), slog.String("subject", h.msg.Subject),
+			slog.String("error", err.Error()))...)
 		return err
 	}
 	return nil
@@ -550,11 +574,25 @@ func (p *Processor) failed(d delivery.Delivery, action, store string, err error)
 	result := failureResult(err)
 	msg := action + " " + result
 	level := slog.LevelWarn
-	if result != resultInProcess && p.failures.first(d.Route, d.SenderID, msg) {
-		level = slog.LevelError
+	label := ""
+	if identity, identityErr := delivery.NewIdentity(d.Route, d.SenderID, d.Digest); identityErr == nil {
+		if result != resultInProcess && p.failures.first(identity, msg) {
+			level = slog.LevelError
+		}
+		label = d.SenderID
+		if label == "" {
+			label = identity.Token()
+		}
 	}
-	p.config.Logger.LogEvent(level, msg, slog.String("error", err.Error()), slog.String("delivery", d.SenderID),
+	p.config.Logger.LogEvent(level, msg, slog.String("error", err.Error()), slog.String("delivery", label),
 		slog.String("route", string(d.Route)))
+}
+
+func appendDeliveryAttr(d delivery.Delivery, attrs ...slog.Attr) []slog.Attr {
+	if label := receiptLabel(d); label != "" {
+		attrs = append(attrs, slog.String("delivery", label))
+	}
+	return attrs
 }
 
 // The results a failed step is logged with, the listener's (webhook's failureOutcome).

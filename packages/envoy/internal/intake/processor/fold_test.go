@@ -242,9 +242,9 @@ func TestAHeldDeliveryAfterRestartRecordsIntoTheHostedFold(t *testing.T) {
 			require.NoError(t, err)
 			store, err := held.Open(kv, clk)
 			require.NoError(t, err)
-			written, err := store.Hold(testwait.Context(t), delivery.Delivery{
-				Route: delivery.GitHub, SenderID: replayed.id, Event: event, Body: replayed.body, Received: base,
-			}, "publish_denied")
+			heldDelivery := intaketest.Delivery(delivery.GitHub, replayed.id, replayed.body)
+			heldDelivery.Event, heldDelivery.Received = event, base
+			written, err := store.Hold(testwait.Context(t), heldDelivery, "publish_denied")
 			require.NoError(t, err)
 			require.True(t, written)
 			require.Len(t, rig.HeldKeys(t), 1)

@@ -333,7 +333,11 @@ func memoryProofRecord(route delivery.Route, id, event string, body []byte, due 
 	d.Event, d.Hook, d.Attempt = event, intaketest.FirstAppHookID, "a"
 	d.Received = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if d.Object != "" {
-		d.Object = delivery.ObjectName(route, id, d.Digest, d.Attempt)
+		identity, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+		if err != nil {
+			panic(err)
+		}
+		d.Object = delivery.ObjectName(identity, d.Attempt)
 		d.Body = nil
 	}
 	return held.Record{Delivery: d, Reason: held.ReasonRefused, NextTry: due}
@@ -354,7 +358,7 @@ func memoryProofFill(t *testing.T, rig *proctest.Rig, shape string) int {
 	count := 0
 	for {
 		r := memoryProofRecord(delivery.GitHub, memoryProofID(0, count), event, body, due)
-		_, err := kv.Put(held.Key(r.Delivery.Route, r.Delivery.SenderID), memoryProofEncode(t, r))
+		_, err := kv.Put(held.Key(intaketest.Identity(t, r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest)), memoryProofEncode(t, r))
 		if err != nil {
 			info, readErr := rig.JS.StreamInfo("KV_" + bus.IntakeHeldBucket)
 			require.NoError(t, readErr)
@@ -1058,7 +1062,7 @@ func memoryProofVerifyListing(t *testing.T, rig *proctest.Rig, base string, want
 	for decoder.More() {
 		var got held.Record
 		require.NoError(t, decoder.Decode(&got))
-		key := held.Key(got.Delivery.Route, got.Delivery.SenderID)
+		key := held.Key(intaketest.Identity(t, got.Delivery.Route, got.Delivery.SenderID, got.Delivery.Digest))
 		entry, err := kv.Get(key)
 		require.NoError(t, err)
 		var stored held.Record
@@ -1116,7 +1120,7 @@ func memoryProofPut(t *testing.T, rig *proctest.Rig, r held.Record, body []byte)
 	}
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
 	require.NoError(t, err)
-	_, err = kv.Put(held.Key(r.Delivery.Route, r.Delivery.SenderID), memoryProofEncode(t, r))
+	_, err = kv.Put(held.Key(intaketest.Identity(t, r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest)), memoryProofEncode(t, r))
 	require.NoError(t, err)
 }
 
@@ -1161,14 +1165,14 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 	t.Helper()
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
 	require.NoError(t, err)
-	first, err := kv.Get(held.Key(delivery.GitHub, memoryProofID(0, 0)))
+	first, err := kv.Get("github." + bus.SenderToken(memoryProofID(0, 0)))
 	require.NoError(t, err)
 	// Both complete fills were calibrated first. Reserve sixteen MiB for
 	// current work, using the actual encoded length rather than an N guess.
 	remove := (16<<20)/len(first.Value()) + 1
 	require.Less(t, remove, population)
 	for i := population - remove; i < population; i++ {
-		require.NoError(t, kv.Purge(held.Key(delivery.GitHub, memoryProofID(0, i))))
+		require.NoError(t, kv.Purge("github."+bus.SenderToken(memoryProofID(0, i))))
 	}
 	for phase, inline := range []bool{false, true} {
 		oldest := map[delivery.Route]string{}
@@ -1177,7 +1181,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 			for i := range ids {
 				ids[i] = memoryProofID(2, int(route[0])*1000+i)
 			}
-			slices.SortFunc(ids, func(a, b string) int { return strings.Compare(held.Key(route, a), held.Key(route, b)) })
+			slices.SortFunc(ids, func(a, b string) int { return strings.Compare(bus.SenderToken(a), bus.SenderToken(b)) })
 			oldest[route] = ids[0]
 			for ordinal, id := range ids {
 				size := 1024
@@ -1254,7 +1258,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 		})
 		for _, route := range delivery.Routes() {
 			for i := range 500 {
-				_, err := kv.Get(held.Key(route, memoryProofID(2, int(route[0])*1000+i)))
+				_, err := kv.Get(string(route) + "." + bus.SenderToken(memoryProofID(2, int(route[0])*1000+i)))
 				require.ErrorIs(t, err, nats.ErrKeyNotFound, "each maximum-size oldest-due record and every remaining retry must progress")
 			}
 		}
@@ -1274,7 +1278,7 @@ func memoryProofOccupancy(t *testing.T, rig *proctest.Rig, child *memoryProofChi
 		})
 		read := child.ask(t, memoryProofCommand{Op: "status"})
 		for lane, route := range delivery.Routes() {
-			require.Equal(t, held.Key(route, oldest[route]), read.FirstKeys[lane], "the maximum-size oldest-due record must be admitted first")
+			require.Equal(t, string(route)+"."+bus.SenderToken(oldest[route]), read.FirstKeys[lane], "the maximum-size oldest-due record must be admitted first")
 		}
 		t.Logf("simultaneous occupancy phase=%d: %s", phase, memoryProofJSON(read))
 		child.ask(t, memoryProofCommand{Op: "stop"})
@@ -1360,7 +1364,7 @@ func memoryProofFailedScanChurn(t *testing.T, rig *proctest.Rig, child *memoryPr
 				if i%2 != 0 {
 					route = delivery.Slack
 				}
-				if err := kv.Purge(held.Key(route, memoryProofID(100+round, i))); err != nil {
+				if err := kv.Purge(string(route) + "." + bus.SenderToken(memoryProofID(100+round, i))); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
@@ -1455,7 +1459,11 @@ func (c *memoryProofComponent) churn(ctx context.Context, rounds int, base strin
 		}
 		// Recover the one durable survivor, field for field, without a
 		// successful scan that would prune a planted stale-entry fault.
-		if err := store.SetNextTry(ctx, survivor.Delivery.Route, survivor.Delivery.SenderID, survivor.NextTry); err != nil {
+		identity, err := delivery.NewIdentity(survivor.Delivery.Route, survivor.Delivery.SenderID, survivor.Delivery.Digest)
+		if err != nil {
+			return read, err
+		}
+		if err := store.SetNextTry(ctx, identity, survivor.NextTry); err != nil {
 			return read, err
 		}
 		visited := 0
@@ -1571,7 +1579,7 @@ func memoryProofRefusedRetries(t *testing.T, rig *proctest.Rig, child *memoryPro
 			id := memoryProofID(8, int(route[0])*1000+i)
 			event, body := memoryProofWorkBody(t, route, id, delivery.InlineLimit)
 			r := memoryProofRecord(route, id, event, body, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-			want[held.Key(route, id)] = r
+			want[held.Key(intaketest.Identity(t, r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest))] = r
 			memoryProofPut(t, rig, r, body)
 		}
 	}
@@ -1627,7 +1635,11 @@ func (c *memoryProofComponent) allDue(ctx context.Context, count int) (memoryPro
 	var previous [2]string
 	visited := 0
 	processor.SetMaterializationHooksForTest(p, func(_ context.Context, _ admission.Stage, d delivery.Delivery) {
-		key := held.Key(d.Route, d.SenderID)
+		identity, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+		if err != nil {
+			panic(err)
+		}
+		key := held.Key(identity)
 		lane := 0
 		if d.Route == delivery.Slack {
 			lane = 1

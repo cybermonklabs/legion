@@ -152,6 +152,15 @@ It never creates or updates topology.
 POST requests to `/webhook/github` and `/webhook/slack` return 2xx only after storage acknowledges them.
 Requests are bounded by 7 seconds/25 MiB for GitHub and 2 seconds/1 MiB for Slack.
 No-room refusals return 503 with `Retry-After: 1`; full, failed or timed-out storage returns 503 too.
+Signed Slack bodies that are malformed JSON or not top-level objects return 400 `bad_request` and store nothing.
+All other signed Slack objects except `url_verification` are stored, including `app_rate_limited`.
+Only an exact-case nonempty string `event_id` supplies an ID.
+Otherwise `SenderID` stays empty and the receipt token is `body` plus the first 28 lowercase-hex characters of sha256 of the complete raw body.
+Supplied IDs keep their existing 32-byte hex tokens and serialized receipts.
+Both token forms remain 32 bytes, with unchanged storage limits.
+Refusal logs use the body token in `sender_id` for missing-ID objects and signed invalid JSON, never the raw body.
+Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
+Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
 
 Scrape `/metrics` and probe `/healthz` and `/readyz` on the metrics port.
 The receiver logs JSON lines `intake refused`, `intake stored`, `intake receiver started`, `intake receiver stopped`, and a heartbeat every five seconds.
@@ -622,8 +631,10 @@ An installation supplies these settings of the processor, each an input of `gcp:
 | `ENVOY_MERGE_WINDOW_APP_ID` | `mergeWindowAppId` | Optional: Dispatch's `DISPATCH_APP_ID`, the App that posts the merge window's `merge-window` runs, read as the listener reads it. |
 | `ENVOY_INTAKE_FAULT_REPOSITORIES` | `faultRepositories` | Optional: the repositories the admin port's fault point may be armed for, comma-joined. |
 | `ENVOY_VERDICT_APP_ID`, `ENVOY_GITHUB_MENTION_TRIGGER`, `ENVOY_GITHUB_REPOSITORY_RENAMES`, `ENVOY_CI_VERIFY` | `verdictAppId`, `mentionTrigger`, `repositoryRenames`, `ciVerify` | The listener's CI settings, under the listener's names, with the listener's values. |
-| `AGENT_SECRETS_URL`, `AGENT_SECRETS_POD_TOKEN_FILE`, `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE` | `agentSecretsUrl`, `agentSecretsAudience`, `agentSecretsExchangeAudience` | The secrets broker, and two projected tokens: one for the broker's pod audience, which the processor enrolls with, and one for its exchange audience, which the processor trades for its Dispatch credential. |
+| `AGENT_SECRETS_URL`, `AGENT_SECRETS_POD_TOKEN_FILE`, `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE` | `agentSecretsUrl`, `agentSecretsAudience`, `agentSecretsExchangeAudience` | The secrets broker, the pod's projected token for the broker's pod audience, and its `kubernetes` machine identity token for the exchange audience traded for its Dispatch credential. |
+| `NATS_URLS`, `NATS_SERVICE_TOKEN_FILE` | `natsUrls`, `natsAudience` | Required `NATS_URLS` and the projected service token for NATS auth callout. |
 
+Outside `gcp:Intake`, the standalone binary also accepts `NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`, or `NATS_SERVICE_GOOGLE_AUDIENCE` in place of `NATS_SERVICE_TOKEN_FILE`, and `AGENT_SECRETS_MACHINE_AUDIENCE` for the `metadata` broker identity; `gcp:Intake` does not expose those inputs.
 The hook list names the installation's one App, its webhook id, its installations and the Cipher profile entry that sweeps its webhook.
 `legion-envoy` is one deployment's App profile entry, an example and no default.
 `cmd/intake-hooks` lists the repository and organization hooks that deliver to intake, in the hook list's format ([its README](../cmd/intake-hooks/README.md)).
@@ -634,7 +645,7 @@ It runs none of the three loops, holds their locks, and once no live process run
 The processor starts its reconcile, its verify and read answers and its App-hook sweep once it reads the marker, writes the key `handover.taken` of `envoy_intake_state`, and from then on never waits for the marker again.
 Under the locks it holds, the replica still reconciles and answers each repository the processor does not cover.
 
-Metrics and health default to `:9090`, and the admin port to `127.0.0.1:9091`, on the loopback address alone, which an operator reaches through `kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091`.
+`ENVOY_INTAKE_METRICS_LISTEN` defaults to `:9090`, and `ENVOY_INTAKE_ADMIN_LISTEN` defaults to `127.0.0.1:9091`, on the loopback address alone, which an operator reaches through `kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091`.
 Health starts at `/healthz` 200 and `/readyz` 503 while NATS, stores and durables are checked, and both answer 200 once the processor runs.
 The first SIGINT or SIGTERM makes readiness 503 at once, and the processor drains its deliveries in hand, its leases and NATS within thirty seconds.
 A second signal terminates at once; a drain deadline exits nonzero.

@@ -102,8 +102,8 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: intake-images
-      # The image target runs `docker buildx build --load --provenance=false` of the Dockerfile on
-      # this runner's own platform, tagged INTAKE_PROCESSOR_IMAGE.
+      # The image target runs `docker buildx build --load --provenance=false` for the processor
+      # image on this runner's own platform, tagged INTAKE_PROCESSOR_IMAGE.
       - name: Build the processor's image
         uses: ./.github/actions/bazel-test
         with:

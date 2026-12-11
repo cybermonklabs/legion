@@ -52,6 +52,8 @@ const (
 	NoRoom Reason = "no_room"
 	// BadSignature is a 401: a bad or absent signature.
 	BadSignature Reason = "bad_signature"
+	// BadRequest is a 400: a signed Slack body is not a JSON object.
+	BadRequest Reason = "bad_request"
 	// TooLarge is a 413: a body above 25 MiB from GitHub or 1 MiB from Slack.
 	TooLarge Reason = "too_large"
 	// Method is a 405 with Allow: POST: any method but POST.
@@ -60,7 +62,7 @@ const (
 
 // Reasons is every reason the receiver refuses for, which every test of a refusal walks.
 func Reasons() []Reason {
-	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, TooLarge, Method}
+	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method}
 }
 
 // The receiver's metrics.
@@ -255,35 +257,46 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		hook = ""
 	}
 	event := request.Header.Get("X-GitHub-Event")
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
 	if route == delivery.Slack {
-		var payload struct {
-			Type      string `json:"type"`
-			EventID   string `json:"event_id"`
-			Challenge string `json:"challenge"`
-		}
-		if err := json.Unmarshal(body, &payload); err != nil {
-			refuse(StoreError, err)
+		// Map lookup is case-sensitive and permits every JSON value for event_id.
+		var payload map[string]any
+		err := json.Unmarshal(body, &payload)
+		if err != nil || payload == nil {
+			identity, _ := delivery.NewIdentity(route, "", digest)
+			sender = identity.Token()
+			refuse(BadRequest, errors.New("the signed Slack body is not a JSON object"))
 			return
 		}
-		if payload.Type == "url_verification" {
+		event, _ = payload["type"].(string)
+		if event == "url_verification" {
 			if ctx.Err() != nil {
 				refuse(StoreTimeout, ctx.Err())
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": payload.Challenge})
+			challenge, _ := payload["challenge"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": challenge})
 			return
 		}
-		sender, event = payload.EventID, payload.Type
+		sender, _ = payload["event_id"].(string)
 	}
-	sum := sha256.Sum256(body)
+	identity, err := delivery.NewIdentity(route, sender, digest)
+	if err != nil {
+		refuse(StoreError, err)
+		return
+	}
 	d := delivery.Delivery{Route: route, Attempt: nuid.Next(), SenderID: sender, Hook: hook,
-		Event: event, Received: start, Digest: hex.EncodeToString(sum[:]), Size: int64(len(body)), Body: body}
+		Event: event, Received: start, Digest: digest, Size: int64(len(body)), Body: body}
+	if sender == "" {
+		sender = identity.Token()
+	}
 	if route == delivery.GitHub {
 		d.TargetType = request.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 	}
 	if len(body) > delivery.InlineLimit {
-		d.Object = delivery.ObjectName(route, sender, d.Digest, d.Attempt)
+		d.Object = delivery.ObjectName(identity, d.Attempt)
 	}
 	msg, err := d.Message()
 	if err != nil {
@@ -381,6 +394,8 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 		status = http.StatusMethodNotAllowed
 	case BadSignature:
 		status = http.StatusUnauthorized
+	case BadRequest:
+		status = http.StatusBadRequest
 	case TooLarge:
 		status = http.StatusRequestEntityTooLarge
 	case NoRoom:

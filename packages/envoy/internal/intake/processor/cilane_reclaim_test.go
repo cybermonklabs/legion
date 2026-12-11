@@ -34,7 +34,7 @@ func pendingOrphan(t *testing.T, rig *proctest.Rig, sender, attempt, copyID stri
 	t.Helper()
 	d := intaketest.Delivery(delivery.GitHub, sender, large(t, ciDelivery(t, sender)).body)
 	d.Attempt, d.Event, d.Hook = attempt, twoEnvelopesEvent, intaketest.FirstAppHookID
-	d.Object = delivery.ObjectName(d.Route, d.SenderID, d.Digest, d.Attempt)
+	d.Object = delivery.ObjectName(intaketest.Identity(t, d.Route, d.SenderID, d.Digest), d.Attempt)
 	name := pending.BodyName(d.Object, copyID)
 	store, err := bodies.Open(rig.JS, bus.IntakeCIPendingBodiesBucket)
 	require.NoError(t, err)
@@ -247,7 +247,7 @@ func TestAPendingBodyThatNoCopyNamesIsReclaimedAfterAnHour(t *testing.T) {
 			defer mu.Unlock()
 			require.Len(t, fences, 1)
 			require.Equal(t, "0", fences[0].Header.Get(natsgo.ExpectedLastSubjSeqHdr))
-			require.Equal(t, pending.Subject(delivery.Token(d.SenderID), d.Attempt, "copy"), fences[0].Header.Get("Nats-Expected-Last-Subject-Sequence-Subject"))
+			require.Equal(t, pending.Subject(intaketest.Identity(t, d.Route, d.SenderID, d.Digest).Token(), d.Attempt, "copy"), fences[0].Header.Get("Nats-Expected-Last-Subject-Sequence-Subject"))
 			require.Empty(t, pendingCopies(t, rig), "interest retention must discard the pending fence")
 		})
 	})
@@ -265,7 +265,7 @@ func copyMessageOf(t testing.TB, d delivery.Delivery, copyID, name string) *nats
 		}
 	}
 	header.Set(pending.BodyHeader, name)
-	return &natsgo.Msg{Subject: pending.Subject(delivery.Token(d.SenderID), d.Attempt, copyID), Header: header, Data: msg.Data}
+	return &natsgo.Msg{Subject: pending.Subject(intaketest.Identity(t, d.Route, d.SenderID, d.Digest).Token(), d.Attempt, copyID), Header: header, Data: msg.Data}
 }
 
 // stalePendingLeader is the row stale pending leader: a copy is stored by the majority after the

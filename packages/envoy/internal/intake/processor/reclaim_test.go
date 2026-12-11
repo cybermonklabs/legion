@@ -36,7 +36,7 @@ func putOrphan(t *testing.T, rig *proctest.Rig, sender, attempt string) delivery
 	d := delivery.Delivery{Route: delivery.GitHub, SenderID: sender, Attempt: attempt,
 		Event: twoEnvelopesEvent, Received: time.Now(), Body: body,
 		Digest: hex.EncodeToString(sum[:]), Size: int64(len(body))}
-	d.Object = delivery.ObjectName(d.Route, d.SenderID, d.Digest, d.Attempt)
+	d.Object = delivery.ObjectName(intaketest.Identity(t, d.Route, d.SenderID, d.Digest), d.Attempt)
 	store, err := bodies.Open(rig.JS, bus.IntakeBodiesBucket)
 	require.NoError(t, err)
 	require.NoError(t, store.Put(t.Context(), d.Object, body))
@@ -110,7 +110,7 @@ func TestAnObjectThatNoDeliveryNamesIsReclaimedAfterAnHour(t *testing.T) {
 		records, err := p.HeldRecords(t.Context())
 		require.NoError(t, err)
 		require.Empty(t, records)
-		require.NotContains(t, rig.HeldKeys(t), held.Key(d.Route, d.SenderID))
+		require.NotContains(t, rig.HeldKeys(t), held.Key(intaketest.Identity(t, d.Route, d.SenderID, d.Digest)))
 		require.Equal(t, int64(1), intaketest.Count(p.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.BodyAbsent}))
 		lines := intaketest.LinesOf(t, rig.Logs, "intake held body absent")
 		require.Len(t, lines, 1)
@@ -356,7 +356,7 @@ func TestAnObjectThatNoDeliveryNamesIsReclaimedAfterAnHour(t *testing.T) {
 								kv, e := rig.JS.KeyValue(bus.IntakeHeldBucket)
 								err = e
 								if e == nil {
-									_, err = kv.Put(held.Key(d.Route, d.SenderID), []byte("a concurrent record"))
+									_, err = kv.Put(held.Key(intaketest.Identity(t, d.Route, d.SenderID, d.Digest)), []byte("a concurrent record"))
 								}
 							}
 						case "refusal", "full store":
@@ -402,12 +402,13 @@ func TestAnObjectThatNoDeliveryNamesIsReclaimedAfterAnHour(t *testing.T) {
 			rig := stateRig(t)
 			clk := clocktest.New(time.Now())
 			d := putOrphan(t, rig, "successful fences", "first")
+			identity := intaketest.Identity(t, d.Route, d.SenderID, d.Digest)
 			kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
 			require.NoError(t, err)
-			_, err = kv.Put(held.Key(d.Route, d.SenderID), []byte("old"))
+			_, err = kv.Put(held.Key(identity), []byte("old"))
 			require.NoError(t, err)
-			require.NoError(t, kv.Delete(held.Key(d.Route, d.SenderID)))
-			marker, err := rig.JS.GetLastMsg("KV_"+bus.IntakeHeldBucket, "$KV."+bus.IntakeHeldBucket+"."+held.Key(d.Route, d.SenderID))
+			require.NoError(t, kv.Delete(held.Key(identity)))
+			marker, err := rig.JS.GetLastMsg("KV_"+bus.IntakeHeldBucket, "$KV."+bus.IntakeHeldBucket+"."+held.Key(identity))
 			require.NoError(t, err)
 			proxy := proctest.StartWireProxy(t, rig.URL)
 			p := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk, URL: proxy.URL()})
@@ -429,13 +430,14 @@ func TestAnObjectThatNoDeliveryNamesIsReclaimedAfterAnHour(t *testing.T) {
 			require.Len(t, fences, 2)
 			require.Equal(t, bus.IntakeDeliveryFenceSubject, fences[0].Subject)
 			require.Equal(t, "0", fences[0].Header.Get(natsgo.ExpectedLastSubjSeqHdr))
-			require.Equal(t, delivery.Subject(d.Route, d.SenderID, d.Attempt), fences[0].Header.Get("Nats-Expected-Last-Subject-Sequence-Subject"))
+			require.Equal(t, delivery.Subject(identity, d.Attempt), fences[0].Header.Get("Nats-Expected-Last-Subject-Sequence-Subject"))
 			require.Equal(t, "$KV."+bus.IntakeHeldBucket+"."+bus.IntakeHeldFenceKey, fences[1].Subject)
 			require.Equal(t, fmt.Sprint(marker.Sequence), fences[1].Header.Get(natsgo.ExpectedLastSubjSeqHdr))
 			require.Equal(t, marker.Subject, fences[1].Header.Get("Nats-Expected-Last-Subject-Sequence-Subject"))
 			require.Zero(t, rig.Stored(t), "interest retention must discard the delivery fence")
 		})
 	})
+	t.Run("body-token receipts", bodyTokenReclaimRows)
 }
 
 func TestTheReclaimReadsEachRecordFromTheLeader(t *testing.T) {
@@ -505,5 +507,6 @@ func TestTheReclaimReadsEachRecordFromTheLeader(t *testing.T) {
 			reads = append(reads, request.LastBySubject)
 		}
 	}
-	require.Equal(t, []string{delivery.Subject(d.Route, d.SenderID, d.Attempt), "$KV." + bus.IntakeHeldBucket + "." + held.Key(d.Route, d.SenderID)}, reads)
+	identity := intaketest.Identity(t, d.Route, d.SenderID, d.Digest)
+	require.Equal(t, []string{delivery.Subject(identity, d.Attempt), "$KV." + bus.IntakeHeldBucket + "." + held.Key(identity)}, reads)
 }

@@ -245,7 +245,7 @@ func TestEachPendingCopyHasABodyOfItsOwn(t *testing.T) {
 	second := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "second", Clock: clk})
 	awaitAcknowledged(t, rig)
 	copies := awaitCopies(t, rig, 2)
-	prefix := bus.IntakeCIPendingSubjects + ".github." + delivery.Token(d.id) + "."
+	prefix := bus.IntakeCIPendingSubjects + ".github." + bus.SenderToken(d.id) + "."
 	require.NotEqual(t, copies[0].Subject, copies[1].Subject, "two copies share a subject")
 	attempts := map[string]bool{}
 	bodiesNamed := map[string]bool{}

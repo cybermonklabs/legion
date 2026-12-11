@@ -41,7 +41,7 @@ func TestAMalformedBodyIsAcknowledgedAndCountedApart(t *testing.T) {
 	for _, d := range malformed {
 		requireStored(t, send(t, at, d), "the delivery "+d.id)
 	}
-	_, err := rig.JS.Publish(delivery.Subject(delivery.GitHub, "no-receiver-stored-this", "attempt0"), []byte("no stored delivery"))
+	_, err := rig.JS.Publish(bus.IntakeDeliverySubjects+".github."+bus.SenderToken("no-receiver-stored-this")+".attempt0", []byte("no stored delivery"))
 	require.NoError(t, err)
 	running := rig.StartProcessor(t, proctest.ProcessorSetup{})
 	awaitAcknowledged(t, rig)
@@ -60,6 +60,7 @@ func TestAMalformedBodyIsAcknowledgedAndCountedApart(t *testing.T) {
 	awaitAcknowledged(t, rig)
 	require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Processed}))
 	require.Equal(t, int64(3), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"outcome": processor.Malformed}))
+	t.Run("direct-stored Slack non-objects and malformed JSON", malformedSlackReceipts)
 }
 
 // The goldens of TestGithubEnvelopeGoldens, through the processor: each fixture that test maps is
@@ -194,6 +195,7 @@ func TestALargeBodyIsDeletedOnceItsDeliveryIsProcessed(t *testing.T) {
 	awaitObjects(t, rig, 0)
 	require.Empty(t, objectSubjects(t, rig, bus.IntakeBodiesBucket), "a chunk or meta record of the processed delivery's object is left")
 	require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Processed}))
+	t.Run("missing-ID Slack object", largeBodyTokenProcessing)
 }
 
 // readObject is the body the object name of the body store holds, read whole.

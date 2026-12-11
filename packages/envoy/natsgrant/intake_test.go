@@ -130,7 +130,9 @@ func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {
 	t.Run("control: a deny entry over a carrier refuses it", func(t *testing.T) {
 		denied := natsgrant.Permissions{Subscribe: []string{bus.IntakeDeliverySubjects + ".>"}, SubscribeDeny: []string{bus.IntakeDeliverySubjects + ".>"}}
 		require.Empty(t, deliveryStoreReaches(denied))
-		attempt := delivery.Subject(delivery.GitHub, "72d3162e-cc78-11e3-81ab-4c9367dc0958", "attempt-1")
+		identity, err := delivery.NewIdentity(delivery.GitHub, "72d3162e-cc78-11e3-81ab-4c9367dc0958", strings.Repeat("a", 64))
+		require.NoError(t, err)
+		attempt := delivery.Subject(identity, "attempt-1")
 		require.NotEmpty(t, deliveryStoreReaches(natsgrant.Permissions{Subscribe: []string{attempt}}), "a subscribe of %s", attempt)
 	})
 }

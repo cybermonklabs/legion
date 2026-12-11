@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/admin"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -59,7 +60,8 @@ func TestTheAdminPortListsEveryHeldRecord(t *testing.T) {
 	require.NoError(t, err)
 	for _, route := range delivery.Routes() {
 		for _, id := range []string{"held-first", "held-second"} {
-			d := delivery.Delivery{Route: route, SenderID: id, Body: []byte(`{"fixture":"a held delivery"}`)}
+			d := intaketest.Delivery(route, id, []byte(`{"fixture":"a held delivery"}`))
+			d.Received = d.Received.UTC()
 			created, err := store.Hold(t.Context(), d, "publish_denied")
 			require.NoError(t, err)
 			require.True(t, created)

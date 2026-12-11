@@ -105,10 +105,10 @@ func TestTheTokenKeyNeverMeetsAListenerKey(t *testing.T) {
 		name, id, key string
 	}{
 		{"an event_id ending with a space", trailing, listenerKey(delivery.Slack, trailing, topic)},
-		{"an event_id that is the literal token of the first", delivery.Token(trailing), listenerKey(delivery.Slack, delivery.Token(trailing), topic)},
+		{"an event_id that is the literal token of the first", bus.SenderToken(trailing), listenerKey(delivery.Slack, bus.SenderToken(trailing), topic)},
 		{"a header block of 65,535 bytes under the listener's key", fits, listenerKey(delivery.Slack, fits, topic)},
 		{"a header block of 65,536 bytes under the listener's key", past, tokenKey(delivery.Slack, past, topic)},
-		{"an event_id that is the literal token of the one past the bound", delivery.Token(past), listenerKey(delivery.Slack, delivery.Token(past), topic)},
+		{"an event_id that is the literal token of the one past the bound", bus.SenderToken(past), listenerKey(delivery.Slack, bus.SenderToken(past), topic)},
 	}
 	var want []string
 	for _, c := range cases {
@@ -227,4 +227,5 @@ func TestALateCopyIsPublishedAgainAndCounted(t *testing.T) {
 	hook := delivery.HookLabel(proctest.GitHubHeaders(proctest.FirstApp.Hook)["X-GitHub-Hook-ID"])
 	require.Equal(t, int64(1), intaketest.Count(late.Metrics, processor.LateCopiesMetric, map[string]string{"hook": hook}),
 		"%s:\n%s", processor.LateCopiesMetric, late.Metrics.Text(processor.LateCopiesMetric))
+	t.Run("body-token control receipt", lateBodyTokenReceipt)
 }

@@ -33,6 +33,7 @@ go_test(
         "compact_test.go",
         "export_test.go",
         "helper_safety_test.go",
+        "index_identity_test.go",
         "index_time_test.go",
         "main_test.go",
         "memory_test.go",
@@ -44,6 +45,7 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/lease",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
@@ -53,7 +55,6 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -64,7 +65,6 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -75,7 +75,6 @@ go_test(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -86,7 +85,6 @@ go_test(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -97,7 +95,6 @@ go_test(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -108,7 +105,6 @@ go_test(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -119,7 +115,6 @@ go_test(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -130,7 +125,6 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -141,7 +135,6 @@ go_test(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -152,7 +145,6 @@ go_test(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",
@@ -163,7 +155,6 @@ go_test(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/intake/admission",
-            "//packages/envoy/internal/intake/intaketest",
             "//packages/envoy/internal/intake/processor",
             "//packages/envoy/internal/intake/proctest",
             "//packages/envoy/internal/logging",

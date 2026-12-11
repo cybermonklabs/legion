@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -174,6 +175,7 @@ func exerciseCompactScheduling(t *testing.T, server *heldServer) {
 	// More than a pool on each route, all due together. Distinct nanoseconds
 	// outside UnixNano's range must not collapse; include zero and year 1000.
 	var expected [2][]string
+	identities := make(map[string]delivery.Identity)
 	for lane, route := range delivery.Routes() {
 		for i := range 3 * held.ConcurrentTriesPerRoute {
 			id := fmt.Sprintf("%s-all-due-%03d", route, i)
@@ -184,13 +186,15 @@ func exerciseCompactScheduling(t *testing.T, server *heldServer) {
 			if i == 1 {
 				due = time.Date(1000, 1, 1, 0, 0, 0, 1, time.UTC)
 			}
-			if _, err := store.Hold(t.Context(), delivery.Delivery{Route: route, SenderID: id, Body: []byte("original")}, "original reason \xff"); err != nil {
+			d := intaketest.Delivery(route, id, []byte("original"))
+			identities[id] = intaketest.Identity(t, d.Route, d.SenderID, d.Digest)
+			if _, err := store.Hold(t.Context(), d, "original reason \xff"); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.SetNextTry(t.Context(), route, id, due); err != nil {
+			if err := store.SetNextTry(t.Context(), identities[id], due); err != nil {
 				t.Fatal(err)
 			}
-			expected[lane] = append(expected[lane], held.Key(route, id))
+			expected[lane] = append(expected[lane], held.Key(identities[id]))
 		}
 	}
 	clk.Set(base.Add(time.Second))
@@ -205,7 +209,8 @@ func exerciseCompactScheduling(t *testing.T, server *heldServer) {
 			if d.Route == delivery.Slack {
 				lane = 1
 			}
-			starts[lane] = append(starts[lane], held.Key(d.Route, d.SenderID))
+			identity := identities[d.SenderID]
+			starts[lane] = append(starts[lane], held.Key(identity))
 			wantBody := "original"
 			if d.SenderID == "github-all-due-022" {
 				wantBody = "leader successor"
@@ -217,16 +222,16 @@ func exerciseCompactScheduling(t *testing.T, server *heldServer) {
 			// old successful publication nor an old retry owns the successor.
 			if d.SenderID == "github-all-due-000" {
 				changed = true
-				if err := peer.SetNextTry(ctx, d.Route, d.SenderID, base.Add(time.Hour)); err != nil {
+				if err := peer.SetNextTry(ctx, identity, base.Add(time.Hour)); err != nil {
 					return err
 				}
 				return nil
 			}
 			if d.SenderID == "slack-all-due-000" {
-				if err := kv.Delete(held.Key(d.Route, d.SenderID)); err != nil {
+				if err := kv.Delete(held.Key(identity)); err != nil {
 					return err
 				}
-				_, err := peer.Hold(ctx, delivery.Delivery{Route: d.Route, SenderID: d.SenderID, Body: []byte("successor")}, "successor reason")
+				_, err := peer.Hold(ctx, intaketest.Delivery(d.Route, d.SenderID, []byte("successor")), "successor reason")
 				if err != nil {
 					return err
 				}
@@ -242,15 +247,15 @@ func exerciseCompactScheduling(t *testing.T, server *heldServer) {
 		t.Fatal(err)
 	}
 	const postponed = "github-all-due-023"
-	if err := peer.SetNextTry(t.Context(), delivery.GitHub, postponed, base.Add(time.Hour)); err != nil {
+	if err := peer.SetNextTry(t.Context(), identities[postponed], base.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	const missing = "github-all-due-021"
-	if err := kv.Delete(held.Key(delivery.GitHub, missing)); err != nil {
+	if err := kv.Delete(held.Key(identities[missing])); err != nil {
 		t.Fatal(err)
 	}
 	const replaced = "github-all-due-022"
-	entry, err := kv.GetFromLeader(t.Context(), held.Key(delivery.GitHub, replaced))
+	entry, err := kv.GetFromLeader(t.Context(), held.Key(identities[replaced]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,13 +263,14 @@ func exerciseCompactScheduling(t *testing.T, server *heldServer) {
 	if err := gob.NewDecoder(bytes.NewReader(entry.Value())).Decode(&replacement); err != nil {
 		t.Fatal(err)
 	}
-	replacement.Delivery.Body = []byte("leader successor")
+	successor := intaketest.Delivery(replacement.Delivery.Route, replacement.Delivery.SenderID, []byte("leader successor"))
+	replacement.Delivery.Body, replacement.Delivery.Digest, replacement.Delivery.Size = successor.Body, successor.Digest, successor.Size
 	replacement.Reason = "leader reason \xff"
 	var encoded bytes.Buffer
 	if err := gob.NewEncoder(&encoded).Encode(replacement); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kv.Update(held.Key(delivery.GitHub, replaced), encoded.Bytes(), entry.Revision()); err != nil {
+	if _, err := kv.Update(held.Key(identities[replaced]), encoded.Bytes(), entry.Revision()); err != nil {
 		t.Fatal(err)
 	}
 	held.ProofMarkRefreshed(timer, clk.Now())
@@ -277,7 +283,7 @@ func exerciseCompactScheduling(t *testing.T, server *heldServer) {
 		want := expected[lane]
 		if lane == 0 {
 			want = slices.DeleteFunc(slices.Clone(want), func(key string) bool {
-				return key == held.Key(delivery.GitHub, postponed) || key == held.Key(delivery.GitHub, missing)
+				return key == held.Key(identities[postponed]) || key == held.Key(identities[missing])
 			})
 		}
 		if !slices.Equal(starts[lane], want) {

@@ -167,14 +167,28 @@ func intakeSizedFamilies(t *testing.T) {
 		stream("$O." + bucket + ".C." + strings.Repeat("n", 22))
 	}
 	for _, route := range delivery.Routes() {
-		stream(delivery.Subject(route, "sender", attempt)) // sibling-owned builder
-		kv(bus.IntakeHeldBucket, held.Key(route, "sender"))
-		object(bus.IntakeBodiesBucket, delivery.ObjectName(route, "sender", digest, attempt))
+		identity := intaketest.Identity(t, route, "sender", digest)
+		stream(delivery.Subject(identity, attempt)) // sibling-owned builder
+		kv(bus.IntakeHeldBucket, held.Key(identity))
+		object(bus.IntakeBodiesBucket, delivery.ObjectName(identity, attempt))
 	}
+	slackBody := intaketest.Identity(t, delivery.Slack, "", digest)
+	slackSubject := delivery.Subject(slackBody, attempt)
+	slackKey := held.Key(slackBody)
+	slackObject := delivery.ObjectName(slackBody, attempt)
+	slackMeta := "$O." + bus.IntakeBodiesBucket + ".M." + base64.URLEncoding.EncodeToString([]byte(slackObject))
+	require.LessOrEqual(t, len(slackSubject), 86, "Slack body-token delivery subject")
+	require.LessOrEqual(t, len(slackKey), 39, "Slack body-token held key")
+	require.LessOrEqual(t, len(slackObject), 127, "Slack body-token object name")
+	require.LessOrEqual(t, len(slackMeta), 197, "Slack body-token meta subject")
+	stream(slackSubject)
+	kv(bus.IntakeHeldBucket, slackKey)
+	object(bus.IntakeBodiesBucket, slackObject)
 	stream(bus.IntakeDeliveryFenceSubject)
 	stream(pending.Subject(token, attempt, copyID))
 	stream(bus.IntakeCIPendingFenceSubject)
-	object(bus.IntakeCIPendingBodiesBucket, pending.BodyName(delivery.ObjectName(delivery.GitHub, "sender", digest, attempt), copyID))
+	githubIdentity := intaketest.Identity(t, delivery.GitHub, "sender", digest)
+	object(bus.IntakeCIPendingBodiesBucket, pending.BodyName(delivery.ObjectName(githubIdentity, attempt), copyID))
 	kv(bus.IntakeHeldBucket, bus.IntakeHeldFenceKey)
 	kv(bus.IntakeStateBucket, handover.RecordKey)
 	for _, bucket := range handover.Buckets {
@@ -212,15 +226,30 @@ func intakeHeldKeys(t *testing.T, reader string) {
 	require.NoError(t, err)
 	var invalid []string
 	for _, route := range delivery.Routes() {
-		_, err := store.Hold(t.Context(), delivery.Delivery{Route: route, SenderID: "valid held record"}, "refused")
+		_, err := store.Hold(t.Context(), intaketest.Delivery(route, "valid held record", nil), "refused")
 		require.NoError(t, err)
-		for _, token := range []string{strings.Repeat("a", 31), strings.Repeat("a", 33), strings.Repeat("g", 32), strings.Repeat("A", 32), strings.Repeat("a", 32) + ".extra"} {
+		badTokens := []string{strings.Repeat("a", 31), strings.Repeat("a", 33), strings.Repeat("g", 32), strings.Repeat("A", 32), strings.Repeat("a", 32) + ".extra"}
+		if route == delivery.GitHub {
+			badTokens = append(badTokens, "body"+strings.Repeat("a", 28))
+		} else {
+			badTokens = append(badTokens,
+				"body"+strings.Repeat("a", 27),
+				"body"+strings.Repeat("a", 29),
+				"bodyg"+strings.Repeat("a", 27),
+				"bodyA"+strings.Repeat("a", 27),
+				"BODY"+strings.Repeat("a", 28),
+			)
+		}
+		for _, token := range badTokens {
 			key := string(route) + "." + token
 			invalid = append(invalid, key)
 			_, err := kv.Put(key, []byte("not a held record"))
 			require.NoError(t, err)
 		}
 	}
+	_, err = store.Hold(t.Context(), intaketest.Delivery(delivery.Slack, "", []byte(`{"type":"app_rate_limited"}`)), "refused")
+	require.NoError(t, err)
+	absentBodyKey := "slack.body" + strings.Repeat("0", 28)
 	_, err = kv.Put(bus.IntakeHeldFenceKey, []byte("not a held record"))
 	require.NoError(t, err)
 	// Reclaim reaches a held key through an old body object's name, not the subject index.
@@ -254,19 +283,22 @@ func intakeHeldKeys(t *testing.T, reader string) {
 		require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 		var records []held.Record
 		require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &records))
-		require.Len(t, records, 2)
+		require.Len(t, records, 3)
 	case "gauge":
 		_, err := p.TryHeld(t.Context())
 		require.NoError(t, err)
-		for _, route := range delivery.Routes() {
-			require.Equal(t, int64(1), intaketest.Count(p.Metrics, held.HeldMetric, map[string]string{"route": string(route)}))
-		}
+		require.Equal(t, int64(1), intaketest.Count(p.Metrics, held.HeldMetric, map[string]string{"route": string(delivery.GitHub)}))
+		require.Equal(t, int64(2), intaketest.Count(p.Metrics, held.HeldMetric, map[string]string{"route": string(delivery.Slack)}))
 	case "reclaim":
 		deleted, err := p.Reclaim(t.Context())
 		require.Error(t, err, "an invalid held key cannot authorize reclaim")
 		require.Zero(t, deleted)
 		_, _, err = store.NamesObject(t.Context(), bus.IntakeHeldFenceKey, "unused")
 		require.Error(t, err, "fence is not a held record key")
+		named, rev, err := store.NamesObject(t.Context(), absentBodyKey, "unused")
+		require.NoError(t, err, "absent valid Slack body-token key is not an invalid-token error")
+		require.False(t, named)
+		require.Zero(t, rev)
 	default:
 		t.Fatalf("unclassified held-key reader %q", reader)
 	}
@@ -283,6 +315,8 @@ func intakeHeldKeys(t *testing.T, reader string) {
 	for _, line := range lines {
 		require.False(t, line["level"] == "ERROR" && line["key"] == bus.IntakeHeldFenceKey,
 			"the unread fence is not an invalid-token ERROR: %v", line)
+		require.False(t, line["level"] == "ERROR" && line["key"] == absentBodyKey,
+			"an absent valid Slack body-token key is not an invalid-token ERROR: %v", line)
 	}
 	require.NoError(t, rig.Conn.Flush())
 	count, _, err := calls.Pending()

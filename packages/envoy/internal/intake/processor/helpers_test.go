@@ -71,7 +71,7 @@ func listenerKey(route delivery.Route, senderID, topic string) string {
 // tokenKey is the publication id of an envelope whose listener key would not fit in a header:
 // the route, a colon, "token", a colon, the sender's token, a colon and the topic.
 func tokenKey(route delivery.Route, senderID, topic string) string {
-	return string(route) + ":token:" + delivery.Token(senderID) + ":" + topic
+	return string(route) + ":token:" + bus.SenderToken(senderID) + ":" + topic
 }
 
 // requireEachOnce requires that the notification stream holds exactly ids, each under one

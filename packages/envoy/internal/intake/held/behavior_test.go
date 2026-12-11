@@ -134,7 +134,9 @@ func TestAHoldOfALiveRecordWritesNothingAndIsAcknowledged(t *testing.T) {
 	const id = "live-copy"
 	body := intaketest.GitHubFixture(t, heldFixture)
 	store := openHeld(t, rig.Rig, clocktest.New(time.Now()))
-	written, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id, Event: heldEvent, Body: body}, "original")
+	d := intaketest.Delivery(delivery.GitHub, id, body)
+	d.Event = heldEvent
+	written, err := store.Hold(t.Context(), d, "original")
 	require.NoError(t, err)
 	require.True(t, written)
 	before := rig.revision(t, id)
@@ -151,12 +153,13 @@ func TestAHoldOfADeletedRecordWritesItAgain(t *testing.T) {
 	const id = "deleted-copy"
 	store := openHeld(t, rig.Rig, clocktest.New(time.Now()))
 	body := intaketest.GitHubFixture(t, heldFixture)
-	_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id, Body: body}, "old")
+	d := intaketest.Delivery(delivery.GitHub, id, body)
+	_, err := store.Hold(t.Context(), d, "old")
 	require.NoError(t, err)
 	before := rig.revision(t, id)
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
 	require.NoError(t, err)
-	require.NoError(t, kv.Delete(held.Key(delivery.GitHub, id)))
+	require.NoError(t, kv.Delete(held.Key(intaketest.Identity(t, d.Route, d.SenderID, d.Digest))))
 	rig.send(t, id, body)
 	rig.running(t, rig.server.URL(), clocktest.New(time.Now()), refused)
 	testwait.Until(t, "the deleted record's delivery acknowledged", func() (uint64, bool) {
@@ -181,7 +184,7 @@ func TestADeliveryRefusedForGoodIsHeldBeforeItsAcknowledgement(t *testing.T) {
 			}
 			rig.send(t, id, body)
 			proxy := testnats.StartProxy(t, rig.server.URL())
-			write := proxy.Withhold("$KV."+bus.IntakeHeldBucket+"."+held.Key(delivery.GitHub, id), "")
+			write := proxy.Withhold("$KV."+bus.IntakeHeldBucket+".github."+bus.SenderToken(id), "")
 			defer write.Release()
 			var repaired atomic.Bool
 			publisher := func(under processor.Publisher) processor.Publisher {
@@ -309,7 +312,7 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 	clk := clocktest.New(time.Now())
 	store := openHeld(t, rig.Rig, clk)
 	for _, route := range delivery.Routes() {
-		_, err := store.Hold(t.Context(), delivery.Delivery{Route: route, SenderID: string(route)}, "refused")
+		_, err := store.Hold(t.Context(), intaketest.Delivery(route, string(route), nil), "refused")
 		require.NoError(t, err)
 	}
 	kv, err := rig.JS.KeyValue(bus.IntakeHeldBucket)
@@ -349,8 +352,8 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(msg.Data, &request))
 				require.Contains(t, []string{
-					"$KV." + bus.IntakeHeldBucket + "." + held.Key(delivery.GitHub, string(delivery.GitHub)),
-					"$KV." + bus.IntakeHeldBucket + "." + held.Key(delivery.Slack, string(delivery.Slack)),
+					"$KV." + bus.IntakeHeldBucket + ".github." + bus.SenderToken(string(delivery.GitHub)),
+					"$KV." + bus.IntakeHeldBucket + ".slack." + bus.SenderToken(string(delivery.Slack)),
 				}, request.Subject, "every get names exactly one held record, never the reclaim fence")
 				read[request.Subject]++
 			}
@@ -368,7 +371,7 @@ func TestTheTimerReadsEachHeldRecordFromTheLeader(t *testing.T) {
 		actualTries := 0
 		for _, route := range delivery.Routes() {
 			require.Positive(t, listed["$KV."+bus.IntakeHeldBucket+"."+string(route)+".>"])
-			subject := "$KV." + bus.IntakeHeldBucket + "." + held.Key(route, string(route))
+			subject := "$KV." + bus.IntakeHeldBucket + "." + string(route) + "." + bus.SenderToken(string(route))
 			require.Equal(t, 1+published[route], read[subject], "one leader scan read plus a fresh leader read before each actual publication")
 			actualTries += published[route]
 		}
@@ -400,7 +403,7 @@ func TestARepairedHeldRecordWaitsBehindNoUnrepairedOne(t *testing.T) {
 				n = 1000
 			}
 			for i := range n {
-				_, err := store.Hold(t.Context(), delivery.Delivery{Route: route, SenderID: fmt.Sprintf("%s-%04d", route, i)}, "refused")
+				_, err := store.Hold(t.Context(), intaketest.Delivery(route, fmt.Sprintf("%s-%04d", route, i), nil), "refused")
 				require.NoError(t, err)
 				clk.Advance(time.Nanosecond)
 			}
@@ -459,7 +462,7 @@ func TestARepairedHeldRecordWaitsBehindNoUnrepairedOne(t *testing.T) {
 		clk := clocktest.New(time.Now())
 		store := openHeld(t, rig.Rig, clk)
 		for _, route := range delivery.Routes() {
-			_, err := store.Hold(t.Context(), delivery.Delivery{Route: route, SenderID: string(route)}, "refused")
+			_, err := store.Hold(t.Context(), intaketest.Delivery(route, string(route), nil), "refused")
 			require.NoError(t, err)
 		}
 		blocked, slack, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -489,7 +492,7 @@ func TestARepairedHeldRecordWaitsBehindNoUnrepairedOne(t *testing.T) {
 		clk := clocktest.New(time.Now().UTC())
 		store := openHeld(t, rig.Rig, clk)
 		for i := range 2 * held.ConcurrentTriesPerRoute {
-			_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: fmt.Sprintf("slow-%02d", i)}, "refused")
+			_, err := store.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, fmt.Sprintf("slow-%02d", i), nil), "refused")
 			require.NoError(t, err)
 		}
 		started := make(chan struct{}, 2*held.ConcurrentTriesPerRoute)
@@ -620,7 +623,8 @@ func TestAHeldRecordReadsTheSameInTheTimerAndTheAdminPortAsItWasWritten(t *testi
 	rig := newHeldRig(t)
 	clk := clocktest.New(time.Now().UTC())
 	store := openHeld(t, rig.Rig, clk)
-	original := delivery.Delivery{Route: delivery.GitHub, Attempt: "attempt", Hook: "hook", Event: heldEvent, SenderID: "every field \x00\xff", Received: clk.Now(), Digest: strings.Repeat("a", 64), Size: 4, Body: []byte{0, 1, 2, 255}}
+	original := intaketest.Delivery(delivery.GitHub, "every field \x00\xff", []byte{0, 1, 2, 255})
+	original.Attempt, original.Hook, original.Event, original.Received = "attempt", "hook", heldEvent, clk.Now()
 	_, err := store.Hold(t.Context(), original, "the whole reason")
 	require.NoError(t, err)
 	adminReader := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk})
@@ -672,20 +676,21 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 			id := fmt.Sprintf("backlog1-%02d", i)
 			due[id] = base.Add(time.Duration(i) * time.Millisecond)
 			clk.Set(due[id].Add(-held.Backoff(0)))
-			_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id}, "refused")
+			_, err := store.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, id, nil), "refused")
 			require.NoError(t, err)
 			failing = append(failing, id)
 		}
 		// A record due in half an hour, whose next try the second process moves earlier.
 		clk.Set(base)
-		_, err = store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: "moved-earlier"}, "refused")
+		moved := intaketest.Delivery(delivery.GitHub, "moved-earlier", nil)
+		_, err = store.Hold(t.Context(), moved, "refused")
 		require.NoError(t, err)
-		require.NoError(t, store.SetNextTry(t.Context(), delivery.GitHub, "moved-earlier", base.Add(30*time.Minute)))
+		require.NoError(t, store.SetNextTry(t.Context(), intaketest.Identity(t, moved.Route, moved.SenderID, moved.Digest), base.Add(30*time.Minute)))
 		failing = append(failing, "moved-earlier")
 		// The repaired record, due after the backlog and after both of the second process's records.
 		due["repaired"] = base.Add(5 * time.Second)
 		clk.Set(due["repaired"].Add(-held.Backoff(0)))
-		_, err = store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: "repaired"}, "refused")
+		_, err = store.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, "repaired", nil), "refused")
 		require.NoError(t, err)
 
 		pub := newSlowPublisher(clk, func(id string) bool { return id == "repaired" })
@@ -696,7 +701,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		lateLines := func() []map[string]any { return intaketest.LinesOf(t, rig.Logs, held.RetryLateLine) }
 		waits := func(id string) bool {
 			for _, r := range timer.Waiting(delivery.GitHub) {
-				if r.Key == held.Key(delivery.GitHub, id) {
+				if r.Key == "github."+bus.SenderToken(id) {
 					return true
 				}
 			}
@@ -746,12 +751,12 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 
 		// While every worker is busy, the second process holds a record, due at base+2s, and
 		// moves the waiting record's next try to base+3s.
-		_, err = otherStore.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: "added-by-other"}, "refused")
+		_, err = otherStore.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, "added-by-other", nil), "refused")
 		require.NoError(t, err)
 		due["added-by-other"] = startAt.Add(held.Backoff(0))
 		failing = append(failing, "added-by-other")
 		due["moved-earlier"] = base.Add(3 * time.Second)
-		require.NoError(t, otherStore.SetNextTry(t.Context(), delivery.GitHub, "moved-earlier", due["moved-earlier"]))
+		require.NoError(t, otherStore.SetNextTry(t.Context(), intaketest.Identity(t, moved.Route, moved.SenderID, moved.Digest), due["moved-earlier"]))
 
 		// Wave 0 ends at base+10s; wave 1 holds until base+19s.
 		clk.Set(base.Add(10 * time.Second))
@@ -839,7 +844,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		clk.AwaitArmedCountAt(t, "wave 7's tries", base.Add(73*time.Second), wave)
 		testwait.Until(t, "added-by-other at the head of the waiting records", func() ([]held.WaitingRecord, bool) {
 			waiting := timer.Waiting(delivery.GitHub)
-			return waiting, len(waiting) > 0 && waiting[0].Key == held.Key(delivery.GitHub, "added-by-other")
+			return waiting, len(waiting) > 0 && waiting[0].Key == "github."+bus.SenderToken("added-by-other")
 		})
 		require.Equal(t, int64(62), lag(delivery.GitHub), "the gauge is not the oldest waiting record's lag")
 		require.Zero(t, lag(delivery.Slack))
@@ -878,7 +883,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		pub.hold.Store(int64(9 * time.Second))
 		for i := range backlog {
 			id := fmt.Sprintf("backlog2-%02d", i)
-			_, err := otherStore.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id}, "refused")
+			_, err := otherStore.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, id, nil), "refused")
 			require.NoError(t, err)
 			failing = append(failing, id)
 		}
@@ -925,14 +930,14 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		for i := range waveSize {
 			id := fmt.Sprintf("eq-fail-%d", i)
 			failing = append(failing, id)
-			if k := held.Key(delivery.GitHub, id); k > maxKey {
+			if k := "github." + bus.SenderToken(id); k > maxKey {
 				maxKey = k
 			}
 		}
 		var repairedID string
 		for i := 0; ; i++ {
 			cand := fmt.Sprintf("eq-repaired-%d", i)
-			if held.Key(delivery.GitHub, cand) > maxKey {
+			if "github."+bus.SenderToken(cand) > maxKey {
 				repairedID = cand
 				break
 			}
@@ -940,17 +945,18 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 
 		due := base.Add(held.Backoff(0))
 		for _, id := range failing {
-			_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id}, "refused")
+			_, err := store.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, id, nil), "refused")
 			require.NoError(t, err)
 		}
-		_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: repairedID}, "refused")
+		_, err := store.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, repairedID, nil), "refused")
 		require.NoError(t, err)
 
 		// One record due after the equal-due group, but already due before the first worker frees at +6s.
 		afterDue := due.Add(time.Second)
-		_, err = store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: "eq-after"}, "refused")
+		after := intaketest.Delivery(delivery.GitHub, "eq-after", nil)
+		_, err = store.Hold(t.Context(), after, "refused")
 		require.NoError(t, err)
-		require.NoError(t, store.SetNextTry(t.Context(), delivery.GitHub, "eq-after", afterDue))
+		require.NoError(t, store.SetNextTry(t.Context(), intaketest.Identity(t, after.Route, after.SenderID, after.Digest), afterDue))
 
 		var completedFails atomic.Int64
 		var mu sync.Mutex
@@ -1048,14 +1054,14 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		// one pool for both routes, the Slack record due after them would start that late.
 		const github = 12 * held.ConcurrentTriesPerRoute
 		for i := range github {
-			_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: fmt.Sprintf("github-%02d", i)}, "refused")
+			_, err := store.Hold(t.Context(), intaketest.Delivery(delivery.GitHub, fmt.Sprintf("github-%02d", i), nil), "refused")
 			require.NoError(t, err)
 		}
 		const slack = "slack-during-the-github-backlog"
 		// Due between two GitHub waves and apart from the lease's renewals at each 20 seconds.
 		slackDue := base.Add(25 * time.Second)
 		clk.Set(slackDue.Add(-held.Backoff(0)))
-		_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.Slack, SenderID: slack}, "refused")
+		_, err := store.Hold(t.Context(), intaketest.Delivery(delivery.Slack, slack, nil), "refused")
 		require.NoError(t, err)
 
 		pub := newSlowPublisher(clk, func(id string) bool { return id == slack })
@@ -1073,7 +1079,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 		deadline := slackDue.Add(time.Minute)
 		for {
 			pub.settle(t, timer)
-			if !clk.Now().Before(slackDue) && !slices.ContainsFunc(timer.Waiting(delivery.Slack), func(r held.WaitingRecord) bool { return r.Key == held.Key(delivery.Slack, slack) }) {
+			if !clk.Now().Before(slackDue) && !slices.ContainsFunc(timer.Waiting(delivery.Slack), func(r held.WaitingRecord) bool { return r.Key == "slack."+bus.SenderToken(slack) }) {
 				// Due and no longer waiting: the timer started it, so its try begins.
 				testwait.Until(t, "the Slack record's try to begin", func() (bool, bool) {
 					_, ok := pub.started(slack)

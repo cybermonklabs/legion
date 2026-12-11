@@ -370,8 +370,9 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "same", []byte(`{}`), nil)).Code)
 	require.Equal(t, uint64(len(ids)+1), rig.Stored(t))
 	for i, msg := range intaketest.Take(t, rig.JS, delivery.Slack, len(ids)) {
-		require.Equal(t, delivery.MessageID(delivery.Slack, ids[i]), msg.Header.Get(nats.MsgIdHdr))
-		require.True(t, strings.HasPrefix(msg.Subject, delivery.Filter(delivery.Slack)[:len(delivery.Filter(delivery.Slack))-1]+delivery.Token(ids[i])+"."))
+		identity := intaketest.Identity(t, delivery.Slack, ids[i], msg.Header.Get("Envoy-Intake-Digest"))
+		require.Equal(t, delivery.MessageID(identity), msg.Header.Get(nats.MsgIdHdr))
+		require.True(t, strings.HasPrefix(msg.Subject, delivery.Filter(delivery.Slack)[:len(delivery.Filter(delivery.Slack))-1]+identity.Token()+"."))
 		d, err := delivery.Read(testnats.Context(t), msg, nil)
 		require.NoError(t, err)
 		require.Equal(t, ids[i], d.SenderID)

@@ -4,6 +4,9 @@
 It runs apart from the session listener and from the receiver.
 It pulls `envoy-intake-github` and `envoy-intake-slack` apart, so a GitHub backlog never delays a Slack event.
 It maps each delivery with the listener's own mappers and publishes each envelope under the listener's publication id.
+Valid Slack JSON objects without an exact-case, non-empty string `event_id` use the receiver's body-digest receipt token (`body` plus the first 28 lowercase hex characters of the body SHA-256) with an empty `SenderID`: the processor acknowledges and counts them as `processed` without publishing, holding or writing CI pending copies, and writes one INFO diagnostic per handling for an `event_callback` without that ID.
+Stored Slack bodies that are malformed JSON or any non-object root, including `null`, are counted as `malformed` on incoming processing and treated as failed retries on held replay (retaining record, object, tries increment and backoff).
+Every log line for a valid receipt with an empty `SenderID` puts the validated receipt token in `delivery`; unreadable messages retain their subject and error without inventing a sender or digest.
 It records each CI observation into the CI fold it hosts on `envoy_ci_state`, whose summary loop publishes the settlements.
 It publishes each GitHub delivery's CI-lane observation, or keeps a pending copy of it.
 It holds a delivery whose envelope NATS refuses for good in `envoy_intake_held`, and reclaims the bodies no delivery names.
@@ -90,7 +93,7 @@ Its only consumers are the ephemeral ordered ones of a key-value watch and of ei
 ## Held retries and index calibration
 
 The held bucket's gob records remain the source of the complete delivery, original reason and sender-id bytes.
-The scheduler retains one pointer-free index of binary sender tokens, exact due times, revisions, closed reason classes and claim/scan state.
+The scheduler retains one pointer-free index of binary receipt tokens (including the Slack body-token tag inside existing slot padding), exact due times, revisions, closed reason classes and claim/scan state.
 Due times retain nanosecond ordering, including zero and dates outside UnixNano's range.
 Lookup slots and the two heaps of slot handles belong to that same index.
 Hash shards grow individually, deleted slots close their probe chains, and sparse shards/heaps shrink; no deleted-key journal or whole-population scheduling snapshot is kept.
@@ -100,7 +103,7 @@ An arbitrary older reason stays exact in storage, logs and admin records, and us
 Each route has one due-ordered start dispatcher, eight publication workers and an independent refresh.
 Incoming deliveries and held retries use separate per-route materialization admission bounds (`internal/intake/admission`), selective JSON decoding (`internal/intake/selective`), and streamed CI-lane projection (`internal/intake/cilane`) without retaining whole generic JSON trees.
 A claimed record waiting at admission or for its leader read stays not started for waiting, lag and late reporting until publication begins, and releasing the materialization slot after mapping lets all eight route workers publish concurrently.
-Every attempt rereads the complete record from the KV leader, validates its key, and honors a removed record or a postponed next try.
+Every attempt rereads the complete record from the KV leader, validates its key with the shared route-aware receipt identity, and honors a removed record or a postponed next try.
 The revision from that read, captured before publication, fences the retry update or delete.
 A failed compare-and-swap keeps the successor and does not delete its object.
 An ended lease joins its reads, refreshers and workers before releasing claims.
@@ -114,7 +117,7 @@ This does not establish a full-process memory-fit claim.
 It counts actual slot/heap capacities, the fixed shard directory, epochs, claims, locks, wake channels, timer and gauge registrations, allocator rounding and old storage during growth.
 Page terms include raw response bytes, name strings, sorting storage and its growth, and the retained last subject.
 The page decoder streams subject names instead of retaining a second `Subjects` map; that map term is zero.
-The lower population denominator comes from shortest permitted required gob fields, including a bodyless object-backed record, not a corpus mean or a 36-byte-id assumption.
+The lower population denominator comes from shortest permitted required gob fields, including an empty-sender Slack receipt and a bodyless object-backed record, not a corpus mean or a 36-byte-id assumption.
 The floor is derived from gob's descriptor/value framing with minimum-width integers, so process-global gob type registrations cannot inflate the denominator.
 The fixed running-pool term includes channel buffers, closures, contexts and timers once; runtime stacks, client/cache and non-heap accounting must still be combined with measured decode peaks and compiled-processor cgroup readings for the resident proof.
 No resource default, accepted body size, receiver rule or durable key changes here.
@@ -234,7 +237,7 @@ No gap writes the held bucket, and no failure of the lane holds a delivery in it
 ## Copies sent again
 
 Each envelope's publication id is the listener's, keyed on the sender's id and the topic, so a copy that the processor processes within `ENVOY_NOTIFICATIONS`' 72-hour duplicate window publishes no envelope again.
-A copy that the processor processes more than 72 hours after the receiver stored it counts in `envoy_intake_late_copies_total{hook}` and writes `intake late copy` at WARN, with `route`, `delivery` (the sender's id), `hook` and `age`: its envelopes can publish again.
+A copy that the processor processes more than 72 hours after the receiver stored it counts in `envoy_intake_late_copies_total{hook}` and writes `intake late copy` at WARN, with `route`, `delivery` (the sender's id, or the receipt token when `SenderID` is empty), `hook` and `age`: its envelopes can publish again.
 That count is no count of every copy that publishes again.
 A younger redelivery, one the receiver stored less than 72 hours before the processor took it, can publish again uncounted, when the delay of its redelivery and the delay of its processing add up to more than 72 hours.
 The processor keeps no store of seen ids.
@@ -495,13 +498,14 @@ Each run writes `intake processor started` once its metrics port listens, with `
 |---|---|---|
 |`github published`|INFO, one for each topic of a GitHub envelope, as the listener writes it|`delivery`, `event`, `action`, `topic`, `key`, `hook`, `result` (`stored` or `duplicate`), `resent`, and for a `merge_group` envelope `head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`|
 |`github publish`, `github ci record`, `github ci suite record` or `slack publish`, then `refused`, `failed` or `in process`|ERROR the first time a delivery is refused or fails, WARN after and for `in process`|`error`, `delivery`, `route`|
-|`intake delivery malformed`|WARN|`route`, `delivery`, `event`, `subject`, `error`|
-|`intake delivery body absent`|ERROR|`delivery`, `route`, `object`|
+|`intake delivery malformed`|WARN|`route`, `event`, `subject`, `error`, and `delivery` when the receipt validated (sender's id or receipt token)|
+|`intake slack callback without event id`|INFO, once per handling of an `event_callback` without an exact-case string `event_id`|`route`, `delivery` (receipt token)|
+|`intake delivery body absent`|ERROR|`delivery` (sender's id or receipt token), `route`, `object`|
 |`intake delivery read failed`|WARN|`route`, `subject`, `error`|
 |`intake pull failed`|WARN|`route`, `durable`, `error`, `retry_in`|
-|`intake hold failed`|WARN|`route`, `delivery`, `reason`, `error`|
-|`intake acknowledgement failed`|WARN|`route`, `delivery`, `error`|
-|`intake object delete failed`|WARN|`route`, `delivery`, `object`, `error`|
+|`intake hold failed`|WARN|`route`, `delivery` (sender's id or receipt token), `reason`, `error`|
+|`intake acknowledgement failed`|WARN|`route`, `subject`, `error`, and `delivery` when the receipt validated (sender's id or receipt token)|
+|`intake object delete failed`|WARN|`route`, `delivery` (sender's id or receipt token), `object`, `error`|
 |`intake store full`|ERROR, once for each store in a process|`store`, `error`, and for `envoy_intake_held` `route`, `action` and `unacknowledged_bound`|
 |`intake route stopped: held bucket full`|WARN|`store`, `route`, `unacknowledged_bound`|
 |`intake held try`|INFO|`delivery`, `route`, `reason`, `tries`|

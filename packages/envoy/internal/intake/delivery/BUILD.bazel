@@ -17,6 +17,7 @@ go_test(
     srcs = [
         "caps_test.go",
         "delivery_test.go",
+        "identity_test.go",
     ],
     deps = select({
         "@rules_go//go/platform:aix": [

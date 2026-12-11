@@ -3,6 +3,7 @@ package selective
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strconv"
 )
 
@@ -53,6 +54,9 @@ func Decode(body []byte, route, event string) (map[string]any, error) {
 	}
 	s := scanner{body: body}
 	s.space()
+	if route == "slack" && body[s.pos] != '{' {
+		return nil, errors.New("selective: Slack body must be a JSON object")
+	}
 	if body[s.pos] == 'n' {
 		return nil, nil
 	}

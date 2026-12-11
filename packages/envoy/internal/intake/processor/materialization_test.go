@@ -143,7 +143,7 @@ func holdMaterialization(t *testing.T, rig *proctest.Rig, p *proctest.Processor,
 	created, err := store.Hold(t.Context(), d, held.ReasonRefused)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(t, store.SetNextTry(t.Context(), route, id, due))
+	require.NoError(t, store.SetNextTry(t.Context(), intaketest.Identity(t, d.Route, d.SenderID, d.Digest), due))
 }
 
 func sendMaterialization(t *testing.T, at *intaketest.Receiver, route delivery.Route, id string, body []byte) {
@@ -279,7 +279,7 @@ func materializationContention(t *testing.T, maximum bool, busy delivery.Route) 
 		orderMu.Lock()
 		first := order[route][0]
 		orderMu.Unlock()
-		require.Equal(t, held.Key(route, heldIDs[route][0]), first, "the maximum-size oldest-due record must be admitted first")
+		require.Equal(t, string(route)+"."+bus.SenderToken(heldIDs[route][0]), first, "the maximum-size oldest-due record must be admitted first")
 	}
 	other := delivery.Slack
 	if busy == delivery.Slack {
@@ -452,10 +452,10 @@ func materializationBlockedWorkers(t *testing.T, late bool) {
 	got, times := slices.Clone(admitted), slices.Clone(admittedAt)
 	mu.Unlock()
 	require.Len(t, got, held.ConcurrentTriesPerRoute)
-	require.Equal(t, held.Key(delivery.GitHub, ids[0]), got[0], "large oldest-due record must precede smaller later records")
+	require.Equal(t, "github."+bus.SenderToken(ids[0]), got[0], "large oldest-due record must precede smaller later records")
 	want := make([]string, len(ids))
 	for i, id := range ids {
-		want[i] = held.Key(delivery.GitHub, id)
+		want[i] = "github." + bus.SenderToken(id)
 	}
 	require.Equal(t, want, got, "actual admission must be oldest-due-first")
 	if !late {

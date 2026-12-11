@@ -37,13 +37,16 @@ func TestHeldWorkersBlockedAtAdmissionRemainUnstartedAndAdmitOldestDueFirst(t *t
 
 	const count = held.ConcurrentTriesPerRoute
 	ids := make([]string, count)
+	identities := make([]delivery.Identity, count)
 	for i := range count {
 		id := fmt.Sprintf("admit-%02d", i)
 		ids[i] = id
-		created, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id}, held.ReasonRefused)
+		d := intaketest.Delivery(delivery.GitHub, id, nil)
+		identities[i] = intaketest.Identity(t, d.Route, d.SenderID, d.Digest)
+		created, err := store.Hold(t.Context(), d, held.ReasonRefused)
 		require.NoError(t, err)
 		require.True(t, created)
-		require.NoError(t, store.SetNextTry(t.Context(), delivery.GitHub, id, base.Add(time.Duration(i)*time.Second)))
+		require.NoError(t, store.SetNextTry(t.Context(), identities[i], base.Add(time.Duration(i)*time.Second)))
 	}
 
 	gate := admission.NewGate(admission.HeldGitHubLimit)
@@ -158,8 +161,8 @@ func TestHeldWorkersBlockedAtAdmissionRemainUnstartedAndAdmitOldestDueFirst(t *t
 	})
 
 	wantOrder := make([]string, count)
-	for i, id := range ids {
-		wantOrder[i] = held.Key(delivery.GitHub, id)
+	for i := range ids {
+		wantOrder[i] = held.Key(identities[i])
 	}
 	admittedMu.Lock()
 	gotOrder := slices.Clone(admittedOrder)

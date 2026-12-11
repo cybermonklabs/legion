@@ -18,7 +18,7 @@ func TestEachPartOfAStoredDeliveryOverItsCapIsRefused(t *testing.T) {
 	t.Parallel()
 	base := intaketest.Delivery(delivery.GitHub, "sender", bytes.Repeat([]byte("x"), delivery.InlineLimit+1))
 	base.Attempt = strings.Repeat("a", 22)
-	base.Object = delivery.ObjectName(base.Route, base.SenderID, base.Digest, base.Attempt)
+	base.Object = delivery.ObjectName(intaketest.Identity(t, base.Route, base.SenderID, base.Digest), base.Attempt)
 	message, err := base.Message()
 	require.NoError(t, err, "a literal 22-byte attempt must be accepted")
 	require.LessOrEqual(t, len(message.Subject), 86)
@@ -59,7 +59,7 @@ func TestEachPartOfAStoredDeliveryOverItsCapIsRefused(t *testing.T) {
 			case "digest":
 				msg.Header.Set("Envoy-Intake-Digest", row.value)
 			case "attempt":
-				msg.Subject = delivery.Subject(inline.Route, inline.SenderID, row.value)
+				msg.Subject = delivery.Subject(intaketest.Identity(t, inline.Route, inline.SenderID, inline.Digest), row.value)
 			}
 			_, err = delivery.Read(testnats.Context(t), msg, nil)
 			require.ErrorIs(t, err, delivery.ErrUnreadable)

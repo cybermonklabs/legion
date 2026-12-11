@@ -75,7 +75,7 @@ func (r *heldRig) revision(t *testing.T, id string) uint64 {
 	t.Helper()
 	kv, err := r.JS.KeyValue(bus.IntakeHeldBucket)
 	require.NoError(t, err)
-	entry, err := kv.Get(held.Key(delivery.GitHub, id))
+	entry, err := kv.Get("github." + bus.SenderToken(id))
 	require.NoError(t, err, "read the held record of %s", id)
 	return entry.Revision()
 }
@@ -152,7 +152,9 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		"processor killed between the record's write and the acknowledgement": func(t *testing.T, rig *heldRig, id string, body []byte) {
 			rig.send(t, id, body)
 			store := openHeld(t, rig.Rig, clocktest.New(time.Now()))
-			written, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: id, Event: heldEvent, Body: body}, "refused")
+			d := intaketest.Delivery(delivery.GitHub, id, body)
+			d.Event = heldEvent
+			written, err := store.Hold(t.Context(), d, "refused")
 			require.NoError(t, err)
 			require.True(t, written)
 		},
@@ -325,9 +327,10 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		due := func(i int) time.Time { return base.Add(time.Duration(i+1) * time.Second) }
 		for i := range ids {
 			ids[i] = fmt.Sprintf("more-due-%02d", i)
-			_, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: ids[i]}, "refused")
+			d := intaketest.Delivery(delivery.GitHub, ids[i], nil)
+			_, err := store.Hold(t.Context(), d, "refused")
 			require.NoError(t, err)
-			require.NoError(t, store.SetNextTry(t.Context(), delivery.GitHub, ids[i], due(i)))
+			require.NoError(t, store.SetNextTry(t.Context(), intaketest.Identity(t, d.Route, d.SenderID, d.Digest), due(i)))
 		}
 		// Each try fails, its worker held 9 seconds (slowPublisher).
 		pub := newSlowPublisher(clk, func(string) bool { return false })
@@ -352,7 +355,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		})
 		var newestKeys []string
 		for _, id := range ids[held.ConcurrentTriesPerRoute:] {
-			newestKeys = append(newestKeys, held.Key(delivery.GitHub, id))
+			newestKeys = append(newestKeys, "github."+bus.SenderToken(id))
 		}
 		require.Equal(t, newestKeys, waiting, "the records waiting are other than the newest due, in due order")
 		for _, id := range ids[:held.ConcurrentTriesPerRoute] {

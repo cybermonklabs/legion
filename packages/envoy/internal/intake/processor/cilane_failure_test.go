@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/pending"
@@ -153,7 +152,7 @@ func laneFailsAndDrains(t *testing.T, fault laneFault) {
 	require.Equal(t, guids[0], firstGUID)
 	copies := awaitCopies(t, rig, len(guids))
 	for i, guid := range guids {
-		require.True(t, strings.HasPrefix(copies[i].Subject, bus.IntakeCIPendingSubjects+".github."+delivery.Token(guid)+"."), "the copies are not in the deliveries' order: %s", copies[i].Subject)
+		require.True(t, strings.HasPrefix(copies[i].Subject, bus.IntakeCIPendingSubjects+".github."+bus.SenderToken(guid)+"."), "the copies are not in the deliveries' order: %s", copies[i].Subject)
 	}
 	awaitCount(t, p.Metrics, pending.PendingCopiesMetric, nil, int64(len(guids)))
 	require.Empty(t, rig.HeldKeys(t), "a CI-lane failure wrote the held bucket")
@@ -166,7 +165,7 @@ func laneFailsAndDrains(t *testing.T, fault laneFault) {
 	require.True(t, slackPublished(t, rig, "Ev"+strings.ReplaceAll(fault.name, " ", "")), "the Slack event was not published while the CI lane failed")
 	awaitObjects(t, rig, 0)
 	bodiesHeld := awaitPendingBodies(t, rig, 1)
-	require.True(t, strings.HasPrefix(bodiesHeld[0], "github."+delivery.Token(guids[2])+"."+sent[2].digest()+"."), "the pending body %s is not the large copy's", bodiesHeld[0])
+	require.True(t, strings.HasPrefix(bodiesHeld[0], "github."+bus.SenderToken(guids[2])+"."+sent[2].digest()+"."), "the pending body %s is not the large copy's", bodiesHeld[0])
 	require.Zero(t, intaketest.Count(p.Metrics, pending.PublishedMetric, nil), "a publication the stream did not acknowledge was counted")
 
 	clk.AwaitArmedAt(t, "the probe's pace", first.Add(pending.ProbeInterval))

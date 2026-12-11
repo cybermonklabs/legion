@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/held"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
 )
 
@@ -80,13 +81,15 @@ func exerciseAttemptIdentityValidation(t *testing.T, server *heldServer) {
 		t.Fatal(err)
 	}
 	const sender = "identity-check"
-	if _, err := store.Hold(t.Context(), delivery.Delivery{Route: delivery.GitHub, SenderID: sender}, held.ReasonRefused); err != nil {
+	d := intaketest.Delivery(delivery.GitHub, sender, nil)
+	identity := intaketest.Identity(t, d.Route, d.SenderID, d.Digest)
+	if _, err := store.Hold(t.Context(), d, held.ReasonRefused); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetNextTry(t.Context(), delivery.GitHub, sender, clk.Now()); err != nil {
+	if err := store.SetNextTry(t.Context(), identity, clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	key := held.Key(delivery.GitHub, sender)
+	key := held.Key(identity)
 	entry, err := kv.GetFromLeader(t.Context(), key)
 	if err != nil {
 		t.Fatal(err)

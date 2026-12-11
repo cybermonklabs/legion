@@ -180,7 +180,11 @@ func serveHeldCalibration(t *testing.T, conn *nats.Conn) error {
 					if err := gob.NewEncoder(&data).Encode(r); err != nil {
 						return err
 					}
-					if _, err := kv.Put(held.Key(r.Delivery.Route, r.Delivery.SenderID), data.Bytes()); err != nil {
+					identity, err := delivery.NewIdentity(r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest)
+					if err != nil {
+						return err
+					}
+					if _, err := kv.Put(held.Key(identity), data.Bytes()); err != nil {
 						return err
 					}
 				}
@@ -199,7 +203,11 @@ func serveHeldCalibration(t *testing.T, conn *nats.Conn) error {
 							continue
 						}
 						r := generatedHeldRecord(command.Shape, command.Round, i)
-						key := held.Key(r.Delivery.Route, r.Delivery.SenderID)
+						identity, err := delivery.NewIdentity(r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest)
+						if err != nil {
+							return err
+						}
+						key := held.Key(identity)
 						entry, err := kv.Get(key)
 						if err != nil {
 							return err
@@ -277,7 +285,11 @@ func generatedHeldRecord(shape string, round, i int) held.Record {
 		Digest: hex.EncodeToString(sum[:]), Size: int64(len(body)), Body: body}
 	if shape == "object" {
 		// The external generator stores this complete matching object too.
-		d.Object = delivery.ObjectName(route, id, d.Digest, d.Attempt)
+		identity, err := delivery.NewIdentity(d.Route, d.SenderID, d.Digest)
+		if err != nil {
+			panic(err)
+		}
+		d.Object = delivery.ObjectName(identity, d.Attempt)
 		d.Body = nil
 	}
 	return held.Record{Delivery: d, Reason: held.ReasonRefused, NextTry: time.Date(2500, 1, 1, 0, 0, 0, i, time.UTC)}
@@ -499,7 +511,11 @@ func proveDurableRecovery(ctx context.Context, client *bus.Client, store *held.S
 	}
 	// No successful refresh is allowed to prune a stale-entry control between
 	// rounds. These real leader-backed APIs recover the complete durable data.
-	if err := store.SetNextTry(ctx, r.Delivery.Route, r.Delivery.SenderID, r.NextTry); err != nil {
+	identity, err := delivery.NewIdentity(r.Delivery.Route, r.Delivery.SenderID, r.Delivery.Digest)
+	if err != nil {
+		return err
+	}
+	if err := store.SetNextTry(ctx, identity, r.NextTry); err != nil {
 		return err
 	}
 	records, err := store.List(ctx)
