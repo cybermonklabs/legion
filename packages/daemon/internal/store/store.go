@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/pgdsn"
 
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
@@ -116,9 +117,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	return OpenTraced(ctx, dsn, nil)
 }
 
-// OpenTraced is Open with tracer on every connection of the store's pool (pgx's
-// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send,
-// and the daemon's own store, which opens with none.
+// OpenTraced is Open with tracer on every connection of the store's pool
+// (pgx's ConnConfig.Tracer), nil for none. The daemon supplies its statement tracer.
 func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
 	config, err := PoolConfig(dsn)
 	if err != nil {
@@ -510,8 +510,25 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		unmark()
 	}()
 	ran := false
+	observer := s.pool.lockObserver()
+	var acquired time.Time
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock); err != nil {
+		var finish func(int64, bool, lockobserve.Outcome)
+		if observer != nil {
+			finish = observer.LockWaitStarted("migrate")
+		}
+		_, lockErr := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock)
+		if lockErr == nil && observer != nil {
+			acquired = time.Now()
+		}
+		if finish != nil {
+			outcome := lockobserve.Taken
+			if lockErr != nil {
+				outcome = lockobserve.Failed
+			}
+			finish(migrateLock, false, outcome)
+		}
+		if err := lockErr; err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
 		recorded, err := versionRecorded(ctx, tx, migration.Version)
@@ -535,6 +552,9 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		ran = true
 		return nil
 	})
+	if observer != nil && !acquired.IsZero() {
+		observer.LockHeld("migrate", time.Since(acquired))
+	}
 	if err != nil {
 		return false, err
 	}

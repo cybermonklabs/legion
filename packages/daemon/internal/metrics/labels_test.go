@@ -65,7 +65,7 @@ func exerciseInvalidRecorders(r *Registry, bad string) {
 	r.HTTPRequest(RoutePattern(bad), "2xx", time.Second, 1)
 	r.HTTPRequest("GET /healthz", HTTPStatus(bad), time.Second, 1)
 	r.KubeLimiterWait(KubePurpose(bad), time.Second)
-	r.LockWaited(bad, time.Second, true)
+	r.LockWaited(bad, 0, false, time.Second, true)
 	r.LockHeld(bad, time.Second)
 	r.KubeRequest(KubePurpose(bad), KubeTriggerClock, "get", "pods", 200, time.Second)
 	r.KubeRequest(KubeLaunch, KubeTrigger(bad), "get", "pods", 200, time.Second)

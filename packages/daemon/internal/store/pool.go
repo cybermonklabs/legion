@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -195,7 +197,9 @@ type Pool struct {
 	// maxConns is the pgx pool's size, read once when it is wrapped, which bounds BeginTx's retries.
 	maxConns int
 	// factTurn holds the one turn this pool gives at a time to a fact (FactTurn).
-	factTurn chan struct{}
+	factTurn   chan struct{}
+	observerMu sync.RWMutex
+	observer   LockObserver
 	// log is where the pool's refusals (logRefusal) and Transact's lines about a commit over the
 	// pool (logOf) are written, and nil writes them to the process's default logger, as the
 	// daemon's are. A test that reads those lines gives its own pool a logger of its own, so it
@@ -241,10 +245,28 @@ func (p *Pool) logger() *slog.Logger {
 // listing reconcile and the like, each calling SerializeFacts in its own transaction) take no
 // turn, and each still holds a connection while it waits on the lock.
 func (p *Pool) FactTurn(ctx context.Context) (release func(), err error) {
+	observer := p.lockObserver()
+	var finish func(int64, bool, lockobserve.Outcome)
+	if observer != nil {
+		finish = observer.LockWaitStarted("fact_turn")
+	}
 	select {
 	case p.factTurn <- struct{}{}:
-		return sync.OnceFunc(func() { <-p.factTurn }), nil
+		var acquired time.Time
+		if observer != nil {
+			acquired = time.Now()
+			finish(0, false, lockobserve.Taken)
+		}
+		return sync.OnceFunc(func() {
+			<-p.factTurn
+			if observer != nil {
+				observer.LockHeld("fact_turn", time.Since(acquired))
+			}
+		}), nil
 	case <-ctx.Done():
+		if finish != nil {
+			finish(0, false, lockobserve.Failed)
+		}
 		return nil, ctx.Err()
 	}
 }
@@ -373,7 +395,9 @@ func (p *Pool) acquire(ctx context.Context) (conn *pgxpool.Conn, release func(),
 	if err = p.guard(ctx); err != nil {
 		return nil, nil, err
 	}
+	start := time.Now()
 	conn, err = p.pool.Acquire(ctx)
+	metrics.From(ctx).PoolAcquire(time.Since(start))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -418,7 +442,9 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	var writing context.Context
 	var failed error
 	for range p.maxConns + 1 {
+		start := time.Now()
 		conn, err := p.pool.Acquire(waiting)
+		metrics.From(ctx).PoolAcquire(time.Since(start))
 		if err != nil {
 			if failed != nil {
 				return nil, fmt.Errorf("store: no other connection after a BEGIN failed on a closed one: %w", errors.Join(err, failed))
@@ -434,7 +460,7 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 		tx, err := conn.BeginTx(writing, options)
 		if err == nil {
 			held := heldRelease(ctx)
-			return &storeTx{Tx: tx, release: func() { conn.Release(); held() }, handedOut: handedOut}, nil
+			return &storeTx{Tx: tx, pool: p, release: func() { conn.Release(); held() }, handedOut: handedOut}, nil
 		}
 		closed := conn.Conn().IsClosed()
 		// pgxpool destroys a connection given back closed, and pools again one that a non-fatal
@@ -472,6 +498,7 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // another connection does not extend it; zero for a savepoint.
 type storeTx struct {
 	pgx.Tx
+	pool      *Pool
 	release   func()
 	handedOut time.Time
 }
@@ -481,7 +508,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, release: noRelease}, nil
+	return &storeTx{Tx: savepoint, pool: t.pool, release: noRelease}, nil
 }
 
 func (t *storeTx) Commit(ctx context.Context) error {
@@ -538,6 +565,9 @@ func (p *Pool) Close() { p.pool.Close() }
 // is given back, so the work after it runs on connections opened since: the daemon's stop resets
 // the pool before it stamps the boot's end (daemon.go).
 func (p *Pool) Reset() { p.pool.Reset() }
+
+// Stat returns pgx's in-memory pool snapshot without acquiring a connection.
+func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 
 // Config returns a copy of the pool's configuration, which is how a caller reads the DSN the pool
 // was opened on.

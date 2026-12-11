@@ -14,6 +14,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 )
 
 type BuildInfo struct{ Version, Commit string }
@@ -36,6 +38,8 @@ type Registry struct {
 	sets              Sets
 	build             BuildInfo
 	refused           sync.Map
+	waitMu            sync.Mutex
+	waits             map[*pendingLockWait]struct{}
 	installationMu    sync.Mutex
 	installations     map[Installation]struct{}
 	installationLimit int
@@ -280,13 +284,10 @@ func (r *Registry) Handler() http.Handler {
 	return promhttp.HandlerFor(r.registry, promhttp.HandlerOpts{})
 }
 
-type LockObserver interface {
-	LockWaited(label string, wait time.Duration, took bool)
-	LockHeld(label string, held time.Duration)
-}
+type LockObserver = lockobserve.Observer
 
 func (r *Registry) LockObserver() LockObserver { return r }
-func (r *Registry) LockWaited(label string, wait time.Duration, took bool) {
+func (r *Registry) LockWaited(label string, _ int64, _ bool, wait time.Duration, took bool) {
 	if r == nil || r.registry == nil {
 		return
 	}

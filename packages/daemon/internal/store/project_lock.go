@@ -97,6 +97,9 @@ type ProjectLock struct {
 	host          string
 	idleBound     time.Duration
 	serverVersion func(*pgx.Conn) string
+	pool          *Pool
+	observer      LockObserver
+	acquired      time.Time
 
 	mu sync.Mutex
 	// config is the configuration every dial of the hold copies: the pool's. A test points it at
@@ -141,6 +144,7 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 		idleBound:     options.IdleBound,
 		serverVersion: options.serverVersion,
 		config:        s.Pool().Config().ConnConfig.Copy(),
+		pool:          s.Pool(),
 	}
 	if hold.host == "" {
 		host, err := os.Hostname()
@@ -263,6 +267,7 @@ func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 			loss = fmt.Errorf("project %s's hold session, server session %d, no longer holds the project's key", h.project, h.serverPID)
 		}
 		_ = h.conn.Close(ctx)
+		h.endHold()
 		h.conn = nil
 	}
 	taken, err := h.take(ctx)
@@ -310,6 +315,7 @@ func (h *ProjectLock) Release(ctx context.Context) error {
 		return nil
 	}
 	h.released = true
+	defer h.endHold()
 	conn := h.conn
 	h.conn = nil
 	if conn == nil || conn.IsClosed() {
@@ -390,6 +396,7 @@ func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
 		switch {
 		case err != nil:
 			_ = conn.Close(ctx)
+			h.endHold()
 			return heldSession{}, err
 		case took.took:
 			taken.key, taken.serverPID = took.key, took.serverPID
@@ -475,9 +482,20 @@ type takeRead struct {
 // reads the key's holder.
 func (h *ProjectLock) takeKey(ctx context.Context, tx pgx.Tx, idle string) (takeRead, error) {
 	var read takeRead
+	var observer LockObserver
+	if h.pool != nil {
+		observer = h.pool.lockObserver()
+	}
 	if err := tx.QueryRow(ctx, `select key, pg_try_advisory_lock(key), pg_backend_pid()
 		from hashtextextended('legion.daemon:' || $1::text, 0) as key`, h.project).Scan(&read.key, &read.took, &read.serverPID); err != nil {
 		return takeRead{}, fmt.Errorf("take project %s's key: %w", h.project, err)
+	}
+	if observer != nil {
+		acquired := time.Now()
+		observer.LockWaited("project", read.key, false, 0, read.took)
+		if read.took {
+			h.observer, h.acquired = observer, acquired
+		}
 	}
 	if read.took {
 		if idle != "" {
@@ -493,6 +511,13 @@ func (h *ProjectLock) takeKey(ctx context.Context, tx pgx.Tx, idle string) (take
 	}
 	read.holder = holder
 	return read, nil
+}
+
+func (h *ProjectLock) endHold() {
+	if h.observer != nil {
+		h.observer.LockHeld("project", time.Since(h.acquired))
+		h.observer = nil
+	}
 }
 
 // readHolder reads the session that holds key on this database from pg_locks and
