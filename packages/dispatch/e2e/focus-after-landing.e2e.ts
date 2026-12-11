@@ -264,9 +264,38 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       await expect(dialog).toBeVisible();
       await dialog.getByRole("textbox").fill("Name the rollback step.");
       const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
-      await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
-
-      await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
+      // On the narrow last-item path, the review closes its view before the Inbox read answers.
+      // Focus already placed on outer Inbox then stays there; it is not a new empty-list loss.
+      const read =
+        width === 1024 && !another
+          ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
+          : undefined;
+      try {
+        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+        if (read === undefined) {
+          await expectInboxLanding(page, ask.id, next?.ask.id, width, dialog);
+        } else {
+          await expect.poll(read.count).toBeGreaterThan(0);
+          await expect(dialog).toHaveCount(0);
+          await expect(readingView(page)).toHaveCount(0);
+          await expect(
+            inboxRow(page, ask.id),
+            "the held read still lists the reviewed ask"
+          ).toHaveCount(1);
+          const inbox = page.getByRole("region", { exact: true, name: "Inbox" });
+          await expect(
+            inbox,
+            "focus is already on Inbox before its empty read answers"
+          ).toBeFocused();
+          await read.release();
+          await expect(inboxRow(page, ask.id)).toHaveCount(0);
+          await expect(paneScroller(page)).toHaveCount(0);
+          await afterPress(page);
+          await expect(inbox, "the empty read preserves focus that was not lost").toBeFocused();
+        }
+      } finally {
+        await read?.release();
+      }
     });
   }
 }

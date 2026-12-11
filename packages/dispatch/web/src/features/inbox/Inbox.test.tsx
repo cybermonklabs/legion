@@ -4766,7 +4766,7 @@ test("Hand to hands the focus on once its write lands", async () => {
     notifications.tell();
     await afterFrameAndTasks();
     expect(more).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "View" }));
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Inbox list" }));
   } finally {
     notifications?.tell();
     await act(async () => landing.resolve(handedBack));
