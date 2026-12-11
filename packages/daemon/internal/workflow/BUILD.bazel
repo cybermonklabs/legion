@@ -301,6 +301,7 @@ go_test(
         "person_wait_hold_told_test.go",
         "person_wait_late_test.go",
         "person_wait_pins_test.go",
+        "person_wait_relaunch_test.go",
         "person_wait_settlement_end_test.go",
         "person_wait_tasks_test.go",
         "person_wait_test.go",
