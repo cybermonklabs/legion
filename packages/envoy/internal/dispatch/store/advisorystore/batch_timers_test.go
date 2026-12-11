@@ -310,3 +310,52 @@ func TestACancelledBatchedTakeIsCountedNotTimed(t *testing.T) {
 		t.Errorf("the recorder took %v from a cancelled take, want nothing", takes)
 	}
 }
+
+// A granted scalar try keeps its hold and recorder take when Track preserves a caller's
+// callback, whether that callback scans the boolean or only consumes the command tag.
+func TestATrackedScalarTryRecordsItsGrantedHold(t *testing.T) {
+	// Not parallel: each case installs the process's lock timers and recorder.
+	pool := testPool(t, true)
+	for _, callback := range []string{"QueryRow", "Query", "Exec"} {
+		t.Run(callback, func(t *testing.T) {
+			r := instrumented(t, pool)
+			recorded := recordTakes(t)
+			tx, observer := r.tx(), r.tx()
+			lock := TryBuildAnnounce()
+			sql, args := lock.Fragment()
+			batch := &pgx.Batch{}
+			query := batch.Queue(sql, args...)
+			var granted bool
+			switch callback {
+			case "QueryRow":
+				query.QueryRow(func(row pgx.Row) error { return row.Scan(&granted) })
+			case "Query":
+				query.Query(func(rows pgx.Rows) error {
+					if !rows.Next() {
+						return pgx.ErrNoRows
+					}
+					return rows.Scan(&granted)
+				})
+			case "Exec":
+				query.Exec(func(pgconn.CommandTag) error { return nil })
+			}
+			var locks Batch
+			locks.Track(query, lock)
+			must(t, locks.Send(r.ctx, tx, batch).Close())
+			if callback != "Exec" && !granted {
+				t.Fatal("the callback read a refusal from an uncontended try")
+			}
+			var available bool
+			must(t, observer.QueryRow(r.ctx, sql, args...).Scan(&available))
+			if available {
+				t.Fatal("another transaction took the key the tracked try granted")
+			}
+			r.counts(&BuildAnnounce, 1, 0)
+			must(t, tx.Commit(r.ctx))
+			r.counts(&BuildAnnounce, 1, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != BuildAnnounce.Name {
+				t.Errorf("the recorder took %v, want the granted take of %s", takes, BuildAnnounce.Name)
+			}
+		})
+	}
+}
