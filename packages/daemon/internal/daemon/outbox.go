@@ -1163,9 +1163,6 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // refusal on every attempt for ever, and its finish runs none of its kind's follow-ups but a notice
 // of a pod no path can read's end on the record of that read (finishRefused, refusedNoReaderEnd).
 func permanentRefusal(row record.OutboxRow, err error) bool {
-	if messageRefused(row.Kind, err) {
-		return true
-	}
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease:
 		_, permanent := dispatch.PermanentRefusal(err)
