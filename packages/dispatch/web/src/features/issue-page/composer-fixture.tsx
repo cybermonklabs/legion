@@ -334,6 +334,8 @@ export interface BoxPage {
   /** Draws the outline from another tree on the same mount, as the read a landed write makes
    *  does. */
   readonly redrawOutline: (drawn: TreeNode) => void;
+  /** Remounts the writer and its box under the same router entry, as a stored page choice does. */
+  readonly remountWriter: () => void;
   readonly view: RenderResult;
   readonly writer: () => OutlineWriter;
 }
@@ -353,13 +355,14 @@ export function drawBoxPage(
   client.setQueryData(["issue-messages", KEY], []);
   seedChunk(client, namesValues({ sessions: [plannerAgent().session_id] }), [plannerAgent()]);
   const held: { writer?: OutlineWriter } = {};
+  let writerMount = 0;
   const draw = (at: Place, drawn = root) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
             <NoTooltips>
-              <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
+              <OutlineWriterProvider issueKey={KEY} key={writerMount} openAsks={[]}>
                 <IssueScope />
                 <Page held={held} place={at} root={drawn} />
               </OutlineWriterProvider>
@@ -378,6 +381,10 @@ export function drawBoxPage(
     },
     redraw: (at) => view.rerender(draw(at)),
     redrawOutline: (drawn) => view.rerender(draw(place, drawn)),
+    remountWriter: () => {
+      writerMount += 1;
+      view.rerender(draw(place));
+    },
     view,
     writer: () => {
       if (held.writer === undefined) throw new Error("the page drew no writer");
