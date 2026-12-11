@@ -1909,6 +1909,33 @@ test("Define is offered over a triple-click on an open ask's question that ends 
   }
 });
 
+// Chromium's triple-click on the question ends no range at (li, 0): measured in a browser, the
+// range ends at offset 0 of the first reply's body paragraph, inside its `[data-reply]`, in the
+// Inbox reading pane, the Conversation tab and the margin alike. That end takes none of the
+// reply's words, so Define stays offered.
+test("Define is offered over a triple-click on an open ask's question whose range ends at offset 0 of its first reply's paragraph", async () => {
+  const replies = [
+    askReply("reply-1", "2026-10-08T01:00:00Z"),
+    askReply("reply-2", "2026-10-08T02:00:00Z"),
+  ];
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard ask={openQuestion} initialThread={{ ...thread(openQuestion), replies }} />
+    </KeymapProvider>
+  );
+  try {
+    const question = await view.findByText(openQuestion.question);
+    const paragraph = await view.findByText("Reply reply-1");
+    expect(paragraph.tagName).toBe("P");
+    expect(paragraph.closest("[data-reply]")).not.toBeNull();
+    expect(view.queryByRole("button", { name: /earlier repl/ })).toBeNull();
+    expect(precedes(question, paragraph)).toBe(true);
+    await expectDefineOffered(view, question, paragraph, 0);
+  } finally {
+    view.unmount();
+  }
+});
+
 // The fold holds what the reader has already read, never a reply they have not: the unread set
 // the mark reads (`useMarkThreadRead`) says where their reading stopped.
 test("an unread reply is never folded away", async () => {
