@@ -450,10 +450,9 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
 /** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then
  *  each of its states acted on and settled again. The first state acts on the page the plain
  *  reading has just read, since that reading changes nothing the state draws: `measureLayout`
- *  only reads, and the faces `expectPinnedFacesLoaded` loads are the ones the state's own reading
- *  requires anyway. Each later state acts on the page loaded fresh again, so it draws over
- *  nothing an earlier state opened. Fails once, after every reading, with every failure
- *  `judgeReading` found.
+ *  only reads. Each later state acts on the page loaded fresh again, so it draws over nothing an
+ *  earlier state opened. Fails once, after every reading, with every failure `judgeReading`
+ *  found.
  *
  *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
  *  width before, resized and settled again, where that reading's viewport was its width: the

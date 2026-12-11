@@ -1279,9 +1279,8 @@ invert. Those rows used to say it in their own bodies instead, with a `test.skip
 The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
 names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
 `stub` ignores that file and this project selects no other, so its rows run here alone; none
-of them carries `@phone`, so `stub-phone` runs none of them either. A layout row loads the
-whole app fresh for each reading, and `layoutRowTimeoutMs` (e2e/layout-check.ts) gives a row
-6 s for each reading it takes, and never less than 60 s.
+of them carries `@phone`, so `stub-phone` runs none of them either. `layoutRowTimeoutMs`
+(e2e/layout-check.ts) gives a row 6 s for each reading it takes, and never less than 60 s.
 Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
 read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
 four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
