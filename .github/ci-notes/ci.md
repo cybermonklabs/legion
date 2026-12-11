@@ -2928,6 +2928,10 @@ Its first steps check out the tree, write the base and read whether the change e
 A failure of the job fails the envoy-go-build job of ci.yaml, so ci-ok fails with it, and its last step reports ci-ok for envoy-go-build as the first job's does.
 
 The guard uses the same base commit as the migration check (`.github/scripts/edited-migrations-base.sh`).
+On a pull request, a scheduled run and a merge group, the guard judges the whole range from that base to the tree as one change.
+A merge group's base is main's commit under the group, so the group's entries and every entry queued ahead of it are judged as one change: a pull request that edits the README, queued behind one that adds a route, is refused in its group, though each passed its own pull request's run.
+On the bypass check's dispatch of main (`main-bypass-check.yaml`), whose base is the commit main held before a push the merge queue never tested, the range can hold several merged changes, so the guard judges each first-parent commit of the range against its own first parent, as its pull request's run judged it, and a commit that adds an identity and edits the README is still refused.
+The job's base step passes `--require-ancestor` so that this run's checkout holds the parent of each of those commits, and its README step there asks whether any of those commits edits the README, since a later commit that restores the README does not excuse an earlier one.
 If the README is unchanged, the guard exits without asking Git for added migrations or building either server.
 If the README changed, the guard lists added migrations from Git before it builds either server.
 It then builds the base and current servers and compares the identities their commands print, not their descriptions or source files.

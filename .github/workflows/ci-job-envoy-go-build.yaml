@@ -454,21 +454,34 @@ jobs:
       # The base the guard compares with, which the first job's migration-base step writes for its
       # own checks: what this run's tree lands onto
       # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
+      # --require-ancestor acts only on a dispatch that names migration-base, the bypass check's run
+      # on main: it deepens HEAD until every first-parent commit down to that base has its parent,
+      # since there the guard judges each of those commits against its own first parent.
       - id: base
         name: Write the base the README guard compares with
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
-          base=$(.github/scripts/edited-migrations-base.sh)
+          base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           echo "base=$base" >> "$GITHUB_OUTPUT"
       # The guard's own first test: where the README is unchanged it passes without building a
-      # server, so the job ends here. git diff exits 1 for a change and above 1 for an error.
+      # server, so the job ends here. git diff exits 1 for a change and above 1 for an error. On
+      # the bypass check's dispatch of main the guard judges each first-parent commit against its
+      # own first parent, so there the test is whether any of those commits edits the README: a
+      # later commit that restores the README does not excuse an earlier one.
       - id: readme
         name: Read whether this change edits the server README
         env:
           BASE: ${{ steps.base.outputs.base }}
         run: |
-          if git diff --quiet "$BASE" -- "$README"; then status=0; else status=$?; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            if commits=$(git rev-list --first-parent "$BASE..HEAD" -- "$README"); then status=0; else status=2; fi
+            [ "$status" -ne 0 ] || [ -z "$commits" ] || status=1
+          elif git diff --quiet "$BASE" -- "$README"; then
+            status=0
+          else
+            status=$?
+          fi
           case $status in
             0)
               echo "edited=false" >> "$GITHUB_OUTPUT"
@@ -476,7 +489,7 @@ jobs:
               ;;
             1) echo "edited=true" >> "$GITHUB_OUTPUT" ;;
             *)
-              echo "::error::git diff of $README against $BASE exited $status"
+              echo "::error::reading whether $README changed since $BASE exited $status"
               exit 2
               ;;
           esac
