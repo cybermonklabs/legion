@@ -319,8 +319,8 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 
 // Each task reads the completion of its current implementer step, including an ended stored run
 // while the task still waits in implementing. A later entry of another task of the same role and
-// an open pull request on that task's branch do not hide b's handoff. A pull request on b's own
-// branch does. The same tasks and completions under the issue's children wait are excluded by
+// an open pull request on that task's branch do not hide b's handoff. The pull request b's run
+// names does. The same tasks and completions under the issue's children wait are excluded by
 // StandingOfTask, not by the copied issue phase.
 //
 // Negative controls: replace the exact phases join in handedOffSQL with the role's row-now
@@ -363,6 +363,7 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 			Failing: []string{}, Cancelled: []string{}}
 	}
 	branches := map[string]string{}
+	var bRun StepRef
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, one := range []Issue{issue, waiting} {
 			v, tasks, steps := plan(one.Key)
@@ -389,14 +390,29 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				StepTask: "b", StepPlace: 1, HandoffCommit: "b-head", CompletedAt: planGivenAt.Add(2 * time.Minute)}))
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token + "-2",
 				StepTask: "a", StepPlace: 1}))
-			// b's step started first and a's since, each raising the implementer's entry on its run,
-			// which a later move ended.
+			// b's step started first and a's since, each raising the implementer's entry on its run.
+			// A later move ended the other runs; b stays open until it names its pull request.
 			for _, started := range []struct {
 				task  string
 				entry int64
 				claim claim.Token
 			}{{"b", 1, token}, {"a", 2, token + "-2"}} {
-				run := startEntryRun(t, tx, seeded, stepOf(started.task, 1), started.claim, started.entry, planGivenAt.Add(time.Duration(started.entry)*time.Minute))
+				place := stepOf(started.task, 1)
+				startedAt := planGivenAt.Add(time.Duration(started.entry) * time.Minute)
+				var run Run
+				if started.task == "b" {
+					run = startEntryRun(t, tx, seeded, place, started.claim, started.entry, startedAt)
+				} else {
+					// Starting another task must not end b before its pull request is recorded.
+					var err error
+					run, err = startTestRun(ctx, tx, taskOf(t, tx, one.Key, one.Generation, started.task).ID,
+						place.TaskPlace(), started.claim, "", RunEntry{Entry: started.entry}, startedAt)
+					must(t, err)
+				}
+				if one.Key == issue.Key && started.task == "b" {
+					bRun = run.Ref
+					continue
+				}
 				_, _, err := records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 			}
@@ -411,6 +427,8 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 			t.Fatalf("the tasks handed off with a's pull request open on %s = %q, want %q: a's pull request is not b's", branches["a"], got, want)
 		}
 		must(t, records.PutPullRequest(ctx, tx, open(87, branches["b"])))
+		_, _, err := records.EndRun(ctx, tx, bRun, "")
+		must(t, err)
 		if got := read(tx); len(got) != 0 {
 			t.Fatalf("the tasks handed off with b's pull request open on %s = %q, want none", branches["b"], got)
 		}
@@ -422,16 +440,20 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 // writers: neither copy owns the task's standing or completion. Ended runs remain readable while
 // the task waits in implementing. Legacy completions keep the stored zero time for an unknown
 // completion date. Dated reports from an older attempt or generation do not decide the result.
+// A pull request opened on the branch after a run ends cannot replace the pull request it names
+// or hide the handoff that still belongs to that run.
 //
 // Negative controls in handedOffSQL:
 //   - Replace its exact phases join with a lateral phases read for the issue and implementer,
 //     ordered by rowNowOrder("f") and limited to one. The first listed-run assertion then gets
 //     wrong-role-head instead of own-head.
 //   - Add `and issue.phase = 'implementing'` to its where clause. The same assertion gets none.
-//   - Replace its completion-date predicate with `and $3::timestamptz is not null`. This keeps
+//   - Replace its completion-date predicate with `and $2::timestamptz is not null`. This keeps
 //     the zero-time argument bound but lists the preceding attempt's report at the newer attempt.
-//   - Replace `f.completed_at = $3` with `(false and f.completed_at = $3)`. The legacy-completion
+//   - Replace `f.completed_at = $2` with `(false and f.completed_at = $2)`. The legacy-completion
 //     assertion then lists nothing, although the handoff still belongs to its own stored run.
+//   - Restore branch-based pull request selection. The late-PR assertion then lists nothing,
+//     although the ended run still names its earlier closed pull request.
 func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -539,12 +561,25 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				pr.State = PullRequestClosed
 				must(t, records.PutPullRequest(ctx, tx, pr))
 				listed("own branch's closed PR", &run, "second-head")
+				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+				must(t, err)
+				latePR := pr
+				latePR.Number, latePR.State, latePR.HeadSHA = 88, PullRequestOpen, "later-head"
+				must(t, records.PutPullRequest(ctx, tx, latePR))
+				stored, found, err := records.Run(ctx, tx, run.Ref)
+				must(t, err)
+				if !found || stored.PullRequest == nil || stored.PullRequest.Number != pr.Number ||
+					!strings.EqualFold(stored.PullRequest.Repo, pr.Repo) {
+					t.Fatalf("the ended run after a later pull request opened = %+v, found %t, want its earlier %s#%d",
+						stored, found, pr.Repo, pr.Number)
+				}
+				listed("later PR on the same branch leaves the ended run's own closed PR and handoff", &run, "second-head")
 				must(t, records.StopTask(ctx, tx, task.ID, "stopped by its owner"))
 				listed("authoritative task stop", nil, "")
 				must(t, records.MoveTask(ctx, tx, task.ID, task.Place, TaskDone))
 				listed("authoritative task completion", nil, "")
-				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
-				must(t, err)
+				latePR.State = PullRequestClosed
+				must(t, records.PutPullRequest(ctx, tx, latePR))
 				otherPR.State = PullRequestClosed
 				must(t, records.PutPullRequest(ctx, tx, otherPR))
 				must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation, issue.Generation+1, false))

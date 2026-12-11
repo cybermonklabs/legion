@@ -795,41 +795,41 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 // completion cannot inherit an earlier attempt's dated report. completed_at is non-null: $2 is
 // Go's zero time, its existing unknown-time value. An unknown completion or start keeps its
 // existing meaning; starts and generation clears empty old handoffs.
-// The run's stored role and branch decide which worker and pull request the read concerns. It
-// reads no pull request: the method keeps a listed run whose issue's task pull requests on the
-// run's branch (Store.TaskPullRequestRowsOf) hold none that lets its implementation move
-// (LetsImplementationMove), so a linked pull request, and one of another repository, holds no
-// completion back. StandingOfTask applies the issue's own waits to the task after the rows are
-// decoded.
+// The run's stored role decides which worker the read concerns; its stored pull request repository
+// and number identify the row the method reads in one batch (issueRows, pullRequestOfRunSQL).
+// No later pull request on the same branch replaces an ended run's own. StandingOfTask applies
+// the issue's own waits after decoding; plan.Line needs only the ordered step roles and keys,
+// not their agents' claim roles.
 // Group the select, joins and conditions separately so the claims-inventory walk can read the
 // composed statement without an unnecessarily deep concatenation chain.
 var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
-	", run.kind, run.place, run.starts, run.branch, f.handoff_commit, steps.positions, steps.roles, steps.types, steps.keys, steps.agents, steps.of_another_role" +
+	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
 	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
-		" join lateral (select r.kind, r.place, r.starts, r.role, r.branch, r.started_at from step_starts r" +
+		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
 		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
 		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
 		" join phases f on f.issue = plan_tasks.issue and f.role = " + pods.RunRoleSQL("run") +
 		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
-	(" join lateral (with role_steps as materialized (select s.* from plan_steps s where s.issue = plan_tasks.issue" +
-		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task), " + string(planAgentRoles) +
-		" select " + string(planStepArrays) + " from role_steps s " + string(planStepRoleJoin) + ") steps on true") +
+	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
+		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
+		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
 	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
 		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + pods.RunRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
 		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 		" order by issue.key, plan_tasks.task"))
 
-// handedOffRow is one run handedOffSQL lists at implementing: the issue handed off, and the branch
-// the run stored, whose pull requests it waits for.
+// handedOffRow is one run handedOffSQL lists at implementing, with the pull request identity the
+// run stores. Either identity column missing means no pull request, as in scanRun.
 type handedOffRow struct {
 	HandedOff
-	branch string
+	prRepo   *string
+	prNumber *int
 }
 
 // HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest.
-// Its one query retains the stored task and run identities; standing comes from StandingOfTask,
-// never the copy of the issue's phase or hold.
+// Its batched queries retain the stored task, run and pull request identities; standing comes from
+// StandingOfTask, never the copy of the issue's phase or hold.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, string(handedOffSQL), project, time.Time{})
@@ -841,10 +841,10 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	var handedOff []HandedOff
 	for rows.Next() {
 		var taskScan planTaskScan
-		var stepsScan planStepsScan
+		var roles, keys []string
 		var one handedOffRow
-		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts, &one.branch, &one.Commit)
-		after = append(after, stepsScan.targets()...)
+		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts,
+			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys)
 		issue, err := scanIssue(ctx, scanThen{row: rows, after: after})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
@@ -855,8 +855,11 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		}
 		// Only step places reach this read, so the task's retro/merge policy cannot change its
 		// standing here. Use the same task-standing rule as the workflow and completion route.
-		steps := stepsScan.steps(ctx, task.Issue, task.Generation, task.Task)
-		if at, _ := StandingOfTask(*issue, task, Line(steps, false)); at != phase.Implementing {
+		steps := make([]plan.Step, len(roles))
+		for i, role := range roles {
+			steps[i] = plan.Step{Role: role, Key: keys[i]}
+		}
+		if at, _ := StandingOfTask(*issue, task, plan.Line(steps, false)); at != phase.Implementing {
 			continue
 		}
 		one.Issue, one.Run.task = *issue, task.ID
@@ -866,18 +869,33 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
-	keys := make([]string, len(listed))
-	for at, one := range listed {
-		keys[at] = one.Issue.Key
+	if len(listed) == 0 {
+		return nil, nil
 	}
-	pulls, err := s.TaskPullRequestRowsOf(ctx, tx, slices.Compact(keys))
+	keys := make([]string, len(listed))
+	for at := range listed {
+		keys[at] = listed[at].Issue.Key
+	}
+	keys = slices.Compact(keys)
+	pulls, err := issueRows(ctx, tx, keys, issuesRead("read the pull request rows of", "read the pull request rows of", keys),
+		"HandedOffWithoutOpenOrMergedPullRequest")
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
-	for _, one := range listed {
-		if !slices.ContainsFunc(pulls[one.Issue.Key], func(pr PullRequest) bool {
-			return pr.Branch == one.branch && LetsImplementationMove(&pr)
-		}) {
+	for at := range listed {
+		one := &listed[at]
+		var pr *PullRequest
+		if one.prRepo != nil && one.prNumber != nil {
+			candidates := pulls[one.Issue.Key]
+			for i := range candidates {
+				row := &candidates[i]
+				if row.Number == *one.prNumber && strings.EqualFold(row.Repo, *one.prRepo) {
+					pr = &row.PullRequest
+					break
+				}
+			}
+		}
+		if !LetsImplementationMove(pr) {
 			handedOff = append(handedOff, one.HandedOff)
 		}
 	}

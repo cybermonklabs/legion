@@ -350,10 +350,9 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.PlansOf(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// Two scans: the running steps of LEGION-7, read with its record (its tester and implementer),
-		// and the steps of its task b, whose implementer's handoff no pull request holds (implementer,
-		// tester and reviewer). A bound names one scan of an index, so each is held to the larger.
-		recordOne("internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1", agentTokens(3),
+		// The record's running steps are LEGION-7's tester and implementer. Its handed-off task
+		// needs only its ordered roles and keys, so it reads no agent claim of its own.
+		recordOne("internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1", agentTokens(2),
 			func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
 				return err

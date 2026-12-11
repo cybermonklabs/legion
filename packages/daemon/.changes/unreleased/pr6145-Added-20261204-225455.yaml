@@ -14,6 +14,8 @@ body: |-
     A keyed claim keeps each role's served entry after that role's task retires. Completion and owed compare the entry of the step's role with that role's phases row, rather than with the claim's own role's entry. The idle reminder hold and daemon backstop read entries by the same rule. A resume with no entry keeps only that role's previous served entry; it never borrows another role's.
     A phase worker's backward move uses the role of the running step its claim works and that role's served entry. A keyed claim made as tester can send its reviewer step back at the reviewer's entry, while a stale reviewer entry is still refused.
     Plan, task-act and pod-slot reads resolve each distinct named agent's recorded claim role once per scan, falling back to its first current planned step before claim creation.
+    A task's handed-off run waits only for the pull request that run names by repository and number; a later pull request on the same branch does not hide its handoff.
+    A run chooses its task-attestation mode once when it starts; starting it again or carrying it into a later generation does not change that mode.
 time: 2026-12-04T22:54:55.218363001Z
 custom:
     Issue: pr6145
