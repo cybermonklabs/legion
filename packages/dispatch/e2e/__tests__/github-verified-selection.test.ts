@@ -155,6 +155,41 @@ describe("run-github-listener.sh", () => {
   );
 
   test(
+    "accepts the bus's claimed loopback address but refuses non-loopback addresses",
+    async () => {
+      const { binary, dir } = standIn();
+      try {
+        const urls = [
+          "nats://127.125.29.38:33557",
+          "nats://128.0.0.1:4222",
+          "nats://127.0.0.1.example.invalid:4222",
+        ];
+        const results = [];
+        for (const url of urls) {
+          const { code, stdout } = await run(["bash", runGithubListener], {
+            ...stack,
+            DISPATCH_E2E_LISTENER_BIN: binary,
+            DISPATCH_E2E_NATS_URLS: url,
+          });
+          const handed = stdout
+            .split("\n")
+            .find((line) => line.startsWith("NATS_URLS="))
+            ?.slice("NATS_URLS=".length);
+          results.push({ url, code, handed });
+        }
+        expect(results).toEqual([
+          { url: urls[0], code: 0, handed: urls[0] },
+          { url: urls[1], code: 2, handed: undefined },
+          { url: urls[2], code: 2, handed: undefined },
+        ]);
+      } finally {
+        rmSync(dir, { force: true, recursive: true });
+      }
+    },
+    rowLimit("short", "short", "short")
+  );
+
+  test(
     "refuses a bus that is not the stack's loopback bus, and a port the caller chose",
     async () => {
       const { binary, dir } = standIn();
