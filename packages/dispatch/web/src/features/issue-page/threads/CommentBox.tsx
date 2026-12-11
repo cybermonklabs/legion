@@ -1,6 +1,7 @@
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
+import { readAfterOwnEdit } from "../../../api/corrected-post";
 import { myRepliesKey } from "../../../api/queries";
 import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
@@ -16,7 +17,7 @@ interface AnsweredPost extends ReplyParent {
   readonly ask_id?: string | null;
 }
 /**
- * A box of Threads that writes a comment (dispatch://INFRA-5704/spec#b-r-mentions, R9, R11): the
+ * A box of Threads that writes a comment: the
  * box at the foot of a comment thread or of a settled ask, and the box a reply control opens under
  * a comment. It is a `MentionComposer` with the `@` picker, as Dashboard's thread item mounts one
  * (`ThreadItem.tsx`), in the new page's palette (`palette="page"`) as that item draws it on the
@@ -121,9 +122,9 @@ export function CommentEditBox({
       onSent={onLeave}
       owner={owner}
       palette="page"
-      saveEdit={async (_comment, save) => {
+      saveEdit={async (comment, save) => {
         const saved = await save();
-        await queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+        await readAfterOwnEdit(queryClient, ["comments", issueKey], comment);
         if (inAsk) await queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
         return saved;
       }}

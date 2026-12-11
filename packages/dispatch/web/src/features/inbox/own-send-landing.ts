@@ -148,7 +148,7 @@ interface SendMark {
   settledAt: number | undefined;
 }
 
-/** The list rows a composer send on `thread` can remove: its row of each thread kind, its reply
+/** The list rows a composer send on `thread` is sent from: its row of each thread kind, its reply
  *  row and its agent row, by the id `rowId` gives each (`list-row.ts`). */
 function composerRows(thread: string): readonly string[] {
   return INBOX_THREAD_KINDS.map((kind) => `${kind}:${thread}`);
@@ -165,16 +165,17 @@ function askOfRow(id: string): string {
   return id.startsWith("reply:") ? id.slice("reply:".length) : id;
 }
 
-/** Keeps the Inbox's own writes by the row they can remove, even when their controls unmount. An
- *  Answer's or a Reply's rows are kept from the press (`onAskSendStart`) through the read of the
- *  Inbox after its landing (`onAskSendLanded`'s `readBack`, `readInboxAfterSend`): the Inbox's
- *  threads read again, and the ask is absent or closed, or the reply's returned comment ID is in
- *  its thread. A frame before the write's answer already counts. A missing or refused read also
- *  ends the wait, which `holdReadThrough` bounds. A composer's Send on a thread is kept through
- *  the threads read alone. The rows of both stay kept after that read settles, as a Decline's or
- *  a pane-head review's row does from its write's answer (`markOtherAnswer`), until the list
- *  draws the newest read (`readsAdopted`) or `afterSelection` drops the row's mark in `sentHere`
- *  once the mark keeps its Send no longer (`keepsSend`). */
+/** Keeps the Inbox's own writes by the row they are sent from, which an answer or a decline takes
+ *  out of the Inbox and a reply keeps, even when their controls unmount. An Answer's or a Reply's
+ *  rows are kept from the press (`onAskSendStart`) through the read of the Inbox after its landing
+ *  (`onAskSendLanded`'s `readBack`, `readInboxAfterSend`): the Inbox's threads read again, and the
+ *  ask is absent or closed, or the reply's returned comment ID is in its thread. A frame before
+ *  the write's answer already counts. A missing or refused read also ends the wait, which
+ *  `holdReadThrough` bounds. A composer's Send on a thread is kept through the threads read alone.
+ *  The rows of both stay kept after that read settles, as a Decline's or a pane-head review's row
+ *  does from its write's answer (`markOtherAnswer`), until the list draws the newest read
+ *  (`readsAdopted`) or `afterSelection` drops the row's mark in `sentHere` once the mark keeps its
+ *  Send no longer (`keepsSend`). */
 export function useInboxOwnSend({
   inInbox,
   presented,
@@ -470,13 +471,14 @@ export function landWhereRowStood(
  *  stop, the last place `landWhereRowStood` lands on. The reader caused it where their press is
  *  armed at what lost the focus (`causedByReader` of `lost`), or where their own write took the
  *  row away (`readerWrite`): their Dismiss, Move to Inbox, snooze, Assign to me or hand-on
- *  (`leftByReader` in `Inbox.tsx`), or their own Answer or Reply, whose record stays armed from
- *  the press until the first read after its write is adopted (`useInboxOwnSend`'s `leaving` and
- *  `landed`). A loss with nothing of the reader's armed, as a live read that takes the last row
- *  away once the own Send's read is in, leaves the focus on the body and scrolls nothing
- *  (`focus-place.ts`). Its hand-offs: a form an own Send took away with no row around it
- *  (`landAfterOwnSend`), the reading column's or view's own hand-off, and the hand-off of a
- *  focused list row (both in `Inbox.tsx`). */
+ *  (`leftByReader` in `Inbox.tsx`), or their own Answer, whose record stays armed from the press
+ *  until the first read after its write is adopted (`useInboxOwnSend`'s `leaving` and `landed`).
+ *  A Reply keeps its row, but its record is armed for the same time, so a row that another write
+ *  takes away while it is armed counts as the reader's too. A loss with nothing of the reader's
+ *  armed, as a live read that takes the last row away once the own Send's read is in, leaves the
+ *  focus on the body and scrolls nothing (`focus-place.ts`). Its hand-offs: a form an own Send
+ *  took away with no row around it (`landAfterOwnSend`), the reading column's or view's own
+ *  hand-off, and the hand-off of a focused list row (both in `Inbox.tsx`). */
 export function focusEmptyList(
   list: HTMLElement | null,
   lost: Element,

@@ -21,6 +21,7 @@ import {
 } from "react";
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
@@ -214,7 +215,15 @@ function refreshAfter(
   } else {
     // The Inbox's rows are its view's, which Dispatch reads again after the write
     // (`features/inbox/inbox-query.ts`), so no landing reads them here.
-    keys.push(commentListKey(owner));
+    const comments = commentListKey(owner);
+    // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
+    // arriving while the read is out, writes its mark without giving the read up
+    // (`readAfterOwnEdit`).
+    if (request.edit === undefined) {
+      keys.push(comments);
+    } else {
+      void readAfterOwnEdit(client, comments, request.edit.id);
+    }
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
       // The Conversation lists the issue's messages itself, and comments in the read above.
