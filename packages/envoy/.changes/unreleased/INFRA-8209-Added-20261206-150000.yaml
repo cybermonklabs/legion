@@ -6,8 +6,9 @@ body: |-
   expiry, an exhausted deadline and positive subsecond durations produce an explicit zero.
   Inactive answers and unavailable hold checks keep their existing outcomes. Existing response
   members, OAuth validation and credential lifetimes do not change. A test-only script builds
-  the actual previous released verifier for compatibility checks against the candidate broker,
-  without building Dispatch or its web assets. Strict-reader enforcement is not part of this release.
+  the verifier of an actual release, the previous one or an explicit release that production
+  serves, for compatibility checks against the candidate broker, without building Dispatch or its
+  web assets. Strict-reader enforcement is not part of this release.
 time: 2026-12-06T15:00:00Z
 custom:
-    Issue: scalar-validity
+  Issue: INFRA-8209
