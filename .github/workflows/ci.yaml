@@ -707,7 +707,12 @@ jobs:
   text-checks:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
-    permissions: *bazel-cache
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
+      pull-requests: write
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
     with:
@@ -1018,26 +1023,8 @@ jobs:
     permissions:
       contents: read
       actions: write
-      pull-requests: write
+      pull-requests: read
     steps:
-      - name: Emit the transient live-control marker at this job's start
-        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'cybermonklabs/legion' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == '8956' && github.event.pull_request.head.ref == 'legion/INFRA-8778' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MARKER_PR: ${{ github.event.pull_request.number }}
-          MARKER_HEAD: ${{ github.event.pull_request.head.sha }}
-          MARKER_RUN: ${{ github.run_id }}
-          MARKER_ATTEMPT: ${{ github.run_attempt }}
-          MARKER_WORKFLOW: ci.yaml
-          MARKER_CHECK_RUN: ${{ job.check_run_id }}
-          MARKER_NONCE: 'i8778-s1c-20261211T2253'
-          MARKER_STAGE: 's1c'
-        run: |
-          body="live-control-marker id=${MARKER_NONCE}-${MARKER_STAGE} pr=${MARKER_PR} run=${MARKER_RUN} attempt=${MARKER_ATTEMPT} head=${MARKER_HEAD} workflow=${MARKER_WORKFLOW} check_run=${MARKER_CHECK_RUN}"
-          (( ${#body} < 2048 ))
-          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$MARKER_PR/comments" -f body="$body" > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github

@@ -115,6 +115,24 @@ jobs:
         //packages/daemon/internal/api:api_census_test
         //.github/ci/jobs:text-checks_steps
     steps:
+      - name: Emit the transient live-control marker at this job's start
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'cybermonklabs/legion' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == '8956' && github.event.pull_request.head.ref == 'legion/INFRA-8778' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKER_PR: ${{ github.event.pull_request.number }}
+          MARKER_HEAD: ${{ github.event.pull_request.head.sha }}
+          MARKER_RUN: ${{ github.run_id }}
+          MARKER_ATTEMPT: ${{ github.run_attempt }}
+          MARKER_WORKFLOW: ci.yaml
+          MARKER_CHECK_RUN: ${{ job.check_run_id }}
+          MARKER_NONCE: 'i8778-s1d-20261211T2323'
+          MARKER_STAGE: 's1d'
+        run: |
+          body="live-control-marker id=${MARKER_NONCE}-${MARKER_STAGE} pr=${MARKER_PR} run=${MARKER_RUN} attempt=${MARKER_ATTEMPT} head=${MARKER_HEAD} workflow=${MARKER_WORKFLOW} check_run=${MARKER_CHECK_RUN}"
+          (( ${#body} < 2048 ))
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$MARKER_PR/comments" -f body="$body" > /dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
