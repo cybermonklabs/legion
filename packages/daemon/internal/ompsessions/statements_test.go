@@ -570,7 +570,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 	err = store.Transact(ctx, conn, func(context.Context, pgx.Tx) error { return nil })
 	return nil, err`,
 		}
-		const refusal = "does not implement store.TxPool (missing method BeginTx)"
+		const refusal = "does not implement an interface (missing method BeginTx)"
 		for _, name := range slices.Sorted(maps.Keys(shapes)) {
 			for _, opener := range []string{"pgx.Connect", "ompsessions.ConnectURL"} {
 				err := typeCheckSource(t, strings.Replace(outsider, "BODY", strings.ReplaceAll(shapes[name], "OPEN", opener), 1),
@@ -578,7 +578,7 @@ func TestNoStatementRunsOutsideTheHelper(t *testing.T) {
 				switch {
 				case opener == "pgx.Connect" && err != nil:
 					t.Errorf("control: %s, with pgx.Connect's connection, does not type-check: %v", name, err)
-				case opener == "ompsessions.ConnectURL" && (err == nil || !strings.Contains(err.Error(), refusal)):
+				case opener == "ompsessions.ConnectURL" && (err == nil || !strings.Contains(err.Error(), "*ompsessions.Conn does not implement ") || !strings.Contains(err.Error(), "(missing method BeginTx)")):
 					t.Errorf("%s, with ConnectURL's connection: the type check answered %v, want it refused: %s", name, err, refusal)
 				default:
 					t.Logf("%s, with %s's connection: %v", name, opener, err)
