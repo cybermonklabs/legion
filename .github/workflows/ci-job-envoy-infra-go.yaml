@@ -195,9 +195,11 @@ jobs:
           jq -nc '{name: "envoy-infra-go-writer-hold-1"}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
           status=0
           mapfile -t targets < "$out/targets.txt"
+          # The steps below read each test.log the BEP file names from the runner's disk: with a
+          # remote cache, Bazel's default names it by a bytestream:// URI, as bazel-test notes.
           bazel test --config=ci --config=race --nocache_test_results --test_timeout=2400 \
             --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
-            "${targets[@]}" || status=$?
+            --nobuild_event_json_file_path_conversion "${targets[@]}" || status=$?
           # The targets that link 2.15.1 fail on a skipped test, as run_2153_race.sh fails 2.15.3's.
           for label in //packages/envoy/infra/writerhold:writerhold_test //packages/envoy/infra/buckets:buckets_test; do
             logs=$(jq -r --arg label "$label" 'select(.id.testResult.label == $label) |
@@ -208,9 +210,12 @@ jobs:
               continue
             fi
             while IFS= read -r log; do
-              if [ ! -f "$log" ] || grep -q -- '--- SKIP:' "$log"; then
-                echo "::error::writer-hold: a test of $label skipped, or its test.log is missing at $log: every writerhold and buckets test must run on the linked 2.15.1" >&2
-                [ -f "$log" ] && grep -- '--- SKIP:' "$log" >&2
+              if [ ! -f "$log" ]; then
+                echo "::error::writer-hold: $label's test.log is missing at $log, so whether a test skipped is unread" >&2
+                status=1
+              elif grep -q -- '--- SKIP:' "$log"; then
+                echo "::error::writer-hold: a test of $label skipped: every writerhold and buckets test must run on the linked 2.15.1" >&2
+                grep -- '--- SKIP:' "$log" >&2
                 status=1
               fi
             done <<< "$logs"
@@ -228,6 +233,7 @@ jobs:
           jq -nc '{name: "envoy-infra-go-runtime-exclusion-1"}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
           bazel test --config=ci --config=race --nocache_test_results --test_timeout=2400 \
             --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
+            --nobuild_event_json_file_path_conversion \
             //packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
       # Keep the same BEP provenance, testlogs tree and per-result event ids as bazel-test, for each
       # proof step's executed Go test results.
