@@ -3,11 +3,11 @@
 package main
 
 // TestCIParityOnTheServer proves the results read's comparison of its CI answer from GitHub with
-// Dispatch's copy of intake's CI evidence (internal/dispatch/api's results_ci_parity.go), beside the base commit's build, which
-// has no copy, on recorded revisions and GitHub's answers for the same heads. The revisions are the
-// messages intake published, each a subject and a payload whose bytes the test publishes unchanged,
-// whichever text of the contract they hold. It shortens the CI head backfill's period from five
-// minutes (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
+// Dispatch's copy of intake's CI evidence (internal/dispatch/api's results_ci_parity.go), beside
+// the base commit's build, which has no copy, on recorded revisions and GitHub's answers for the
+// same heads. The revisions are the messages intake published, each a subject and a payload whose
+// bytes the test publishes unchanged, whichever text of the contract they hold. It shortens the CI
+// head backfill's period from five minutes (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
 
 import (
 	"bytes"
@@ -58,6 +58,16 @@ const ciParityBaseBinEnv = "CI_PARITY_E2E_BASE_BIN"
 const (
 	ciParityRevisionsFile = "../../internal/dispatch/delivery/testdata/ci-revisions.jsonl"
 	ciParityGitHubDir     = "../../internal/dispatch/api/testdata/ci-parity"
+)
+
+// The repair each fixture diagnostic names. ciParityRecordRevisions records the revisions file
+// with the recorder, which writes that file alone and runs from packages/envoy against the NATS
+// server --server names. ciParityRepairGitHub points to capture.txt beside GitHub's check runs
+// and statuses of each head, which says how each file was made: one statuses list is derived
+// from other heads' statuses, not read from GitHub.
+const (
+	ciParityRecordRevisions = "record it from packages/envoy with go run ./internal/dispatch/delivery/testdata/ci-revisions-recorder --server <URL>"
+	ciParityRepairGitHub    = "make GitHub's files as " + ciParityGitHubDir + "/capture.txt describes"
 )
 
 // ciParityBackfillInterval is the CI head backfill's period in this checkout's process
@@ -228,11 +238,11 @@ func loadCIParityHeads(t *testing.T) []*ciParityHead {
 		head.revisions = append(head.revisions, recorded)
 	}
 	if len(heads) < 2 {
-		t.Fatalf("%s carries %d heads, want one the test seeds merged 30 days ago and one at least it seeds open (go run ./internal/dispatch/delivery/testdata/ci-revisions-recorder)",
-			ciParityRevisionsFile, len(heads))
+		t.Fatalf("%s carries %d heads, want one the test seeds merged 30 days ago and one at least it seeds open: %s",
+			ciParityRevisionsFile, len(heads), ciParityRecordRevisions)
 	}
 	if !slices.ContainsFunc(heads, func(head *ciParityHead) bool { return len(head.statuses) > len(newestStatuses(head.statuses)) }) {
-		t.Fatalf("no head of the fixture holds two statuses of one context, the newer of which the copy keeps: record the fixture again (go run ./internal/dispatch/delivery/testdata/ci-revisions-recorder)")
+		t.Fatalf("no head of the fixture holds two statuses of one context, the newer of which the copy keeps: %s", ciParityRepairGitHub)
 	}
 	return heads
 }
@@ -319,7 +329,11 @@ func readCIParityFixture(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the fixture's file %s is missing: record it with go run ./internal/dispatch/delivery/testdata/ci-revisions-recorder", path)
+		repair := ciParityRepairGitHub
+		if path == ciParityRevisionsFile {
+			repair = ciParityRecordRevisions
+		}
+		t.Fatalf("the fixture's file %s is missing: %s", path, repair)
 	}
 	if err != nil {
 		t.Fatalf("read the fixture's file %s: %v", path, err)
@@ -348,7 +362,7 @@ func ciParityMergedHead(t *testing.T, heads []*ciParityHead) int {
 		}
 	}
 	if merged < 0 {
-		t.Fatalf("GitHub lists no check run at any head of the fixture: record the fixture again (go run ./internal/dispatch/delivery/testdata/ci-revisions-recorder)")
+		t.Fatalf("GitHub lists no check run at any head of the fixture: %s", ciParityRepairGitHub)
 	}
 	return merged
 }
@@ -394,7 +408,7 @@ func plantCIParityRun(t *testing.T, heads []*ciParityHead, merged int) ciParityP
 			return ciParityPlanted{head: index, runID: run.id, name: name, block: fmt.Sprintf("c%d", block+1), from: run.conclusion, to: string(to)}
 		}
 	}
-	t.Fatalf("no head of the fixture but the one seeded merged holds a completed run, chosen of its name, whose conclusion proves nothing (skipped, neutral or cancelled): record the fixture again (go run ./internal/dispatch/delivery/testdata/ci-revisions-recorder)")
+	t.Fatalf("no head of the fixture but the one seeded merged holds a completed run, chosen of its name, whose conclusion proves nothing (skipped, neutral or cancelled): %s", ciParityRepairGitHub)
 	return ciParityPlanted{}
 }
 
