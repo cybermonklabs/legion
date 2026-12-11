@@ -4,7 +4,7 @@ body: |-
   DISPATCH_MERGE_WINDOW_REPOS an off or print mode, rendered by the gcp:Dispatch
   mergeBotModes input; repositories with no entry remain off. DISPATCH_MERGE_BOT_GROUP_SIZES
   and mergeBotGroupSizes supply each print repository's fixed maximum N, 4 for
-  cybermonklabs/legion. Missing N refuses boot. Shared delivery rank determines the
+  cybermonklabs/legion. N is from 1 through 2147483647; missing N refuses boot. Shared delivery rank determines the
   compatible ready group, with no urgency jump or change of N after failures or a
   GitHub capacity change.
   The evaluator hands judged passes to the bot without waiting for its GitHub reads.

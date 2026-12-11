@@ -244,7 +244,7 @@ type DispatchArgs struct {
 	MergeBotModes map[string]string `pulumi:"mergeBotModes,optional"`
 	// MergeBotGroupSizes sets each repository's maximum group size N, rendered as
 	// DISPATCH_MERGE_BOT_GROUP_SIZES in name order. Names must be unique ignoring case,
-	// belong to mergeWindowRepos, and have N >= 1. Each print-mode repository needs N.
+	// belong to mergeWindowRepos, and have 1 <= N <= 2147483647. Each print-mode repository needs N.
 	// Empty by default; refused with clusterOnly.
 	MergeBotGroupSizes map[string]int `pulumi:"mergeBotGroupSizes,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by

@@ -1250,7 +1250,7 @@ Each name must be one of `mergeWindowRepos`, compared without case as Dispatch c
 Print mode is for cybermonklabs/legion alone: a deployment names that repository `print` and leaves every other repository off.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
-Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be at least 1; the component refuses any other entry and the map with `clusterOnly`.
+Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647; the component refuses any other entry and the map with `clusterOnly`.
 Every repository in print mode needs N: cybermonklabs/legion uses 4.
 With no repository in print mode, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
