@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The controller's wait notice for a pod with no workspace reader points to its recovery instructions when no unpushed work is recorded.
+  Those instructions are in the pod's workspace-no-reader notice and “A pod no reader can read” in docs/kubernetes.md.
+  Recorded unpushed work still requires a role to push it first.
+time: 2026-12-11T03:45:23Z
+custom:
+  Issue: no-reader-round-wait
