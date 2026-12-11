@@ -174,6 +174,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = true }},
 		{"parentStatusRule", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true }},
 		{"legionStatusScope", func(a *gcp.DispatchArgs) { a.LegionStatusScope = true }},
+		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},

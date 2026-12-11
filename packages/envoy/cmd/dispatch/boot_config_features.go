@@ -93,13 +93,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
-	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
-	case "", "off":
-	case "on":
-		boot.ParentStatusRule = true
-	default:
-		problems.invalid("DISPATCH_PARENT_STATUS_RULE", fmt.Errorf("DISPATCH_PARENT_STATUS_RULE=%q (expected on, off or unset)", rule))
-	}
+	boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE")
+	problems.invalid("DISPATCH_PARENT_STATUS_RULE", err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool
@@ -159,13 +154,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse these writes taking them.
-	switch value := env.get("DISPATCH_LEGION_STATUS_SCOPE"); value {
-	case "", "off":
-	case "on":
-		boot.LegionStatusScope = true
-	default:
-		problems.invalid("DISPATCH_LEGION_STATUS_SCOPE", fmt.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%q (expected on, off or unset)", value))
-	}
+	boot.LegionStatusScope, err = strictOnOffSetting(env, "DISPATCH_LEGION_STATUS_SCOPE")
+	problems.invalid("DISPATCH_LEGION_STATUS_SCOPE", err)
+	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
+	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
@@ -207,6 +199,17 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
 	return boot
+}
+
+func strictOnOffSetting(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+	}
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
