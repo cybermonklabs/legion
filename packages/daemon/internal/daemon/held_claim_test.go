@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -39,7 +40,12 @@ func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != want.State || got.Session != want.Session || got.Failure != want.Failure {
+	// The machine's registered-pod set is in memory, not in the stored claim.
+	if !want.RegisteredPods.Unknown || got.RegisteredPods.Unknown {
+		t.Fatalf("registered pods: machine=%+v stored=%+v", want.RegisteredPods, got.RegisteredPods)
+	}
+	want.RegisteredPods = supervise.RegisteredPods{}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("held claim after eviction = %+v, want %+v", got, want)
 	}
 	if r.sup.count() != 0 {
@@ -50,7 +56,7 @@ func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if inTx.State != want.State || inTx.Session != want.Session {
+		if !reflect.DeepEqual(inTx, want) {
 			t.Errorf("held claim in transaction = %+v, want %+v", inTx, want)
 		}
 		return nil

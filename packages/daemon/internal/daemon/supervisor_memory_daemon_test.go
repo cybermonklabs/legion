@@ -53,7 +53,9 @@ func startMemoryDaemon(t *testing.T, cfg config.Config, o overrides) *daemon {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("healthz = %s", resp.Status)
 	}
