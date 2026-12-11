@@ -214,7 +214,8 @@ class GraphRecords(unittest.TestCase):
     def assert_descendants_ended(self, pids):
         def alive(pid):
             try:
-                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+                # X is dead and can follow the zombie state before /proc disappears.
+                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
             except (FileNotFoundError, ProcessLookupError):
                 return False
         end = time.monotonic() + 5
