@@ -17,8 +17,8 @@ import (
 // pass (Group.PassAt) and Mode the bot's mode for the repository (ModePrint). Snapshot and
 // Evaluation are the window's own: the snapshot the pass judged, which carries the base the group
 // is built on, the repository's required checks and each pull request's facts, and the evaluation
-// it gave, which carries the admission list and each head's verdict. Results are the issue check
-// results of each pull request of that list, by pull request number; one the map does not hold
+// it gave, which carries the admission list and each head's verdict. Results are the issue's
+// owner-acceptance and before_merge facts, by pull request number; one the map does not hold
 // was not read, and the bot takes no such pull request. Size is the repository's configured
 // maximum group size N for this pass.
 type Input struct {

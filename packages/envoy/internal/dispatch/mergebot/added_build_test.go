@@ -45,7 +45,7 @@ func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 	}
 
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: reads, Now: func() time.Time { return botPassAt },
-		Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
+		Results: func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 	evaluate(t, pool, bot)

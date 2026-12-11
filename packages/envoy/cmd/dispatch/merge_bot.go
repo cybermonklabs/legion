@@ -21,11 +21,11 @@ import (
 // names, posts the merge-window check run through gitHub at each repository's queue cap, and hands
 // each evaluation of a pass that judges a repository to bot (Evaluator.OnEvaluation), which only
 // keeps it.
-func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor) *mergewindow.Evaluator {
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{
 		Pool:      pool,
 		GitHub:    gitHub,
-		Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+		Worker:    worker,
 		Repos:     repos,
 		QueueCaps: boot.MergeWindowQueueCaps,
 		Log:       slog.Default(),
@@ -44,8 +44,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 // App's client (mergebotgithub), which hold no write, and each issue's results the gate's own
 // answer at a pull request's head, the read the results route makes (api.GateReader on the API's
 // Deps). Its loop (mergebot.Bot.Run) reads GitHub outside the window's passes.
-func newMergeBot(modes mergebot.Modes, sizes mergebot.GroupSizes, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps) *mergebot.Bot {
-	gate := api.NewGateReader(deps)
+func newMergeBot(modes mergebot.Modes, sizes mergebot.GroupSizes, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client) *mergebot.Bot {
+	gate := api.NewGateReader(deps, worker)
 	return &mergebot.Bot{
 		Modes:      modes,
 		GroupSizes: sizes,

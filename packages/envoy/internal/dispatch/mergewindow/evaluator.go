@@ -823,7 +823,7 @@ func needsCarry(p PullRequest) bool {
 }
 
 // approvalPairs reads the head's conflict merges, the first approved boundary, and each
-// approval's suffix to Head, base being the head of p's own base branch (baseHeads). Complete
+// approval's suffix to Head, base being the head of p's own base branch (BaseHeads). Complete
 // ranges prove which merges a historical reviewer saw; the suffix's cleanliness separately
 // decides whether a standing approval can carry.
 func approvalPairs(p PullRequest, base string) []conflicts.ForwardMergePair {
@@ -850,12 +850,12 @@ func approvalPairs(p PullRequest, base string) []conflicts.ForwardMergePair {
 	return pairs
 }
 
-// baseHeads is, by name, each base branch whose head s knows: the default branch's, s.BaseSHA,
+// BaseHeads is, by name, each base branch whose head s knows: the default branch's, s.BaseSHA,
 // and the head branch of each layer a chain of s steps onto, its head, which layersByHeadRef pairs
 // as newWindow does. An approval carries across merges of its pull request's own base branch, so a
 // stacked layer's merges of the layer below it are read against that layer's head, not the
 // default branch's.
-func baseHeads(s Snapshot) map[string]string {
+func BaseHeads(s Snapshot) map[string]string {
 	layers := layersByHeadRef(s.PullRequests)
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
@@ -869,7 +869,7 @@ func baseHeads(s Snapshot) map[string]string {
 
 // carry obtains immutable Git proofs from the worker memo, but reads current account links for
 // every new input. It clones the loader's approval slices before applying derived Proof fields.
-// It asks each pull request's pairs at the head of its own base branch (baseHeads), one call for
+// It asks each pull request's pairs at the head of its own base branch (BaseHeads), one call for
 // each base, and asks nothing for a pull request whose base head s does not know
 // (proveBaseUnknown). An older worker that omits conflict merges supplies no proof. With no base
 // the worker is asked nothing and the pass is complete, as before the first repository read.
@@ -890,7 +890,7 @@ func (e *Evaluator) carry(workerCtx context.Context, end time.Time, repo, token 
 	// review is whether s's repository is in review mode: in check mode approval is the approval
 	// check alone, so no pull request needs approval proof and the worker is asked for none.
 	review := !s.ApprovalCheck.CheckMode(s.RequiredChecks)
-	heads := baseHeads(*s)
+	heads := BaseHeads(*s)
 	bases := make([]string, len(s.PullRequests))
 	unknown := make([]bool, len(s.PullRequests))
 	var keys []carryKey
@@ -1062,7 +1062,7 @@ func proveApprovals(p *PullRequest, merges []string, exact bool, answers map[con
 }
 
 // proveBaseUnknown proves p's approvals where the snapshot knows no head of p's base branch
-// (baseHeads), so no range to Head can be read at its base. An approval that needs one, at an
+// (BaseHeads), so no range to Head can be read at its base. An approval that needs one, at an
 // earlier commit or past a first approval at an earlier commit, is not ready, and its reason
 // names the branch. That holds until p is retargeted or one open pull request heads the branch,
 // so it is a refusal and no unread fact, which would let p hold lower pull requests. An approval

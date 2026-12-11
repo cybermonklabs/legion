@@ -20,11 +20,12 @@ const (
 // request #70 is open at headCommit, on a server whose GitHub answers check runs from github, and
 // the merge bot's GateReader on that server's Deps.
 type gateRig struct {
-	handler http.Handler
-	served  *server
-	gate    *GateReader
-	github  *ciEachHeadGitHub
-	issue   string
+	handler    http.Handler
+	served     *server
+	gate       *GateReader
+	github     *ciEachHeadGitHub
+	issue      string
+	repo, base string
 }
 
 func newGateRig(t *testing.T, verification string) gateRig {
@@ -35,7 +36,7 @@ func newGateRig(t *testing.T, verification string) gateRig {
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 	writeHead(t, database, "acme/widgets", 70, headCommit, "open", issue.Key)
-	return gateRig{handler: handler, served: served, gate: NewGateReader(served.deps), github: github, issue: issue.Key}
+	return gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
 }
 
 // pass records a pass of check at commit, and answers its id.
@@ -53,7 +54,7 @@ func (r gateRig) pass(t *testing.T, check, commit string) string {
 // answer of its issue at head.
 func (r gateRig) readinessAt(t *testing.T, head string) (mergebot.IssueResults, mergebot.Readiness) {
 	t.Helper()
-	results, err := r.gate.ResultsAt(t.Context(), r.issue, head)
+	results, err := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base)
 	if err != nil {
 		t.Fatalf("the gate's answer of %s at %s: %v", r.issue, head, err)
 	}
@@ -127,7 +128,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Run("a missing issue", func(t *testing.T) {
 		t.Parallel()
 		r := newGateRig(t, gateCheck)
-		if results, err := r.gate.ResultsAt(t.Context(), "GATE-404", headCommit); err == nil {
+		if results, err := r.gate.ResultsAt(t.Context(), "GATE-404", headCommit, r.repo, r.base); err == nil {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})

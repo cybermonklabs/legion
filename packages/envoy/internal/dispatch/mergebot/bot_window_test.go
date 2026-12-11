@@ -48,7 +48,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.Settle(1, w.head)
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
-		Results: func(_ context.Context, issue, head string) (mergebot.IssueResults, error) {
+		Results: func(_ context.Context, issue, head, _, _ string) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++

@@ -12,19 +12,20 @@ import (
 // current head.
 const CIOKCheck = "ci-ok"
 
-// IssueResults is what the caller read of one pull request's Dispatch issue: the acceptance and
-// before_merge results of the checks of its Verification document, which
-// GET /api/v1/issues/{key}/results answers (api.listCheckResults, from api.loadCheckResults over
-// the issue's Verification document). Read is whether the caller read them at all, and Failing
-// names each acceptance or before_merge check of the issue whose result does not pass, by the
-// block id its Verification document gives it. A pull request whose issue holds no such check,
-// and one with no Dispatch issue, has Read true and no failing check: there is nothing to fail.
-// The bot reads no result of an after_merge check, which cannot pass before the merge. The
-// group's record names no failing check: a block id is the issue's own, and the record answers
-// readers who may not see the issue.
+// IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
+// acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
+// Read means the reads succeeded, including a carry proof where needed. AcceptanceRequired means
+// the newest plan has an acceptance:owner step; AcceptancePassed means every such step's newest
+// run passed at this head or at a head admitted by the window's approval carry. A passed run
+// without its full end commit proves no head. No plan, or no such step, requires no acceptance.
+// Failing names each before_merge check whose pass does not stand at this head, by its block id.
+// A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
+// check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
 type IssueResults struct {
-	Read    bool
-	Failing []string
+	Read               bool
+	AcceptanceRequired bool
+	AcceptancePassed   bool
+	Failing            []string
 }
 
 // Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
@@ -75,8 +76,11 @@ type Readiness struct {
 //     Counting either as a required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults).
-//   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults) and
-//     pass (LeftOutIssueResultsNotPassed).
+//   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults). Every
+//     applicable acceptance:owner step passed at this head or one that the window's approval
+//     carry admits here (LeftOutIssueAcceptanceNotPassed otherwise). The bot uses that shared
+//     carry's rule, whatever it admits, not a second rule. No plan or no such step requires none.
+//     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, approval mergewindow.ApprovalCheck) Readiness {
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
@@ -128,6 +132,9 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	}
 	if !results.Read {
 		return notRead(LeftOutFactIssueResults)
+	}
+	if results.AcceptanceRequired && !results.AcceptancePassed {
+		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
 	}
 	if len(results.Failing) > 0 {
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
