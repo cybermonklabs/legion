@@ -911,7 +911,8 @@ async function theConstruction(
     .use(marksPlugins)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
-    // A text put in whole with a line break keeps every character, alike in every engine
+    // Keep line breaks of text inserted whole, put one-line input over selections across blocks
+    // or the whole document, and start a composition over the whole document at a caret
     .use(wholeTextInputPlugin)
     // Firefox puts text typed over a code block's last line before its newline
     .use(trailingNewlineInputPlugin)

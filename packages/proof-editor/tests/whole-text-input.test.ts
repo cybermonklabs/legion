@@ -1077,6 +1077,74 @@ function inPlaceOfPha(view: EditorView, text: string): PagePlace {
   return oneBlockHolding(view, `Al${text}`, `Al${text}`.length);
 }
 
+/**
+ * A restart before the first DOM read leaves `pha` selected inside `Alpha`. The tracker must
+ * stop following that selection: the read of `pa` offers only `p` over `ph` to `handleTextInput`,
+ * leaving the old `a` unmarked. The next read offers `paZ`, since the page still holds the first
+ * read's text without its authorship mark. Both reads use the typing path alone after the restart.
+ * Each row fails without its corresponding restart stop in `src/authored-tracker.ts`.
+ */
+for (const [how, restart] of [
+  [
+    "compositionstart restarts while ProseMirror still composes",
+    (view: EditorView) => {
+      expect(view.composing, "ProseMirror composes at the restart").toBe(true);
+      composeOnThePage(view, "compositionstart");
+    },
+  ],
+  [
+    "compositionupdate arrives while ProseMirror is not composing",
+    (view: EditorView) => {
+      // End before the first read; the update then starts ProseMirror composing again.
+      composeOnThePage(view, "compositionend");
+      expect(view.composing, "ProseMirror composes before the update").toBe(false);
+    },
+  ],
+] as const) {
+  test(`a composition of pa over pha inside Alpha whose ${how} marks each read through handleTextInput alone`, async () => {
+    await withMarksEditor("Alpha", async ({ view, ydoc }) => {
+      const { offered, reads } = await composeOver(
+        view,
+        overPha,
+        ["pa", "paZ"],
+        { first: inPlaceOfPha, next: atTheCaret },
+        "paZ",
+        (doc) => {
+          restart(view);
+          expect(view.state.doc, "the restart changes no document").toBe(doc);
+          expect(view.state.selection.eq(overPha(doc)), "pha stays selected").toBe(true);
+        }
+      );
+      const typed = [typedMark(view)];
+      const expected = charactersOf(
+        [
+          ["Al", false],
+          ["paZ", true],
+        ],
+        typed
+      );
+      expect(
+        reads.map((read) => read.characters),
+        "after each update's read"
+      ).toEqual([
+        charactersOf(
+          [
+            ["Al", false],
+            ["p", true],
+            ["a", false],
+          ],
+          typed
+        ),
+        expected,
+      ]);
+      expect(offered, "the texts ProseMirror offered handleTextInput").toEqual(["p", "paZ"]);
+      expect(blocks(view.state.doc)).toEqual([["paragraph", "AlpaZ"]]);
+      expect(markedCharacters(view.state.doc)).toEqual(expected);
+      expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
+    });
+  });
+}
+
 /** How the page edits the later update `pa\nMore` of a composition over `pha`, the update that
  *  holds the line break: the row's words for it, the page's edit given the text the update adds,
  *  and the text blocks the composition leaves and their characters, each marked as typed or not. */
@@ -1120,6 +1188,9 @@ const LATER_LINE_BREAKS: {
  * and puts `pa` back with no mark, so no character ends marked, as before. Where the page keeps
  * the line break in the paragraph's text, which ProseMirror reads as a space, that read is offered
  * to `handleTextInput` as `pa More`, all of which the typing path marks.
+ * These later-line-break rows are controls, not holders of the line-break stop: the composition's
+ * text matches no single block after a split, or no text read with its line break as a space, so
+ * `composedRange` returns null even without that stop.
  */
 for (const { how, next, paragraphs, characters } of LATER_LINE_BREAKS) {
   test(`a composition over pha inside Alpha whose later update holds a line break, which the page ${how}`, async () => {
@@ -1201,6 +1272,8 @@ const FIRST_LINE_BREAKS: {
  * past its line break would mark `pa` at the composition's start. Where the page splits the block
  * at the line break, the read of `pa\nMore` replaces the paragraph with two, which reaches no
  * `handleTextInput`.
+ * Only the first row holds the line-break stop: its next update is one line and can match the
+ * block's text again. The split-block row is a control, since no single block holds `pa\nMore`.
  */
 for (const { how, updates, edits, ended, firstRead, paragraphs } of FIRST_LINE_BREAKS) {
   test(`a composition over pha inside Alpha whose first update holds a line break, which the page ${how}, marks no character`, async () => {

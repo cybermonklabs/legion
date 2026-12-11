@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { isPendingPictureAddress } from "@legion/contracts";
 import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
-import { Plugin } from "@milkdown/kit/prose/state";
+import { AllSelection, Plugin } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yUndoPluginKey } from "y-prosemirror";
 import type { FileInsertion } from "../src/lib";
@@ -122,12 +122,29 @@ test("A4: the default has no host, and clearing a host turns Insert off again", 
 });
 
 for (const access of ["comment", "read"] as const) {
-  test(`${access} access hides Insert`, async () => {
+  test(`A4b/P25: ${access} access hides Insert and refuses typing`, async () => {
     await inEmptyLine(({ handle, view }) => {
       expect(control(view, "Insert")).not.toBeNull();
       handle.setAccess(access);
       expect(control(view, "Insert")).toBeNull();
       expect(menu(view)).toBeNull();
+      // The browser refuses typing at this root; custom DOM handlers must refuse edits too.
+      expect(view.dom.getAttribute("contenteditable")).toBe("false");
+      const before = view.state.doc;
+      const input = new window.InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        data: "/\nx",
+        inputType: "insertText",
+      });
+      view.dom.dispatchEvent(input);
+      expect(view.state.doc === before, "the insertText leaves the document unchanged").toBe(true);
+      expect(input.defaultPrevented).toBe(false);
+      view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+      view.dom.dispatchEvent(new window.CompositionEvent("compositionstart", { bubbles: true }));
+      expect(view.state.doc === before, "the compositionstart leaves the document unchanged").toBe(
+        true
+      );
     });
   });
 }

@@ -244,6 +244,8 @@ export const wholeTextInputPlugin = $prose(
       props: {
         handleDOMEvents: {
           beforeinput(view, event) {
+            // Custom DOM handlers run even when the view is not editable.
+            if (!view.editable) return false;
             const { data } = event;
             if (view.composing || event.inputType !== "insertText" || !data) return false;
             const { selection } = view.state;
@@ -272,6 +274,8 @@ export const wholeTextInputPlugin = $prose(
           // page's reading of the whole document, a text selection, in place of deleting it.
           // Deleting the whole document here first starts that composition at a caret too.
           compositionstart(view) {
+            // Custom DOM handlers run even when the view is not editable.
+            if (!view.editable) return false;
             if (!view.composing && view.state.selection instanceof AllSelection)
               view.dispatch(view.state.tr.deleteSelection());
             return false;

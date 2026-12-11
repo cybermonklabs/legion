@@ -927,7 +927,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +886,115 @@ export async function createProofEditor(
+@@ -304,49 +886,116 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -962,7 +962,8 @@
      .use(marksPlugins)
      // Allow Backspace to delete empty table rows
      .use(tableKeyboardPlugin)
-+    // A text put in whole with a line break keeps every character, alike in every engine
++    // Keep line breaks of text inserted whole, put one-line input over selections across blocks
++    // or the whole document, and start a composition over the whole document at a caret
 +    .use(wholeTextInputPlugin)
 +    // Firefox puts text typed over a code block's last line before its newline
 +    .use(trailingNewlineInputPlugin)
@@ -1054,7 +1055,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1002,218 @@ export async function createProofEditor(
+@@ -354,91 +1003,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1316,7 +1317,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1223,147 @@ export async function createProofEditor(
+@@ -448,16 +1224,147 @@ export async function createProofEditor(
        }
        return null;
      },
