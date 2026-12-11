@@ -179,6 +179,7 @@ A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
+Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
 They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
