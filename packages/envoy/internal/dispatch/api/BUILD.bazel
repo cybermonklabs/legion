@@ -1232,7 +1232,6 @@ go_test(
         "going_answer_test.go",
         "going_blocks_test.go",
         "going_capability_test.go",
-        "going_catalogue_description_test.go",
         "going_catalogue_test.go",
         "going_conditions_test.go",
         "going_decision_test.go",
