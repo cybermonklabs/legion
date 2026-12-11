@@ -205,8 +205,9 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (string, st
 	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
 		(*hook)(artifactID)
 	}
-	// The state outlives the room, so an evicted or failed room's owed updates
-	// still keep the document off this path.
+	// The document's roomState, which counts the room's pendingUpdates and durableAppends,
+	// outlives the room while either count is above zero (unusedLocked), so an evicted or failed
+	// room's owed updates still keep the document off this path.
 	if s.hasPendingUpdates(artifactID) || s.hasDurableAppend(artifactID) {
 		return "", "", nil, false, nil
 	}

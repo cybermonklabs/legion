@@ -725,11 +725,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // it is the caller's own, which it holds already - the version it just wrote or queued - so only
 // the earlier version is read, and that version is a stored one by construction: the version of a
 // review NewestReview read from artifact_reviews, or the version an open approval request names
-// for a settlement's move (MoveApprovalAsk). One read takes the stored text's stamp, and the text
-// itself only where its size is markdown's (octet_length, which reads a stored text's size without
-// decompressing it) or where it may spell its tree otherwise than this build does in markdown's
-// grammar (pmdoc.MaySpellOtherwise): another renderer version stored it or none stamped it, or
-// markdown is of the other grammar than this renderer version's stamp reads a stored text in
+// for a settlement's move (MoveApprovalAsk). One keyed read takes the stored text and its stamp
 // (readVersionText). A version this renderer version wrote is read only for a text of its size or
 // grammar, so the write of any other text reads no document, and the version of another renderer
 // version or grammar is parsed and rendered only once its bytes or grammar are not markdown's. It
