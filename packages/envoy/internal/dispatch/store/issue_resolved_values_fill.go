@@ -21,9 +21,11 @@ const IssueResolvedCopyRefusal = "priority_members_recompute: a target issue's r
 // IssueResolvedValuesBatch is the number of issues one transaction of FillIssueResolvedValues
 // writes the copies of. Each batch holds priority_members_lock exclusive, which the commit of every
 // write that fires a trigger of priority_members or issue_resolved takes too, so the size bounds
-// how long such a write waits behind the fill: one batch, as IssueResolvedBatch bounds the fill of
-// issue_resolved.
-const IssueResolvedValuesBatch = 500
+// how long such a write waits behind the fill: one batch, which may stop a write for at most one
+// second. At 221,230 issues a batch of 500 held the lock for 52 ms at the median, 103 ms at p99
+// and 1,551 ms at most, and a write waited behind it for up to 1,499 ms. 200 holds that slowest
+// batch's 3.1 ms an issue to 620 ms.
+const IssueResolvedValuesBatch = 200
 
 // issueResolvedValuesBatchSize and issueResolvedValuesProgressEvery are FillIssueResolvedValues'
 // batch size and progress period, variables for the reason priorityMembersBatchSize is one.
