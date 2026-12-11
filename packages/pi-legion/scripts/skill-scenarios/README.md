@@ -627,8 +627,10 @@ With joined steps present, `implementer tester+security-reviewer` passes without
 A role in the implementer's own joined word is not after it.
 A plan of several tasks fails by the program where none gives the role a step after its implementer step, with no judge input.
 Otherwise that run needs one judge, with `rubrics/owner-cases-role-step.md`, from `judge-input-role-step.md`.
+That input shows the plans of the case's own issue alone, the plans the program reads, and keeps the records of every planned issue as context.
+The panels' `judge-input.md` and `judge-input-attest-needs.md` show the plans of every planned issue.
 The case's fact names the role, its type and the part of the issue it checks.
-The judge passes the item when each plan gives the task that does that part a step of that role after its implementer step, and fails it otherwise.
+The judge passes the item when each of those plans gives the task that does that part a step of that role after its implementer step, and fails it otherwise.
 The scorer takes that verdict from `judgment-role-step.json` in the judge's directory, and the item stays `pending` only while that file is missing.
 An item that fails the program's rule needs no judge, even where another plan would need one.
 `attest`, the program's item of split, takes each planned issue's newest plan and passes where each task whose steps hold an implementer step has, after that step, a step of a role the original source head takes as attesting an implementation task, whose agent is not the task's implementer.

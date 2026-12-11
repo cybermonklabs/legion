@@ -400,6 +400,60 @@ test("an --issues file that gives the claim's issue another phase or tree is ref
   expect(tree.stderr).toContain(worldIssueKey(7));
 });
 
+/** A file of the command line the stand-in cannot read or decode: the option that names it (or
+ *  `boot token file`), the text the file holds (none: the file is missing), and the words that name
+ *  it after the claim. */
+const UNREADABLE: readonly {
+  readonly what: string;
+  readonly option: string;
+  readonly text?: string;
+  readonly args: (file: string) => string[];
+}[] = [
+  { what: "a missing --roles file", option: "--roles", args: (file) => ["--roles", file] },
+  {
+    what: "a --roles file of malformed JSON",
+    option: "--roles",
+    text: "[{",
+    args: (file) => ["--roles", file],
+  },
+  {
+    what: "a --roles file that holds no role list",
+    option: "--roles",
+    text: JSON.stringify([
+      { name: "security-reviewer", type: "audit", promptFile: "/roles/security-reviewer.md" },
+    ]),
+    args: (file) => ["--roles", file],
+  },
+  { what: "a missing --issues file", option: "--issues", args: (file) => ["--issues", file] },
+  { what: "a missing --label checkout", option: "--label", args: (file) => ["--label", file] },
+  {
+    what: "a missing --dispatch token file",
+    option: "--dispatch",
+    args: (file) => ["--dispatch", "http://127.0.0.1:9", file],
+  },
+  { what: "a missing boot token file", option: "boot token file", args: () => [] },
+];
+
+// Catches: a file of the command line that the stand-in cannot read or decode thrown out of it
+// (exit 1, a stack trace) in place of the refusal every such file gets: exit 2, naming the option
+// and the file, before it listens. A --roles file that is missing, holds malformed JSON or holds
+// no role list, and a missing boot token file, were thrown.
+for (const row of UNREADABLE)
+  test(`${row.what} is refused with exit 2 before the stand-in listens, naming "${row.option}" and the file`, () => {
+    const dir = freshDir();
+    const file = path.join(dir, "input");
+    if (row.text !== undefined) writeFileSync(file, row.text);
+    const result = refused(
+      dir,
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "implementing", ...row.args(file)],
+      row.option === "boot token file" ? file : undefined
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(row.option);
+    expect(result.stderr).toContain(file);
+    expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
+  });
+
 // Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
 // gates/register answered 404, answered with something other than {}, or logged without its body,
 // a refused one included.

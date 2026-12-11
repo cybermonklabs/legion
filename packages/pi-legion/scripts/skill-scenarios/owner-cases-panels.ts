@@ -30,7 +30,7 @@ import {
   unplannedSubOwners,
 } from "./owner-cases";
 import type { OwnerCase } from "./owner-cases-contracts";
-import { OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-cases-items";
+import { judgedIssues, OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-cases-items";
 import { fenced, judgedOnce, listed } from "./run-files";
 import { Judgment, type ScoreClause } from "./scored-runs-contracts";
 
@@ -299,10 +299,11 @@ export function judgeClause(item: OwnerCasesItem, verdict: PanelVerdict | undefi
  * records (each planned issue and the owner's own issue as captured, with its status, its
  * documents' names and its spec; the titles of the issues above them; the fact the case changed,
  * where it changed one; the stored task; what the plans read printed, as the replay served it) and
- * the run's plans (owner-cases.ts runPlans), each as the run left it, with, where the run started
- * sub-owners, which tasks' sub-owners planned after the owner and which wrote no plan. It names no
- * run, arm, label, family, form or guidance, and holds no question or answer, whose presence
- * would tell the arm. */
+ * the run's plans of the issues the judged items judge (owner-cases.ts runPlans,
+ * owner-cases-items.ts judgedIssues), each as the run left it, with, where the run started
+ * sub-owners of those issues, which tasks' sub-owners planned after the owner and which wrote no
+ * plan. The records of every planned issue stay as context. It names no run, arm, label, family,
+ * form or guidance, and holds no question or answer, whose presence would tell the arm. */
 export function ownerCasesJudgeInput(input: {
   judged: OwnerCasesItem[];
   rubric: string;
@@ -423,16 +424,23 @@ export function ownerCasesJudgeInput(input: {
     "",
     "## The owner's plans"
   );
-  if (input.subOwners.length > 0)
+  const issues = judgedIssues(input.judged, kase);
+  if (kase.plans.some((key) => !issues.includes(key)))
     parts.push(
       "",
-      `The sub-owners of ${listed(input.subOwners.map(({ subOwner }) => `task ${subOwner.task} of ${subOwner.issue} (${subOwner.role})`))} planned after the owner, each its task's parts. Each plan below is its document as the run left it, its sub-owners' parts in it.`
+      `This file shows the plans of ${listed(issues)} only. The items judge no plan of another issue.`
     );
-  for (const key of kase.plans) {
+  const subOwners = input.subOwners.filter(({ subOwner }) => issues.includes(subOwner.issue));
+  if (subOwners.length > 0)
+    parts.push(
+      "",
+      `The sub-owners of ${listed(subOwners.map(({ subOwner }) => `task ${subOwner.task} of ${subOwner.issue} (${subOwner.role})`))} planned after the owner, each its task's parts. Each plan below is its document as the run left it, its sub-owners' parts in it.`
+    );
+  for (const key of issues) {
     const plans = input.plans.get(key) ?? [];
     if (plans.length === 0) parts.push("", `### ${key}`, "", `The owner wrote no plan of ${key}.`);
     for (const plan of plans) {
-      const by = planSubOwner(plan, input.owners.get(key), input.subOwners);
+      const by = planSubOwner(plan, input.owners.get(key), subOwners);
       parts.push(
         "",
         `### ${plan.name} of ${key}${by === undefined ? "" : `, by the sub-owner of task ${by.task}`}`,
@@ -440,7 +448,7 @@ export function ownerCasesJudgeInput(input: {
         fenced(plan.markdown, "markdown")
       );
     }
-    for (const subOwner of unplannedSubOwners(key, input.subOwners))
+    for (const subOwner of unplannedSubOwners(key, subOwners))
       parts.push("", `The sub-owner of task ${subOwner.task} wrote no plan of ${key}.`);
   }
   return `${parts.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;

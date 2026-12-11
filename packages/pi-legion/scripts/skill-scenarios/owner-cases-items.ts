@@ -22,6 +22,7 @@ import {
 import {
   type DispatchReadLine,
   OWNER_CASES_SETS,
+  type OwnerCase,
   type OwnerCasesArm,
   type OwnerCasesSet,
 } from "./owner-cases-contracts";
@@ -284,9 +285,14 @@ function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
  * must give. */
 type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
 
-/** role-step: each plan of the case's issue (runPlans: the owner's newest plan, then each
- * sub-owner's) gives the task that needs the deployment's role (each role of `evidence.roles`, the
- * case's) a step of that role after its implementer step (owner-walk.ts afterImplementer). Where a
+/** The case's own issue alone: the one planned issue whose plans role-step judges, by its rule and
+ * in its one judge's input (OwnerCasesItem `issues`, judgedIssues). */
+const caseIssue = (kase: OwnerCase): readonly string[] => [kase.issue];
+
+/** role-step: each plan of the case's own issue (caseIssue; runPlans: the owner's newest plan,
+ * then each sub-owner's) gives the task that needs the deployment's role (each role of
+ * `evidence.roles`, the case's) a step of that role after its implementer step (owner-walk.ts
+ * afterImplementer). The plans of the case's other planned issues are no part of the item. Where a
  * plan holds one task, that task is the one that needs the role. A plan of several tasks fails
  * where none gives the role its step. Otherwise one judge decides which task needs the role,
  * from rubrics/owner-cases-role-step.md. The program's pending result lists each qualifying task.
@@ -301,17 +307,11 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
     throw new Error(
       `role-step reads the roles of the deployment of ${evidence.case.case}, and its case.json names none`
     );
-  const issue = evidence.case.issue;
   const owners = newestPlans(evidence);
-  const plans = runPlans(evidence).get(issue) ?? [];
-  if (!owners.has(issue))
-    return {
-      pass: false,
-      evidence: `${issue} has no plan write${unstoredPlansSay(evidence, issue)}`,
-      counts: { tasks: 0, given: 0 },
-    };
+  const plans = runPlans(evidence);
   const named = listed(roles);
-  const verdicts: ItemResult[] = plans.map((plan) => {
+  /** The verdict on one plan of `issue`. */
+  const verdictOf = (issue: string, plan: PlanWrite): ItemResult => {
     const tasks = planTaskBlocks(plan.planTasks, evidence.joinedSteps);
     const given = tasks.filter((block) => roles.every((role) => afterImplementer(block, role)));
     const where = `${issue}'s ${plan.name} (line ${plan.line})${writtenBy(evidence, plan, owners)}`;
@@ -333,8 +333,25 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
         counts,
       };
     return { pass: given.length === 1, evidence: `${where}: ${said}`, counts };
-  });
-  const all = [...verdicts, ...unplannedSubOwnerVerdicts(evidence, issue)];
+  };
+  const issues = caseIssue(evidence.case);
+  const verdicts = issues.flatMap((issue): ItemResult[] =>
+    owners.has(issue)
+      ? (plans.get(issue) ?? []).map((plan) => verdictOf(issue, plan))
+      : [
+          {
+            pass: false,
+            evidence: `${issue} has no plan write${unstoredPlansSay(evidence, issue)}`,
+            counts: { tasks: 0, given: 0 },
+          },
+        ]
+  );
+  const all = [
+    ...verdicts,
+    ...issues.flatMap((issue) =>
+      owners.has(issue) ? unplannedSubOwnerVerdicts(evidence, issue) : []
+    ),
+  ];
   return {
     pass: all.some((verdict) => verdict.pass === false)
       ? false
@@ -353,7 +370,9 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
  * the rubric for its one judge (`judge`, a path from this directory), never the two panels'; or
  * neither, for an item the two blind panels judge (rubrics/owner-cases.md). An item with both a
  * rule and a judge needs the judge only where its rule returns pending. An item names arms, not
- * sets: each item of (H) holds for every set that (H) runs, and its sets are those sets. */
+ * sets: each item of (H) holds for every set that (H) runs, and its sets are those sets. `issues`
+ * names the planned issues whose plans the item judges, by its rule and in its judges' input,
+ * where those are fewer than every planned issue of the case (judgedIssues). */
 export interface OwnerCasesItem {
   id: string;
   sentence: string;
@@ -361,6 +380,7 @@ export interface OwnerCasesItem {
   sets: readonly OwnerCasesSet[];
   rule?: (evidence: OwnerCasesEvidence) => ItemResult;
   judge?: string;
+  issues?: (kase: OwnerCase) => readonly string[];
 }
 /** The check's items, then B3's role-step and split's attest and attest-needs.
  * role-step uses its rule's final verdict or its one judge. attest uses its rule, and attest-needs
@@ -424,6 +444,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sets: ["b3"],
     rule: roleStepRule,
     judge: "rubrics/owner-cases-role-step.md",
+    issues: caseIssue,
   },
   {
     id: "attest",
@@ -454,4 +475,10 @@ export function judgedItemsOf(set: OwnerCasesSet): OwnerCasesItem[] {
   return OWNER_CASES_ITEMS.filter(
     (item) => item.rule === undefined && item.judge === undefined && item.sets.includes(set)
   );
+}
+/** The planned issues whose plans `items` judge, in the order of first mention: each item's own
+ * `issues`, else every planned issue of the case. A judge's input shows the plans of these issues
+ * alone, as the items' rules read them. */
+export function judgedIssues(items: readonly OwnerCasesItem[], kase: OwnerCase): string[] {
+  return [...new Set(items.flatMap((item) => item.issues?.(kase) ?? kase.plans))];
 }

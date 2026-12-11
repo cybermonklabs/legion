@@ -84,10 +84,15 @@ export async function withStandin(
   }
 }
 
-/** The stand-in's exit and stderr for a command line it must refuse before it listens. */
-export function refused(dir: string, args: readonly string[]): { code: number; stderr: string } {
-  const bootFile = path.join(dir, "boot");
-  writeFileSync(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
+/** The stand-in's exit and stderr for a command line it must refuse before it listens, with `boot`
+ *  as its boot token file, else a fresh one that holds a token. */
+export function refused(
+  dir: string,
+  args: readonly string[],
+  boot?: string
+): { code: number; stderr: string } {
+  const bootFile = boot ?? path.join(dir, "boot");
+  if (boot === undefined) writeFileSync(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
   const result = Bun.spawnSync(
     [process.execPath, STANDIN, "0", path.join(dir, "daemon.log"), bootFile, ...args],
     { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 50_000 }

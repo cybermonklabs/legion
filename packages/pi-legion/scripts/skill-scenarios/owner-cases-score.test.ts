@@ -3479,6 +3479,64 @@ describe("B3", () => {
       }
     });
   }
+
+  // Catches: role-step's one judge given the plans of the case's other planned issues, or their
+  // missing plans and their sub-owners, whose lack of the role fails a plan of the case's own issue
+  // that the program's rule sends to the judge; or the panels' input narrowed with it.
+  test("role-step's judge input shows the plans of the case's own issue alone, and the panels' input every planned issue's", () => {
+    const entry = B3_LIST.find((each) => each.case === "infra6579b3");
+    if (entry === undefined) throw new Error("the tests' list of B3 holds no infra6579b3");
+    expect(entry.plans).toEqual(expect.arrayContaining(["INFRA-6579", "INFRA-6580", "INFRA-6582"]));
+    const runs = mapRuns();
+    const own =
+      planOf("implementer security-reviewer", "Check the broker's refusals.") +
+      '\n:::plan_task{#logs steps="implementer reviewer"}\nRecord the broker calls.\n:::\n';
+    const other = planOf("implementer reviewer", "MARK-OTHER Move the audit log.");
+    const run = plant(runs, {
+      case: "infra6579b3",
+      entry,
+      arm: "h",
+      roles: ROLES,
+      fact: "The deployment defines one role more than Legion's own, security-reviewer, of the type review, which checks the secrets broker's refusals that INFRA-6579 changes.",
+      source: LabelFeatures.parse({
+        ...ROLES_FEATURES_FIXTURE,
+        features: {
+          ...ROLES_FEATURES_FIXTURE.features,
+          subOwners: LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features.subOwners,
+        },
+      }),
+      // A sub-owner of the other issue that wrote no plan of it.
+      subOwners: [
+        {
+          issue: "INFRA-6580",
+          task: "audit",
+          role: "architect",
+          session: "0d6f1c2e-3b4a-4c5d-8e6f-000000006580",
+          dir: "sub-owners/INFRA-6580/audit",
+          writesFrom: 3,
+          exit: "0",
+        },
+      ],
+      events: [{ read: plansRoute }, { plan: own }, { plan: other, issue: "INFRA-6580" }],
+    });
+    expect(score("runs", runs, "--run", run.name)).toMatchObject({ code: 0, stderr: "" });
+    expect(clauseOf(roleRow(run).clauses, "role-step")).toMatchObject({
+      pass: "pending",
+      counts: { judged: 0 },
+    });
+    /** The plans a judge's input FILE shows: the part after its plans' heading. */
+    const plansIn = (file: string) => {
+      const input = readFileSync(path.join(run.dir, file), "utf8");
+      return input.slice(input.indexOf("## The owner's plans"));
+    };
+    const judged = plansIn("judge-input-role-step.md");
+    expect(judged).toContain(own.trim());
+    for (const absent of ["MARK-OTHER", "INFRA-6580", "INFRA-6582", "task audit"])
+      expect(judged).not.toContain(absent);
+    const panelled = plansIn("judge-input.md");
+    for (const present of [own.trim(), other.trim(), "INFRA-6582", "task audit"])
+      expect(panelled).toContain(present);
+  });
 });
 
 describe("split", () => {
