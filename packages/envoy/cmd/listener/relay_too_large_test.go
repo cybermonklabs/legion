@@ -65,9 +65,8 @@ func storeSized(t *testing.T, rig *relayRig, subject string, size int) (contract
 // subject once a first message has reached the session whole (the row's control: a session that
 // received nothing cannot pass it).
 //
-// That message is the largest the stream takes under no message id. The listener's own checks took
-// it before they counted the relay's headers (bus.RelayFrameHeaderBytes), and no route takes it
-// now, so it is stored by a publish of the stream's own. It stands for a message one of this
+// That message is the largest the stream takes under no message id. No route takes it, so it is
+// stored by a publish of the stream's own. It stands for a message one of this
 // build's writes held to the stream's bound alone still stores (bus.RelayFrameHeaderBytes names
 // them), for one an older build stored, and for one stored under a max payload the server has
 // since lowered.
