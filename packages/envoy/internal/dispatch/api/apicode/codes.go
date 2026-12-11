@@ -470,8 +470,9 @@ var (
 	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
 	// which /api/v1 answers under the same name, and of the version a Define body names
 	// (definitions.go) in both.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
+	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
+	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2

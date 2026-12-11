@@ -30,6 +30,10 @@ Anchored comment and decision cards keep their wanted positions beside the docum
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
 
+While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
+A table's sideways scroll, a selection and a link's focus in that text survive such a redraw while the card's nodes stay in place in the page, with no removal and reinsertion; the page does not promise to keep them through a redraw that moves those nodes.
+A decision whose text changed is drawn with its new text.
+
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
 
@@ -381,6 +385,54 @@ The git subprocesses that read `commit` and `dirty` ignore every inherited `GIT_
 A run at `production` or `production-10x` goes as a Job of the cluster's builds namespace, never in an issue pod, with the same command and counts: such a run beside other work in a pod's shared memory can end every process of the pod.
 A run in an issue pod is for `ci` and `empty` alone.
 
+### Seeding a named shape
+
+`dispatch-seed --counts <file>` seeds one named shape in place of the default data set.
+`bun run shapes:counts -- --shape <ci|production|production-10x|empty> --out <file>` writes its resolved counts from `e2e/shapes.ts`.
+The seed decodes the file strictly and refuses a field it does not name.
+`--counts` takes no `--scale` and no `--profile`, and it refuses a database that already holds a row, as the default data set does.
+From the repository root:
+
+```sh
+cd packages/envoy
+go run ./cmd/dispatch-seed --database-url <url> --counts <file> [--subjects <file>] [--no-migrate]
+```
+
+The shape holds two people, `alice` (the reader) and `bob`; project `SHAPE` with `project_issues` issues whose default assignee is `bob`, among them the subject issue A (`SHAPE-1`) and `SHAPE-2`; and project `MARK` with one issue, which no measured page shows.
+A's spec is `subject_issue.spec_bytes` bytes of markdown with `subject_issue.block_asks` question blocks.
+It is written through the document service as an issue's create writes it (`docs.New`, `Join`, `SeedText`, `QueueVersion`, `IndexDocumentReferences`), so it carries its document state and reads back whole, which the documents of the default data set do not (`packages/envoy/cmd/dispatch/README.md`).
+The service then settles it at once, so the question blocks are asks, and the block index tick (`ReconcileBlockIndex`) drains what that leaves owed.
+A holds `subject_issue.comments` comments by `alice` and `bob` in turn, `subject_issue.candidates` of them with a `#` candidate in the rule of `commentBody` in `e2e/question-map-load.e2e.ts`, one comment that holds a GitHub issue URL alone, which the page draws as a card, and a link to one pull request.
+The next comment without a candidate cites `SHAPE-3`, or `SHAPE-2` where `SHAPE` has two issues, so the issue page reads that issue's summary as it loads.
+Where `SHAPE` has a third issue no comment of A cites `SHAPE-2`, so the measure's own comment that cites it adds a reference the page did not hold.
+A holds `subject_issue.asks` open asks, which wait on `bob`.
+`other_open_asks` more open asks are on other issues of `SHAPE`, and the first `reader_waiting_asks` of those, at most `other_open_asks`, are handed to `alice`, so the Inbox read answers `inbox_open_asks` rows.
+No other issue of the shape holds a document.
+Every row goes through the writers and the server's own indexers of the default data set, every event is already published, and the owed work is settled as the default data set's is.
+The rows the document service writes carry the database's clock and the ids it mints for A's block asks, which two seeds of one counts file do not share.
+Every other row is the same in both.
+The roster is no table of Dispatch: its `roster_agents` session ids go in the subjects file, for the measure to write into the fake Envoy listener.
+`--subjects <file>` writes that file as JSON: the reader's and the other person's logins (`reader`, `other_person`), the keys of the two projects (`project`, `marker_project`), the issue keys (`subject_issue`, `second_issue`, `marker_issue`), the spec's slug, artifact id and block ids (`spec_slug`, `spec_artifact_id`, `block_ids`), the id of A's first open ask (`subject_ask_id`), A's pull request and the URL of its card comment (`pull_request_url`, `github_card_url`), and the roster's session ids (`roster_sessions`, UUIDs).
+At the `empty` shape the command migrates the database and writes no row, and the subjects file holds `"empty": true` with every other field empty.
+
+### Publishing an event for a measurement
+
+With `DISPATCH_TEST_HOOKS=1`, `POST /api/v1/events/_test/publish` takes `{type, issue?, project?, payload, actor?}` and appends one event through the server's own event write.
+It accepts any type of `DISPATCH_EVENT_TYPES` and answers `{id, seq, type}`, so a browser test can make an event of a type that no single write of the harness makes.
+The event log and the live feed carry it as they carry any event of that type.
+The hook accepts a cookie, trusted header or bearer, and `actor` names the session a bearer that proves none writes as, as on every write.
+It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner.
+The server embeds `packages/contracts/schemas/dispatch-event-payloads.schema.json` and reads `payload` with its type's contract.
+It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.
+An ask event's `id` is a uuid, and every ask event but `ask.opened` names an ask that an event of the log already opens.
+Each read of an ask event reads the ask's first event, so the hook refuses any other with `400 EVENT_PAYLOAD_INPUT`, naming the id, while an `ask.opened` may open an ask that no row holds.
+It changes no row but the event, the owner's event bookkeeping that the event's insert writes (an issue's `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, and a project's `last_seq` alone) and the display trees the server stores for the event's texts.
+It writes on the process the call reached alone and notifies no other process, since every process carries an event of the shared log to its own sockets.
+The browser suite's two-process proxy sends it to one process (`e2e/round-robin-proxy.ts`).
+The hook also answers at `POST /api/v2/_test/events/publish`, and its `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`).
+Neither path is mounted without `DISPATCH_TEST_HOOKS=1`.
+Leave the flag unset in every real deployment.
+
 ## Local instance
 
 `bun run dispatch:local`, from the repository root or from this package, brings up a seeded Dispatch signed in as a person, to prove a change to a surface only a human acts on (the Inbox and its snooze, the Agents page and its direct messages, a broadcast) with no production step.
@@ -483,7 +535,8 @@ their HTTP answers are recorded as every stubbed row's are, and the document and
 Before the next width, the row moves the pointer to the viewport origin so a resize does not open a link preview at the previous click's position.
 The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds its licence), the faces CI resolves for them:
 the root's `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows) in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams' `JetBrains Mono` in DejaVu Sans Mono.
-A reading fails if any of them does not load.
+A reading fails if a face its page draws does not load, if the sheet that declares them never reached the page, or if the root's `Inter` text is not drawn in DejaVu Sans;
+it loads no face its page does not draw.
 The rows run in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed case, and holds the instrument to reporting the one and not the other.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at 360 and 1280 px, and each issue tab whole inside its list and the viewport.

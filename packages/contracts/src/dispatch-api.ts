@@ -11,15 +11,16 @@
  * changes them too: among them, `.github/scripts/check-plugin-names.sh` lists
  * `dispatch-api-search.ts`, and in `packages/envoy`
  * `internal/dispatch/outbox/expects_reply_never_false_test.go` globs `dispatch-api*.ts` for the
- * `DispatchEvent` union and a comment of `internal/dispatch/model/display_tree.go` names
+ * `DispatchEvent` union and a comment of `internal/dispatch/displaymodel/display_tree.go` names
  * `dispatch-api-core.ts`.
  *
  * The wire shapes are generated from the Go route table through `schemas/dispatch-openapi.json`:
  * `dispatch-api.generated.ts` is the one definition of every HTTP request and response body of
- * that table, and this file re-exports it whole. That module is rendered by every `bun install`
- * and committed nowhere (`scripts/gen-api.ts`), and it declares types alone, so it is re-exported
- * with `export type *`: Bun and every bundler erase the line, and only a type check reads the
- * module. What the route table does not hold is written by hand, one module per area:
+ * that table, and this file re-exports it whole. That module is rendered by `scripts/gen-api.ts`,
+ * explicitly in CI and by the root postinstall in development, and committed nowhere. It declares
+ * types alone, so it is re-exported with `export type *`: Bun and every bundler erase the line,
+ * and only a type check reads the module. What the route table does not hold is written by hand,
+ * one module per area:
  *   - the Dispatch event payloads and the event envelope, which travel the message bus;
  *   - the `GET /ws/live` socket's frames, a route the table does not carry, held against Go by
  *     `fixtures/live/` and the server's `delivery_live_diff_test.go`;
@@ -74,6 +75,8 @@ export * from "./dispatch-api-documents";
 export * from "./dispatch-api-event-payload-contracts";
 export * from "./dispatch-api-events";
 export * from "./dispatch-api-graph";
+export * from "./dispatch-api-history";
+export * from "./dispatch-api-history-absent";
 export * from "./dispatch-api-inbox";
 export * from "./dispatch-api-issues";
 export * from "./dispatch-api-limits";

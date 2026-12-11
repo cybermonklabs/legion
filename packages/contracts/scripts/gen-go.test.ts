@@ -30,6 +30,10 @@ const eventPayloadsOutputs = [
   resolve(import.meta.dir, "../schemas/dispatch-event-payloads.schema.json"),
   resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_event_payloads_generated.go"),
 ];
+const historicalTreeShapesOutput = resolve(
+  import.meta.dir,
+  "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
+);
 // Every file the generator writes, so a copy of the whole set is checked and only the hand-edit
 // below is stale.
 const generated = [
@@ -41,6 +45,7 @@ const generated = [
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   ...eventPayloadsOutputs,
+  historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
