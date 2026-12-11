@@ -8,7 +8,7 @@
   `--commit` names the commit the Job checks out from GitHub, which it builds as it is, with the tip of `main` merged into it in the Job's own clone (`--merge-main`), or as a negative control (`--base <commit>`), as [The tree](#the-tree) says.
   The Job downloads Go and Bun as that tree pins them ([The toolchain](#the-toolchain)), builds what the harness reads, runs the spec, and writes its report directory as one tarball, `<prefix>/<run>/report.tgz` under `--out`, with the pod's own credential ([What the Job runs](#what-the-job-runs));
   the script reads it back from there with its own credential, since the worker deletes the Job's pods seconds after the Job ends, prints each row's errors and attachments, one `PASS` or `FAIL` line for each row and `PLAYWRIGHT EXIT STATUS: <n>`, and exits with Playwright's exit status, 0 only when every row passed ([What it prints](#what-it-prints)).
-  Needs a pod whose credential may create and delete a Job on the cluster that takes it (`kubectl -n <namespace> auth can-i create jobs` and `auth can-i delete jobs` answer `yes`, with `--kubeconfig` where that cluster is not the pod's own), `kubectl`, `curl`, `jq` and `tar`, a Cloud Storage prefix both the Job's pod and this pod may write and read (`--out`), the browser CI image by digest (`--image`, the digest the `alone` job of `.github/workflows/dispatch-browser.yaml` runs), and the deployment's namespace, compute class, storage class, labels and annotations (`--namespace`, `--node-selector`, `--storage-class`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
+  Needs a pod whose credential may create and delete a Job on the cluster that takes it (`kubectl -n <namespace> auth can-i create jobs` and `auth can-i delete jobs` answer `yes`, with `--kubeconfig` where that cluster is not the pod's own), `kubectl`, `curl`, `jq`, `tar` and `gzip`, a Cloud Storage prefix both the Job's pod and this pod may write and read (`--out`), the browser CI image by digest (`--image`, the digest the `alone` job of `.github/workflows/dispatch-browser.yaml` runs), and the deployment's namespace, compute class, storage class, labels and annotations (`--namespace`, `--node-selector`, `--storage-class`, `--label`, `--annotation`), whose values are in that deployment's own declaration and in no file of this repository.
   `--dry-run` renders the manifest, validates it with `kubectl` (a server dry run where this pod may create a Job, which prints the Job's `spec.managedBy`, `kueue.x-k8s.io/multikueue` on a MultiKueue manager; else `kubectl`'s own schema, and not at all where `kubectl` reaches no cluster), prints it, creates nothing, and exits.
   Legion pod only
 
@@ -74,7 +74,16 @@ A Job that a MultiKueue manager holds in its queue is suspended and has not fail
 once it has started, it ends within its deadline of 5400 s, which the wait gives 900 s more to be recorded.
 The script then reads the report with its own credential and prints its object with its generation, `run.txt`, `rows.txt`, one line for each row of the JSON report and Playwright's exit status.
 It takes everything but the HTML report and the test results out of the tarball, since it reads neither; both stay in the object.
-The tarball comes from a pod that runs the code of `--commit`, which may be anyone's, and the script reads `run.txt`, `job.log` and `rows.txt` through their names, so a symbolic link in the tarball could make it print a file of this pod.
+The tarball comes from a pod that runs the code of `--commit`, which may be anyone's, and the script writes it under `$TMPDIR`, which may be a volume that other roles share or a `/tmp` that is memory in a gVisor pod.
+A gzip bomb is small to store and large to expand: a 305 KB tarball of one zero-filled file expands to 300 MB.
+The script therefore refuses a report larger than its cap of 256 MiB (`report_max_bytes`), stored, expanded or extracted: it prints the cap and exits 2.
+The cap is about fifty times the largest report measured (a failing run's with its test results, 2.2 MB stored and 5.0 MB expanded), and the most the script may write to that shared space.
+The script reads the object's metadata first and refuses a `size` above the cap;
+it downloads that same generation, with `curl --max-filesize` at the cap;
+it reads the gzip stream, expanded, through `head -c`, and refuses one that expands past the cap, so a gzip bomb costs no more than the cap of `gzip`'s work and writes nothing;
+and before `tar` extracts anything, it adds up the sizes `tar -tv` lists for the members it would extract and refuses a sum above the cap, since a sparse member takes a few bytes of the stream and extracts to its full size, as holes the script would then read.
+A tarball that `gzip` or `tar` cannot read is not extracted, and ends as a report that could not be read.
+The script reads `run.txt`, `job.log` and `rows.txt` through their names, so a symbolic link in the tarball could make it print a file of this pod.
 It therefore reads nothing of a tarball that holds anything but files and directories: it prints the names of those entries, and none of their contents, and exits 2.
 A row passed where Playwright's outcome for it is `expected`.
 For the report of a negative-control run the lines read:
@@ -91,7 +100,7 @@ PLAYWRIGHT EXIT STATUS: 1
 | --- | --- |
 | 0 | Playwright exited 0 and every row of its report passed. |
 | 1 | Playwright exited 1 with a row in its report, or it exited 0 with a row that did not pass (a skipped one). |
-| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or one that may not delete the Job, a namespace that refuses the Job, a report that could not be read or that holds anything but files and directories, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
+| 2 | The harness could not run, and nothing is proved: a usage error, a missing input, no Kubernetes credential or one that may not delete the Job, a namespace that refuses the Job, a report that could not be read, a report larger than its cap, stored, expanded or extracted, a report that holds anything but files and directories, a Job that stopped before Playwright ran, whose last 100 lines of log it prints, or a report that holds no row, whatever Playwright exited with, such as a spec the `chromium` project ignores (a `*.stub.e2e.ts`) or one that fails to load. |
 | 3 | The Job reached no report inside its deadline, and nothing is proved. |
 | other | Playwright's own exit status, passed on. |
 

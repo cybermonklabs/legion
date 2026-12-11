@@ -81,10 +81,10 @@
 #
 # Needs: a pod whose Kubernetes credential may create and delete a Job on the cluster that takes it
 # (`kubectl -n <namespace> auth can-i create jobs` and `auth can-i delete jobs` answer yes, with
-# --kubeconfig where that cluster is not the pod's own), kubectl, curl, jq and tar, and a Cloud
-# Storage prefix that pod and the Job's pod may both write and read with their own credentials. It
-# starts one Job and nothing of its own; a spec of ten rows takes about seven minutes from the
-# Job's start to its end, five of them before Playwright starts.
+# --kubeconfig where that cluster is not the pod's own), kubectl, curl, jq, tar and gzip, and a
+# Cloud Storage prefix that pod and the Job's pod may both write and read with their own
+# credentials. It starts one Job and nothing of its own; a spec of ten rows takes about seven
+# minutes from the Job's start to its end, five of them before Playwright starts.
 #
 # Fixed here: gVisor; uid and gid 1001, the browser image's pwuser, since initdb refuses root and a
 # uid with no passwd entry, with fsGroup 1001 so that user may write the disk, runAsNonRoot, no
@@ -101,9 +101,10 @@
 #          row that did not pass (a skipped one).
 #   2      the harness could not run: a usage error, a missing input, no Kubernetes credential or
 #          one that may not delete the Job, a namespace that refuses the Job, a report that could
-#          not be read or that holds anything but files and directories, a Job that stopped before
-#          Playwright ran, whose report then holds its log, or a report that holds no row,
-#          whatever Playwright exited with. Nothing is proved.
+#          not be read, a report larger than its cap, as stored, expanded or extracted, a report
+#          that holds anything but files and directories, a Job that stopped before Playwright ran,
+#          whose report then holds its log, or a report that holds no row, whatever Playwright
+#          exited with. Nothing is proved.
 #   3      the Job reached no report inside its deadline. Nothing is proved.
 #   other  Playwright's own exit status, passed on.
 #
@@ -134,6 +135,11 @@ memory=12Gi
 ephemeral_storage=2Gi    # the container's log and writable layer: everything else is on the disk
 disk=19Gi                # the tree, the caches and the report; a run uses about 5.2G of it
 shm=1Gi                  # Chromium's shared memory, more than the runtime's 64Mi /dev/shm
+# The most of the report this script reads back, as stored, expanded and extracted: about fifty
+# times the largest report measured (a failing run's, 5.0 MB expanded with its test results), and
+# the most it may write under $TMPDIR, which may be a volume that other roles share or a /tmp that
+# is memory in a gVisor pod.
+report_max_bytes=$((256 * 1024 * 1024))
 
 image=""
 spec=""
@@ -665,7 +671,7 @@ printf '%s' "$selector_yaml"
 # refusal leaves no empty directory under $TMPDIR, which other processes share. A dry run calls
 # none of them but kubectl, and without kubectl it prints the manifest unvalidated.
 if [ "$dry_run" -eq 0 ]; then
-  for tool in kubectl curl jq tar; do
+  for tool in kubectl curl jq tar gzip; do
     command -v "$tool" > /dev/null 2>&1 || refuse "no $tool on PATH"
   done
 fi
@@ -823,12 +829,14 @@ token() {
     "http://${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" |
     jq -r .access_token
 }
-# gcs_get <object name> <file> [media]: the object's metadata, or with media its bytes, into file.
+# gcs_get <object name> <file> [<generation>]: the object's metadata, or with a generation the
+# bytes of that generation, into file; curl refuses more than report_max_bytes of either.
 gcs_get() {
   local name query=""
   name=$(jq -rn --arg n "$1" '$n|@uri')
-  [ "${3:-}" != media ] || query="?alt=media"
-  curl -sS -f -o "$2" -H @/dev/fd/3 "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
+  [ -z "${3:-}" ] || query="?alt=media&generation=$3"
+  curl -sS -f --max-filesize "$report_max_bytes" -o "$2" -H @/dev/fd/3 \
+    "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
     3< <(printf 'Authorization: Bearer %s\n' "$(token)")
 }
 
@@ -836,16 +844,47 @@ echo
 echo "== the Job's report"
 report=$work/report
 mkdir "$report"
-# Only what this script reads: the HTML report and the test results stay in the object.
+# The tarball comes from a pod that runs the code of --commit, which may be anyone's, and $work is
+# on a volume that other roles share or in a /tmp that is memory, so the report is held to
+# report_max_bytes before anything of it is written there: the object's size, read from its
+# metadata; its bytes, of that same generation, by curl; its gzip stream expanded, read through
+# head, so a gzip bomb costs no more than the cap of gzip's work and writes nothing; and the sum of
+# the sizes tar -tv lists for the members it would extract, which counts a sparse member at its
+# full size: such a member takes a few bytes of the stream and extracts to holes that the reads
+# below would read. A tarball that gzip or tar cannot read is not extracted, so the report could
+# not be read.
 extracted=0
-if gcs_get "$report_object" "$work/report.tgz" media &&
-  tar --exclude=./playwright-report --exclude=./test-results -xzf "$work/report.tgz" -C "$report"; then
-  extracted=1
+generation=""
+size=""
+if gcs_get "$report_object" "$work/meta.json"; then
+  read -r generation size < <(jq -r '"\(.generation) \(.size)"' "$work/meta.json" 2> /dev/null) || true
 fi
-# The tarball comes from a pod that runs the code of --commit, which may be anyone's, and tar keeps
-# a symbolic link member as a link. Everything below reads the report through its names, so a link
-# there could make this script print a file of this pod: a report that holds anything but files and
-# directories is refused before any of it is read, and only the names of those entries are printed.
+if [[ $size =~ ^[0-9]+$ ]] && [ "$size" -gt "$report_max_bytes" ]; then
+  echo "the report gs://$out_bucket/$report_object#$generation is $size bytes, larger than its cap of $report_max_bytes bytes, so none of it is read"
+  exit 2
+fi
+if [[ $generation =~ ^[0-9]+$ ]] && gcs_get "$report_object" "$work/report.tgz" "$generation"; then
+  expanded=$({ gzip -dc < "$work/report.tgz" 2> /dev/null || true; } | head -c "$((report_max_bytes + 1))" | wc -c)
+  if [ "$expanded" -gt "$report_max_bytes" ]; then
+    echo "the report gs://$out_bucket/$report_object#$generation expands to more than its cap of $report_max_bytes bytes, so none of it is read"
+    exit 2
+  fi
+  # Only what this script reads: the HTML report and the test results stay in the object.
+  if listed=$(tar --numeric-owner --exclude=./playwright-report --exclude=./test-results -tvzf "$work/report.tgz" |
+    awk '{ s += $3 } END { print s + 0 }'); then
+    if ! [[ $listed =~ ^[0-9]+$ ]] || ! [ "$listed" -le "$report_max_bytes" ] 2> /dev/null; then
+      echo "the report gs://$out_bucket/$report_object#$generation holds members of $listed bytes, more than its cap of $report_max_bytes bytes, so none of it is read"
+      exit 2
+    fi
+    if tar --exclude=./playwright-report --exclude=./test-results -xzf "$work/report.tgz" -C "$report"; then
+      extracted=1
+    fi
+  fi
+fi
+# tar keeps a symbolic link member as a link, and everything below reads the report through its
+# names, so a link there could make this script print a file of this pod: a report that holds
+# anything but files and directories is refused before any of it is read, and only the names of
+# those entries are printed.
 entries=$(find "$report" -mindepth 1 ! -type f ! -type d) || {
   echo "the report gs://$out_bucket/$report_object could not be listed, so none of it is read"
   exit 2
@@ -862,9 +901,7 @@ if [ "$extracted" -eq 0 ] || [ ! -s "$report/run.txt" ]; then
   esac
   exit 2
 fi
-if gcs_get "$report_object" "$work/meta.json"; then
-  echo "gs://$out_bucket/$report_object#$(jq -r .generation "$work/meta.json")"
-fi
+echo "gs://$out_bucket/$report_object#$generation"
 cat "$report/run.txt"
 playwright_status=$(sed -n 's/^playwright_status=//p' "$report/run.txt")
 if ! [[ $playwright_status =~ ^[0-9]+$ ]]; then

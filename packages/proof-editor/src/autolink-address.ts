@@ -17,11 +17,12 @@
  * (`isAngleURLLink` in packages/envoy/internal/dispatch/pmdoc/render.go). While upstream's handler
  * writes or peeks such a link, `resourceLink` is set, so it brackets the link.
  *
- * This depends on upstream's handler entering `autolink` on an emptied stack, so that `autolink`
- * is the top of the stack while it writes an autolink's text; the rows of
- * src/tests/autolink-backslash.test.ts hold it to that. A release whose handler does not leaves
- * that text to the writer's own `text` handler, which doubles a backslash before `>`, and those
- * rows fail.
+ * This depends on `autolink` being the construct upstream's handler enters last before it writes
+ * an autolink's text, so that `autolink` is the top of the stack while that text is written; the
+ * rows of src/tests/autolink-backslash.test.ts hold it to that. A release whose handler enters
+ * another construct after `autolink` and before the text, or enters no `autolink`, leaves that
+ * text to the writer's own `text` handler, which doubles a backslash before `>`, and those rows
+ * fail.
  * Writer only: a parse runs no handler.
  * `./lib` and `./lib-headless` spread `autolinkHandlers`, which holds the `link` handler, in their
  * markdown writer's `handlers`.
@@ -47,9 +48,7 @@ function bracketingPipes(node: Link, state: State, write: () => string): string 
   }
 }
 
-/** remark-stringify `link` handler: upstream's (`bracketingPipes`). While it runs, the writer's
- *  `text` handler writes a text as it is where `autolink` is the top of the stack, and any other
- *  text as the writer's own `text` handler writes it. */
+/** remark-stringify `link` handler: upstream's (`bracketingPipes`). */
 function linkHandler(node: Link, parent: Parent | undefined, state: State, info: Info): string {
   const handlers = state.handlers;
   const ownText = handlers.text;
