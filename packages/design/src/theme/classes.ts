@@ -1,6 +1,7 @@
 import type { Swatch } from "./palette";
 import * as P from "./palette";
 import { badgeBlocking, primaryButtonBg, primaryButtonEnabledHoverBg } from "./shell-classes";
+import { SHEET_COLORS, SHEET_CONTRAST_PAIRS } from "./tokens";
 
 /**
  * One of the two places a component-facing colour-token className string gets built: this
@@ -58,83 +59,103 @@ export function registerText(
  *  constants and `CONTRAST_CHECKS` derive from this table so the stylesheet tokens and contrast
  *  checks share one source of truth. */
 export const THEME_COLORS = {
-  canvas: pair(P.SLATE_50, P.SLATE_950),
-  surface: pair(P.WHITE, P.SLATE_900),
-  "surface-recessed": pair(P.WHITE, P.SLATE_950),
-  "surface-muted": pair(P.SLATE_100, P.SLATE_800),
-  "surface-muted-strong": pair(P.SLATE_200, P.SLATE_700),
-  "ink-primary": pair(P.SLATE_900, P.SLATE_100),
-  "ink-secondary": pair(P.SLATE_700, P.SLATE_300),
-  "ink-muted": pair(P.SLATE_500, P.SLATE_400),
-  "ink-muted-strong": pair(P.SLATE_600, P.SLATE_400),
-  "ink-disabled": pair(P.SLATE_400, P.SLATE_600),
-  "split-action-refused-ink": pair(P.SLATE_400, P.SLATE_500),
-  "status-pill-ink": pair(P.SLATE_800, P.SLATE_200),
-  line: pair(P.SLATE_200, P.SLATE_800),
-  "line-strong": pair(P.SLATE_300, P.SLATE_700),
-  "dot-unknown": pair(P.SLATE_400, P.SLATE_500),
-  focus: pair(P.SKY_600, P.SKY_400),
-  accent: pair(P.SKY_500, P.SKY_400),
-  "accent-soft": pair(P.SKY_400, P.SKY_300),
-  link: pair(P.SKY_700, P.SKY_400),
-  "link-hover": pair(P.SKY_900, P.SKY_300),
-  "filter-active-ink": pair(P.SKY_700, P.SKY_300),
-  "resize-hover": pair(P.SKY_300, P.SKY_700),
-  "callout-info": pair(P.SKY_50, P.SKY_950),
-  "callout-info-line": pair(P.SKY_200, P.SKY_900),
-  "callout-info-title": pair(P.SKY_950, P.SKY_300),
-  "badge-info": pair(P.SKY_100, P.SKY_950),
-  "badge-info-ink": pair(P.SKY_800, P.SKY_300),
-  "badge-info-raised": pair(P.SKY_100, P.SKY_900),
-  danger: pair(P.ROSE_700, P.ROSE_400),
-  "danger-hover": pair(P.ROSE_900, P.ROSE_300),
-  "danger-hover-line": pair(P.ROSE_300, P.ROSE_800),
-  "callout-danger": pair(P.ROSE_50, P.ROSE_950),
-  "callout-danger-line": pair(P.ROSE_200, P.ROSE_900),
-  "callout-danger-title": pair(P.ROSE_950, P.ROSE_300),
-  "badge-danger": pair(P.ROSE_100, P.ROSE_950),
-  "badge-danger-ink": pair(P.ROSE_800, P.ROSE_300),
-  "badge-danger-raised": pair(P.ROSE_100, P.ROSE_900),
-  "dot-danger": pair(P.ROSE_500, P.ROSE_400),
-  "code-error": pair(P.WHITE, P.ROSE_950),
-  "code-error-ink": pair(P.SLATE_900, P.ROSE_300),
-  "warning-ink": pair(P.AMBER_800, P.AMBER_300),
-  "warning-line": pair(P.AMBER_700, P.AMBER_400),
-  "callout-warning": pair(P.AMBER_50, P.AMBER_950),
-  "callout-warning-line": pair(P.AMBER_200, P.AMBER_900),
-  "callout-warning-title": pair(P.AMBER_950, P.AMBER_300),
-  "badge-warning": pair(P.AMBER_100, P.AMBER_950),
-  "badge-warning-raised": pair(P.AMBER_100, P.AMBER_900),
-  "dot-warning": pair(P.AMBER_500, P.AMBER_400),
-  success: pair(P.EMERALD_700, P.EMERALD_400),
-  "success-hover": pair(P.EMERALD_900, P.EMERALD_300),
-  "callout-success": pair(P.EMERALD_50, P.EMERALD_950),
-  "callout-success-line": pair(P.EMERALD_200, P.EMERALD_900),
-  "callout-success-body": pair(P.EMERALD_800, P.EMERALD_300),
-  "status-connected": pair(P.EMERALD_100, P.EMERALD_950),
-  "dot-success": pair(P.EMERALD_500, P.EMERALD_400),
-  "on-accent": pair(P.WHITE),
-  primary: pair(P.SKY_700),
-  "primary-hover": pair(P.SKY_800),
-  checkbox: pair(P.SKY_600),
-  "quote-accent": pair(P.SKY_400),
-  "quote-accent-success": pair(P.EMERALD_400),
-  backdrop: pair(P.SLATE_950),
-  rail: pair(P.SLATE_950),
-  "rail-raised": pair(P.SLATE_800),
-  "rail-ink": pair(P.SLATE_100),
-  "rail-ink-secondary": pair(P.SLATE_300),
-  "rail-ink-muted": pair(P.SLATE_400),
-  "rail-accent": pair(P.SKY_300),
-  "rail-accent-hover": pair(P.SKY_200),
-  "rail-danger": pair(P.ROSE_300),
-  "rail-badge": pair(P.SKY_500),
-  "rail-needs-you": pair(P.AMBER_500),
+  bg: SHEET_COLORS.bg.pair,
+  surface: SHEET_COLORS.surface.pair,
+  "surface-hover": SHEET_COLORS["surface-hover"].pair,
+  border: SHEET_COLORS.border.pair,
+  "border-strong": SHEET_COLORS["border-strong"].pair,
+  text: SHEET_COLORS.text.pair,
+  "text-muted": SHEET_COLORS["text-muted"].pair,
+  accent: SHEET_COLORS.accent.pair,
+  primary: SHEET_COLORS.primary.pair,
+  "on-primary": SHEET_COLORS["on-primary"].pair,
+  attention: SHEET_COLORS.attention.pair,
+  "attention-tint": SHEET_COLORS["attention-tint"].pair,
+  danger: SHEET_COLORS.danger.pair,
+  success: SHEET_COLORS.success.pair,
+  progress: SHEET_COLORS.progress.pair,
+  merged: SHEET_COLORS.merged.pair,
+  canvas: SHEET_COLORS.bg.pair,
+  "surface-recessed": SHEET_COLORS.bg.pair,
+  "surface-muted": SHEET_COLORS["surface-hover"].pair,
+  "surface-muted-strong": SHEET_COLORS["surface-hover"].pair,
+  "ink-primary": SHEET_COLORS.text.pair,
+  "ink-secondary": SHEET_COLORS["text-muted"].pair,
+  "ink-muted": SHEET_COLORS["text-muted"].pair,
+  "ink-muted-strong": SHEET_COLORS["text-muted"].pair,
+  "ink-disabled": SHEET_COLORS["text-muted"].pair,
+  "split-action-refused-ink": SHEET_COLORS["text-muted"].pair,
+  "status-pill-ink": SHEET_COLORS.text.pair,
+  line: SHEET_COLORS.border.pair,
+  "line-strong": SHEET_COLORS["border-strong"].pair,
+  "dot-unknown": SHEET_COLORS["text-muted"].pair,
+  focus: SHEET_COLORS.accent.pair,
+  "accent-soft": SHEET_COLORS.accent.pair,
+  link: SHEET_COLORS.accent.pair,
+  "link-hover": SHEET_COLORS.accent.pair,
+  "filter-active-ink": SHEET_COLORS.accent.pair,
+  "resize-hover": SHEET_COLORS.accent.pair,
+  "callout-info": SHEET_COLORS["surface-hover"].pair,
+  "callout-info-line": SHEET_COLORS.accent.pair,
+  "callout-info-title": SHEET_COLORS.text.pair,
+  "badge-info": SHEET_COLORS["surface-hover"].pair,
+  "badge-info-ink": SHEET_COLORS.accent.pair,
+  "badge-info-raised": SHEET_COLORS["surface-hover"].pair,
+  "danger-hover": SHEET_COLORS.danger.pair,
+  "danger-hover-line": SHEET_COLORS.danger.pair,
+  "callout-danger": SHEET_COLORS.surface.pair,
+  "callout-danger-line": SHEET_COLORS.danger.pair,
+  "callout-danger-title": SHEET_COLORS.danger.pair,
+  "badge-danger": SHEET_COLORS["surface-hover"].pair,
+  "badge-danger-ink": SHEET_COLORS.danger.pair,
+  "badge-danger-raised": SHEET_COLORS["surface-hover"].pair,
+  "dot-danger": SHEET_COLORS.danger.pair,
+  "code-error": SHEET_COLORS.surface.pair,
+  "code-error-ink": SHEET_COLORS.text.pair,
+  "warning-ink": SHEET_COLORS.progress.pair,
+  "warning-line": SHEET_COLORS.progress.pair,
+  "callout-warning": SHEET_COLORS["attention-tint"].pair,
+  "callout-warning-line": SHEET_COLORS.attention.pair,
+  "callout-warning-title": SHEET_COLORS.attention.pair,
+  "badge-warning": SHEET_COLORS["attention-tint"].pair,
+  "badge-warning-raised": SHEET_COLORS["attention-tint"].pair,
+  "dot-warning": SHEET_COLORS.progress.pair,
+  "success-hover": SHEET_COLORS.success.pair,
+  "callout-success": SHEET_COLORS.surface.pair,
+  "callout-success-line": SHEET_COLORS.success.pair,
+  "callout-success-body": SHEET_COLORS.success.pair,
+  "status-connected": SHEET_COLORS["surface-hover"].pair,
+  "dot-success": SHEET_COLORS.success.pair,
+  "on-accent": SHEET_COLORS["on-primary"].pair,
+  "primary-hover": SHEET_COLORS.primary.pair,
+  checkbox: SHEET_COLORS.primary.pair,
+  "quote-accent": SHEET_COLORS.accent.pair,
+  "quote-accent-success": SHEET_COLORS.success.pair,
+  backdrop: pair(P.SHEET_BG_DARK),
+  rail: pair(P.SHEET_BG_DARK),
+  "rail-raised": pair(P.SHEET_SURFACE_HOVER_DARK),
+  "rail-ink": pair(P.SHEET_TEXT_DARK),
+  "rail-ink-secondary": pair(P.SHEET_TEXT_MUTED_DARK),
+  "rail-ink-muted": pair(P.SHEET_TEXT_MUTED_DARK),
+  "rail-accent": pair(P.SHEET_ACCENT_DARK),
+  "rail-accent-hover": pair(P.SHEET_ACCENT_DARK),
+  "rail-danger": pair(P.SHEET_DANGER_DARK),
+  "rail-badge": pair(P.SHEET_ACCENT_DARK),
+  "rail-needs-you": pair(P.SHEET_ATTENTION_DARK),
+  "split-button-rule": pair(P.SHEET_TEXT_DARK),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
-/** The tint tokens a class utility names directly (translucent scrims and rules, no OKLCH
- *  swatch). */
-export const THEME_TINTS = ["details-scrim", "split-button-rule", "selection-bar-tint"] as const;
+for (const { foreground, background, minRatio } of SHEET_CONTRAST_PAIRS) {
+  registerText(
+    `sheet: ${foreground} on ${background}`,
+    THEME_COLORS[foreground],
+    THEME_COLORS[background],
+    minRatio
+  );
+}
+
+/** App-owned translucent paints that class recipes may name without an opaque swatch pair. */
+export const THEME_TINTS = ["details-scrim", "selection-bar-tint"] as const;
 
 // ---------------------------------------------------------------------------------------------
 // Canvas and surfaces
@@ -182,8 +203,7 @@ export const TEXT_SECONDARY = THEME_COLORS["ink-secondary"];
 export const TEXT_MUTED = THEME_COLORS["ink-muted"];
 /** Disabled text is WCAG-exempt (inactive controls, SC 1.4.11) — deliberately not registered. */
 export const TEXT_DISABLED = THEME_COLORS["ink-disabled"];
-/** `TEXT_MUTED` (slate-500) measures 4.35:1 on `SURFACE_MUTED`'s light shade (slate-100) — under
- * AA. This pairing needs its own, slightly stronger light shade to actually clear 4.5:1. */
+/** The sheet's secondary text clears AA on both the resting and hovered surface. */
 export const TEXT_MUTED_ON_SURFACE_MUTED = THEME_COLORS["ink-muted-strong"];
 
 export const textPrimaryOnSurface = "text-ink-primary";
@@ -332,28 +352,21 @@ export const CALLOUT_SUCCESS_BODY_TEXT = THEME_COLORS["callout-success-body"];
 export const CALLOUT_SUCCESS_TIMESTAMP_TEXT = THEME_COLORS.success;
 export const calloutSuccessBodyText = "text-callout-success-body";
 export const calloutSuccessTimestampText = "text-success";
-/** A blockquote's left-border accent stripe: purely decorative (2px, no text), so it stays one
- * fixed shade in both schemes rather than a scheme-switching role. */
+/** Decorative blockquote rules use the sheet's interaction and success accents. */
 export const quoteAccentBorder = "border-quote-accent";
 export const successQuoteAccentBorder = "border-quote-accent-success";
-/** A quoted anchor's body text (the quote itself, not the callout around it) — a recurring
- * pair distinct from `TEXT_SECONDARY`/`TEXT_MUTED` (AskCard, CommentsTab, and Composer all use
- * it verbatim for their anchor blockquotes). */
+/** Quoted anchors use the same secondary text role as other supporting words. */
 export const QUOTE_BODY_TEXT = THEME_COLORS["ink-muted-strong"];
 export const quoteBodyText = "text-ink-muted-strong";
-/** A selected/active card's accent border and background — `CALLOUT_INFO_BG`'s shades reused
- * for the fill, with a slightly bolder sky-500/400 border than `FOCUS_ACCENT` uses for a focus
- * ring (this is a resting selected state, not a focus indicator). */
+/** A selected card combines the interaction border with the neutral hovered surface. */
 export const SELECTED_CARD_BORDER = THEME_COLORS.accent;
 export const SELECTED_CARD_BG = THEME_COLORS["callout-info"];
-/** Option descriptions need a stronger muted role to clear AA on selected sky cards. */
+/** Option descriptions keep the secondary text role on selected cards. */
 export const TEXT_OPTION_DESCRIPTION = THEME_COLORS["ink-muted-strong"];
 export const selectedCardBorder = "border-accent";
 export const selectedCardBg = "bg-callout-info";
 export const textOptionDescription = "text-ink-muted-strong";
-/** A native checkbox's `accent-color` fill: fixed, not paired — accent-color has no reliable
- * scheme-variant support across browsers, and sky-600 already reads fine on either scheme's
- * checkbox chrome. */
+/** A native checkbox's accent fill uses the fixed primary-action colour. */
 export const checkboxAccent = "text-checkbox";
 /** A drag handle's grip bar: `BORDER_STRONG`'s shades used as a background fill rather than a
  * border — purely decorative, no contrast check applies. */
@@ -492,10 +505,7 @@ export const askUrgencyAccent = {
   low: askUrgencyLowBorder,
   med: askUrgencyMedBorder,
 } as const;
-/** The urgency pill on that tinted card, also the composer's urgency picker. The badge tones'
- * dark backgrounds are the same `*-950` shades as the tint, so a pill built from `badge*` would
- * vanish in dark mode; these lift the pill one step to `*-900` on dark and keep the badge text.
- * Low sits on the recessed surface and keeps the plain badge. */
+/** Legacy urgency-pill exports keep their neutral and attention fills until callers migrate. */
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
 export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
 export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
@@ -593,12 +603,10 @@ export const connectionDotFailed = "bg-dot-danger";
 // Buttons and inputs
 // ---------------------------------------------------------------------------------------------
 
-export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
-/** A primary button that cannot be pressed, `disabled` or held with `aria-disabled`.
- * The `refused:` variant (`css/variants.css`) draws slate-700 on slate-300, reversed in dark:
- * 6.97:1 either way, since its label may be the only explanation on screen. */
+export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["surface-hover"];
+/** Refused primary actions keep their label readable on a neutral surface. */
 export const primaryButtonDisabled =
-  "refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary";
+  "refused:cursor-not-allowed refused:bg-surface-hover refused:text-ink-secondary";
 /** The whole primary button `components/RefusableButton.tsx` draws: shape, colours, the hover
  *  while it can be pressed and the look while it cannot. */
 export const primaryButton = `rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`;
@@ -627,11 +635,8 @@ export const growingField =
   "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
 
 // ---------------------------------------------------------------------------------------------
-// The navigation rail: a deliberately constant-dark surface (unlike everything else in this
-// file, it does not vary with `prefers-color-scheme` — it is a fixed brand rail, the same
-// design GitHub/Linear/Notion use for their sidebars). Its class strings are in
-// `shell-classes.ts`; their contrast is still registered here so a future rail color change
-// can't silently drop below AA.
+// The navigation rail keeps fixed dark sheet swatches in either scheme.
+// `shell-classes.ts` owns its class strings; the registrations here check their contrast.
 // ---------------------------------------------------------------------------------------------
 
 registerText("rail primary text", THEME_COLORS["rail-ink"], THEME_COLORS.rail);
@@ -655,8 +660,7 @@ registerText(
   THEME_COLORS["rail-raised"]
 );
 
-/** A modal/drawer/sheet backdrop: a fixed translucent black, unchanged between schemes (a
- * backdrop is never itself read as text or a surface color — no contrast check applies). */
+/** A modal/drawer/sheet backdrop: the fixed dark page swatch, with opacity set by the class. */
 export const backdrop40 = "bg-backdrop/40";
 
 /** An invisible fill, same reasoning as `borderTransparent` (an editable field that only shows
@@ -669,19 +673,11 @@ export const bgTransparent = "bg-transparent";
 export const activeTabIndicatorBorder = "border-focus";
 export const activeTabIndicatorText = "text-link";
 
-/** A raw code/text block inside a danger callout (the Mermaid render-error preview): the
- * block's own light background stays `SURFACE`, but in dark mode it reuses the enclosing
- * `CALLOUT_DANGER_BG`/`CALLOUT_DANGER_TEXT` shades rather than `SURFACE`'s, so the block doesn't
- * read as a jarring plain-white/dark-slate rectangle floating inside a rose callout. Genuinely
- * asymmetric (its light and dark sides come from two different roles) — no new contrast check
- * is registered either, since its light half is exactly "primary text on surface" (already
- * checked above) and its dark half is exactly "danger callout text"'s dark side (already
- * checked above). */
+/** Error previews keep main text on the neutral surface, beside the callout's danger words. */
 export const errorCodeBlockBg = "bg-code-error";
 export const errorCodeBlockText = "text-code-error-ink";
 
-/** A highlighted artifact card's accent ring: fixed both schemes, purely decorative (the card
- * also gets a background/border change elsewhere), so no contrast check applies. */
+/** A decorative highlighted-card ring uses the sheet's interaction accent. */
 export const highlightRing = "ring-2 ring-quote-accent";
 
 // ---------------------------------------------------------------------------------------------

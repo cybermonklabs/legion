@@ -220,9 +220,8 @@ const NAMED_COLORS: ReadonlySet<string> = new Set([
   "yellowgreen",
 ]);
 
-/** The annotation a pinned literal carries, read from just past the declaration's `;`: a
- * Tailwind shade (`sky-600`) or a swatch the issue page names (`page-question-tint`). */
-const ANNOTATION_PATTERN = /^([a-z]+(?:-[a-z0-9]+)+)(?:\s+at\s+[\d.]+%\s+alpha)?$/;
+/** The annotation a pinned literal carries, including the sheet's `white` and named swatches. */
+const ANNOTATION_PATTERN = /^([a-z]+(?:-[a-z0-9]+)*)(?:\s+at\s+[\d.]+%\s+alpha)?$/;
 
 const HEX_DIGIT_PATTERN = /[0-9a-fA-F]/;
 const VALUE_TOKEN_PATTERN =

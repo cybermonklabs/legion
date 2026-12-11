@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { checkContrast } from "../../src/checks/contrast";
 import { CONTRAST_CHECKS, pair, registerText } from "../../src/theme/classes";
-import { PURE_BLACK, WHITE } from "../../src/theme/palette";
+import { SHEET_TEXT_LIGHT, WHITE } from "../../src/theme/palette";
 import { packageApp } from "./package-app";
 
 test("the package's registered pairs meet their thresholds in both schemes", async () => {
@@ -25,7 +25,7 @@ test("a failing registered pair reports both light and dark contrast", async () 
 test("a pair failing only in dark still reports the light measurement", async () => {
   const checks = [...CONTRAST_CHECKS];
   try {
-    registerText("dark-only fixture", pair(PURE_BLACK, WHITE), pair(WHITE));
+    registerText("dark-only fixture", pair(SHEET_TEXT_LIGHT, WHITE), pair(WHITE));
     const findings = await checkContrast(packageApp);
     expect(findings).toHaveLength(2);
     expect(findings[0].message).toMatch(/dark-only fixture: light contrast .* meets 4.5/);

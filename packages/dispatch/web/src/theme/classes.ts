@@ -26,22 +26,21 @@ import {
   THEME_COLORS,
   TRUST_WARNING_BORDER,
 } from "@legion/design/theme/classes";
-import * as P from "@legion/design/theme/palette";
 import {
   calloutDangerBg,
   calloutWarningBg,
   focusVisibleRing,
 } from "@legion/design/theme/shell-classes";
-import * as PFeature from "./palette";
+import * as P from "./palette";
 import { pageInkText } from "./shell-classes";
 /** Dispatch-only class-role tokens from `styles.css`, paired with their light and dark
  *  swatches. The shared roles live in `@legion/design/theme/classes`'s `THEME_COLORS`. */
 export const FEATURE_COLORS = {
   "switch-on": pair(P.SKY_600, P.SKY_500),
-  "badge-info-hover": pair(P.SKY_200, P.SKY_900),
+  "badge-info-hover": THEME_COLORS["surface-hover"],
   "badge-info-outline": pair(P.SKY_300, P.SKY_800),
   "badge-info-edge": pair(P.SKY_200, P.SKY_800),
-  "badge-danger-hover": pair(P.ROSE_200, P.ROSE_900),
+  "badge-danger-hover": THEME_COLORS["surface-hover"],
   "diff-removed-ink": pair(P.ROSE_950, P.ROSE_100),
   "search-hit-ink": pair(P.AMBER_950, P.AMBER_100),
   "success-strong": pair(P.EMERALD_600, P.EMERALD_400),
@@ -185,9 +184,7 @@ export const searchHitBg = "bg-badge-warning";
 export const searchHitText = "text-search-hit-ink";
 
 registerText("search hit text", SEARCH_HIT_TEXT, SEARCH_HIT_BG);
-/** The ask card's rewrite badge is a control (it shows the original wording, or tries a failed
- *  rewrite again), so each tone it wears darkens one step under the pointer. Decorative fills
- *  behind the badge's own registered text pairs; the hover shades keep the same text. */
+/** Rewrite badges keep their registered text on the sheet's neutral hovered surface. */
 export const badgePrimaryHoverBg = "hover:bg-badge-info-hover";
 export const badgeBlockingHoverBg = "hover:bg-badge-danger-hover";
 registerText(
@@ -270,47 +267,47 @@ registerText(
 // ---------------------------------------------------------------------------------------------
 
 export const PAGE_COLORS = {
-  "icon-rail": pair(PFeature.ICON_RAIL),
-  "icon-rail-accent": pair(PFeature.ICON_RAIL_ACCENT),
-  "icon-rail-active": pair(PFeature.ICON_RAIL_ACTIVE),
-  "icon-rail-text": pair(PFeature.ICON_RAIL_TEXT),
-  "page-bullet": pair(PFeature.PAGE_BULLET, P.SLATE_500),
-  "page-agent": pair(PFeature.PAGE_AGENT, P.SLATE_400),
-  "page-check": pair(PFeature.PAGE_CHECK, P.INDIGO_400),
-  "page-check-tint": pair(PFeature.PAGE_CHECK_TINT, P.INDIGO_950),
-  "page-child": pair(PFeature.PAGE_CHILD, P.PINK_400),
+  "icon-rail": pair(P.ICON_RAIL),
+  "icon-rail-accent": pair(P.ICON_RAIL_ACCENT),
+  "icon-rail-active": pair(P.ICON_RAIL_ACTIVE),
+  "icon-rail-text": pair(P.ICON_RAIL_TEXT),
+  "page-bullet": pair(P.PAGE_BULLET, P.SLATE_500),
+  "page-agent": pair(P.PAGE_AGENT, P.SLATE_400),
+  "page-check": pair(P.PAGE_CHECK, P.INDIGO_400),
+  "page-check-tint": pair(P.PAGE_CHECK_TINT, P.INDIGO_950),
+  "page-child": pair(P.PAGE_CHILD, P.PINK_400),
   "page-child-text": pair(P.PINK_700, P.PINK_400),
-  "page-child-tint": pair(PFeature.PAGE_CHILD_TINT, P.PINK_950),
-  "page-decision": pair(PFeature.PAGE_DECISION, P.VIOLET_400),
-  "page-decision-tint": pair(PFeature.PAGE_DECISION_TINT, P.VIOLET_950),
-  "page-failed": pair(PFeature.PAGE_FAILED, P.RED_400),
-  "page-guide": pair(PFeature.PAGE_GUIDE, P.SLATE_800),
-  "page-hair": pair(PFeature.PAGE_HAIR, P.SLATE_700),
-  "page-in-progress": pair(PFeature.PAGE_IN_PROGRESS, P.BLUE_400),
-  "page-ink": pair(PFeature.PAGE_INK, P.SLATE_100),
-  "page-issue": pair(PFeature.PAGE_ISSUE, P.STONE_300),
-  "page-lens": pair(PFeature.PAGE_LENS, P.FUCHSIA_400),
-  "page-lens-tint": pair(PFeature.PAGE_LENS_TINT, P.FUCHSIA_950),
-  "page-line": pair(PFeature.PAGE_LINE, P.SLATE_800),
-  "page-mark": pair(PFeature.PAGE_MARK, P.SLATE_800),
-  "page-muted": pair(PFeature.PAGE_MUTED, P.SLATE_300),
-  "page-not-run": pair(PFeature.PAGE_NOT_RUN, P.GRAY_400),
-  "page-pane": pair(PFeature.PAGE_PANE, P.SLATE_900),
-  "page-paper": pair(PFeature.PAGE_PAPER, P.SLATE_950),
-  "page-passed": pair(PFeature.PAGE_PASSED, P.GREEN_400),
-  "page-person": pair(PFeature.PAGE_INK, P.SLATE_100),
-  "page-person-tint": pair(PFeature.PAGE_PERSON_TINT, P.STONE_800),
-  "page-question": pair(PFeature.PAGE_QUESTION, P.BLUE_400),
-  "page-question-tint": pair(PFeature.PAGE_QUESTION_TINT, P.BLUE_950),
-  "page-quiet": pair(PFeature.PAGE_QUIET, P.SLATE_400),
-  "page-statement": pair(PFeature.PAGE_STATEMENT, P.TEAL_400),
-  "page-statement-tint": pair(PFeature.PAGE_STATEMENT_TINT, P.TEAL_950),
-  "page-step": pair(PFeature.PAGE_STEP, P.AMBER_400),
-  "page-step-tint": pair(PFeature.PAGE_STEP_TINT, P.AMBER_950),
-  "page-waiting": pair(PFeature.PAGE_WAITING, P.ORANGE_400),
-  "page-waiting-text": pair(PFeature.PAGE_WAITING_TEXT, P.ORANGE_300),
-  "page-waiting-tint": pair(PFeature.PAGE_WAITING_TINT, P.ORANGE_950),
-  "page-words": pair(PFeature.PAGE_WORDS, P.SLATE_200),
+  "page-child-tint": pair(P.PAGE_CHILD_TINT, P.PINK_950),
+  "page-decision": pair(P.PAGE_DECISION, P.VIOLET_400),
+  "page-decision-tint": pair(P.PAGE_DECISION_TINT, P.VIOLET_950),
+  "page-failed": pair(P.PAGE_FAILED, P.RED_400),
+  "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
+  "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
+  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.BLUE_400),
+  "page-ink": pair(P.PAGE_INK, P.SLATE_100),
+  "page-issue": pair(P.PAGE_ISSUE, P.STONE_300),
+  "page-lens": pair(P.PAGE_LENS, P.FUCHSIA_400),
+  "page-lens-tint": pair(P.PAGE_LENS_TINT, P.FUCHSIA_950),
+  "page-line": pair(P.PAGE_LINE, P.SLATE_800),
+  "page-mark": pair(P.PAGE_MARK, P.SLATE_800),
+  "page-muted": pair(P.PAGE_MUTED, P.SLATE_300),
+  "page-not-run": pair(P.PAGE_NOT_RUN, P.GRAY_400),
+  "page-pane": pair(P.PAGE_PANE, P.SLATE_900),
+  "page-paper": pair(P.PAGE_PAPER, P.SLATE_950),
+  "page-passed": pair(P.PAGE_PASSED, P.GREEN_400),
+  "page-person": pair(P.PAGE_INK, P.SLATE_100),
+  "page-person-tint": pair(P.PAGE_PERSON_TINT, P.STONE_800),
+  "page-question": pair(P.PAGE_QUESTION, P.BLUE_400),
+  "page-question-tint": pair(P.PAGE_QUESTION_TINT, P.BLUE_950),
+  "page-quiet": pair(P.PAGE_QUIET, P.SLATE_400),
+  "page-statement": pair(P.PAGE_STATEMENT, P.TEAL_400),
+  "page-statement-tint": pair(P.PAGE_STATEMENT_TINT, P.TEAL_950),
+  "page-step": pair(P.PAGE_STEP, P.AMBER_400),
+  "page-step-tint": pair(P.PAGE_STEP_TINT, P.AMBER_950),
+  "page-waiting": pair(P.PAGE_WAITING, P.ORANGE_400),
+  "page-waiting-text": pair(P.PAGE_WAITING_TEXT, P.ORANGE_300),
+  "page-waiting-tint": pair(P.PAGE_WAITING_TINT, P.ORANGE_950),
+  "page-words": pair(P.PAGE_WORDS, P.SLATE_200),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
 /** The colour pair a page token renders, by its name in `PAGE_COLORS`. */

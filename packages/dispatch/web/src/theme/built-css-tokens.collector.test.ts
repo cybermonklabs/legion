@@ -14,16 +14,23 @@ test("collectClassTokens visits nested class records like pageComposer.chipOff.a
     "urgency:blocking badge"
   );
   expect({ ...classes.THEME_COLORS, ...classesFeature.FEATURE_COLORS }.canvas.light.name).toBe(
-    "slate-50"
+    "white"
   );
-  expect(classes.CANVAS.light.name).toBe("slate-50");
+  expect(classes.CANVAS.light.name).toBe("white");
   expect(classesFeature.PAGE_COLORS["page-paper"].light.name).toBe("page-paper");
   expect(classes.THEME_TINTS).toContain("details-scrim");
 
   const tokens = await collectClassTokens(designApp);
   expect(tokens).toContain("border-page-question");
   expect(tokens).toContain("bg-details-scrim");
-  for (const skipped of ["urgency:blocking", "badge", "slate-50", "page-paper", "details-scrim"]) {
+  for (const skipped of [
+    "urgency:blocking",
+    "badge",
+    "white",
+    "sheet-bg-dark",
+    "page-paper",
+    "details-scrim",
+  ]) {
     expect(tokens).not.toContain(skipped);
   }
 });

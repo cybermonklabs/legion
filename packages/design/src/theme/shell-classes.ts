@@ -7,9 +7,7 @@
 
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
-/** An `animate-pulse` skeleton placeholder: `SURFACE_MUTED`'s shades reused directly (both
- * `slate-100` and `slate-200` skeletons in the app already resolve to the same dark-scheme
- * `slate-800`; this consolidates the light side to one shade). */
+/** An `animate-pulse` skeleton placeholder on the sheet's hovered surface. */
 export const skeletonBg = surfaceMutedBg;
 export const textPrimaryOnCanvas = "text-ink-primary";
 export const textSecondaryOnCanvas = "text-ink-secondary";
@@ -43,10 +41,7 @@ export const statusConnecting = {
   bg: "bg-badge-warning",
   text: "text-warning-ink",
 };
-/** The primary submit/CTA button: one fixed background+text color pair in both schemes
- * (white on sky-700, unchanged from light to dark — `bg-sky-600` with white text measured
- * 4.02:1, under AA; `sky-700` measures 5.86:1). Owns its own text color so no caller writes a
- * raw `text-white` literal. */
+/** Primary actions use the sheet's fixed blue fill and white text in both schemes. */
 export const primaryButtonBg = "bg-primary text-on-accent";
 export const primaryButtonHoverBg = "hover:bg-primary-hover";
 /** The primary hover while the button can be pressed: `not-refused:` (`css/variants.css`)

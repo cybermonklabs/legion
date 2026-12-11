@@ -22,10 +22,10 @@
 
 @theme {
   --color-switch-on: var(--color-sky-600);
-  --color-badge-info-hover: var(--color-sky-200);
+  --color-badge-info-hover: var(--color-surface-hover);
   --color-badge-info-outline: var(--color-sky-300);
   --color-badge-info-edge: var(--color-sky-200);
-  --color-badge-danger-hover: var(--color-rose-200);
+  --color-badge-danger-hover: var(--color-surface-hover);
   --color-diff-removed-ink: var(--color-rose-950);
   --color-search-hit-ink: var(--color-amber-950);
   --color-success-strong: var(--color-emerald-600);
@@ -58,10 +58,9 @@
   --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
   --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
 
-  /* The colours of Markdown's `prose`, which `.dispatch-markdown` reads below: Tailwind
-     Typography's slate scale with the app's link blue. The dark scheme's `:root` overrides each
-     with its inverted slate colour and the dark link blue. */
-  --color-prose-link: #0069a8; /* sky-700 */
+  /* Markdown uses the sheet interaction colour for links and Dispatch's prose greys.
+     The link inherits the accent's scheme change; the dark root changes the other tokens. */
+  --color-prose-link: var(--color-accent);
   --color-prose-counters: var(--color-slate-500);
   --color-prose-bullets: var(--color-slate-300);
   --color-prose-hr: var(--color-slate-200);
@@ -128,10 +127,8 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --color-switch-on: var(--color-sky-500);
-    --color-badge-info-hover: var(--color-sky-900);
     --color-badge-info-outline: var(--color-sky-800);
     --color-badge-info-edge: var(--color-sky-800);
-    --color-badge-danger-hover: var(--color-rose-900);
     --color-diff-removed-ink: var(--color-rose-100);
     --color-search-hit-ink: var(--color-amber-100);
     --color-success-strong: var(--color-emerald-400);
@@ -145,7 +142,6 @@
     --color-chart-split: #1e293b; /* slate-800-v3 */
     --color-chart-outline: #0f172a; /* slate-900-v3 */
 
-    --color-prose-link: #00bcff; /* sky-400 */
     --color-prose-counters: var(--color-slate-400);
     --color-prose-bullets: var(--color-slate-600);
     --color-prose-hr: var(--color-slate-700);

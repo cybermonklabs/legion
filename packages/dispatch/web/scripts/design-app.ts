@@ -38,7 +38,7 @@ const ADDRESS_FEATURES = [
 const localSwatch = (symbol: string) => ({
   file: join(source, "theme/palette.ts"),
   symbol,
-  reason: "The issue page owns this swatch in both schemes.",
+  reason: "Dispatch owns this feature or issue-page swatch in both schemes.",
 });
 
 /** Source declarations, not drawn instances: each required header is checked even when it draws
@@ -654,6 +654,22 @@ export const designApp: DesignApp = {
       "ICON_RAIL_TEXT",
       "ICON_RAIL_ACCENT",
       "ICON_RAIL_ACTIVE",
+      "SLATE_100",
+      "SLATE_400",
+      "SLATE_500",
+      "SLATE_800",
+      "SLATE_900",
+      "SLATE_950",
+      "BLUE_400",
+      "VIOLET_400",
+      "ORANGE_300",
+      "ORANGE_950",
+      "GREEN_400",
+      "RED_400",
+      "AMBER_400",
+      "ORANGE_700_V3",
+      "VIOLET_600_V3",
+      "PURE_WHITE",
     ].map(localSwatch),
     {
       file: join(source, "styles.css"),

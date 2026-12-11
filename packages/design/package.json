@@ -15,6 +15,11 @@
       "bun": "./src/theme/palette.ts",
       "default": "./src/theme/palette.ts"
     },
+    "./theme/tokens": {
+      "types": "./src/theme/tokens.ts",
+      "bun": "./src/theme/tokens.ts",
+      "default": "./src/theme/tokens.ts"
+    },
     "./theme/classes": {
       "types": "./src/theme/classes.ts",
       "bun": "./src/theme/classes.ts",

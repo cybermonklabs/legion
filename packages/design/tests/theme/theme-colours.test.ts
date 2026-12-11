@@ -10,13 +10,15 @@ import {
   colourEntries,
   exportClassStrings,
   exportedNames,
-  type LightBlock,
   type SwatchNames,
   swatchNames,
+  swatchTokenProblemsIn,
   tokenProblemsIn,
 } from "@legion/design/testing/theme-colour-readers";
 import * as classes from "@legion/design/theme/classes";
+import * as palette from "@legion/design/theme/palette";
 import * as shellClasses from "@legion/design/theme/shell-classes";
+import { SHEET_COLORS } from "@legion/design/theme/tokens";
 
 /**
  * The shared theme's tokens, checked against the package stylesheet and `THEME_COLORS` in both
@@ -41,88 +43,94 @@ function collapsed(text: string): string {
 /** A token, its light value and its dark value; one with no dark value is the same in both. */
 type TokenRow = readonly [token: string, light: string, dark?: string];
 
-/** The class-role tokens, each a Tailwind shade in each scheme (`THEME_COLORS`). */
-const THEME_TOKENS: readonly TokenRow[] = [
-  ["canvas", "slate-50", "slate-950"],
-  ["surface", "white", "slate-900"],
-  ["surface-recessed", "white", "slate-950"],
-  ["surface-muted", "slate-100", "slate-800"],
-  ["surface-muted-strong", "slate-200", "slate-700"],
-  ["ink-primary", "slate-900", "slate-100"],
-  ["ink-secondary", "slate-700", "slate-300"],
-  ["ink-muted", "slate-500", "slate-400"],
-  ["ink-muted-strong", "slate-600", "slate-400"],
-  ["ink-disabled", "slate-400", "slate-600"],
-  ["split-action-refused-ink", "slate-400", "slate-500"],
-  ["status-pill-ink", "slate-800", "slate-200"],
-  ["line", "slate-200", "slate-800"],
-  ["line-strong", "slate-300", "slate-700"],
-  ["dot-unknown", "slate-400", "slate-500"],
-  ["focus", "sky-600", "sky-400"],
-  ["accent", "sky-500", "sky-400"],
-  ["accent-soft", "sky-400", "sky-300"],
-  ["link", "sky-700", "sky-400"],
-  ["link-hover", "sky-900", "sky-300"],
-  ["filter-active-ink", "sky-700", "sky-300"],
-  ["resize-hover", "sky-300", "sky-700"],
-  ["callout-info", "sky-50", "sky-950"],
-  ["callout-info-line", "sky-200", "sky-900"],
-  ["callout-info-title", "sky-950", "sky-300"],
-  ["badge-info", "sky-100", "sky-950"],
-  ["badge-info-ink", "sky-800", "sky-300"],
-  ["badge-info-raised", "sky-100", "sky-900"],
-  ["danger", "rose-700", "rose-400"],
-  ["danger-hover", "rose-900", "rose-300"],
-  ["danger-hover-line", "rose-300", "rose-800"],
-  ["callout-danger", "rose-50", "rose-950"],
-  ["callout-danger-line", "rose-200", "rose-900"],
-  ["callout-danger-title", "rose-950", "rose-300"],
-  ["badge-danger", "rose-100", "rose-950"],
-  ["badge-danger-ink", "rose-800", "rose-300"],
-  ["badge-danger-raised", "rose-100", "rose-900"],
-  ["dot-danger", "rose-500", "rose-400"],
-  ["code-error", "white", "rose-950"],
-  ["code-error-ink", "slate-900", "rose-300"],
-  ["warning-ink", "amber-800", "amber-300"],
-  ["warning-line", "amber-700", "amber-400"],
-  ["callout-warning", "amber-50", "amber-950"],
-  ["callout-warning-line", "amber-200", "amber-900"],
-  ["callout-warning-title", "amber-950", "amber-300"],
-  ["badge-warning", "amber-100", "amber-950"],
-  ["badge-warning-raised", "amber-100", "amber-900"],
-  ["dot-warning", "amber-500", "amber-400"],
-  ["success", "emerald-700", "emerald-400"],
-  ["success-hover", "emerald-900", "emerald-300"],
-  ["callout-success", "emerald-50", "emerald-950"],
-  ["callout-success-line", "emerald-200", "emerald-900"],
-  ["callout-success-body", "emerald-800", "emerald-300"],
-  ["status-connected", "emerald-100", "emerald-950"],
-  ["dot-success", "emerald-500", "emerald-400"],
-  ["on-accent", "white"],
-  ["primary", "sky-700"],
-  ["primary-hover", "sky-800"],
-  ["checkbox", "sky-600"],
-  ["quote-accent", "sky-400"],
-  ["quote-accent-success", "emerald-400"],
-  ["backdrop", "slate-950"],
-  ["rail", "slate-950"],
-  ["rail-raised", "slate-800"],
-  ["rail-ink", "slate-100"],
-  ["rail-ink-secondary", "slate-300"],
-  ["rail-ink-muted", "slate-400"],
-  ["rail-accent", "sky-300"],
-  ["rail-accent-hover", "sky-200"],
-  ["rail-danger", "rose-300"],
-  ["rail-badge", "sky-500"],
-  ["rail-needs-you", "amber-500"],
-];
+/** Each legacy token's sheet role. The sixteen role values are pinned by sheet-values.test.ts. */
+const LEGACY_ROLES = {
+  canvas: "bg",
+  "surface-recessed": "bg",
+  "surface-muted": "surface-hover",
+  "surface-muted-strong": "surface-hover",
+  "ink-primary": "text",
+  "ink-secondary": "text-muted",
+  "ink-muted": "text-muted",
+  "ink-muted-strong": "text-muted",
+  "ink-disabled": "text-muted",
+  "split-action-refused-ink": "text-muted",
+  "status-pill-ink": "text",
+  line: "border",
+  "line-strong": "border-strong",
+  "dot-unknown": "text-muted",
+  focus: "accent",
+  "accent-soft": "accent",
+  link: "accent",
+  "link-hover": "accent",
+  "filter-active-ink": "accent",
+  "resize-hover": "accent",
+  "callout-info": "surface-hover",
+  "callout-info-line": "accent",
+  "callout-info-title": "text",
+  "badge-info": "surface-hover",
+  "badge-info-ink": "accent",
+  "badge-info-raised": "surface-hover",
+  "danger-hover": "danger",
+  "danger-hover-line": "danger",
+  "callout-danger": "surface",
+  "callout-danger-line": "danger",
+  "callout-danger-title": "danger",
+  "badge-danger": "surface-hover",
+  "badge-danger-ink": "danger",
+  "badge-danger-raised": "surface-hover",
+  "dot-danger": "danger",
+  "code-error": "surface",
+  "code-error-ink": "text",
+  "warning-ink": "progress",
+  "warning-line": "progress",
+  "callout-warning": "attention-tint",
+  "callout-warning-line": "attention",
+  "callout-warning-title": "attention",
+  "badge-warning": "attention-tint",
+  "badge-warning-raised": "attention-tint",
+  "dot-warning": "progress",
+  "success-hover": "success",
+  "callout-success": "surface",
+  "callout-success-line": "success",
+  "callout-success-body": "success",
+  "status-connected": "surface-hover",
+  "dot-success": "success",
+  "on-accent": "on-primary",
+  "primary-hover": "primary",
+  checkbox: "primary",
+  "quote-accent": "accent",
+  "quote-accent-success": "success",
+} as const satisfies Readonly<Record<string, keyof typeof SHEET_COLORS>>;
 
-/** The two class-role tokens no class string names, only a `ColorPair` constant a contrast check
- *  reads; `@theme static` keeps Tailwind from pruning them. */
-const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
-  "callout-danger-title",
-  "status-connected",
-]);
+const FIXED_ROLES = {
+  backdrop: "sheet-bg-dark",
+  rail: "sheet-bg-dark",
+  "rail-raised": "sheet-surface-hover-dark",
+  "rail-ink": "sheet-text-dark",
+  "rail-ink-secondary": "sheet-text-muted-dark",
+  "rail-ink-muted": "sheet-text-muted-dark",
+  "rail-accent": "sheet-accent-dark",
+  "rail-accent-hover": "sheet-accent-dark",
+  "rail-danger": "sheet-danger-dark",
+  "rail-badge": "sheet-accent-dark",
+  "rail-needs-you": "sheet-attention-dark",
+  "split-button-rule": "sheet-text-dark",
+} as const;
+
+const THEME_TOKENS: readonly TokenRow[] = [
+  ...Object.entries(SHEET_COLORS).map(
+    ([token, { pair }]): TokenRow => [token, pair.light.name, pair.dark.name]
+  ),
+  ...Object.entries(LEGACY_ROLES).map(
+    ([token, role]): TokenRow => [
+      token,
+      SHEET_COLORS[role].pair.light.name,
+      SHEET_COLORS[role].pair.dark.name,
+    ]
+  ),
+  ...Object.entries(FIXED_ROLES).map(([token, swatch]): TokenRow => [token, swatch]),
+];
 
 /** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 70 read
  *  from `THEME_COLORS` and the 6 aliases `PROGRESS_TRACK`, `PROGRESS_FILL`, `BADGE_LOW_BG`,
@@ -171,7 +179,7 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   INLINE_WARNING_TEXT: "warning-ink",
   LINK: "link",
   LINK_HOVER: "link-hover",
-  PRIMARY_BUTTON_DISABLED_BG: "line-strong",
+  PRIMARY_BUTTON_DISABLED_BG: "surface-hover",
   PROGRESS_FILL: "success",
   PROGRESS_TRACK: "surface-muted-strong",
   QUOTE_BODY_TEXT: "ink-muted-strong",
@@ -205,18 +213,6 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   TEXT_SECONDARY: "ink-secondary",
   TRUST_WARNING_BORDER: "warning-line",
 };
-
-/** The tint tokens: the translucent shadows and the scrim, fixed in both schemes, in `@theme`. */
-const TINT_TOKENS: readonly TokenRow[] = [
-  ["header-shadow", "rgb(28 25 23 / 0.06)"],
-  ["composer-shadow", "rgb(28 25 23 / 0.07)"],
-  ["margin-shadow", "rgb(28 25 23 / 0.14)"],
-  ["menu-shadow", "rgb(28 25 23 / 0.18)"],
-  ["details-scrim", "rgb(28 25 23 / 0.25)"],
-  ["split-button-rule", "rgb(255 255 255 / 0.35)"],
-  ["contents-shadow", "rgb(0 0 0 / 0.2)"],
-  ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
-];
 
 // ------------------------------------------------------------------------------------------
 // The baseline exports of the two modules of classes.
@@ -448,210 +444,180 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "CHANGED_SINCE_READ_BG",
 ];
 
-/**
- * What each colour export of the two modules draws, one entry per colour utility group: its
- * variants (less `dark:`), its property, its light and dark swatch, and its alpha, as
- * `variants:property=light/dark@alpha`, the form `colourEntries` below reads an export's class
- * string into. `detailsBackdrop25`'s scrim is written as the tint token holding its value,
- * `details-scrim`.
- */
+/** Expected colours by sheet role, or explicit light/dark names for colour keywords.
+ *  The comparison expands each role through the independent token table above. */
 const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
-  "shell-classes.ts › backdrop50": ["bg=slate-950/slate-950@50"],
-  "shell-classes.ts › badgeBlocking.bg": ["bg=rose-100/rose-950"],
-  "shell-classes.ts › badgeBlocking.text": ["text=rose-800/rose-300"],
-  "shell-classes.ts › borderDefault": ["border=slate-200/slate-800"],
-  "shell-classes.ts › borderStrong": ["border=slate-300/slate-700"],
+  "shell-classes.ts › backdrop50": ["bg=backdrop@50"],
+  "shell-classes.ts › badgeBlocking.bg": ["bg=surface-hover"],
+  "shell-classes.ts › badgeBlocking.text": ["text=danger"],
+  "shell-classes.ts › borderDefault": ["border=border"],
+  "shell-classes.ts › borderStrong": ["border=border-strong"],
   "shell-classes.ts › borderTransparent": ["border=transparent/transparent"],
-  "shell-classes.ts › calloutDangerBg": ["bg=rose-50/rose-950"],
-  "shell-classes.ts › calloutDangerBorder": ["border=rose-200/rose-900"],
-  "shell-classes.ts › calloutWarningBg": ["bg=amber-50/amber-950"],
-  "shell-classes.ts › calloutWarningBorder": ["border=amber-200/amber-900"],
-  "shell-classes.ts › calloutWarningText": ["text=amber-950/amber-300"],
-  "shell-classes.ts › canvasText": ["bg=slate-50/slate-950", "text=slate-900/slate-100"],
-  "shell-classes.ts › card": ["bg=white/slate-900", "border=slate-200/slate-800"],
-  "shell-classes.ts › dangerText": ["text=rose-700/rose-400"],
-  "shell-classes.ts › disclosureButtonText": [
-    "hover:text=slate-700/slate-300",
-    "text=slate-400/slate-600",
-  ],
-  "shell-classes.ts › dismissButtonText": [
-    "hover:text=slate-900/slate-100",
-    "text=slate-700/slate-300",
-  ],
-  "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=sky-600/sky-400"],
-  "shell-classes.ts › inputClasses(true)": [
-    "bg=white/slate-950",
-    "border=slate-300/slate-700",
-    "focus:border=sky-600/sky-400",
-  ],
+  "shell-classes.ts › calloutDangerBg": ["bg=surface"],
+  "shell-classes.ts › calloutDangerBorder": ["border=danger"],
+  "shell-classes.ts › calloutWarningBg": ["bg=attention-tint"],
+  "shell-classes.ts › calloutWarningBorder": ["border=attention"],
+  "shell-classes.ts › calloutWarningText": ["text=attention"],
+  "shell-classes.ts › canvasText": ["bg=bg", "text=text"],
+  "shell-classes.ts › card": ["bg=surface", "border=border"],
+  "shell-classes.ts › dangerText": ["text=danger"],
+  "shell-classes.ts › disclosureButtonText": ["hover:text=text-muted", "text=text-muted"],
+  "shell-classes.ts › dismissButtonText": ["hover:text=text", "text=text-muted"],
+  "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=accent"],
+  "shell-classes.ts › inputClasses(true)": ["bg=bg", "border=border-strong", "focus:border=accent"],
   "shell-classes.ts › inputClasses(false)": [
-    "bg=white/slate-900",
-    "border=slate-300/slate-700",
-    "focus:border=sky-600/sky-400",
+    "bg=surface",
+    "border=border-strong",
+    "focus:border=accent",
   ],
-  "shell-classes.ts › kbdHint": ["bg=slate-100/slate-800", "text=slate-600/slate-400"],
-  "shell-classes.ts › linkHoverText": ["hover:text=sky-900/sky-300"],
-  "shell-classes.ts › linkText": ["text=sky-700/sky-400"],
-  "shell-classes.ts › primaryButtonBg": ["bg=sky-700/sky-700", "text=white/white"],
-  "shell-classes.ts › primaryButtonEnabledHoverBg": ["not-refused:hover:bg=sky-800/sky-800"],
-  "shell-classes.ts › primaryButtonHoverBg": ["hover:bg=sky-800/sky-800"],
-  "shell-classes.ts › railAccentHoverText": ["hover:text=sky-200/sky-200"],
-  "shell-classes.ts › railAccentText": ["text=sky-300/sky-300"],
-  "shell-classes.ts › railActiveBg": ["bg=slate-800/slate-800"],
-  "shell-classes.ts › railBadgeBg": ["bg=sky-500/sky-500"],
-  "shell-classes.ts › railBadgeText": ["text=slate-950/slate-950"],
-  "shell-classes.ts › railBg": ["bg=slate-950/slate-950"],
-  "shell-classes.ts › railBorder": ["border=slate-800/slate-800"],
-  "shell-classes.ts › railDangerText": ["text=rose-300/rose-300"],
-  "shell-classes.ts › railFocusOverlayBg": ["focus:bg=slate-950/slate-950"],
-  "shell-classes.ts › railFocusOverlayText": ["focus:text=slate-100/slate-100"],
-  "shell-classes.ts › railHoverBg": ["hover:bg=slate-800/slate-800"],
-  "shell-classes.ts › railHoverText": ["hover:text=slate-100/slate-100"],
-  "shell-classes.ts › railMutedText": ["text=slate-400/slate-400"],
-  "shell-classes.ts › railNeedsYouBadgeBg": ["bg=amber-500/amber-500"],
-  "shell-classes.ts › railNeedsYouBadgeText": ["text=slate-950/slate-950"],
-  "shell-classes.ts › railSecondaryText": ["text=slate-300/slate-300"],
-  "shell-classes.ts › railText": ["text=slate-100/slate-100"],
+  "shell-classes.ts › kbdHint": ["bg=surface-hover", "text=text-muted"],
+  "shell-classes.ts › linkHoverText": ["hover:text=accent"],
+  "shell-classes.ts › linkText": ["text=accent"],
+  "shell-classes.ts › primaryButtonBg": ["bg=primary", "text=on-primary"],
+  "shell-classes.ts › primaryButtonEnabledHoverBg": ["not-refused:hover:bg=primary"],
+  "shell-classes.ts › primaryButtonHoverBg": ["hover:bg=primary"],
+  "shell-classes.ts › railAccentHoverText": ["hover:text=rail-accent-hover"],
+  "shell-classes.ts › railAccentText": ["text=rail-accent"],
+  "shell-classes.ts › railActiveBg": ["bg=rail-raised"],
+  "shell-classes.ts › railBadgeBg": ["bg=rail-badge"],
+  "shell-classes.ts › railBadgeText": ["text=rail"],
+  "shell-classes.ts › railBg": ["bg=rail"],
+  "shell-classes.ts › railBorder": ["border=rail-raised"],
+  "shell-classes.ts › railDangerText": ["text=rail-danger"],
+  "shell-classes.ts › railFocusOverlayBg": ["focus:bg=rail"],
+  "shell-classes.ts › railFocusOverlayText": ["focus:text=rail-ink"],
+  "shell-classes.ts › railHoverBg": ["hover:bg=rail-raised"],
+  "shell-classes.ts › railHoverText": ["hover:text=rail-ink"],
+  "shell-classes.ts › railMutedText": ["text=rail-ink-muted"],
+  "shell-classes.ts › railNeedsYouBadgeBg": ["bg=rail-needs-you"],
+  "shell-classes.ts › railNeedsYouBadgeText": ["text=rail"],
+  "shell-classes.ts › railSecondaryText": ["text=rail-ink-secondary"],
+  "shell-classes.ts › railText": ["text=rail-ink"],
   "shell-classes.ts › secondaryButton": [
-    "border=slate-300/slate-700",
-    "not-refused:hover:border=sky-500/sky-400",
-    "refused:text=slate-400/slate-600",
-    "text=slate-700/slate-300",
+    "border=border-strong",
+    "not-refused:hover:border=accent",
+    "refused:text=text-muted",
+    "text=text-muted",
   ],
-  "shell-classes.ts › secondaryButtonBorder": ["border=slate-300/slate-700"],
+  "shell-classes.ts › secondaryButtonBorder": ["border=border-strong"],
   "shell-classes.ts › secondaryButtonCompact": [
-    "border=slate-300/slate-700",
-    "not-refused:hover:border=sky-500/sky-400",
-    "refused:text=slate-400/slate-600",
-    "text=slate-700/slate-300",
+    "border=border-strong",
+    "not-refused:hover:border=accent",
+    "refused:text=text-muted",
+    "text=text-muted",
   ],
-  "shell-classes.ts › secondaryButtonDisabledText": ["refused:text=slate-400/slate-600"],
-  "shell-classes.ts › secondaryButtonHoverBorder": ["not-refused:hover:border=sky-500/sky-400"],
-  "shell-classes.ts › secondaryButtonText": ["text=slate-700/slate-300"],
-  "shell-classes.ts › skeletonBg": ["bg=slate-100/slate-800"],
-  "shell-classes.ts › statusConnecting.bg": ["bg=amber-100/amber-950"],
-  "shell-classes.ts › statusConnecting.text": ["text=amber-800/amber-300"],
-  "shell-classes.ts › surfaceBg": ["bg=white/slate-900"],
-  "shell-classes.ts › surfaceMutedBg": ["bg=slate-100/slate-800"],
-  "shell-classes.ts › textMutedHoverToSecondary": [
-    "hover:text=slate-700/slate-300",
-    "text=slate-500/slate-400",
-  ],
-  "shell-classes.ts › textMutedOnSurface": ["text=slate-500/slate-400"],
-  "shell-classes.ts › textMutedOnSurfaceMuted": ["text=slate-600/slate-400"],
-  "shell-classes.ts › textPrimaryOnCanvas": ["text=slate-900/slate-100"],
-  "shell-classes.ts › textSecondaryOnCanvas": ["text=slate-700/slate-300"],
-  "shell-classes.ts › textSecondaryOnSurface": ["text=slate-700/slate-300"],
+  "shell-classes.ts › secondaryButtonDisabledText": ["refused:text=text-muted"],
+  "shell-classes.ts › secondaryButtonHoverBorder": ["not-refused:hover:border=accent"],
+  "shell-classes.ts › secondaryButtonText": ["text=text-muted"],
+  "shell-classes.ts › skeletonBg": ["bg=surface-hover"],
+  "shell-classes.ts › statusConnecting.bg": ["bg=attention-tint"],
+  "shell-classes.ts › statusConnecting.text": ["text=progress"],
+  "shell-classes.ts › surfaceBg": ["bg=surface"],
+  "shell-classes.ts › surfaceMutedBg": ["bg=surface-hover"],
+  "shell-classes.ts › textMutedHoverToSecondary": ["hover:text=text-muted", "text=text-muted"],
+  "shell-classes.ts › textMutedOnSurface": ["text=text-muted"],
+  "shell-classes.ts › textMutedOnSurfaceMuted": ["text=text-muted"],
+  "shell-classes.ts › textPrimaryOnCanvas": ["text=text"],
+  "shell-classes.ts › textSecondaryOnCanvas": ["text=text-muted"],
+  "shell-classes.ts › textSecondaryOnSurface": ["text=text-muted"],
   "shell-classes.ts › textTransparent": ["text=transparent/transparent"],
-  "classes.ts › activeTabIndicatorBorder": ["border=sky-600/sky-400"],
-  "classes.ts › activeTabIndicatorText": ["text=sky-700/sky-400"],
-  "classes.ts › approvalPill.approved": [
-    "border=emerald-700/emerald-400",
-    "text=emerald-700/emerald-400",
-  ],
-  "classes.ts › approvalPill.awaiting": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
-  "classes.ts › approvalPill.changes_requested": [
-    "border=rose-700/rose-400",
-    "text=rose-700/rose-400",
-  ],
-  "classes.ts › approvalPill.draft": ["border=slate-300/slate-700", "text=slate-700/slate-300"],
-  "classes.ts › approvalPill.stale": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
-  "classes.ts › askBlockPill.blocking.bg": ["bg=rose-100/rose-900"],
-  "classes.ts › askBlockPill.blocking.text": ["text=rose-800/rose-300"],
-  "classes.ts › askBlockPill.high.bg": ["bg=amber-100/amber-900"],
-  "classes.ts › askBlockPill.high.text": ["text=amber-800/amber-300"],
-  "classes.ts › askBlockPill.low.bg": ["bg=slate-100/slate-800"],
-  "classes.ts › askBlockPill.low.text": ["text=slate-700/slate-300"],
-  "classes.ts › askBlockPill.med.bg": ["bg=sky-100/sky-900"],
-  "classes.ts › askBlockPill.med.text": ["text=sky-800/sky-300"],
-  "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyAccent.high": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyAccent.med": ["border-l=sky-500/sky-400"],
-  "classes.ts › askUrgencyBlockingBorder": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyHighBorder": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyLowBorder": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyMedBorder": ["border-l=sky-500/sky-400"],
-  "classes.ts › backdrop40": ["bg=slate-950/slate-950@40"],
-  "classes.ts › badgeHigh.bg": ["bg=amber-100/amber-950"],
-  "classes.ts › badgeHigh.text": ["text=amber-800/amber-300"],
-  "classes.ts › badgeLow.bg": ["bg=slate-100/slate-800"],
-  "classes.ts › badgeLow.text": ["text=slate-700/slate-300"],
-  "classes.ts › badgeMed.bg": ["bg=sky-100/sky-950"],
-  "classes.ts › badgeMed.text": ["text=sky-800/sky-300"],
-  "classes.ts › badgePrimary.bg": ["bg=sky-100/sky-950"],
-  "classes.ts › badgePrimary.text": ["text=sky-800/sky-300"],
+  "classes.ts › activeTabIndicatorBorder": ["border=accent"],
+  "classes.ts › activeTabIndicatorText": ["text=accent"],
+  "classes.ts › approvalPill.approved": ["border=success", "text=success"],
+  "classes.ts › approvalPill.awaiting": ["border=progress", "text=progress"],
+  "classes.ts › approvalPill.changes_requested": ["border=danger", "text=danger"],
+  "classes.ts › approvalPill.draft": ["border=border-strong", "text=text-muted"],
+  "classes.ts › approvalPill.stale": ["border=progress", "text=progress"],
+  "classes.ts › askBlockPill.blocking.bg": ["bg=surface-hover"],
+  "classes.ts › askBlockPill.blocking.text": ["text=danger"],
+  "classes.ts › askBlockPill.high.bg": ["bg=attention-tint"],
+  "classes.ts › askBlockPill.high.text": ["text=progress"],
+  "classes.ts › askBlockPill.low.bg": ["bg=surface-hover"],
+  "classes.ts › askBlockPill.low.text": ["text=text-muted"],
+  "classes.ts › askBlockPill.med.bg": ["bg=surface-hover"],
+  "classes.ts › askBlockPill.med.text": ["text=accent"],
+  "classes.ts › askUrgencyAccent.blocking": ["border-l=danger"],
+  "classes.ts › askUrgencyAccent.high": ["border-l=progress"],
+  "classes.ts › askUrgencyAccent.low": ["border-l=text-muted"],
+  "classes.ts › askUrgencyAccent.med": ["border-l=accent"],
+  "classes.ts › askUrgencyBlockingBorder": ["border-l=danger"],
+  "classes.ts › askUrgencyHighBorder": ["border-l=progress"],
+  "classes.ts › askUrgencyLowBorder": ["border-l=text-muted"],
+  "classes.ts › askUrgencyMedBorder": ["border-l=accent"],
+  "classes.ts › backdrop40": ["bg=backdrop@40"],
+  "classes.ts › badgeHigh.bg": ["bg=attention-tint"],
+  "classes.ts › badgeHigh.text": ["text=progress"],
+  "classes.ts › badgeLow.bg": ["bg=surface-hover"],
+  "classes.ts › badgeLow.text": ["text=text-muted"],
+  "classes.ts › badgeMed.bg": ["bg=surface-hover"],
+  "classes.ts › badgeMed.text": ["text=accent"],
+  "classes.ts › badgePrimary.bg": ["bg=surface-hover"],
+  "classes.ts › badgePrimary.text": ["text=accent"],
   "classes.ts › bgTransparent": ["bg=transparent/transparent"],
-  "classes.ts › borderStrongHover": ["hover:border=slate-300/slate-700"],
-  "classes.ts › calloutInfoBg": ["bg=sky-50/sky-950"],
-  "classes.ts › calloutInfoBorder": ["border=sky-200/sky-900"],
-  "classes.ts › calloutInfoTitleText": ["text=sky-950/sky-300"],
-  "classes.ts › calloutSuccessBg": ["bg=emerald-50/emerald-950"],
-  "classes.ts › calloutSuccessBodyText": ["text=emerald-800/emerald-300"],
-  "classes.ts › calloutSuccessBorder": ["border=emerald-200/emerald-900"],
-  "classes.ts › calloutSuccessText": ["text=emerald-900/emerald-300"],
-  "classes.ts › calloutSuccessTimestampText": ["text=emerald-700/emerald-400"],
-  "classes.ts › cardHoverBorder": ["hover:border=sky-400/sky-300"],
-  "classes.ts › checkboxAccent": ["text=sky-600/sky-600"],
-  "classes.ts › connectionDotConnected": ["bg=emerald-500/emerald-400"],
-  "classes.ts › connectionDotConnecting": ["bg=amber-500/amber-400"],
-  "classes.ts › connectionDotFailed": ["bg=rose-500/rose-400"],
-  "classes.ts › connectionDotOffline": ["bg=slate-400/slate-500"],
-  "classes.ts › controlHoverBorder": ["hover:border=sky-500/sky-400"],
-  "classes.ts › dangerHoverBorder": ["hover:border=rose-300/rose-800"],
-  "classes.ts › dangerHoverText": ["hover:text=rose-900/rose-300"],
-  "classes.ts › dragHandleBg": ["bg=slate-300/slate-700"],
-  "classes.ts › enabledCardHoverBorder": ["not-refused:hover:border=sky-400/sky-300"],
-  "classes.ts › errorCodeBlockBg": ["bg=white/rose-950"],
-  "classes.ts › errorCodeBlockText": ["text=slate-900/rose-300"],
-  "classes.ts › focusBorder": ["focus:border=sky-600/sky-400"],
-  "classes.ts › focusRing": ["focus:ring=sky-600/sky-400"],
+  "classes.ts › borderStrongHover": ["hover:border=border-strong"],
+  "classes.ts › calloutInfoBg": ["bg=surface-hover"],
+  "classes.ts › calloutInfoBorder": ["border=accent"],
+  "classes.ts › calloutInfoTitleText": ["text=text"],
+  "classes.ts › calloutSuccessBg": ["bg=surface"],
+  "classes.ts › calloutSuccessBodyText": ["text=success"],
+  "classes.ts › calloutSuccessBorder": ["border=success"],
+  "classes.ts › calloutSuccessText": ["text=success"],
+  "classes.ts › calloutSuccessTimestampText": ["text=success"],
+  "classes.ts › cardHoverBorder": ["hover:border=accent"],
+  "classes.ts › checkboxAccent": ["text=primary"],
+  "classes.ts › connectionDotConnected": ["bg=success"],
+  "classes.ts › connectionDotConnecting": ["bg=progress"],
+  "classes.ts › connectionDotFailed": ["bg=danger"],
+  "classes.ts › connectionDotOffline": ["bg=text-muted"],
+  "classes.ts › controlHoverBorder": ["hover:border=accent"],
+  "classes.ts › dangerHoverBorder": ["hover:border=danger"],
+  "classes.ts › dangerHoverText": ["hover:text=danger"],
+  "classes.ts › dragHandleBg": ["bg=border-strong"],
+  "classes.ts › enabledCardHoverBorder": ["not-refused:hover:border=accent"],
+  "classes.ts › errorCodeBlockBg": ["bg=surface"],
+  "classes.ts › errorCodeBlockText": ["text=text"],
+  "classes.ts › focusBorder": ["focus:border=accent"],
+  "classes.ts › focusRing": ["focus:ring=accent"],
   "classes.ts › forcedColorsPressedOutline": [
     "forced-colors:aria-pressed:outline=CanvasText/CanvasText",
   ],
-  "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=sky-600/sky-400"],
-  "classes.ts › highlightRing": ["ring=sky-400/sky-400"],
-  "classes.ts › hoverToDangerText": ["hover:text=rose-700/rose-400"],
-  "classes.ts › inlineWarningText": ["text=amber-800/amber-300"],
+  "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=accent"],
+  "classes.ts › highlightRing": ["ring=accent"],
+  "classes.ts › hoverToDangerText": ["hover:text=danger"],
+  "classes.ts › inlineWarningText": ["text=progress"],
   "classes.ts › primaryButton": [
-    "bg=sky-700/sky-700",
-    "not-refused:hover:bg=sky-800/sky-800",
-    "refused:bg=slate-300/slate-700",
-    "refused:text=slate-700/slate-300",
-    "text=white/white",
+    "bg=primary",
+    "not-refused:hover:bg=primary",
+    "refused:bg=surface-hover",
+    "refused:text=text-muted",
+    "text=on-primary",
   ],
-  "classes.ts › primaryButtonDisabled": [
-    "refused:bg=slate-300/slate-700",
-    "refused:text=slate-700/slate-300",
-  ],
-  "classes.ts › quoteAccentBorder": ["border=sky-400/sky-400"],
-  "classes.ts › quoteBodyText": ["text=slate-600/slate-400"],
-  "classes.ts › selectedCardBg": ["bg=sky-50/sky-950"],
-  "classes.ts › selectedCardBorder": ["border=sky-500/sky-400"],
-  "classes.ts › statusPill.bg": ["bg=slate-100/slate-800"],
-  "classes.ts › statusPill.text": ["text=slate-800/slate-200"],
-  "classes.ts › statusPillDot": ["bg=slate-500/slate-400"],
-  "classes.ts › successHoverText": ["hover:text=emerald-900/emerald-300"],
-  "classes.ts › successQuoteAccentBorder": ["border=emerald-400/emerald-400"],
-  "classes.ts › successText": ["text=emerald-700/emerald-400"],
-  "classes.ts › surfaceMutedDisabledBg": ["disabled:bg=slate-100/slate-800"],
-  "classes.ts › surfaceMutedHoverBg": ["hover:bg=slate-100/slate-800"],
-  "classes.ts › surfaceMutedStrongBg": ["bg=slate-200/slate-700"],
-  "classes.ts › surfaceRecessedBg": ["bg=white/slate-950"],
-  "classes.ts › tableFilterActive": ["bg=sky-100/sky-900", "text=sky-700/sky-300"],
-  "classes.ts › tableResizeActive": ["bg=sky-500/sky-400"],
-  "classes.ts › tableResizeHover": ["hover:bg=sky-300/sky-700"],
-  "classes.ts › textMutedOnCanvas": ["text=slate-500/slate-400"],
-  "classes.ts › textMutedOnSelectedCard": ["text=slate-600/slate-400"],
-  "classes.ts › textOptionDescription": ["text=slate-600/slate-400"],
-  "classes.ts › textPrimaryOnSuccessCallout": ["text=slate-900/slate-100"],
-  "classes.ts › textPrimaryOnSurface": ["text=slate-900/slate-100"],
-  "classes.ts › textPrimaryOnSurfaceMuted": ["text=slate-900/slate-100"],
-  "classes.ts › textSecondaryHoverToPrimary": [
-    "hover:text=slate-900/slate-100",
-    "text=slate-700/slate-300",
-  ],
-  "classes.ts › textSecondaryOnSurfaceMuted": ["text=slate-700/slate-300"],
+  "classes.ts › primaryButtonDisabled": ["refused:bg=surface-hover", "refused:text=text-muted"],
+  "classes.ts › quoteAccentBorder": ["border=accent"],
+  "classes.ts › quoteBodyText": ["text=text-muted"],
+  "classes.ts › selectedCardBg": ["bg=surface-hover"],
+  "classes.ts › selectedCardBorder": ["border=accent"],
+  "classes.ts › statusPill.bg": ["bg=surface-hover"],
+  "classes.ts › statusPill.text": ["text=text"],
+  "classes.ts › statusPillDot": ["bg=text-muted"],
+  "classes.ts › successHoverText": ["hover:text=success"],
+  "classes.ts › successQuoteAccentBorder": ["border=success"],
+  "classes.ts › successText": ["text=success"],
+  "classes.ts › surfaceMutedDisabledBg": ["disabled:bg=surface-hover"],
+  "classes.ts › surfaceMutedHoverBg": ["hover:bg=surface-hover"],
+  "classes.ts › surfaceMutedStrongBg": ["bg=surface-hover"],
+  "classes.ts › surfaceRecessedBg": ["bg=bg"],
+  "classes.ts › tableFilterActive": ["bg=surface-hover", "text=accent"],
+  "classes.ts › tableResizeActive": ["bg=accent"],
+  "classes.ts › tableResizeHover": ["hover:bg=accent"],
+  "classes.ts › textMutedOnCanvas": ["text=text-muted"],
+  "classes.ts › textMutedOnSelectedCard": ["text=text-muted"],
+  "classes.ts › textOptionDescription": ["text=text-muted"],
+  "classes.ts › textPrimaryOnSuccessCallout": ["text=text"],
+  "classes.ts › textPrimaryOnSurface": ["text=text"],
+  "classes.ts › textPrimaryOnSurfaceMuted": ["text=text"],
+  "classes.ts › textSecondaryHoverToPrimary": ["hover:text=text", "text=text-muted"],
+  "classes.ts › textSecondaryOnSurfaceMuted": ["text=text-muted"],
 };
 
 /** Each `--color-*` declaration of a top-level `@theme` or `@theme static` block, and of the
@@ -661,17 +627,11 @@ const TOKEN_DECLARATIONS: readonly ThemeTokenDeclaration[] = themeTokenDeclarati
 );
 
 const tokenProblems = tokenProblemsIn(TOKEN_DECLARATIONS);
+const swatchTokenProblems = swatchTokenProblemsIn(TOKEN_DECLARATIONS, Object.values(palette));
 
-/** The block `styles.css` declares the class-role token `token`'s light value in. */
-function themeBlockOf(token: string): LightBlock {
-  return STATIC_THEME_TOKENS.has(token) ? "@theme static" : "@theme";
-}
-
-/** A class-role token's problems: it names its Tailwind shade as `var(--color-<shade>)`. */
+/** Shared tokens stay in the build even before a migrated class names them. */
 function themeTokenProblems([token, light, dark]: TokenRow): string[] {
-  const block = themeBlockOf(token);
-  const darkValue = dark === undefined ? undefined : `var(--color-${dark})`;
-  return tokenProblems(token, block, `var(--color-${light})`, darkValue);
+  return swatchTokenProblems(token, "@theme static", light, dark);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -740,9 +700,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 55 class-role tokens switch with the scheme; the other 17 are fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(55);
-    expect(THEME_TOKENS).toHaveLength(72);
+    expect(THEME_TOKENS).toHaveLength(84);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -762,6 +720,12 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`THEME_COLORS has "${token}", which the table has no row for`);
     }
     expect(problems).toEqual([]);
+  });
+
+  test("legacy CSS aliases point directly to their sheet roles", () => {
+    for (const [token, role] of Object.entries(LEGACY_ROLES)) {
+      expect(tokenProblems(token, "@theme static", `var(--color-${role})`, undefined)).toEqual([]);
+    }
   });
 
   test("every exported ColorPair constant in classes.ts derives from THEME_COLORS and matches styles.css light and dark declarations", () => {
@@ -821,7 +785,13 @@ describe("the colour tokens of the web app's classes", () => {
           `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
         );
       }
-      const base = BASE_COLOUR_ENTRIES[path];
+      const base = BASE_COLOUR_ENTRIES[path]?.map((entry) =>
+        entry.replace(/=([\w-]+)(@\d+)?$/, (_match, token: string, alpha: string | undefined) => {
+          const row = THEME_TOKENS.find(([name]) => name === token);
+          if (row === undefined) throw new Error(`No expected sheet role for ${token}`);
+          return `=${row[1]}/${row[2] ?? row[1]}${alpha ?? ""}`;
+        })
+      );
       if (base !== undefined && reading.entries.join(" ") !== [...base].sort().join(" ")) {
         problems.push(
           `${path}: draws ${reading.entries.join(" ") || "no colour"}, the baseline is ${base.join(" ")}`
@@ -834,11 +804,8 @@ describe("the colour tokens of the web app's classes", () => {
     }
     for (const token of tokens) {
       const theme = THEME_TOKENS.find(([name]) => name === token);
-      const tint = TINT_TOKENS.find(([name]) => name === token);
       if (theme !== undefined) problems.push(...themeTokenProblems(theme));
-      else if (tint !== undefined)
-        problems.push(...tokenProblems(token, "@theme", tint[1], tint[2]));
-      else problems.push(`${token}: a token a class reads that no class-role or tint row holds`);
+      else problems.push(`${token}: a token a class reads that no class-role row holds`);
     }
     expect(problems).toEqual([]);
   });

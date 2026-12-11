@@ -9,6 +9,8 @@ import {
   variantsOf,
 } from "../checks/class-strings";
 import { COLOR_FAMILIES } from "../checks/raw-color-pattern";
+import { oklchToSrgb8 } from "../theme/contrast";
+import type { Swatch } from "../theme/palette";
 
 export type LightBlock = Exclude<ThemeTokenDeclaration["block"], "dark :root">;
 
@@ -332,6 +334,56 @@ export function tokenProblemsIn(TOKEN_DECLARATIONS: readonly ThemeTokenDeclarati
     return problems;
   }
   return tokenProblems;
+}
+
+/** Resolve role aliases in each scheme before comparing a token with its expected swatch.
+ *  An alias inherits its target's dark value without repeating its own declaration. */
+export function swatchTokenProblemsIn(
+  declarations: readonly ThemeTokenDeclaration[],
+  swatches: readonly Swatch[]
+) {
+  const byName = new Map(swatches.map((swatch) => [swatch.name, swatch]));
+  const hexOf = (swatch: Swatch): string =>
+    `#${oklchToSrgb8(swatch.oklch)
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("")}`;
+  function resolve(token: string, scheme: "light" | "dark", seen = new Set<string>()): string {
+    if (seen.has(token)) return `cyclic alias ${token}`;
+    seen.add(token);
+    const rows = declarations.filter((row) => row.property === `--color-${token}`);
+    const dark = rows.find((row) => row.block === "dark :root");
+    const row =
+      scheme === "dark" && dark !== undefined
+        ? dark
+        : rows.find((one) => one.block !== "dark :root");
+    if (row === undefined) {
+      const swatch = byName.get(token);
+      return swatch === undefined ? `unknown token ${token}` : hexOf(swatch);
+    }
+    const alias = /^var\(--color-([\w-]+)\)$/.exec(row.value);
+    return alias === null
+      ? (Bun.color(row.value, "hex") ?? row.value)
+      : resolve(alias[1], scheme, seen);
+  }
+  return (token: string, block: LightBlock, light: string, dark = light): string[] => {
+    const problems: string[] = [];
+    const rows = declarations.filter((row) => row.property === `--color-${token}`);
+    const lights = rows.filter((row) => row.block !== "dark :root");
+    if (lights.length !== 1 || lights[0]?.block !== block)
+      problems.push(`${token}: expected one light declaration in ${block}`);
+    if (rows.filter((row) => row.block === "dark :root").length > 1)
+      problems.push(`${token}: duplicate dark declarations`);
+    for (const [scheme, name] of [
+      ["light", light],
+      ["dark", dark],
+    ] as const) {
+      const swatch = byName.get(name);
+      const actual = resolve(token, scheme);
+      if (swatch === undefined || actual !== hexOf(swatch))
+        problems.push(`${token} (${scheme}): ${actual}, expected swatch ${name}`);
+    }
+    return problems;
+  };
 }
 
 /** Every class string of each module, with its labelled function branches. */

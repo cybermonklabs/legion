@@ -80,15 +80,21 @@ test("a template-literal export of the theme's modules of classes is classified 
     "border-page-line bg-page-paper text-page-muted"
   );
   expect(classesFeature.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
-  expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
-  expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
+  expect(bgComposites.get("kbdHint")).toEqual({
+    dark: "sheet-surface-hover-dark",
+    light: "sheet-surface-hover-light",
+  });
+  expect(textComposites.get("kbdHint")).toEqual({
+    dark: "sheet-text-muted-dark",
+    light: "sheet-text-muted-light",
+  });
   expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
   expect(textComposites.get("pageHeaderControl")).toEqual({
     dark: "slate-300",
     light: "page-muted",
   });
 
-  // Each resting pair is registered. The inherited muted text of a different surface is not.
+  // Shared muted aliases have the same registered pair. The page and constant-dark rail do not.
   const file = "controls.tsx";
   const findings = scanFile(
     file,
@@ -97,6 +103,7 @@ test("a template-literal export of the theme's modules of classes is classified 
       "  <kbd className={kbdHint}><span className={textMutedOnSurface} /></kbd>",
       "  <button className={pageHeaderControl}><span className={textMutedOnSurface} /></button>",
       "  <div className={surfaceMutedBg}><span className={textMutedOnSurface} /></div>",
+      "  <div className={railBg}><span className={textMutedOnSurface} /></div>",
       "</>",
     ].join("\n")
   );
@@ -111,9 +118,8 @@ test("a template-literal export of the theme's modules of classes is classified 
     textIdentifier: "pageHeaderControl",
   });
   expect(findOffenders(file, findings)).toEqual([
-    { bgIdentifier: "kbdHint", file, line: 2, textIdentifier: "textMutedOnSurface" },
     { bgIdentifier: "pageHeaderControl", file, line: 3, textIdentifier: "textMutedOnSurface" },
-    { bgIdentifier: "surfaceMutedBg", file, line: 4, textIdentifier: "textMutedOnSurface" },
+    { bgIdentifier: "railBg", file, line: 5, textIdentifier: "textMutedOnSurface" },
   ]);
 });
 

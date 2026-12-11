@@ -44,7 +44,7 @@ The other entries:
 | `@legion/design/hooks/` `inputMethodKey`, `observe-strip`, `useCopyFeedback`, `useFocusHandOff`, `useFootInset` | The hooks the controls use, including the focus hand-off of a removed element and its reader-leaving watch. |
 | `@legion/design/lib/clipboard` | `copyText`, the clipboard write, and `COPY_FALLBACK_ATTRIBUTE`, the marker of its temporary fallback field. |
 | `@legion/design/config` | `configureDesign`, `designConfig` and `DesignNotConfigured` (section "Host configuration"). |
-| `@legion/design/theme/` `palette`, `classes`, `shell-classes`, `color-tokens`, `contrast` | The swatches, the class recipes, the contrast registry (`CONTRAST_CHECKS`, `pair`, `registerText`), `THEME_COLORS` and the colour conversions. |
+| `@legion/design/theme/` `tokens`, `palette`, `classes`, `shell-classes`, `color-tokens`, `contrast` | The sheet values, their swatches, the class recipes, the contrast registry (`CONTRAST_CHECKS`, `pair`, `registerText`), `THEME_COLORS` and the colour conversions. |
 | `@legion/design/fonts/subset-script` | `subsetScriptValue` and `subsetRanges`, which read `fonts/inter/subset.sh`. |
 | `@legion/design/css/` `variants.css`, `foot.css`, `tokens.css`, `base.css`, `controls.css`, `theme.css` | The shared stylesheet (section "CSS"). |
 | `@legion/design/checks/` `design-app`, `no-raw-colors`, `theme-tokens`, `contrast`, `text-on-background`, `styles-pin`, `one-definition`, `classes-in-build-css`, `font-hash`, `copy-search` | The design checks (section "Checks"). |
@@ -73,7 +73,7 @@ A new app imports Tailwind and then the whole shared stylesheet:
 
 2. `foot.css`: `@property --foot-clearance` and the spacer of a scroller marked `data-foot-clearance="after"`.
 
-3. `tokens.css`: the package's source registration, its `--color-*` tokens and their dark values.
+3. `tokens.css`: the package's source registration, the sixteen sheet colour roles, legacy role aliases, sizes, spacing, corners, focus, popup shadows, and the `type-*` and `z-*` utilities.
 
 4. `base.css`: the root's font stack, colours and colour scheme, the body margin, the transition of buttons and links, the `"Dispatch Inter"` face and its eight fallback faces.
 
@@ -82,6 +82,16 @@ A new app imports Tailwind and then the whole shared stylesheet:
 Tailwind replaces each `@import` where it stands, so the rules keep this order.
 Dispatch imports the five files one at a time, each where its rules stood in Dispatch's stylesheet, and keeps its own rules between them (`packages/dispatch/web/src/styles.css`).
 Dispatch declares its own tokens in a `@theme` block right after its import of `tokens.css`, and the copy search refuses an app's declaration of a package token.
+
+## Sheet values
+
+`theme/tokens` exports `SHEET_COLOR_ROLES`, `SHEET_COLORS`, `TEXT_STYLES`, `SPACE_SCALE`, `CORNER_RADII`, `SIZES`, `LAYERS`, `FOCUS_RING`, `POPUP_SHAPE` and `SHEET_CONTRAST_PAIRS`.
+The colour table keeps each role's light and dark hex, its job and its named OKLCH pair.
+The contrast registry checks all 25 sheet pairs in both schemes.
+Legacy class exports remain available and resolve to these roles; the navigation rail keeps fixed dark sheet swatches in both schemes.
+Shared colour tokens use `@theme static` so scripts and aliases can read them before a class names them.
+Only the fourteen changing sheet roles declare dark overrides; legacy aliases inherit those changes through `var()`.
+Dispatch's feature, chart, presence and issue-page swatches stay in its own palette module.
 
 ## Source registration
 
