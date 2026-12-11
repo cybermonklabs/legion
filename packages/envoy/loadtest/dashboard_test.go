@@ -79,7 +79,7 @@ func TestDashboardChoice(t *testing.T) {
 		name, want, wantURL string
 		srv                 *httptest.Server
 	}{
-		{"a build that serves /ws/live", dashboardLive, "ws://" + strings.TrimPrefix(live.URL, "http://") + "/ws/live", live},
+		{"a build that serves /ws/live", dashboardLive, "ws://" + strings.TrimPrefix(live.URL, "http://") + "/ws/live?web_build=dev", live},
 		{"a build that answers 404 at /ws/live", dashboardSSE, sse.URL + ssePath, sse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

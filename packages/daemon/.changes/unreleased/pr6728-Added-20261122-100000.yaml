@@ -35,8 +35,7 @@ body: |-
 
     The migration `20261121103000_slots_reading_times` adds the tables `issue_holds` and
     `slot_waits` and the column `claims.stopped_at`. Before a rollback below this release, stop
-    every daemon of the database and run the way back that docs/kubernetes.md gives in "Rolling back
-    the release that reads the slots".
+    every daemon of the database and run the migration's way back, the last paragraph of its header.
 time: 2026-11-22T10:00:00.000000000Z
 custom:
     Issue: pr6728
