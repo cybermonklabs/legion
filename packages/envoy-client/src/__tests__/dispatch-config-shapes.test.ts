@@ -20,10 +20,12 @@ let project: {
   default_repo?: string;
   gated_steps: string[];
   proven_sessions: boolean;
+  rank_order?: string;
 };
 let assignee: string;
 let sources: Record<string, Record<string, string>>;
 let delivery: Record<string, unknown> | null;
+let multipleProjects: boolean;
 
 beforeEach(() => {
   home = makeDirectory();
@@ -32,6 +34,7 @@ beforeEach(() => {
   assignee = "old@example.com";
   sources = { "architecture-sources": {}, "spec-sources": {} };
   delivery = null;
+  multipleProjects = false;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -55,9 +58,24 @@ beforeEach(() => {
           { code: "ACTOR_KIND", error: "acting session required" },
           { status: 400 }
         );
-      if (path === "/api/v1/projects" && request.method === "GET") return Response.json([project]);
-      if (path === "/api/v1/settings/project-default-assignees" && request.method === "GET")
-        return Response.json([{ project: "CORE", assignee }]);
+      if (path === "/api/v1/projects" && request.method === "GET") {
+        const other = {
+          key: "OTHER",
+          default_repo: "other/wrong",
+          gated_steps: ["criteria"],
+          proven_sessions: false,
+          rank_order: "priority_first",
+        };
+        return Response.json(multipleProjects ? [other, project] : [project]);
+      }
+      if (path === "/api/v1/settings/project-default-assignees" && request.method === "GET") {
+        const other = { project: "OTHER", assignee: "wrong@example.com" };
+        return Response.json(
+          multipleProjects
+            ? [other, { project: "CORE", assignee }]
+            : [{ project: "CORE", assignee }]
+        );
+      }
       if (path === "/api/v1/settings/delivery") {
         if (request.method === "PUT") delivery = { ...body, actor: undefined };
         return Response.json(delivery);
@@ -129,6 +147,53 @@ async function expectValue(setting: string, value: unknown) {
 }
 
 describe("config setting shapes through the CLI", () => {
+  test("selects the requested project rather than the first row", async () => {
+    multipleProjects = true;
+    project.default_repo = "acme/correct";
+    project.gated_steps = ["spec"];
+    project.proven_sessions = true;
+    project.rank_order = "board_rank_alone";
+    assignee = "correct@example.com";
+    for (const [setting, expected] of [
+      ["default-repository", "acme/correct"],
+      ["gated-steps", ["spec"]],
+      ["proven-sessions", true],
+      ["delivery-rank-order", "board_rank_alone"],
+      ["default-assignee", "correct@example.com"],
+    ] as const)
+      await expectValue(setting, expected);
+
+    requests = [];
+    const list = await run("list", "--project", "CORE");
+    expect(list.code).toBe(0);
+    const values = JSON.parse(list.stdout);
+    expect(values["default-repository"]).toBe("acme/correct");
+    expect(values["gated-steps"]).toEqual(["spec"]);
+    expect(values["proven-sessions"]).toBe(true);
+    expect(values["delivery-rank-order"]).toBe("board_rank_alone");
+    expect(values["default-assignee"]).toBe("correct@example.com");
+    expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
+
+    const missing = await run("get", "default-repository", "--project", "ABSENT");
+    expect(missing.code).toBe(1);
+    expect(missing.stdout + missing.stderr).toContain("not found");
+    expect(missing.stdout + missing.stderr).not.toContain("other/wrong");
+    const missingList = await run("list", "--project", "ABSENT");
+    expect(missingList.code).toBe(0);
+    const absentValues = JSON.parse(missingList.stdout);
+    for (const setting of [
+      "default-repository",
+      "gated-steps",
+      "proven-sessions",
+      "delivery-rank-order",
+      "default-assignee",
+    ]) {
+      expect(absentValues[setting].error).toContain("not found");
+    }
+    expect(missingList.stdout).not.toContain("other/wrong");
+    expect(missingList.stdout).not.toContain("wrong@example.com");
+  });
+
   test("round-trips the default repository, gated steps and proven sessions", async () => {
     for (const [setting, value, expected, cleared] of [
       ["default-repository", "acme/widgets", "acme/widgets", null],
