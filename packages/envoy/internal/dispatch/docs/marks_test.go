@@ -2080,7 +2080,7 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	// No settlement may run: it would refresh the row before the refresh this test reads.
-	service.settle = time.Hour
+	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "Intro.\n\nOne&#13;two.\n")
 	const covered, quoted = "One\rtwo.", "One\ntwo."
 	const markID, rowID = "carriage", "00000000-0000-4000-8000-0000000000c1"

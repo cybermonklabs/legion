@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -72,7 +71,7 @@ func TestAnAskRowHoldingARawCRStillAsksWhatItsBlockAsks(t *testing.T) {
 	for _, closing := range []string{"open", "answered", "resolved"} {
 		t.Run(closing, func(t *testing.T) {
 			service, original := newTestServiceTo(t, logger)
-			service.settle = time.Hour
+			service.settle = stagedAhead
 			seedServiceText(t, service, original, "Context\n\n"+crShipBlock)
 			settleCurrentGeneration(t, service, original)
 			source := storeRawCRs(t, service, original, blockAskOn(t, service, original, "ship"))
