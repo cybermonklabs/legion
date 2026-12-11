@@ -2534,8 +2534,8 @@ func readJSONBody(r *http.Request, value any, limit int64, tooLarge *apiError) (
 	if err != nil {
 		return nil, err
 	}
-	if checked, ok := value.(interface{ validateJSONBody() error }); ok {
-		if err := checked.validateJSONBody(); err != nil {
+	if checked, ok := value.(interface{ validateJSONBody([]byte) error }); ok {
+		if err := checked.validateJSONBody(body); err != nil {
 			return nil, err
 		}
 	}

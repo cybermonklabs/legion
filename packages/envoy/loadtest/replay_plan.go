@@ -994,9 +994,6 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if err != nil {
 			return nil, "", err
 		}
-		if needs, ok := cur["needs"]; ok {
-			cur["blocked_by"] = needs
-		}
 		prev := pl.snap[key]
 		if prev == nil {
 			prev = stateSnapshot(pl.stateIssue[key])

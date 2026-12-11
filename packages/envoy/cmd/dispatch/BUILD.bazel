@@ -321,6 +321,7 @@ go_test(
         "templates_test.go",
         "trusted_proxy_test.go",
         "twobuild_cli_test.go",
+        "twobuild_dependencies_test.go",
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
         "twobuild_forward_repair_test.go",

@@ -41,10 +41,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is "+
 			"409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that "+
 			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
-			"A needs that is not null takes precedence over blocked_by, and an invalid needs is 400 NEEDS_INPUT; a "+
-			"needs that carries the same JSON as blocked_by is read, and refused, as blocked_by. A null under either "+
-			"name is taken as absent: a null needs leaves blocked_by to decide, and with both null or absent the "+
-			"list stays as it is. "+
+			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
+			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
+			"needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: "+
+			"a null needs leaves blocked_by to decide, and with both null or absent the list stays as it is. "+
 			"With include_children, unlink_children, include_parent or dry_run true, "+
 			"send status and optionally expected_sequence and actor; an option sent as "+
 			"false asks for nothing and is taken as absent. The server checks "+

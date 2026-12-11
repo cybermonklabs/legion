@@ -67,21 +67,19 @@ type statusChangeRecovery struct {
 	Issue *model.Issue `json:"issue,omitempty"`
 }
 
-// UnmarshalJSON reads a recovery point as every reader of one does (resumedStatusChange,
-// refuseStatusChangeKey, replayRecovered). An issue the point holds without needs, as a build
-// before needs wrote it, takes needs equal to its blocked_by, so an answer from the point carries
-// both members as the step's own write would answer them now.
+// UnmarshalJSON reads a recovery point for resumedStatusChange, refuseStatusChangeKey and
+// replayRecovered. Each stored issue's blocked_by supplies both response spellings.
 func (point *statusChangeRecovery) UnmarshalJSON(data []byte) error {
 	type stored statusChangeRecovery
 	if err := json.Unmarshal(data, (*stored)(point)); err != nil {
 		return err
 	}
-	if point.Issue != nil && point.Issue.Needs == nil {
-		point.Issue.Needs = point.Issue.BlockedBy
+	if point.Issue != nil {
+		model.NormalizeIssueDependencies(&point.Issue.BlockedBy, &point.Issue.Needs)
 	}
 	for _, entry := range point.Changed {
-		if entry.Issue != nil && entry.Issue.Needs == nil {
-			entry.Issue.Needs = entry.Issue.BlockedBy
+		if entry.Issue != nil {
+			model.NormalizeIssueDependencies(&entry.Issue.BlockedBy, &entry.Issue.Needs)
 		}
 	}
 	return nil

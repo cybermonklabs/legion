@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-    Accept both needs and blocked_by on issue creates and patches, with a needs that is not null taking precedence, a needs that carries the same list as blocked_by read and refused as blocked_by, and a null under either name taken as absent, and answer equal needs and blocked_by arrays in issue reads and events over current issue_links storage while keeping the blocked_by graph edge kind and event index.
-time: 2026-12-11T06:00:00Z
-custom:
-    Issue: INFRA-1098

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,8 @@ func TestTheReplayResendsNeedsFromNewAndHistoricalEvents(t *testing.T) {
 		want   string
 	}{
 		{"historical", map[string]any{"blocked_by": []string{"ACME-2"}}, "ACME-2"},
-		{"current", map[string]any{"needs": []string{"ACME-3"}}, "ACME-3"},
-		{"both", map[string]any{"needs": []string{"ACME-3"}, "blocked_by": []string{"ACME-2"}}, "ACME-3"},
+		{"current", map[string]any{"needs": []string{"ACME-3"}, "blocked_by": []string{"ACME-3"}}, "ACME-3"},
+		{"mismatched", map[string]any{"needs": []string{"ACME-3"}, "blocked_by": []string{"ACME-2"}}, "ACME-2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body := map[string]any{
@@ -75,5 +76,22 @@ func TestTheReplayResendsNeedsFromNewAndHistoricalEvents(t *testing.T) {
 				t.Fatalf("replayed blocked_by = %s, want [%s], err %v", fields["blocked_by"], row.want, err)
 			}
 		})
+	}
+}
+
+func TestTheReplayReconstructsStoredBlockedBy(t *testing.T) {
+	t.Parallel()
+	log := issueLog{Key: "PRJ-1", Number: 1, Events: []replayEvent{
+		mkEvent(t, 1, "PRJ-1", "issue.updated", mins(-1), sess("s0"),
+			issueSnap("PRJ-1", "A waiting issue", "open", map[string]any{
+				"blocked_by": []string{"PRJ-2"}, "needs": []string{"PRJ-3"},
+			})),
+	}}
+	reconstructed, err := buildState("PRJ", tAt, tUntil, []issueLog{log}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reconstructed.State.Issues[0].BlockedBy; !slices.Equal(got, []string{"PRJ-2"}) {
+		t.Fatalf("reconstructed blocked_by = %v, want [PRJ-2]", got)
 	}
 }

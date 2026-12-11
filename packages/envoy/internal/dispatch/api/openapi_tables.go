@@ -243,8 +243,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// "YYYY-MM-DD" from 0001-01-01 to 9999-12-31.
 	{reflect.TypeOf(createIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(updateIssueInput{}), "due_date"}: rawField{Fragment: openAPIDay, Nullable: true},
-	// Both names retain blocked_by's exact nullable string-array schema shape (array/null on
-	// create, null/array on update); the write enforces the cap.
+	// Null is accepted under either dependency name. The array/null order on create and the
+	// null/array order on update are part of their schemas; the write enforces the cap.
 	{reflect.TypeOf(createIssueInput{}), "blocked_by"}: rawField{Fragment: openAPICreateIssueDependencies},
 	{reflect.TypeOf(updateIssueInput{}), "blocked_by"}: rawField{Fragment: openAPIUpdateIssueDependencies},
 	{reflect.TypeOf(createIssueInput{}), "needs"}:      rawField{Fragment: openAPICreateIssueDependencies},

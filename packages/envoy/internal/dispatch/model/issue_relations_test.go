@@ -10,9 +10,7 @@ func TestIssueEventsKeepEqualDependencySpellings(t *testing.T) {
 	t.Parallel()
 	for _, issue := range []Issue{
 		{},
-		{Needs: []string{"CORE-2"}},
 		{BlockedBy: []string{"CORE-2"}},
-		{Needs: []string{}, BlockedBy: []string{"CORE-3"}},
 	} {
 		payload := NewIssueEventPayload(issue, ReferenceChanges{})
 		encoded, err := json.Marshal(payload)
@@ -33,12 +31,20 @@ func TestIssueEventsKeepEqualDependencySpellings(t *testing.T) {
 		if needs == nil || blockedBy == nil || !slices.Equal(needs, blockedBy) {
 			t.Fatalf("dependency spellings differ or are null: %s", encoded)
 		}
-		want := issue.Needs
-		if want == nil {
-			want = issue.BlockedBy
-		}
+		want := issue.BlockedBy
 		if !slices.Equal(needs, want) {
 			t.Fatalf("needs = %v, want %v", needs, want)
+		}
+	}
+}
+
+func TestIssueDependencyCopiesFollowStoredBlockedBy(t *testing.T) {
+	t.Parallel()
+	for _, stored := range [][]string{nil, {}, {"CORE-2"}} {
+		blockedBy, needs := stored, []string{"IGNORED-1"}
+		NormalizeIssueDependencies(&blockedBy, &needs)
+		if blockedBy == nil || needs == nil || !slices.Equal(blockedBy, stored) || !slices.Equal(needs, stored) {
+			t.Fatalf("stored %v: blocked_by %v, needs %v", stored, blockedBy, needs)
 		}
 	}
 }
