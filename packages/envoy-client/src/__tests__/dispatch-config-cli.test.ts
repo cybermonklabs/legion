@@ -273,6 +273,7 @@ describe("dispatch config through the CLI", () => {
     current = "https://daemon.internal.example";
     const result = await run("config", "list", "--project", "CORE");
     expect(result.code).toBe(0);
+    expect(result.stderr).not.toContain("--project KEY");
     expect(JSON.parse(result.stdout)).toEqual([
       {
         setting: "legion-daemon",

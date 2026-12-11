@@ -93,8 +93,9 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       return {
         text: JSON.stringify(rows, null, 2),
         details: { settings: rows },
-        warnings:
-          project === undefined ? ["Use --project KEY to read project settings."] : undefined,
+        ...(project === undefined
+          ? { warnings: ["Use --project KEY to read project settings."] }
+          : {}),
         refused: read === 0,
       };
     }
