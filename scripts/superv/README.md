@@ -34,6 +34,8 @@ The dry run writes the store and a local reading but sends nothing. Inspect the 
 
 The store is `~/.local/state/superv/superv.db`. A separate exclusive lock stops concurrent runs. GitHub reads share this package's 150-point rolling-hour budget and record their costs in the store. A source that is not read is unknown, not zero. Without slot observations, dependency waits and returns from slotless steps remain unknown until a gated start task proves a slot is held. Those hours do not enter another bucket; the reading shows idle-wake evidence beside them. An open child is treated as a possible wait, so the unknown interval can include time in the slotless awaiting-children phase.
 
+Before a named-case verdict, read each dependency that appears open with `dispatch read --issue <KEY>`. Confirm its current status and parent. If it closed or moved, use its dated event to end the window, then recompute the case.
+
 ## Timer
 
 The service reads `~/.config/superv/runtime.env`. Set `PATH`, `DISPATCH_HOST`, `DISPATCH_SESSION_ID`, `DISPATCH_STATE_DIR`, `ENVOY_CONFIG_FILE`, `ENVOY_MACHINE_ID`, and `SUPERV_RUN_SCRIPT` there. `SUPERV_RUN_SCRIPT` is the absolute path to this checkout's `scripts/superv/run.ts`; `PATH` must include the installed `bun`, `tq`, `dispatch`, and `gh` commands.
