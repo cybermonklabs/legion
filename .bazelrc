@@ -34,9 +34,10 @@ test --test_output=errors
 # A CI step runs bazel test with --config=ci, and bazel build, run and cquery too (envoy-go-build's
 # steps, a unit's build mode in .github/actions/bazel-test, the cache fill of
 # .github/workflows/ci-caches.yaml); the queries of ci.yaml's first job run without it. Bazel
-# refuses a --config that no line defines for the command, and build, run and cquery read build
-# lines, not test lines, so the config is defined for build as well, which test inherits: a failed
-# action prints its command line in the job's log.
+# refuses a --config that no line defines for the command. Build and run read build lines, not
+# test lines, so the config is defined for build as well, which test inherits. Bazel 8.9.0's
+# CqueryCommand inherits TestCommand and reads test lines too. A failed action prints its command
+# line in the job's log.
 build:ci --verbose_failures
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Preparation and the native replay runner over isolated Git fixtures and a stand-in Bazel.
-# The two workflow checkers stand in only for semantic findings; the inventory checker and
-# native boundary are real. No test starts Bazel, reads the checkout's Git state or uses a network.
+# Preparation, single-check execution and native replay over isolated Git fixtures.
+# The workflow checkers and native producer are stand-ins; inventory, GNU timeout and process
+# ownership are real. No test starts Bazel, reads the checkout's Git state or uses a network.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
@@ -13,8 +13,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import signal
 import sys
 import tempfile
+import time
 import unittest
 
 BAZEL, WORK = map(Path, sys.argv[1:])
@@ -24,6 +26,8 @@ COMMANDS = next(ast.literal_eval(node.value) for node in ast.parse((BAZEL / "gra
 CHECKER = '''#!/usr/bin/env bash
 set -euo pipefail
 [ -z "${GRAPH_AUDIT_RECORDS+x}" ] || { echo 'transport leaked into checker' >&2; exit 90; }
+[ "${BAZEL_PATTERNS_BACKEND:-}" != record ] || [ -z "${GRAPH_AUDIT_HEAD+x}" ] || { echo 'HEAD leaked into recording' >&2; exit 90; }
+[ "${FIXTURE_HANG_PHASE:-}" != prepare ] || "$FIXTURE_HANG"
 python3 bazel/bazel_patterns.py query -- "fixture:$0"
 [ "${FIXTURE_DOT_ENTRY:-0}" = 0 ] || touch "$BAZEL_PATTERNS_STAGING/.unpublished"
 [ "${FIXTURE_TRACKED_EDIT:-0}" = 0 ] || echo changed > pkg/peer.test.ts
@@ -46,8 +50,12 @@ GIT = '''#!PYTHON
 import os
 from pathlib import Path
 import sys
-if "GRAPH_AUDIT_RECORDS" in os.environ and os.environ.get("BAZEL_PATTERNS_BACKEND") == "record":
-    sys.exit("transport leaked into recorded Git")
+if "GRAPH_AUDIT_RECORDS" in os.environ or "GRAPH_AUDIT_HEAD" in os.environ:
+    sys.exit("transport leaked into Git gate or recording")
+if (sys.argv[1:] == ["rev-parse", "--verify", "HEAD"]
+        and os.environ.get("FIXTURE_HANG_PHASE") == "verify"
+        and Path(os.environ["FIXTURE_PRODUCER_LOG"]).exists()):
+    os.execv(os.environ["FIXTURE_HANG"], [os.environ["FIXTURE_HANG"]])
 if sys.argv[1:] == ["rev-parse", "--verify", "HEAD"] and os.environ.get("FIXTURE_CHANGED_HEAD"):
     counter = Path(os.environ["FIXTURE_HEAD_COUNTER"])
     if counter.exists():
@@ -55,6 +63,50 @@ if sys.argv[1:] == ["rev-parse", "--verify", "HEAD"] and os.environ.get("FIXTURE
         sys.exit(0)
     counter.touch()
 os.execv(os.environ["FIXTURE_REAL_GIT"], [os.environ["FIXTURE_REAL_GIT"], *sys.argv[1:]])
+'''.replace("#!PYTHON", "#!" + sys.executable)
+PRODUCER = '''#!PYTHON
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+parent = Path(os.environ["GRAPH_AUDIT_RECORDS"])
+assert (parent / os.environ["FIXTURE_CHECKER"]).is_dir(), "records were not published"
+with Path(os.environ["FIXTURE_PRODUCER_LOG"]).open("a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "group": os.getpgrp(),
+                          "env": dict(os.environ)}) + "\\n")
+Path(sys.argv[1]).write_bytes(b"native evidence remains unchanged\\n")
+edit = os.environ.get("FIXTURE_PRODUCER_EDIT")
+if edit:
+    Path("pkg/peer.test.ts").write_text("native tracked edit")
+    if edit == "staged":
+        subprocess.run([os.environ["FIXTURE_REAL_GIT"], "add", "pkg/peer.test.ts"], check=True)
+if os.environ.get("FIXTURE_HANG_PHASE") == "native":
+    os.execv(os.environ["FIXTURE_HANG"], [os.environ["FIXTURE_HANG"]])
+sys.exit(int(os.environ.get("FIXTURE_PRODUCER_EXIT", "0")))
+'''.replace("#!PYTHON", "#!" + sys.executable)
+HANG = '''#!PYTHON
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+child = subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"])
+stopping = []
+def stop(number, frame):
+    # GNU timeout forwards the caller's group signal, so a second TERM can arrive in this handler.
+    if stopping:
+        return
+    stopping.append(number)
+    child.wait()
+    sys.exit(128 + number)
+signal.signal(signal.SIGTERM, stop)
+ready = Path(os.environ["FIXTURE_READY"])
+temporary = ready.with_suffix(".partial")
+temporary.write_text(json.dumps({"pids": [os.getpid(), child.pid], "group": os.getpgrp()}))
+temporary.rename(ready)
+signal.pause()
 '''.replace("#!PYTHON", "#!" + sys.executable)
 
 
@@ -74,7 +126,7 @@ class GraphRecords(unittest.TestCase):
             (self.repo / command[1]).write_text(CHECKER)
         (self.repo / "pkg/peer.test.ts").touch()
         (self.repo / "BUILD.bazel").touch()
-        for name, content in (("bazel", NATIVE), ("git", GIT)):
+        for name, content in (("bazel", NATIVE), ("git", GIT), ("producer", PRODUCER), ("hang", HANG)):
             (self.bin / name).write_text(content)
             (self.bin / name).chmod(0o755)
         self.env = {
@@ -87,6 +139,8 @@ class GraphRecords(unittest.TestCase):
             "FIXTURE_REAL_GIT": REAL_GIT, "FIXTURE_NATIVE_LOG": str(self.work / "native.log"),
             "FIXTURE_HEAD_COUNTER": str(self.work / "head-counter"),
             "BAZEL": str(self.bin / "bazel"),
+            "FIXTURE_PRODUCER_LOG": str(self.work / "producer.jsonl"),
+            "FIXTURE_HANG": str(self.bin / "hang"), "FIXTURE_READY": str(self.work / "ready.json"),
         }
         self.git("init", "--quiet")
         self.git("add", ".")
@@ -111,6 +165,68 @@ class GraphRecords(unittest.TestCase):
     def prepare_all(self, expected=None, parent=None, **updates):
         return self.run_command(["bash", "bazel/graph-records.sh", "prepare-all",
                                  str(parent or self.records), expected or self.head], dict(self.env, **updates))
+
+    def native(self, directory):
+        return [str(self.bin / "producer"), str(directory / "bep.json"), "argument with spaces",
+                "--output_base=caller-owned"]
+
+    def invocation(self, directory, name="check_image_trigger_paths", native=None, expected=None, bound=None):
+        return ["bash", str(self.repo / "bazel/graph-records.sh"), "run",
+                *(["--timeout", str(bound)] if bound else []), name, str(directory),
+                expected or self.head, "--", *(native or self.native(directory))]
+
+    def start_check(self, directory, name="check_image_trigger_paths", native=None, expected=None, bound=None,
+                    cwd=None, **updates):
+        # Like bazel/prepush.sh's children, the helper leads a process group its caller owns.
+        process = subprocess.Popen(self.invocation(directory, name, native, expected, bound), cwd=cwd or self.repo,
+                                   env=dict(self.env, FIXTURE_CHECKER=name, **updates),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, process_group=0)
+        self.addCleanup(self.end_group, process)
+        return process
+
+    def end_group(self, process):
+        # A failed row leaves no stand-in of its group running.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+    def run_check(self, directory, name="check_image_trigger_paths", **options):
+        process = self.start_check(directory, name, **options)
+        output, error = process.communicate(timeout=20)
+        return subprocess.CompletedProcess(process.args, process.returncode, output, error)
+
+    def exits(self, directory):
+        return {path.stem: int(path.read_text()) for path in directory.glob("*.exit")}
+
+    def evidence(self, directory):
+        return {path.relative_to(directory): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+
+    def wait_ready(self, process):
+        ready = Path(self.env["FIXTURE_READY"])
+        end = time.monotonic() + 10
+        while not ready.exists() and process.poll() is None and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(ready.is_file(), "owned descendant did not start")
+        return json.loads(ready.read_text())
+
+    def assert_descendants_ended(self, pids):
+        def alive(pid):
+            try:
+                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+        end = time.monotonic() + 5
+        while any(alive(pid) for pid in pids) and time.monotonic() < end:
+            time.sleep(0.01)
+        remaining = [pid for pid in pids if alive(pid)]
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.assertEqual(remaining, [], "owned descendants survived the bound or cancellation")
 
     def verify(self, expected=None):
         return self.run_command(["bash", "bazel/graph-records.sh", "verify", expected or self.head])
@@ -285,7 +401,8 @@ class GraphRecords(unittest.TestCase):
         self.assertEqual(list(self.records.iterdir()), [])
 
     def test_semantic_failure_publishes_complete_native_answers(self):
-        done = self.published(FIXTURE_VERDICT="1", GRAPH_AUDIT_RECORDS="must-not-reach-recording")
+        done = self.published(FIXTURE_VERDICT="1", GRAPH_AUDIT_RECORDS="must-not-reach-recording",
+                              GRAPH_AUDIT_HEAD="must-not-reach-recording")
         self.assertEqual(done.stdout.count(b"exited 1 (not a preparation verdict)"), 2)
         self.assertFalse(any(path.name.startswith(".") for path in self.records.rglob("*")))
         self.assertNotIn(str(self.records).encode(), b"".join(p.read_bytes() for p in self.records.rglob("*") if p.is_file()))
@@ -338,6 +455,141 @@ class GraphRecords(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         self.assertEqual((self.work / "native.log").read_bytes(), native_calls)
         self.assertEqual(self.verify().returncode, 0)
+
+    def test_run_usage_never_starts_preparation(self):
+        directory = self.work / "invocation"
+        valid = self.invocation(directory)
+        helper = valid[:3]
+        for command in (valid[:7], [*valid[:6], "missing-separator", *valid[7:]],
+                        self.invocation(directory, name="unknown-checker"),
+                        [*helper, "--timeout", "0", *valid[3:]], [*helper, "--timeout", "1.5", *valid[3:]],
+                        [*helper, "--timeout", "-5", *valid[3:]], [*helper, "--timeout"]):
+            with self.subTest(command=command[2:]):
+                done = self.run_command(command)
+                self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertFalse(directory.exists())
+        self.assertFalse(Path(self.env["FIXTURE_NATIVE_LOG"]).exists())
+
+    def test_run_failed_preparation_never_starts_native(self):
+        for reason, options in (("head", {"expected": "wrong-head"}), ("record", {"FIXTURE_DOT_ENTRY": "1"})):
+            with self.subTest(reason=reason):
+                directory = self.work / reason
+                done = self.run_check(directory, **options)
+                self.assertEqual(done.returncode, 4, done.stderr)
+                self.assertEqual(self.exits(directory), {"prepare": 4})
+                self.assertFalse((directory / "records/check_image_trigger_paths").exists())
+        self.assertFalse(Path(self.env["FIXTURE_PRODUCER_LOG"]).exists())
+
+    def test_run_binds_graph_variables_only_to_the_unchanged_native_invocation(self):
+        directory = self.work / "invocation"
+        directory.mkdir()
+        (directory / "requested.txt").write_text("//fixture:already-eligible\n")
+        caller = self.work / "caller"
+        caller.mkdir()
+        updates = {"GRAPH_AUDIT_RECORDS": "caller-records", "GRAPH_AUDIT_HEAD": "caller-head",
+                   "FIXTURE_OTHER": "preserved"}
+        for bound in (None, 60):
+            with self.subTest(bound=bound):
+                Path(self.env["FIXTURE_PRODUCER_LOG"]).unlink(missing_ok=True)
+                run_directory = directory / str(bound)
+                process = self.start_check(run_directory, "ci_bazel_jobs_graph", bound=bound, cwd=caller, **updates)
+                output, error = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, 0, error + output)
+                # A leaked variable makes the checker exit 90, which preparation logs and does not judge.
+                self.assertIn(b"ci_bazel_jobs_graph exited 0 (not a preparation verdict)", output)
+                self.assertEqual(self.exits(run_directory), {"prepare": 0, "native": 0, "verify": 0})
+                observation, = [json.loads(line) for line in
+                                Path(self.env["FIXTURE_PRODUCER_LOG"]).read_text().splitlines()]
+                self.assertEqual(observation["argv"], self.native(run_directory)[1:])
+                self.assertEqual(Path(observation["cwd"]), caller.resolve())
+                self.assertEqual(observation["group"], process.pid)
+                expected = dict(self.env, FIXTURE_CHECKER="ci_bazel_jobs_graph", FIXTURE_OTHER="preserved",
+                                GRAPH_AUDIT_RECORDS=str(run_directory / "records"), GRAPH_AUDIT_HEAD=self.head)
+                self.assertEqual({key: observation["env"].get(key) for key in expected}, expected)
+                self.assertLessEqual(set(observation["env"]) - set(expected), {"PWD", "SHLVL", "_"})
+                self.assertEqual([path.name for path in (run_directory / "records").iterdir()],
+                                 ["ci_bazel_jobs_graph"])
+                self.assertEqual((run_directory / "bep.json").read_bytes(), b"native evidence remains unchanged\n")
+        self.assertEqual((directory / "requested.txt").read_text(), "//fixture:already-eligible\n")
+
+    def test_run_incomplete_final_gate_keeps_native_failure(self):
+        for native_status, edit in ((3, "unstaged"), (0, "staged")):
+            with self.subTest(native_status=native_status, edit=edit):
+                directory = self.work / f"native-{native_status}"
+                done = self.run_check(directory, FIXTURE_PRODUCER_EXIT=str(native_status), FIXTURE_PRODUCER_EDIT=edit)
+                self.assertEqual(done.returncode, native_status or 4, done.stderr + done.stdout)
+                self.assertIn(b"tracked files", done.stderr)
+                self.assertEqual(self.exits(directory), {"prepare": 0, "native": native_status, "verify": 4})
+                self.assertEqual((directory / "bep.json").read_bytes(), b"native evidence remains unchanged\n")
+                self.git("restore", "--staged", "--worktree", "pkg/peer.test.ts")
+
+    def test_run_independent_invocations_never_overwrite_evidence(self):
+        first, second = self.work / "first", self.work / "second"
+        done = self.run_check(first, FIXTURE_PRODUCER_EXIT="3")
+        self.assertEqual(done.returncode, 3, done.stderr + done.stdout)
+        evidence = self.evidence(first)
+        done = self.run_check(second)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertEqual(self.exits(first), {"prepare": 0, "native": 3, "verify": 0})
+        self.assertEqual(self.exits(second), {"prepare": 0, "native": 0, "verify": 0})
+        done = self.run_check(first)
+        self.assertEqual(done.returncode, 4, done.stderr)
+        self.assertEqual(self.evidence(first), evidence)
+        self.assertEqual(len(Path(self.env["FIXTURE_PRODUCER_LOG"]).read_text().splitlines()), 2)
+
+    def test_run_native_spawn_failure_is_incomplete_and_still_gates(self):
+        directory = self.work / "invocation"
+        done = self.run_check(directory, native=[str(self.bin / "absent")])
+        self.assertEqual(done.returncode, 4, done.stderr)
+        self.assertEqual(self.exits(directory), {"prepare": 0, "verify": 0})
+
+    def test_run_bound_covers_preparation(self):
+        directory = self.work / "invocation"
+        done = self.run_check(directory, "ci_bazel_jobs_graph", bound=5, FIXTURE_HANG_PHASE="prepare")
+        self.assertEqual(done.returncode, 124, done.stderr + done.stdout)
+        self.assert_descendants_ended(json.loads(Path(self.env["FIXTURE_READY"]).read_text())["pids"])
+        self.assertEqual(self.exits(directory), {})
+        self.assertFalse(Path(self.env["FIXTURE_PRODUCER_LOG"]).exists())
+        self.assertFalse((directory / "records/ci_bazel_jobs_graph").exists())
+
+    def test_run_bound_ends_native_and_owned_descendants(self):
+        directory = self.work / "invocation"
+        process = self.start_check(directory, "ci_bazel_jobs_graph", bound=5, FIXTURE_HANG_PHASE="native")
+        ready = self.wait_ready(process)
+        output, error = process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 124, error + output)
+        self.assertEqual(ready["group"], process.pid)
+        self.assert_descendants_ended(ready["pids"])
+        self.assertEqual(self.exits(directory), {"prepare": 0})
+        done = self.run_check(self.work / "after-timeout")
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+
+    def test_run_bound_in_final_gate_keeps_native_failure(self):
+        directory = self.work / "invocation"
+        done = self.run_check(directory, "ci_bazel_jobs_graph", bound=5,
+                              FIXTURE_HANG_PHASE="verify", FIXTURE_PRODUCER_EXIT="3")
+        self.assertEqual(done.returncode, 124, done.stderr + done.stdout)
+        self.assert_descendants_ended(json.loads(Path(self.env["FIXTURE_READY"]).read_text())["pids"])
+        self.assertEqual(self.exits(directory), {"prepare": 0, "native": 3})
+        self.assertEqual((directory / "bep.json").read_bytes(), b"native evidence remains unchanged\n")
+
+    def test_run_group_cancellation_ends_owned_descendants(self):
+        for phase, bound, exits in (("prepare", None, {}), ("native", 60, {"prepare": 0})):
+            with self.subTest(phase=phase, bound=bound):
+                Path(self.env["FIXTURE_READY"]).unlink(missing_ok=True)
+                directory = self.work / phase
+                process = self.start_check(directory, bound=bound, FIXTURE_HANG_PHASE=phase)
+                ready = self.wait_ready(process)
+                self.assertEqual(ready["group"], process.pid)
+                # bazel/prepush.sh's end_children signals each child's whole group this way.
+                os.killpg(process.pid, signal.SIGTERM)
+                output, error = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, -signal.SIGTERM, error + output)
+                self.assert_descendants_ended(ready["pids"])
+                self.assertEqual(self.exits(directory), exits)
+                published = (directory / "records/check_image_trigger_paths").exists()
+                self.assertEqual(published, phase == "native")
+                self.assertEqual(Path(self.env["FIXTURE_PRODUCER_LOG"]).exists(), phase == "native")
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

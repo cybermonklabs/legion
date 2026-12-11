@@ -58,13 +58,42 @@ Recording accepts Bazel exits 0, 3 and 7; interruption, resource, environment, i
 
 `bash bazel/graph-records.sh prepare <checker> <destination> <H>` records only the named checker and its HEAD request.
 The checker names and their commands are defined once in `GRAPH_AUDIT_COMMANDS` in `bazel/graph_records.bzl`.
+Each `graph_audit_test` target sets its own Bazel `timeout` in its `BUILD.bazel`, never shorter than the `timeout-minutes` of the CI step that bounds the check.
 The destination's parent must exist; preparation publishes the destination atomically and refuses to replace an existing directory.
 For separate preparations that feed replay, use `<parent>/<checker>` as each destination.
 `bash bazel/graph-records.sh prepare-all <parent> <H>` creates the parent if needed and uses the same preparation for each checker, publishing under `<parent>/<checker>`.
 Each checker has its own staging directory and publication; a later preparation failure does not remove earlier published checkers.
-Both forms require HEAD to equal H and no staged or unstaged tracked changes before each checker.
+Both forms require HEAD to equal H and no staged or unstaged tracked changes before each checker, and neither passes `GRAPH_AUDIT_RECORDS` or `GRAPH_AUDIT_HEAD` to a checker or to Git.
 Semantic findings do not fail preparation, but setup, recording and gate failures exit 4 (incomplete); an unknown checker exits 2 (usage).
 After replay, `bash bazel/graph-records.sh verify <H>` checks HEAD and tracked state again.
+
+`bash bazel/graph-records.sh run [--timeout <seconds>] <checker> <invocation-directory> <H> -- <native argv...>` runs one checker that the caller already selected: preparation, the native command, then the final gate.
+The caller passes the native command's complete argv, as the existing invocation builder made it; the helper selects no target and adds no Bazel flag.
+The invocation directory may already hold the caller's request and native output paths.
+The helper creates `<invocation-directory>/records`, prepares `records/<checker>` there, runs the native argv, and then runs `verify <H>`, also after a nonzero native exit.
+A directory that already holds `records` is refused with exit 4, so a repeated invocation leaves the earlier evidence as it was.
+A failed preparation starts no native command.
+
+Preparation and both gates never see `GRAPH_AUDIT_RECORDS` or `GRAPH_AUDIT_HEAD`, even when the caller sets them.
+Only the native command gets them: `GRAPH_AUDIT_RECORDS=<invocation-directory>/records` and `GRAPH_AUDIT_HEAD=H`.
+The native command keeps the caller's working directory and every other variable of the caller's environment, and its argv names its own output base.
+No deadline, elapsed time or remaining time reaches its argv, its environment, the records or the test configuration.
+
+`prepare.exit`, `native.exit` and `verify.exit` in the invocation directory hold the exit status of each step that finished.
+A step that did not start, or that was running when the helper itself got a signal, has no file; a native command that could not start has no `native.exit`, and the final gate still runs.
+A step's command that a signal ended while the helper got none keeps its status as Python reports it, the negative signal number, as in `-9`.
+These files record what ran; they are no verdict and no cache.
+The exit status is the native command's when that is nonzero, so a final gate that is incomplete never hides a native failure.
+Otherwise it is 4 when preparation or the final gate is incomplete, and 0 when all three steps passed.
+Native BEP, compact logs and test results stay the only record of whether a test failed; the helper writes, merges and reads none of them.
+
+With `--timeout <seconds>`, the caller's bound for the whole check, the helper execs GNU `timeout -k 1 <seconds>` around all three steps.
+Without it the helper adds no timer; in CI the step's `timeout-minutes` bounds the check.
+Start the helper as the leader of a process group the caller owns, as `bazel/prepush.sh` starts each child.
+The exec keeps that process, so GNU timeout's own `setpgid` changes nothing and its signals reach the same group as the caller's `killpg`.
+When the bound ends the check, GNU timeout's status (124, or a kill one second later) means incomplete unless the native result files show a failure; a `native.exit` written before it stays.
+On SIGTERM, SIGINT or SIGHUP the helper waits for the running step's command, starts no other step, and ends by the same signal.
+A caller can run another invocation, in a fresh directory, after any nonzero exit.
 
 Set `GRAPH_AUDIT_RECORDS` to the single producer parent only on the later `bazel test` invocation, and set `GRAPH_AUDIT_HEAD` to H.
 The external repository copies raw `<checker>/<request-key>/{request,status,stdout[,stderr]}` files to declared inputs, refuses dot-entries at each copied depth and retains no producer path or symlink.
@@ -74,4 +103,4 @@ The inherited host build cache can be read-only in the sandbox; even `go list -e
 Go's native build-cache behavior stays enabled, and module-cache inputs remain inherited.
 The runner checks the recorded HEAD against `GRAPH_AUDIT_HEAD` before starting the checker.
 Missing records still fail replay; records from another checker cannot supply them.
-`bash bazel/graph-records.test.sh` covers preparation and replay with isolated Git fixtures and a stand-in Bazel.
+`bash bazel/graph-records.test.sh` covers preparation, `run` with and without its bound, cancellation and replay, with isolated Git fixtures, a stand-in Bazel and a stand-in native command.
