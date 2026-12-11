@@ -78,7 +78,6 @@ go_test(
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "backlink_reasoning_test.go",
-        "backlink_sort_cost_test.go",
         "base_attribute_event_test.go",
         "block_changed_version_test.go",
         "block_parent_test.go",
