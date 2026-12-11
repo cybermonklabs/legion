@@ -587,7 +587,7 @@ describe("Stop", () => {
       "true"
     );
     await sendFromLiveView(user, "A message during Stop");
-    expect(screen.getByPlaceholderText(/delivered as Send/)).toHaveValue("");
+    expect(composerInput()).toHaveValue("");
     await act(async () => first.resolve(message("first", "A message before Stop")));
     await waitFor(() =>
       expect(send).toHaveBeenLastCalledWith(
@@ -2267,7 +2267,7 @@ test("the live view sends as Send by default where the session takes it, and as 
       .getAllByRole("option")
       .map((option) => option.textContent)
   ).toEqual(["Send", "Aside", "BTW"]);
-  await user.click(screen.getByPlaceholderText(/delivered as Send/));
+  await user.click(composerInput());
   await user.paste("try the other branch");
   await user.click(
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
@@ -2307,7 +2307,7 @@ const dropped = () =>
 /** Types `body` into the live view's composer and presses its Send. */
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   // The box is empty at every call - a press clears it - so the paste is the whole message.
-  await user.click(screen.getByPlaceholderText(/delivered as Send/));
+  await user.click(composerInput());
   await user.paste(body);
   await user.click(
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
@@ -2433,7 +2433,7 @@ test("Send stays open with text while an earlier send is out or late, and each p
     expect(within(held as HTMLElement).getByRole("status").textContent).toBe("Sending…");
 
     // The field cleared on the press, and the next message goes out as its own press.
-    const input = screen.getByPlaceholderText(/delivered as Send/) as HTMLTextAreaElement;
+    const input = composerInput();
     expect(input.value).toBe("");
     await user.click(input);
     await user.paste("and this");
@@ -3908,7 +3908,7 @@ test("no command completion is offered without a command list or in BTW", async 
   const input = await renderWithCommands(COMMANDS);
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
-  await waitFor(() => expect(input.placeholder).toContain("delivered as BTW"));
+  await waitFor(() => expect(input.placeholder).toContain("Delivered as BTW"));
   expect(input.placeholder).toContain("/ for send modes");
   expect(input.placeholder).not.toContain("commands");
   await type(user, input, "/");

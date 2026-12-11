@@ -1112,30 +1112,43 @@ export function AgentThread({
                 over the row under it, so a press at Send reached that row. With a phone's
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
-            <ComposerPrimitive.Input
-              className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
-              // The one handle a browser row reaches this box by, since its accessible name is
-              // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
-              data-agent-message=""
-              // A wrapped placeholder must not resize the empty box and move the transcript.
-              maxRows={boxTextEmpty ? 1 : undefined}
-              onBlur={() => setTyping(false)}
-              onFocus={() => setTyping(true)}
-              onKeyDownCapture={(event) => {
-                referenceKeys.current?.(event);
-                if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                // assistant-ui takes Tab in an open reference or command list on its bubble handler.
-                if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
-                  textareaListKey(event, event.currentTarget);
-                }
-              }}
-              placeholder={placeholder}
-              ref={inputRef}
-              rows={1}
-              // Enter stays the send's key during an upload. The form refuses the send rather
-              // than leaving a stray line break in the draft.
-              submitMode="enter"
-            />
+            <div className="relative min-w-0 flex-1">
+              <ComposerPrimitive.Input
+                aria-label={placeholder}
+                className={`block max-h-[40dvh] min-h-11 w-full rounded-lg px-3 py-2 text-sm ${boxTextEmpty ? "overflow-hidden whitespace-nowrap placeholder:text-transparent" : "overflow-y-auto"} ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                // The stable browser-row handle stays independent of the session's current hint.
+                data-agent-message=""
+                // Native textarea placeholders do not reliably draw an ellipsis. The visible
+                // hint below truncates as ordinary text; the complete hint names this input.
+                // Neither can resize an empty box as the pane widens.
+                maxRows={boxTextEmpty ? 1 : undefined}
+                onBlur={() => setTyping(false)}
+                onFocus={() => setTyping(true)}
+                onKeyDownCapture={(event) => {
+                  referenceKeys.current?.(event);
+                  if (event.key !== "Tab" && !armsListTabExit(event)) return;
+                  // assistant-ui takes Tab in an open reference or command list on its bubble handler.
+                  if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                    textareaListKey(event, event.currentTarget);
+                  }
+                }}
+                placeholder={placeholder}
+                ref={inputRef}
+                rows={1}
+                // Enter stays the send's key during an upload. The form refuses the send rather
+                // than leaving a stray line break in the draft.
+                submitMode="enter"
+                title={boxTextEmpty ? placeholder : undefined}
+              />
+              {boxTextEmpty ? (
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm ${textMutedOnCanvas}`}
+                >
+                  {placeholder}
+                </span>
+              ) : null}
+            </div>
             <button
               aria-label="Attach file"
               className={composerIconButton}

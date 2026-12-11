@@ -931,7 +931,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
     await expect(mode).toHaveValue("btw");
-    await expect(input).toHaveAttribute("placeholder", /delivered as BTW/);
+    await expect(input).toHaveAttribute("placeholder", /^Delivered as BTW — Message Every mode/);
 
     // Nothing went out: the pick is a choice, not a message.
     expect(await getSentMessages()).toEqual([]);
@@ -1657,6 +1657,72 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
     // and the view follow the visual viewport in page coordinates, offsetTop included.
     await raiseKeyboard(page, 500, 120);
     await lowerKeyboard(page);
+  } finally {
+    await context.close();
+  }
+});
+
+test("on a phone the live view keeps the empty composer from scrolling and shows its delivery mode above the keyboard @phone @phone-only", async ({
+  browser,
+}) => {
+  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a02" };
+  await setLiveSessions([planner, phone]);
+  await publishAgentStreamFrame(
+    phone.session_id,
+    { frames: [], session_id: phone.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/agents/${phone.session_id}/live`);
+    await keyboardFollowsFocus(page, 844 - PHONE_KEYBOARD);
+    const view = frontLiveView(page);
+    const conversation = view.getByTestId("agent-conversation");
+    const box = view.getByTestId("agent-composer").locator("textarea");
+    const footer = view.getByTestId("agent-composer-footer");
+    const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
+    await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
+    await expect(box).toHaveValue("");
+    await mode.selectOption("aside");
+    await expect(mode).toHaveValue("aside");
+    await expect(footer).toBeVisible();
+
+    await box.tap();
+    await expect(conversation).toHaveAttribute("data-keyboard", "up");
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("");
+    await expect(footer).toBeHidden();
+    await expect(mode).toHaveCount(1);
+    await expect(mode).toBeHidden();
+    await expect
+      .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
+      .toBeLessThanOrEqual(0);
+
+    const hint = box.locator("..").locator('span[aria-hidden="true"]');
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveText(/^Delivered as Aside/);
+    await expect
+      .poll(() =>
+        hint.evaluate((overlay, prefix) => {
+          const text = overlay.firstChild;
+          if (text === null) throw new Error("the visible composer hint has no text");
+          const range = document.createRange();
+          range.setStart(text, 0);
+          range.setEnd(text, prefix.length);
+          const shown = range.getBoundingClientRect();
+          const bounds = overlay.getBoundingClientRect();
+          const style = getComputedStyle(overlay);
+          return (
+            shown.left >= bounds.left + Number.parseFloat(style.paddingLeft) &&
+            shown.right <= bounds.right - Number.parseFloat(style.paddingRight) &&
+            shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
+            shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom)
+          );
+        }, "Delivered as Aside")
+      )
+      .toBe(true);
   } finally {
     await context.close();
   }

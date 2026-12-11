@@ -23,7 +23,7 @@ import {
   QueryClientProvider,
   useQueryClient,
 } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -210,8 +210,10 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
         answerRequests(http.get("/api/v1/agents/:session/messages", () => Response.json([])));
         return <ReadersLiveView />;
       },
-      // The box's accessible name is its placeholder, which names the delivery mode.
-      field: () => screen.findByPlaceholderText<HTMLTextAreaElement>(/delivered as/),
+      field: async () =>
+        within(await screen.findByTestId("agent-composer")).getByRole<HTMLTextAreaElement>(
+          "textbox"
+        ),
       keep: (client, draft) => {
         const views = readersLiveViews(client);
         views.keepOpen(LIVE_SESSION);

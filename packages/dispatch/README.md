@@ -40,7 +40,9 @@ A decision whose text changed is drawn with its new text.
 A live document's editor is a multiline textbox named `Document editor` from its first visible batch.
 Its accessible name does not wait for the remaining document blocks to finish building.
 
-An agent conversation's empty message box keeps a one-row height even when its placeholder wraps.
+An agent conversation's empty message box keeps a one-row height at every width.
+Its hint starts with the delivery mode, including while a phone's keyboard hides the footer.
+The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
 A nonempty draft still grows to fit multiple lines.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.

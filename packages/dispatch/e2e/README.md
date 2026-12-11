@@ -1051,6 +1051,10 @@ see the module doc of `web/src/components/focus-place.ts`.
 side: the sidebar it shows narrows the pane area, whose commit disables that control, and the
 row reads the focus on the pane; a native `disabled` takes the focus with no `focusout`. See the
 module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s empty-composer row takes the focused right composer away through another tab's sidebar.
+It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
+The empty composer must keep its height.
+See the module doc of `web/src/components/focus-place.ts`.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
@@ -1174,6 +1178,8 @@ container-query engine, and the one-socket invariant also run in WebKit, the eng
 Safari uses. So does an empty box that grows with its text, which WebKit sizes without its
 placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
 reason box and answer box.
+`agent-view`'s empty-composer row checks that the actual textarea does not scroll with the phone keyboard up.
+The complete delivery-mode prefix stays visible while the footer and its picker are hidden.
 So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
 the two Snooze refusals that must wrap without widening the page, the phone reading view
 row that answers, reviews and hands on a question, and the three rows in which a dialog meets

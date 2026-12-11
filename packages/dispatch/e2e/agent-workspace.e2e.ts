@@ -1319,8 +1319,8 @@ test("a sidebar shown in another tab that takes away the focused right conversat
   }
 });
 
-// @webkit: another tab removes the focused composer; body focus and the retained reading place
-// must survive in Safari too.
+// @webkit: the focused-control removal clause of "The Playwright configuration": another tab's
+// sidebar takes the focused right composer away; see the module doc of `components/focus-place.ts`.
 // SLOW(>=2s): seed a populated follower, remove the other pane through a sidebar preference, then resize a multiline draft.
 test("an empty composer keeps a populated transcript still when another tab removes the focused pane @webkit", async ({
   context,
@@ -1362,8 +1362,32 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const widthBefore = await left.evaluate((node) => node.clientWidth);
     const input = composer(left);
     await expect(input).toHaveValue("");
+    const placeholder = await input.getAttribute("placeholder");
+    if (placeholder === null || placeholder === "") {
+      throw new Error("the empty composer has no placeholder whose wrapping the row reads");
+    }
     const inputHeight = () => input.evaluate((node) => node.getBoundingClientRect().height);
+    // The row's scope: the whole placeholder is wider than the box in the split pane and fits on
+    // one line once the pane widens, so a box sized by its placeholder would shrink then.
+    const placeholderFits = () =>
+      input.evaluate((node: HTMLTextAreaElement) => {
+        const style = getComputedStyle(node);
+        const measure = document.createElement("canvas").getContext("2d");
+        if (measure === null) throw new Error("no 2d canvas to measure the placeholder with");
+        measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const room =
+          node.clientWidth -
+          Number.parseFloat(style.paddingLeft) -
+          Number.parseFloat(style.paddingRight);
+        return measure.measureText(node.placeholder).width <= room;
+      });
     const emptyHeight = await settledValue("the empty composer's height", inputHeight);
+    expect(await placeholderFits(), "the whole placeholder must not fit in the split pane").toBe(
+      false
+    );
+    await expect
+      .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeLessThanOrEqual(0);
     const area = page.getByTestId("agent-pane-area");
     await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThanOrEqual(804);
 
@@ -1378,8 +1402,10 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await expect.poll(async () => (await area.boundingBox())?.width).toBeLessThan(804);
     await expect(right).toHaveCount(0);
     await expectPane(left, first);
-    expect(page.viewportSize()).toEqual({ width: 1300, height: 900 });
     await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeGreaterThan(widthBefore);
+    await expect
+      .poll(placeholderFits, { message: "the whole placeholder must fit in the widened pane" })
+      .toBe(true);
     expect(await thread.evaluate((node, previous) => node === previous, retained)).toBe(true);
     await expectStillOnBody(
       page,
@@ -1388,11 +1414,18 @@ test("an empty composer keeps a populated transcript still when another tab remo
       "another tab removed the other pane beside the populated transcript"
     );
     await expect.poll(inputHeight).toBe(emptyHeight);
+    await expect
+      .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeLessThanOrEqual(0);
+    await expect(input).toHaveAttribute("title", placeholder);
+    await expect(input).toHaveAccessibleName(placeholder);
 
     await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
     await expect.poll(inputHeight).toBeGreaterThan(emptyHeight);
+    await expect(input).not.toHaveAttribute("title");
     await input.fill("");
     await expect.poll(inputHeight).toBe(emptyHeight);
+    await expect(input).toHaveAttribute("title", placeholder);
   } finally {
     await other.close();
   }
