@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -165,7 +166,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 				ConflictMerges:   []string{},
 			}}})
 		}))
-		t.Cleanup(worker.Close)
+		testcleanup.Add(t, worker.Close)
 
 		handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, nil), true)
 		response := agentRequest(t, handler, http.MethodGet, forwardMergePath("acme", "widgets", "main", approvedFrom, newTo), nil, "agent-token")
@@ -226,7 +227,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 						ConflictMerges:   tc.conflicts,
 					}}})
 				}))
-				t.Cleanup(worker.Close)
+				testcleanup.Add(t, worker.Close)
 
 				handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, nil), true)
 				response := agentRequest(t, handler, http.MethodGet, forwardMergePath("acme", "widgets", "main", approvedFrom, newTo), nil, "agent-token")
@@ -320,7 +321,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 					workerCalls.Add(1)
 					w.WriteHeader(http.StatusInternalServerError)
 				}))
-				t.Cleanup(worker.Close)
+				testcleanup.Add(t, worker.Close)
 
 				handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, nil), tc.withApp)
 				response := agentRequest(t, handler, http.MethodGet, forwardMergePath("acme", "widgets", "main", approvedFrom, newTo), nil, "agent-token")
@@ -373,7 +374,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprint(w, tc.body)
 				}))
-				t.Cleanup(worker.Close)
+				testcleanup.Add(t, worker.Close)
 
 				handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, nil), true)
 				response := agentRequest(t, handler, http.MethodGet, forwardMergePath("acme", "widgets", "main", approvedFrom, newTo), nil, "agent-token")
@@ -466,7 +467,7 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBo
 				w.WriteHeader(http.StatusBadGateway)
 				fmt.Fprint(w, body)
 			}))
-			t.Cleanup(worker.Close)
+			testcleanup.Add(t, worker.Close)
 			handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, worker.Client()), true)
 			response := agentRequest(t, handler, http.MethodGet,
 				forwardMergePath("acme", "widgets", "main", from, to), nil, "agent-token")

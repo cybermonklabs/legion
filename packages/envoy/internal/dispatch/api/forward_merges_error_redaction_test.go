@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestAForwardMergeWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.T) {
@@ -20,7 +21,7 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprint(w, strings.Repeat("x", 512-len(token)/2)+token)
 	}))
-	t.Cleanup(worker.Close)
+	testcleanup.Add(t, worker.Close)
 	handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, nil), true)
 	response := agentRequest(t, handler, http.MethodGet,
 		forwardMergePath("acme", "widgets", "main", strings.Repeat("1", 40), strings.Repeat("2", 40)), nil, "agent-token")
