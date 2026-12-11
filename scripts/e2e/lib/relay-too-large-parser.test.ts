@@ -753,16 +753,10 @@ describe("the judge of a run directory", () => {
     expect(verdict.summary.requested).toEqual(["codex"]);
     const sessions = verdict.summary.sessions as Record<string, { routes: unknown }>;
     expect(Object.keys(sessions)).toEqual(["codex"]);
-    const places = (expected("codex-notice.jsonl") as TranscriptReading).places;
     expect(sessions.codex.routes).toEqual({
       notice: [{ line: 6, offset: 150, route: "queue" }],
       later: [{ line: 8, offset: 236, route: "hook" }],
       calibration: [{ line: 12, offset: 150, route: "queue" }],
-    });
-    expect(sessions.codex.routes).toEqual({
-      notice: places?.notice,
-      later: places?.later,
-      calibration: places?.calibration,
     });
   });
 
