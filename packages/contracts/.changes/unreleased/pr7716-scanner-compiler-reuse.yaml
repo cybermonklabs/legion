@@ -17,8 +17,9 @@ body: |-
 
   Code outside `packages/contracts` no longer imports a Dispatch area module
   (`src/dispatch-api-*.ts`) by a relative path into `packages/contracts/src`: the imports that did
-  now go through the package's exports. Import those names from `@legion/contracts/dispatch-api`,
-  which re-exports every area module. The imported names and values do not change.
+  now go through the package's exports.
+  Import those names from `@legion/contracts/dispatch-api` or the appropriate documented public subpath.
+  The imported names and values do not change.
 
   Biome's generated-contract exemption covers every imported descendant.
 

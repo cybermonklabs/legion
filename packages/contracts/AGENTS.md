@@ -11,7 +11,9 @@ It has no release of its own; its consumers bundle it.
 - The contract rules, among them the one for a limit both a server and a client enforce, the generated files and the commands that write them are in `docs/contracts.md` at the repository root.
 
 - A Dispatch shape goes in the `src/dispatch-api-*.ts` module of its area.
-  Callers import `src/dispatch-api.ts`, which re-exports every module, and never name a module by path.
+  Callers import area shapes through the public barrel, `@legion/contracts/dispatch-api`.
+  The existing documented schema-free public subpaths `@legion/contracts/dispatch-api-constants`, `@legion/contracts/dispatch-api-graph` and `@legion/contracts/dispatch-api-limits` may be imported on their own.
+  Outside the package, never import an area module by a relative source path.
 
 - `src/legion-api.ts` mirrors the daemon's Go wire shapes by hand.
   Import it as `@legion/contracts/legion-api`, never from the barrel, so a bundle that does not speak to the daemon does not carry it.
