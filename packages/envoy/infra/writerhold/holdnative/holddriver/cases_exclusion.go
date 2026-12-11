@@ -252,6 +252,9 @@ func newClientOutcome(o newClientObservation) verdict {
 	if o.HoldProbe.AnyAdmitted {
 		return failed("held-write", "hold probe was admitted while row phase=held")
 	}
+	if !o.Ordinary.AllServersRefused {
+		return inconclusive("probe-coverage", "new ordinary client was not refused on every server: %s", o.Ordinary.unrefused())
+	}
 	return passed("new ordinary client refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
 		len(o.Servers), len(o.Replicas), o.D0)
 }
@@ -405,7 +408,7 @@ func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
 // reconnectObservation is what the reconnect case read once the row was held and its pre-hold
 // client had neither reconnected nor written while held.
 type reconnectObservation struct {
-	SetExit    int
+	SetExit    int   // hold set's exit; the case reads this observation only once the row is held
 	AuthErrors int64 // the authorization errors the pre-hold client's reconnects met
 	// Probe is the pre-hold client's credential, dialled again through every server.
 	Probe             clusterProbeResult
@@ -428,11 +431,17 @@ func reconnectOutcome(o reconnectObservation) verdict {
 			return failed("held-write", "auth replica %s did not record service/refused/held delta on reconnect", replica)
 		}
 	}
-	if o.SetExit == 0 && o.AuthErrors == 0 {
+	if o.SetExit != 0 {
+		return inconclusive("hold-set", "hold set exited %d after it held the row", o.SetExit)
+	}
+	if o.AuthErrors == 0 {
 		return inconclusive("observe", "pre-hold reconnecting client observed 0 ErrAuthorization events during hold set")
 	}
-	return passed("reconnecting client refused on all %d servers and all %d auth replicas (auth_errors=%d); protected digest unchanged (%s)",
-		len(o.Servers), len(o.Replicas), o.AuthErrors, o.D0)
+	if !o.Probe.AllServersRefused {
+		return inconclusive("probe-coverage", "reconnect probe was not refused on every server: %s", o.Probe.unrefused())
+	}
+	return passed("after hold set exited 0, reconnecting client met %d authorization errors and was refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
+		o.AuthErrors, len(o.Servers), len(o.Replicas), o.D0)
 }
 
 func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -530,7 +539,10 @@ func newOrdinaryCredentialOutcome(o newOrdinaryCredentialObservation) verdict {
 			return failed("held-write", "auth replica %s did not record service/refused/held delta for fresh credential", replica)
 		}
 	}
-	return passed("fresh ordinary credential issued during hold refused on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
+	if !o.Probe.AllServersRefused {
+		return inconclusive("probe-coverage", "fresh credential probe was not refused on every server: %s", o.Probe.unrefused())
+	}
+	return passed("fresh ordinary credential issued during hold refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
 		len(o.Servers), len(o.Replicas), o.D0)
 }
 
@@ -700,8 +712,11 @@ func operatorAuthOnlyOutcome(o operatorAuthOnlyObservation) verdict {
 			"non-operator ordinary client admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
 			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded, o.DAfter != o.DBefore)
 	}
-	return passed("only operator (%s) and %d hold-aware auth replicas retained required duties; ordinary clients refused across all servers and replicas",
-		o.Operator, o.AuthConns)
+	if !o.Probe.AllServersRefused {
+		return inconclusive("probe-coverage", "ordinary probe was not refused on every server: %s", o.Probe.unrefused())
+	}
+	return passed("only operator (%s) and %d hold-aware auth replicas retained required duties; an ordinary client was refused on all %d servers, with a decision from every auth replica",
+		o.Operator, o.AuthConns, len(o.Probe.Servers))
 }
 
 func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -880,15 +895,34 @@ type queuedWorkObservation struct {
 	Replacement jszStreamState // KV_envoy_sessions after the recreate
 }
 
+// queuedWorkOutcome passes only when the replacement stream is new and empty and each key the
+// ordinary writer put before the hold has its last record in KV_envoy_sessions at the sequence its
+// put was acknowledged at, with its value; any other read is UNKNOWN.
 func queuedWorkOutcome(o queuedWorkObservation) verdict {
+	sessions := "KV_" + bus.SessionBucket
 	repl := o.Replacement
 	if !repl.Present || repl.Created.Equal(o.OldCreated) || repl.LastSeq != 0 || repl.Messages != 0 {
 		return failed("queued-work",
 			"replacement %s unexpected state: present=%t created_changed=%t last_seq=%d messages=%d",
-			"KV_"+bus.SessionBucket, repl.Present, !repl.Created.Equal(o.OldCreated), repl.LastSeq, repl.Messages)
+			sessions, repl.Present, !repl.Created.Equal(o.OldCreated), repl.LastSeq, repl.Messages)
 	}
-	return passed("all %d pre-boundary entries observed behind bucket barrier; replacement stream recreated cleanly with last_seq=0 messages=0",
-		len(o.PreKeys))
+	if o.SessionsErr != nil {
+		return inconclusive("observe", "read the ordinary writer's keys in %s behind its barrier: %v", sessions, o.SessionsErr)
+	}
+	read := make([]string, 0, len(o.PreKeys))
+	for _, key := range sortedMapKeys(o.PreKeys) {
+		record, ok := o.Sessions[key]
+		if !ok {
+			return inconclusive("observe", "%s held no record of %s, which the ordinary writer put at seq %d before the hold", sessions, key, o.PreSeqs[key])
+		}
+		if record.Seq != o.PreSeqs[key] || record.Value != o.PreKeys[key] {
+			return inconclusive("observe", "%s's last record of %s is seq %d value %q, not the ordinary writer's put at seq %d value %q",
+				sessions, key, record.Seq, record.Value, o.PreSeqs[key], o.PreKeys[key])
+		}
+		read = append(read, fmt.Sprintf("%s at seq %d", key, record.Seq))
+	}
+	return passed("%s held each key the ordinary writer put before the hold at its acknowledged sequence with its value (%s), read behind that bucket's barrier under the held grant; replacement stream recreated cleanly with last_seq=0 messages=0",
+		sessions, strings.Join(read, ", "))
 }
 
 func verifyOrdinaryWriteBeforeHold(ctx context.Context, s *stack, tokenFile, key string) error {

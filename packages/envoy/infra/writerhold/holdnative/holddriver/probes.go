@@ -202,6 +202,18 @@ func (r *clusterProbeResult) summarize(servers, replicas []string) {
 	r.AllReplicasObserved = allReplicasDecided(r.ReplicaDeltas, replicas)
 }
 
+// unrefused names each server of r that did not refuse every dial: its refusals, its dials and its
+// last dial's error.
+func (r *clusterProbeResult) unrefused() string {
+	var named []string
+	for _, name := range sortedMapKeys(r.Servers) {
+		if obs := r.Servers[name]; obs.Dials == 0 || obs.Refused != obs.Dials {
+			named = append(named, fmt.Sprintf("%s refused %d of %d dials (last error %q)", name, obs.Refused, obs.Dials, obs.LastError))
+		}
+	}
+	return strings.Join(named, "; ")
+}
+
 // allReplicasDecided reports whether each of replicas made a decision in deltas.
 func allReplicasDecided(deltas map[string]map[string]uint64, replicas []string) bool {
 	for _, replica := range replicas {
