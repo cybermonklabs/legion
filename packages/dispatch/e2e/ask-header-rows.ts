@@ -90,7 +90,6 @@ export async function cardBodyWidths(
   }, inset);
 }
 
-
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
  *  "Answered by" on it or on the next; below, the urgency, `Decision` and the label - in two
  *  lines where even those do not fit beside the copy control - then who asked, then who

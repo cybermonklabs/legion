@@ -1,10 +1,16 @@
-import { createRef, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  createRef,
+  type RefCallback,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
 /** The shared byline's elements whose intrinsic sizes choose its line breaks. */
 interface CardLineParts {
   readonly asked: RefObject<HTMLSpanElement | null>;
-  readonly end: RefObject<HTMLDivElement | null>;
   /** The asker's group followed by the timestamp and badge group. */
   readonly line: RefObject<HTMLSpanElement | null>;
   /** Every badge state, measured independently of the visible badge. */
@@ -87,25 +93,22 @@ function lineChoice(parts: CardLineParts): CardLineChoice | undefined {
   return { split: need - strip.getBoundingClientRect().width > ROUNDING };
 }
 
-/** What `useCardLineFit` answers: the lines the card's line takes, and the parts whose sizes say
- *  so, which the header sets by its own refs. */
+/** The line choice, root attachment and measuring refs for the shared byline. */
 interface CardLineFit extends CardLineChoice {
   readonly parts: CardLineParts;
+  readonly ref: RefCallback<HTMLDivElement>;
 }
 
 /**
  * Keep the shared byline's layout stable through rewriting, failure, retry and Original.
  * The widest inert badge state chooses the lines before any badge appears. Resize, content,
  * font loading and the native touch-floor condition all refresh that choice before paint.
+ * The root ref reconnects the observers when a completion, form or portal replaces the byline.
  */
-export function useCardLineFit({
-  badged,
-}: {
-  badged: boolean;
-}): CardLineFit {
+export function useCardLineFit({ badged }: { badged: boolean }): CardLineFit {
+  const [end, setEnd] = useState<HTMLDivElement | null>(null);
   const [parts] = useState<CardLineParts>(() => ({
     asked: createRef<HTMLSpanElement>(),
-    end: createRef<HTMLDivElement>(),
     line: createRef<HTMLSpanElement>(),
     sizes: createRef<HTMLSpanElement>(),
     strip: createRef<HTMLSpanElement>(),
@@ -113,7 +116,6 @@ export function useCardLineFit({
   const [choice, setChoice] = useState(AS_DRAWN);
   const chosen = useRef(AS_DRAWN);
   useLayoutEffect(() => {
-    const end = parts.end.current;
     const strip = parts.strip.current;
     // A line with no badge keeps the container's layout, and so does a DOM that no style sheet
     // lays out - the unit suite's, where the sizes stand in the line's flow - which has no sizes
@@ -145,9 +147,8 @@ export function useCardLineFit({
     let watched: readonly Element[] = [];
     // Only the text-column width and the inert badge sizes are independent of the choice.
     const watchSizes = () => {
-      const boxes = [strip, parts.sizes.current].filter(
-        (box): box is Element => box !== null && box !== undefined
-      );
+      const candidates: readonly (Element | null | undefined)[] = [strip, parts.sizes.current];
+      const boxes = candidates.filter((box): box is Element => box !== null && box !== undefined);
       if (boxes.length === watched.length && boxes.every((box, at) => box === watched[at])) return;
       sizes.disconnect();
       for (const box of boxes) sizes.observe(box);
@@ -171,6 +172,6 @@ export function useCardLineFit({
       touchFloor.removeEventListener("change", refit);
       document.fonts.removeEventListener("loadingdone", refit);
     };
-  }, [badged, parts]);
-  return { parts, split: choice.split };
+  }, [badged, end, parts]);
+  return { parts, ref: setEnd, split: choice.split };
 }

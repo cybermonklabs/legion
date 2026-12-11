@@ -12,6 +12,7 @@ import {
   test,
 } from "@playwright/test";
 
+import { ASK_LINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
@@ -320,7 +321,7 @@ test("an open ask's byline stands above the question, and the question takes the
     const byline = host.locator("[data-ask-byline]").first();
     await holdsAt(
       byline,
-      { ...drawn, kindAboveQuestion: ASK_LINE_WORDS.kind },
+      { ...drawn, kindAboveQuestion: ASK_LINE_WORDS.asked },
       SWEPT_WIDTHS,
       `the Inbox card's question and avatar at ${line}`
     );
@@ -1084,7 +1085,9 @@ test("a failed copy's words say the whole reference and change no line of the ca
     // The block hosts the card under its own header, which holds the one copy control there.
     await expect(block.locator("article [data-ask-card-head]")).toHaveCount(0);
     await holdsFailedCopy(
-      block.locator("header[data-ask-header]"), CARDED_BLOCK, "a decision block's header"
+      block.locator("header[data-ask-header]"),
+      CARDED_BLOCK,
+      "a decision block's header"
     );
 
     await page.goto(`/issues/${issue.key}/conversation`);
@@ -1268,7 +1271,9 @@ test("a press of the copy control changes no line of the card and moves no part 
     // The block's card draws no head, and so no copy control: the block's header holds the one.
     await expect(block.locator("article [data-ask-card-head]")).toHaveCount(0);
     await holdsCopied(
-      block.locator("header[data-ask-header]"), CARDED_BLOCK, "a decision block's header"
+      block.locator("header[data-ask-header]"),
+      CARDED_BLOCK,
+      "a decision block's header"
     );
 
     await page.goto(`/issues/${issue.key}/conversation`);

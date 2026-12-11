@@ -2243,13 +2243,13 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
 ];
 
 /**
- * The one chip a value is held to one line in on purpose, and the only place the rule below
- * passes over: an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
+ * The one chip a value is held to one line in on purpose, passed over by the ancestor walk:
+ * an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
  * row 25 holds it to one line, cut with an ellipsis, with the whole name in the chip's own text,
  * which is what a screen reader reads out and what the chip's accessible name carries: an
  * agent's name is a session title of about sixty characters holding an issue key, and wrapped at
  * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25,
- * INFRA-6757's acceptance). Every other value wraps inside its row. The chip cuts the name inside
+ * INFRA-6757's acceptance). Other names wrap inside their row. The chip cuts the name inside
  * the name's own run (`data-name-cut`, `refs/SessionName.tsx`), so the state mark after the name
  * stays whole beside the cut; that run is passed over inside the chip alone.
  */
@@ -2264,6 +2264,13 @@ const ONE_LINE_BY_ROW_25 = "[data-one-line-name], [data-one-line-name] [data-nam
  * readings below passes over it.
  */
 const WORD_BOUNDS_BY_FIX_28 = "[data-open-decision-link]";
+
+/**
+ * The byline's age stays whole with its rewrite badge, so only its `<time>` value skips this
+ * generic wrapping audit. `ask-header-sweep.e2e.ts` and `ask-card-badge*.e2e.ts` check its width,
+ * visibility and whole-run behavior instead. Other timestamps still take every reading below.
+ */
+const ATOMIC_BYLINE_AGE = "[data-ask-byline] [data-byline-time] time";
 
 /**
  * The runs that hold their line inside a value on purpose, because a key cut in two reads as
@@ -2345,8 +2352,10 @@ function described(element: Element): string {
  *  an element around it up to `root` holds its line or its width (`HOLDS_ITS_LINE`). A text box
  *  is exempt from the first alone: it draws its value on one line, which it scrolls inside its
  *  own width and no class breaks, so it narrows to its line instead, which the rest is read for.
- *  The one chip held to one line by a rule of its own is passed over (`ONE_LINE_BY_ROW_25`). */
+ *  The one chip held to one line by a rule of its own is passed over (`ONE_LINE_BY_ROW_25`).
+ *  Only the atomic byline age (`ATOMIC_BYLINE_AGE`) skips this audit entirely. */
 function wrapOffences(mountName: string, value: Element, root: Element): string[] {
+  if (value.matches(ATOMIC_BYLINE_AGE)) return [];
   const named = `${mountName}: ${described(value)}`;
   const offences: string[] = [];
   const own = classOf(value);
@@ -3931,12 +3940,13 @@ test("inside NoTooltips RouteReach's markers draw in the page's colours", async 
   });
 });
 
-// Inside `NoTooltips` every value a shared control draws - a name, an id, a title, a
-// key, an instant - keeps its line's width and breaks anywhere, and nothing it is drawn in holds
-// its width or its line, so a long one wraps inside its row rather than run past it. Each mount
-// of `EVERY_MOUNT` is drawn with long values (`LONG_VALUES`, `withLongReads`). A value is an
-// element with the author-text mark, or one holding a value its mount names.
-test("inside NoTooltips every value a shared control draws can wrap", async () => {
+// Inside `NoTooltips` a shared control's values - names, ids, titles, keys and instants -
+// keep their line's width and wrap inside their row, subject to the named exceptions above.
+// Atomic byline ages (`ATOMIC_BYLINE_AGE`) stay whole with their badge and are checked by the
+// browser suites instead. Each mount of `EVERY_MOUNT` is drawn with long values (`LONG_VALUES`,
+// `withLongReads`). A value is an element with the author-text mark, or one holding a value its
+// mount names.
+test("inside NoTooltips shared-control values can wrap except atomic byline ages", async () => {
   const offences: string[] = [];
   const missing: string[] = [];
   let read = 0;

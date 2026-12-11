@@ -47,8 +47,8 @@ import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { AgentName } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
-import type { DocumentOwner } from "../refs/routes";
 import { relativeTimeLabel } from "../refs/relative-time";
+import type { DocumentOwner } from "../refs/routes";
 import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -239,12 +239,9 @@ export interface AskBodyProps {
    *  state, where a held document stands. With it the body draws neither its own Change answer
    *  nor its earlier answers' fold: the record holds both, so no control stands twice. */
   record?: ReactNode;
-  /** The card's thread, which the body draws under the question and its options, with the
-   *  answer box standing in it next to the newest reply and the controls that send it under the
-   *  whole thread: the card hands the thread, and the body hands it back the box to place and
-   *  those controls (dispatch://INFRA-6758, c-fixes row 12; the owner's finding of
-   *  2026-11-30 15:58Z). Without it the box and its controls stand in the body's own flow, as
-   *  every surface that draws no thread draws them. */
+  /** The card's thread, drawn under the question and its options. The body hands it the answer
+   *  box and its controls as one group: before the replies in Newest first, after them in
+   *  Oldest first. Without it the box and controls stay in the body's own flow. */
   threadWithBox?: (box: ReactNode, controls: ReactNode) => ReactNode;
   /** What the answer reaches, which stands at the left of the box's one line of controls
    *  (`answerControls`; CR-8): the card's "Reaches N" (`inbox/AskRecipients.tsx`), which only
@@ -472,10 +469,9 @@ export function AskBody({
     },
     [askedBack, formRef, takeChoiceFocus]
   );
-  // The right end of the box's own line of controls, where the sends stand: the card stands
-  // that line under the whole thread, away from the box (`answerControls`, c-fixes row 12),
-  // and the sends are drawn inside the answer area, which holds the refusal each one says
-  // (`AskAnswerArea`), so the area draws them into this element.
+  // The sends occupy the right end of the box's controls line (`answerControls`). The card
+  // moves that line with the box. The answer area owns each send's refusal and draws the sends
+  // into this element, outside their form but still associated with it.
   const [sendsInto, setSendsInto] = useState<HTMLDivElement | null>(null);
   const urgencyText =
     kindWords && (displayedAsk.urgency === "blocking" || displayedAsk.urgency === "high")
@@ -780,8 +776,11 @@ export function AskBody({
       </div>
     );
 
-  // Groups: avatar, asker/session, then time and rewrite badge. The frame head keeps the kind
-  // and state; the byline remains above the question, including when portalled into a block.
+  // Groups: avatar, asker/session, asked word, then time and rewrite badge. The frame head keeps
+  // kind and state; the same byline stands above the question, including in a hosted block.
+  // A live session keeps its name, attribution and state mark inline, so the first name line
+  // stays beside the avatar. The space before the mark collapses where the line wraps, so a
+  // wrapped mark starts at the 28 px text indent. Its link's touch target takes no room in the row.
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   const bylineFit = useCardLineFit({ badged: !isApproval });
   const sourceLine = (
@@ -789,7 +788,7 @@ export function AskBody({
       className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-[8px] text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] touch-floor:[--byline-box:44px] ${displayedAsk.author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       data-ask-byline=""
       data-quote-skip=""
-      ref={bylineFit.parts.end}
+      ref={bylineFit.ref}
     >
       {displayedAsk.author.id === "" ? null : (
         <span className="flex h-(--byline-box) items-center [&>[data-ask-avatar]]:size-[20px]">
@@ -808,7 +807,7 @@ export function AskBody({
         >
           {displayedAsk.author.id === "" ? null : (
             <span
-              className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal]"
+              className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0!"
               data-ask-asker-name=""
               data-byline-name=""
               data-byline-asker=""
@@ -1064,10 +1063,9 @@ export function AskBody({
   // mark alone, so the four hold one line (critic v7's fault 2) - and what the box says of
   // itself stands under the whole line. In a body 80 rem wide or wider (2560 and 3840 px) the
   // whole line stands together at its right end, Answer still last: at the line's two ends
-  // "Reaches N" and Decline stood up to 1,806 px from Ask back and Answer. In the card the line
-  // stands under the whole thread, so nothing of the body's stands between the box and the
-  // newest reply the box is drawn next to in either thread order (c-fixes row 12); every other
-  // surface draws it under the box, in the form, as it always stood.
+  // "Reaches N" and Decline stood up to 1,806 px from Ask back and Answer. In the card this line
+  // follows the box in either thread order, and the whole group stays beside the newest reply.
+  // Every other surface draws the line under the box inside its form.
   const answerControls = (
     <>
       {/* 12 px between the lines, not 8: below 768 px a control is 36 px under a finger and its
@@ -1135,9 +1133,9 @@ export function AskBody({
    *  Enter puts the caret in the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find
    *  an option by `data-ask-option` (`Inbox.tsx`). The box grows with its text up to half the
    *  window (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole.
-   *  The sends stand at the right end of the box's own line of controls, which the card stands
-   *  under the whole thread (`answerControls`), so the area draws them into that line
-   *  (`sendsInto`), as the reply box stands its Reply there (`AskThread`'s `sendInto`). */
+   *  The sends stand at the right end of the box's controls line (`answerControls`), which
+   *  moves with the box. The area draws them into that line (`sendsInto`), as the reply box
+   *  draws its Reply there (`AskThread`'s `sendInto`). */
   const answerArea = (
     <AskAnswerArea<AnswerRefusalName, string>
       actions={(state) => {
@@ -1205,15 +1203,13 @@ export function AskBody({
       uploadOwner={uploadOwner}
     />
   );
-  // The box the reader answers in: in a thread it is the box alone, which the thread stands next
-  // to its newest reply (`threadWithBox`), and everywhere else the box with its controls under
-  // it. Each send names the form (`form={answerFormId}`), so a press sends it from either place.
+  // The answer form holds the box alone where the thread places it with its controls
+  // (`threadWithBox`), and holds both everywhere else. Each send names this form
+  // (`form={answerFormId}`), so a press submits it from either place.
   const answerBox = (
     <form
-      // In the thread the box stands next to the newest reply, with the thread's own step
-      // between them and no margin of its own (c-fixes row 12). The form carries the mark of a
-      // value, so it breaks anywhere and stays inside its line, as every value the page draws
-      // does (R21).
+      // The thread supplies spacing around the box and its controls as a group, so this form
+      // adds no outer margin there. Its value mark lets text break anywhere inside its line.
       className={`max-w-full [overflow-wrap:anywhere] ${threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}`}
       id={answerFormId}
       data-ask-answer-at={displayedAsk.answer?.at}
@@ -1341,15 +1337,12 @@ export function AskBody({
           {ASK_FORM_WORDS.changed}
         </p>
       ) : null}
-      {/* The card's order, top to bottom: the question, its options, the document the card
-          holds where it holds one, then the thread with the answer box standing next to its
-          newest reply - under the replies in Oldest first, over them in Newest first - and the
-          controls that send it under the whole thread (c-fixes row 12, the owner's finding of
-          2026-11-30 15:58Z, which replaces rows 8 and 10 of the design's Part 4, 9.2). Whose
-          turn it is stands over the thread, so nothing of the body's stands between the box and
-          that reply. An approval in the card draws no option list: Approve and the request for
-          changes are its options, with its note box (`approvalActions`). Every other surface
-          draws the options at the head of the form, as it always did. */}
+      {/* The card's order, top to bottom: the question, its options, the document where it
+          holds one, then the thread. The answer box and its controls stay together: under the
+          replies in Oldest first, over them in Newest first, beside the newest reply. Whose
+          turn it is stays over the thread. An approval draws no option list: Approve and
+          Request changes are its options, with their note box (`approvalActions`). Every
+          other surface draws the options at the head of the form. */}
       {framed && !isApproval && optionList !== null ? (
         <div className="mt-3">{optionList}</div>
       ) : null}

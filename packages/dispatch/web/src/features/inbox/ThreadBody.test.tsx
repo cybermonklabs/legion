@@ -539,27 +539,33 @@ test("a comment thread on a project document heads each turn with the document's
 });
 
 test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
+  const first = message("message-1", "Have a look at the build");
+  const reply = message("reply-1", "Looked at it.", {
+    author: { id: "planner", kind: "session" },
+    created_at: "2026-10-12T01:00:00Z",
+    in_reply_to: "message-1",
+  });
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Looked at it.", {
-          author: { id: "planner", kind: "session" },
-          created_at: "2026-10-12T01:00:00Z",
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+  spy("listAgentMessages", [{ message: first, replies: [reply] } satisfies MessageRead]);
   renderCard(plannerAgentRow());
 
   const body = await screen.findByTestId("inbox-thread-agent");
-  await waitFor(() => expect(turnHeads(body)).toHaveLength(2));
-  expect(turnHeads(body)).toEqual([
-    expect.stringMatching(/^alice · \S/),
-    expect.stringMatching(/^Planner · \S/),
-  ]);
+  await waitFor(() => {
+    const turns = [...body.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")];
+    expect(turns.map((turn) => turn.getAttribute("data-inbox-thread-turn"))).toEqual([
+      first.id,
+      reply.id,
+    ]);
+    for (const [index, expected] of [
+      { author: /^alice(?:\s|$)/, at: first.created_at },
+      { author: /^Planner(?:\s|$)/, at: reply.created_at },
+    ].entries()) {
+      const head = turns[index]?.querySelector<HTMLElement>("[data-reply-byline]");
+      expect(head).toHaveTextContent(expected.author);
+      expect(head?.querySelector("time")).toHaveAttribute("datetime", expected.at);
+      expect(head?.querySelector('a[href^="/issues/"], a[href^="/projects/"]')).toBeNull();
+    }
+  });
 });
 
 /** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */

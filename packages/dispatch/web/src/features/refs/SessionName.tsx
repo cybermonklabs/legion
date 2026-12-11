@@ -218,7 +218,7 @@ function AgentStateMark({
   state,
   words = STATE_WORDS,
 }: {
-  /** Whether the mark follows the name: its room is then at its left (`ml-1`), not its right. */
+  /** Whether the mark follows the name, after the space `SessionAgentName` draws before it. */
   after?: boolean;
   lastSeen: number | undefined;
   state: AgentState;
@@ -237,11 +237,10 @@ function AgentStateMark({
   return (
     <span
       aria-label={tooltips ? words.labels[state] : reading}
-      // The room swaps sides where the mark follows the name, and the class ends with the
-      // state's own tokens where it does not: a trailing space would be a class string of its
-      // own against the recorded shapes (`shared-controls.options.test.tsx`).
+      // A following mark takes its gap from the space before it, not its own left margin.
+      // Leave a leading mark's classes unchanged, including their recorded shape tokens.
       className={`${(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}${
-        after ? " mr-0 ml-1" : ""
+        after ? " mr-0" : ""
       }`}
       role="img"
       title={tooltips ? reading : undefined}
@@ -582,8 +581,22 @@ export function SessionAgentName({
       </WorkspaceLink>
     );
   }
+  const shownAttribution =
+    variant.kind === "control" && attribution !== "" ? (
+      <span
+        data-agent-attribution=""
+        {...(fallbackMark === undefined ? undefined : page?.authorText)}
+      >
+        {attribution}
+      </span>
+    ) : fallbackMark === undefined || attribution === "" ? (
+      attribution
+    ) : (
+      <span {...page?.authorText}>{attribution}</span>
+    );
   // The state mark, which leads the name or, in a byline that draws the agent's avatar, follows
-  // it (`markAfterName`).
+  // it (`markAfterName`) after a space. The space collapses where the line wraps, so a mark that
+  // moves to the next line starts where every wrapped line starts.
   const mark = (
     <AgentStateMark
       after={markAfterName}
@@ -612,18 +625,8 @@ export function SessionAgentName({
     >
       {markAfterName ? null : mark}
       {named}
-      {variant.kind === "control" && attribution !== "" ? (
-        <span
-          data-agent-attribution=""
-          {...(fallbackMark === undefined ? undefined : page?.authorText)}
-        >
-          {attribution}
-        </span>
-      ) : fallbackMark === undefined || attribution === "" ? (
-        attribution
-      ) : (
-        <span {...page?.authorText}>{attribution}</span>
-      )}
+      {shownAttribution}
+      {markAfterName ? " " : null}
       {markAfterName ? mark : null}
       {liveLink}
     </span>

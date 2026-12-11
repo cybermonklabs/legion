@@ -293,8 +293,8 @@ test("an approval request draws its mark, its document, Approve and Request chan
     const body = within(bodyOf(view.container));
     expect(body.getByText("Approval requested")).toBeTruthy();
     expect(body.getByRole("link", { name: /spec\.md/ })).toBeTruthy();
-    expect(await body.findByRole("button", { name: "Approve", exact: true })).toBeTruthy();
-    expect(await body.findByRole("button", { name: "Request changes", exact: true })).toBeTruthy();
+    expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
+    expect(await body.findByRole("radio", { name: "Request changes" })).toBeTruthy();
     expect(body.queryByRole("radio", { name: "Other" })).toBe(null);
     const line = body.getByText(/^Approved at version 11 on/);
     expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice");
@@ -570,7 +570,7 @@ test("inside NoTooltips no time carries a title", async () => {
   const outside = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(outside.container);
-    await within(body).findByRole("button", { name: "Approve", exact: true });
+    await within(body).findByRole("radio", { name: "Approve" });
     const times = [...body.querySelectorAll("time")];
     // The first line's time, and the earlier approval's.
     expect(times).toHaveLength(2);
@@ -585,7 +585,7 @@ test("inside NoTooltips no time carries a title", async () => {
   );
   try {
     const body = bodyOf(inside.container);
-    await within(body).findByRole("button", { name: "Approve", exact: true });
+    await within(body).findByRole("radio", { name: "Approve" });
     const times = [...body.querySelectorAll("time")];
     expect(times).toHaveLength(2);
     for (const time of times) expect(time.hasAttribute("title")).toBe(false);
@@ -604,7 +604,7 @@ test("the ask body sends no request", async () => {
   );
   try {
     const body = within(bodyOf(view.container));
-    expect(await body.findByRole("button", { name: "Approve", exact: true })).toBeTruthy();
+    expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
     expect(body.getByRole("textbox", { name: "Reason" })).toBeTruthy();
     expect(body.getByRole("button", { name: "More actions" })).toBeTruthy();
     // Every read the body could start has had its chance to.

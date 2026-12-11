@@ -96,9 +96,11 @@ The thread order control appears when there are at least two replies.
 
 Quoting an open or settled card keeps authored questions and options, but omits the host's approval-state line.
 
-On a phone, a byline's agent name truncates only between whole words.
+Where a byline shortens an agent's name, it cuts only between whole words.
 A trailing issue key remains whole.
 Ages and reference separators stay with their neighbouring words.
+An ask's byline stays on one line whenever its whole run fits.
+With an avatar, wrapped lines retain its 28 px text indent, including a state mark after the name.
 
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.

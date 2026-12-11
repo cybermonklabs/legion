@@ -116,7 +116,10 @@ function cardGroupFailures(reading: Reading): string[] {
   const tail = drawnField(reading, "time and badge");
   if (reading.byline === null) throw new Error("the byline has no natural whole-run measurement");
   check(firstLine(named) === 0, "the asker does not start the byline");
-  for (const [name, field] of [["asker", named], ["time", time]] as const) {
+  for (const [name, field] of [
+    ["asker", named],
+    ["time", time],
+  ] as const) {
     check(field.drawn >= field.whole - 0.5, `the ${name} is not drawn whole`);
   }
   check(
@@ -177,6 +180,8 @@ async function readHeader(
     (drawn.sized === undefined ? null : root.closest<HTMLElement>(drawn.sized)) ?? root;
   /** The sub-pixel slack two boxes laid side by side meet within. */
   const SLACK = 1;
+  /** The natural whole-run fit alone uses the product's rounding (`card-line-fit.ts`). */
+  const FIT_ROUNDING = 1 / 128;
   /** How much of a truncated name keeps it visible: a letter or two and the ellipsis. */
   const LEAST_TEXT = 12;
   /** The one control a header draws at the end of its first line: the "⋯" menu wherever a place
@@ -638,9 +643,7 @@ async function readHeader(
         }
         const bands: Box[] = [];
         const rects = all
-          .flatMap((part) =>
-            part.element.closest("[data-ask-avatar]") === null ? part.rects : []
-          )
+          .flatMap((part) => (part.element.closest("[data-ask-avatar]") === null ? part.rects : []))
           .sort((a, b) => a.top - b.top);
         for (const rect of rects) {
           const band = bands.find((band) => sameLine(rect, band));
@@ -652,7 +655,7 @@ async function readHeader(
           }
         }
         lines.splice(0, lines.length, ...bands);
-        if (byline.natural <= byline.available + SLACK && lines.length !== 1) {
+        if (byline.natural <= byline.available + FIT_ROUNDING && lines.length !== 1) {
           fail(
             `a naturally fitting byline wraps: whole run ${byline.natural.toFixed(1)} px, room ${byline.available.toFixed(1)} px`
           );
@@ -663,7 +666,8 @@ async function readHeader(
           fail("the byline words do not use the avatar's 28 px indent");
         }
         for (const band of bands.slice(1)) {
-          if (Math.abs(band.left - start) > SLACK) fail("a wrapped byline line leaves the text indent");
+          if (Math.abs(band.left - start) > SLACK)
+            fail("a wrapped byline line leaves the text indent");
         }
         const time = root.querySelector("time");
         const badge = root.querySelector("[data-ask-rewrite]");
@@ -717,16 +721,21 @@ async function readHeader(
         const question = words.getBoundingClientRect();
         const byline = root.getBoundingClientRect();
         if (Math.abs(question.width - column.width) > 1) {
-          fail(`the words take ${Math.round(question.width)} px of the ${Math.round(column.width)} px body`);
+          fail(
+            `the words take ${Math.round(question.width)} px of the ${Math.round(column.width)} px body`
+          );
         }
         if (byline.bottom - question.top > 0.5) {
-          fail(`the byline's foot stands ${(byline.bottom - question.top).toFixed(1)} px under the words' top`);
+          fail(
+            `the byline's foot stands ${(byline.bottom - question.top).toFixed(1)} px under the words' top`
+          );
         }
         const avatar = mark.getBoundingClientRect();
         const first = drawnIn(named).sort((a, b) => a.top - b.top)[0];
         const name = first ?? named.getBoundingClientRect();
         const off = (avatar.top + avatar.bottom - name.top - name.bottom) / 2;
-        if (Math.abs(off) > 1) fail(`the avatar's centre stands ${off.toFixed(1)} px from the asker's`);
+        if (Math.abs(off) > 1)
+          fail(`the avatar's centre stands ${off.toFixed(1)} px from the asker's`);
       }
     }
     return {

@@ -26,7 +26,7 @@ import {
 import { setDefaultFont } from "./default-font";
 import { setModelRules } from "./fake-model-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { isPhone, PHONE_WIDTH } from "./reading-pane";
+import { isPhone } from "./reading-pane";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -70,7 +70,8 @@ const PARTS = {
 const OPTIONAL_PARTS = {
   "header menu": "[data-ask-more]",
   kind: "[data-ask-card-head] [data-ask-kind]",
-  "state label": "[data-ask-card-head] [data-ask-urgency], [data-ask-card-head] [data-ask-state], [data-ask-header] [data-ask-state-label]",
+  "state label":
+    "[data-ask-card-head] [data-ask-urgency], [data-ask-card-head] [data-ask-state], [data-ask-header] [data-ask-state-label]",
 } as const;
 
 /** A box as the page draws it, in px from the frame's top-left corner: a scroll of what holds
@@ -483,20 +484,29 @@ function expectOneHeaderLine(what: string, reading: Reading): void {
   ];
   if (reading.badge !== null) byline.push(["badge", reading.badge.box]);
   const overlap = (parts: readonly [string, Box | undefined][]) =>
-    Math.min(...parts.map(([, box]) => box === undefined ? Number.NaN : box.y + box.height)) -
+    Math.min(...parts.map(([, box]) => (box === undefined ? Number.NaN : box.y + box.height))) -
     Math.max(...parts.map(([, box]) => box?.y ?? Number.NaN));
-  expect.soft(overlap(byline), `${what}: the fitting provenance shares one line`).toBeGreaterThan(SLACK);
-  expect.soft(overlap([
-    ["kind", reading.parts.kind],
-    ["state label", reading.parts["state label"]],
-    ["header menu", reading.parts["header menu"]],
-  ]), `${what}: kind, state and menu share the frame head's line`).toBeGreaterThan(SLACK);
+  expect
+    .soft(overlap(byline), `${what}: the fitting provenance shares one line`)
+    .toBeGreaterThan(SLACK);
+  expect
+    .soft(
+      overlap([
+        ["kind", reading.parts.kind],
+        ["state label", reading.parts["state label"]],
+        ["header menu", reading.parts["header menu"]],
+      ]),
+      `${what}: kind, state and menu share the frame head's line`
+    )
+    .toBeGreaterThan(SLACK);
   const row = reading.parts["top row"];
   const menu = reading.parts["header menu"];
-  expect.soft(
-    (row?.height ?? Number.NaN) - (menu?.height ?? Number.NaN),
-    `${what}: the fitting byline is one menu-control line tall`
-  ).toBeLessThanOrEqual(SLACK);
+  expect
+    .soft(
+      (row?.height ?? Number.NaN) - (menu?.height ?? Number.NaN),
+      `${what}: the fitting byline is one menu-control line tall`
+    )
+    .toBeLessThanOrEqual(SLACK);
 }
 
 /** Holds every part `was` read, and its badge where it drew one, to its box in `now`, leaving
@@ -599,16 +609,21 @@ async function badgeOn(
     // coarse pointer's 44 px floors stay fixed. The viewport stays a phone's.
     await page.setViewportSize({ height: touchScreen.height, width: touchScreen.width });
     await setDefaultFont(page, touchScreen.rootFontPx);
-    expect(isPhone(page), `the viewport stays under ${PHONE_WIDTH} px`).toBe(true);
+    expect(isPhone(page), "the viewport keeps the Inbox's phone layout").toBe(true);
     expect(
-      await page.evaluate(() => ({
+      await hand.frame.locator("[data-ask-byline]").evaluate((byline) => ({
+        bylineBox: getComputedStyle(byline).getPropertyValue("--byline-box").trim(),
         coarse: matchMedia("(any-pointer: coarse)").matches,
-        copyBox: getComputedStyle(document.documentElement).getPropertyValue("--copy-box").trim(),
         touchFloor: matchMedia("(width < 80rem) and (any-pointer: coarse)").matches,
         width: window.innerWidth,
       })),
       "the page's touch regime"
-    ).toEqual({ coarse: true, copyBox: "44px", touchFloor: true, width: touchScreen.width });
+    ).toEqual({
+      bylineBox: "44px",
+      coarse: true,
+      touchFloor: true,
+      width: touchScreen.width,
+    });
   }
   // Size the body as ask-header-reader does, without a host's max-width or flex sizing
   // overriding it: the card's own ask body, or the card itself where it is one (the issue
@@ -646,18 +661,28 @@ async function badgeOn(
     await expect(hand.frame.locator(PARTS["who asked"])).toContainText(askerTitle);
   }
   if (actingFor !== undefined) {
-    await expect(hand.frame.locator(PARTS["who asked"])).toContainText(
-      `(for ${actingFor.login})`
-    );
+    await expect(hand.frame.locator(PARTS["who asked"])).toContainText(`(for ${actingFor.login})`);
   }
   if (touchScreen !== undefined) {
-    for (const control of [
-      hand.frame.locator("[data-ask-byline] button[aria-expanded]"),
-      hand.frame.locator('[data-ask-byline] a[aria-label^="Open live conversation"]'),
-    ]) {
-      await expect(control).toHaveCSS("min-width", "44px");
-      await expect(control).toHaveCSS("min-height", "44px");
-    }
+    // The live name's press square keeps its 44 px floor out of the text's layout.
+    const live = hand.frame.locator(
+      "[data-ask-byline] [data-byline-name] [data-agent-name] a.dispatch-inline-link"
+    );
+    await expect(live).toHaveCount(1);
+    await expect(live).toBeVisible();
+    const square = await live.evaluate((link) => {
+      const after = getComputedStyle(link, "::after");
+      return {
+        content: after.content,
+        height: Number.parseFloat(after.height),
+        position: after.position,
+        width: Number.parseFloat(after.width),
+      };
+    });
+    expect(square.content, "the live link's press square is drawn").not.toBe("none");
+    expect(square.position, "the live link's press square is positioned").toBe("absolute");
+    expect(square.width, "the live link's press square width").toBeGreaterThanOrEqual(44);
+    expect(square.height, "the live link's press square height").toBeGreaterThanOrEqual(44);
     // The container rule reads exactly 32rem as wide, so the timestamp says its long form.
     const time = hand.frame.locator("[data-ask-byline] time");
     await expect(time.locator('[data-time-form="long"]')).toBeVisible();

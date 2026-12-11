@@ -264,7 +264,7 @@ test("a closed issue's answered block in the narrowest reading pane draws its ca
     const card = inboxPane(page).locator(`[data-ask-card="${blockAsk.id}"]`);
     const head = await readAtHostWidth(card.locator("[data-ask-card-head]").first(), CARD_HEAD);
     expect(head.failures, "the card's head in the narrowest reading pane").toEqual([]);
-    const byline = await cardLine(card);
+    const byline = await cardLine(card, "the card in the narrowest reading pane");
     expect(byline.failures, "the card's byline in the narrowest reading pane").toEqual([]);
     await copyControlInMenu(card, "the copy control stands in the head's menu");
   } finally {
