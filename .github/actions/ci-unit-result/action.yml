@@ -1,8 +1,8 @@
 name: Evaluate one stable CI proof
-description: Read the existing selector plan and the planned legs' Bazel artifacts for a selected unit, or for the component-input proof over its unit. This action posts no checks.
+description: Read the existing selector plan and the planned legs' Bazel artifacts for a selected unit or a declared proof over its unit. This action posts no checks.
 inputs:
   proof:
-    description: The named proof component-inputs, which judges its required cases after its unit's evaluation. Set this or unit, not both.
+    description: A proof id from .github/ci/stable-proofs.json, which judges its required cases after its unit's evaluation. Set this or unit, not both.
     required: false
     default: ''
   unit:
@@ -73,6 +73,7 @@ runs:
       with:
         pattern: ${{ steps.plan.outputs.artifact-pattern }}
         path: ${{ runner.temp }}/ci-unit-result/evidence
+    # Evaluation refuses a leg artifact whose provenance names another head, run or attempt.
     - id: evaluate
       name: Judge the planned execution
       if: inputs.mode == 'evaluate'
@@ -81,6 +82,7 @@ runs:
         PROOF: ${{ inputs.proof }}
         UNIT: ${{ inputs.unit }}
         RESULT: ${{ inputs.result }}
+        HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       run: |
         set -euo pipefail
         root="$RUNNER_TEMP/ci-unit-result"
@@ -89,4 +91,4 @@ runs:
         [ -z "$UNIT" ] || identity+=(--unit "$UNIT")
         python3 "$GITHUB_ACTION_PATH/../../scripts/ci_unit_results.py" evaluate "${identity[@]}" \
           --changes "$root/changes.json" --reached "$root/reached" --evidence "$root/evidence" \
-          --result "$RESULT" --github-output "$GITHUB_OUTPUT"
+          --result "$RESULT" --head "$HEAD" --github-output "$GITHUB_OUTPUT"
