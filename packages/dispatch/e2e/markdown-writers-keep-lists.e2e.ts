@@ -477,17 +477,19 @@ async function attachTaskState(
   });
 }
 
-/** Asserts a task row's code block holds its text inside the task's item: the text of the
- *  `<code>` the schema draws in each `li pre`, which no chrome of the editor holds. `Shown` holds
- *  the block's place (`code`, `codeInItems`); this holds what it keeps. `what` names the surface
- *  and the moment. */
+/** Asserts a task row's code block holds its text inside the task's item: the raw text of the
+ *  `<code>` the schema draws in each `li pre`, which no chrome of the editor holds, compared with
+ *  no whitespace normalization and with exactly one such element. `Shown` holds the block's place
+ *  (`code`, `codeInItems`); this holds what it keeps. `what` names the surface and the moment. */
 async function expectTaskCode(editor: Locator, run: Run, what: string): Promise<void> {
   const block = run.taskBlock;
   if (block?.kind !== "code") return;
-  await expect(
-    editor.locator("li pre code"),
-    `the task's code block holds other text in ${what}`
-  ).toHaveText([block.code]);
+  await expect
+    .poll(
+      () => editor.locator("li pre code").allTextContents(),
+      `the task's code block holds other text in ${what}`
+    )
+    .toEqual([block.code]);
 }
 
 /** engine-tree.ts, which runs the headless engine under bun as read-back.ts runs
