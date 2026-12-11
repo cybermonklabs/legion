@@ -279,7 +279,8 @@ export const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
 /** A typed block's opening line (`TYPED_OPENING`) that spaces or tabs end, the opening in its first
  *  group. Go's block parser reads the opening alone (`ParseTypedDirectiveOpen` in
  *  packages/envoy/internal/dispatch/pmdoc/directive.go), as the browser's directive tokenizer
- *  does (./directive-container); its paragraph and browser readings do not. */
+ *  does (./directive-container), and so does its paragraph reading (`typedOpeningReason`); its
+ *  browser reading does not. */
 const TYPED_OPENING_THEN_BLANKS = new RegExp(`^(${TYPED_OPENING.source.slice(1, -1)})[ \\t]+$`);
 
 /** A typed block's opening line as Go's block parser reads one (`ParseTypedDirectiveOpen` in
@@ -291,11 +292,13 @@ export const TYPED_BLOCK_OPENING = /^:{3,}[A-Za-z0-9_-]+\{[^\n\r]*\}[ \t]*$/;
 
 /** Go's paragraph reading of a later line: the refusal of a typed block's opening written from
  *  `from` to `end` in `text`, the line past its containers' prefixes and its indentation, up to
- *  its end in the paragraph. */
+ *  its end in the paragraph, judged and quoted without the spaces and tabs that end it. Go keeps
+ *  those of every line of a paragraph but its last (`paragraphLineEnd`), and they end an opening
+ *  as nothing at all, so a line with them is refused as the same line without them is. */
 function typedOpeningReason(text: string, from: number, end: number): string | undefined {
-  // The pattern opens with three colons, so a line that does not can match it nowhere.
+  // Both patterns open with three colons, so a line that does not can match them nowhere.
   if (!text.startsWith(":::", from)) return undefined;
-  const written = text.slice(from, end);
+  const written = text.slice(from, end).replace(TYPED_OPENING_THEN_BLANKS, "$1");
   if (!TYPED_OPENING.test(written)) return undefined;
   return `${JSON.stringify(written)} continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it; put it in code to write it as text`;
 }

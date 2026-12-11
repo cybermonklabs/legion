@@ -1513,6 +1513,26 @@
       "line": 34
     },
     {
+      "case": "R1 control: a typed opening with nothing after it, as a line continuing a paragraph four columns in, with a later line after it, inside 0 typed blocks",
+      "markdown": "a\n    :::callout{#extra kind=\"note\" title=\"T\"}\nb\n",
+      "refusal": "continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it",
+      "line": 2
+    },
+    {
+      "case": "R1: a typed opening then two spaces, as a line continuing a paragraph four columns in, with a later line after it, inside 0 typed blocks",
+      "markdown": "a\n    :::callout{#extra kind=\"note\" title=\"T\"}  \nb\n",
+      "sameAs": "R1 control: a typed opening with nothing after it, as a line continuing a paragraph four columns in, with a later line after it, inside 0 typed blocks",
+      "refusal": "continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it",
+      "line": 2
+    },
+    {
+      "case": "R1: a typed opening then a tab, as a line continuing a paragraph four columns in, with a later line after it, inside 0 typed blocks",
+      "markdown": "a\n    :::callout{#extra kind=\"note\" title=\"T\"}\t\nb\n",
+      "sameAs": "R1 control: a typed opening with nothing after it, as a line continuing a paragraph four columns in, with a later line after it, inside 0 typed blocks",
+      "refusal": "continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it",
+      "line": 2
+    },
+    {
       "case": "R2 outside: a footnote definition holding a bullet list, outside all typed blocks",
       "markdown": "x[^n]\n\n[^n]: a\n    - b\n",
       "refusal": null,

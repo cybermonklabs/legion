@@ -62,7 +62,8 @@ Each item below names an answer of the server's, then what the strict reader mus
 - the server refuses the row
 
   the strict reader refuses it too, and the server's message holds the strict reader's reason, its `line <n>: ` taken off;
-  or both refuse it at the typed-block nesting bound (`inside 32 typed blocks; a document nests at most 32 typed blocks`, 32 being `maxDirectiveNesting`) and name the same line
+  or both refuse it at the typed-block nesting bound (`inside 32 typed blocks; a document nests at most 32 typed blocks`, 32 being `maxDirectiveNesting`) and name the same line;
+  or both refuse a typed opening as one that continues a paragraph and name the same line and quote the same opening, since the two readers word that refusal differently (the server's reason adds `and inline text holds no block`)
 
 The driver prints `agree | <case> | server <answer> | strict reader <answer>` for each row, with `DISAGREE` in place of `agree` where the row does not agree, and then `typed-block-parity: <n> rows, <n> agree, <n> disagree`.
 Once it has read every row it writes the record, and exits 1 where a row disagrees.

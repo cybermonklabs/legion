@@ -18,11 +18,12 @@
 // `readOnly`. A row agrees when the server stores it and the strict reader reads both the row and
 // the stored text as one tree (block ids aside), or when both refuse it and the server's refusal
 // holds the strict reader's reason, or both refuse it at the typed-block nesting bound on the same
-// line. The driver prints one line for each row and a last line with the count of each. Once it
-// has read every row it writes the rows as JSON to `--out`, then exits 1 where a row disagrees and
-// 0 where none does. It exits 2 on a wrong call, and where the server does not sign the person in,
-// does not take the project or the issue, does not give back a text it stored, or does not answer
-// at all.
+// line, or both refuse a typed block's opening that continues a paragraph, which the two word
+// otherwise, naming the same line and quoting the same opening. The driver prints one line for
+// each row and a last line with the count of each. Once it has read every row it writes the rows
+// as JSON to `--out`, then exits 1 where a row disagrees and 0 where none does. It exits 2 on a
+// wrong call, and where the server does not sign the person in, does not take the project or the
+// issue, does not give back a text it stored, or does not answer at all.
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 // Erased before the driver runs: the root package does not depend on @legion/contracts, so bun
@@ -55,6 +56,29 @@ const NESTING_BOUND =
 
 /** The line a refusal names, as both readers name it. */
 const NAMED_LINE = /\bline (\d+)\b/;
+
+/** The words both readers give a typed block's opening that continues a paragraph, after the
+ *  line they name and the opening they quote, up to where their wordings part. */
+const CONTINUES =
+  "continues a paragraph, so it is the paragraph's text rather than a typed block: " +
+  "a typed block opens on a line of its own, " +
+  "indented less than four columns past the lines around it";
+
+/** The strict reader's refusal of that opening (`typedOpeningReason` in
+ *  packages/proof-editor/src/paragraph-lines.ts): the line, then the opening as `JSON.stringify`
+ *  quotes it. */
+const STRICT_CONTINUES = new RegExp(
+  `^line (\\d+): (".*") ${CONTINUES}; put it in code to write it as text$`
+);
+
+/** Go's refusal of that opening (`paragraphDirectiveReason` in pmdoc's directive.go), which ends
+ *  the server's message: the line, then the opening as `%q` quotes it. `%q` quotes an opening as
+ *  `JSON.stringify` does where `strconv.IsPrint` takes each of its characters but tabs; elsewhere
+ *  the two quotations differ, and so do the two answers. */
+const GO_CONTINUES = new RegExp(
+  `\\bline (\\d+), (".*"), ${CONTINUES}, and inline text holds no block; ` +
+    "put it in code to write it as text$"
+);
 
 /** The person the driver signs in as. */
 const PERSON = "typed-block-parity@example.test";
@@ -148,14 +172,21 @@ function strictAnswer(markdown: string): { digest: string } | { refusal: string 
 
 /** Whether the server's refusal `message` is the strict reader's `refusal`: it holds the strict
  *  reader's reason, its `line N: ` taken off, or both refuse at the nesting bound and name the
- *  same line. */
+ *  same line, or both refuse a typed block's opening that continues a paragraph, naming the same
+ *  line and quoting the opening alike. */
 function refusedAlike(refusal: string, message: string): boolean {
   const reason = refusal.replace(/^line \d+: /, "");
+  const strictContinues = STRICT_CONTINUES.exec(refusal);
+  const goContinues = GO_CONTINUES.exec(message);
   return (
     message.includes(reason) ||
     (reason.includes(NESTING_BOUND) &&
       message.includes(NESTING_BOUND) &&
-      NAMED_LINE.exec(refusal)?.[1] === NAMED_LINE.exec(message)?.[1])
+      NAMED_LINE.exec(refusal)?.[1] === NAMED_LINE.exec(message)?.[1]) ||
+    (strictContinues !== null &&
+      goContinues !== null &&
+      strictContinues[1] === goContinues[1] &&
+      strictContinues[2] === goContinues[2])
   );
 }
 
