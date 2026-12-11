@@ -108,8 +108,9 @@ function makeListEdit(field: HTMLTextAreaElement, edit: NewlineEdit): boolean {
  *  a selection touches (`listSelectionTabEdit`). The browser owns both the edit and its undo
  *  history. The caret, and each end of a selection, stay where the person put them, moved only
  *  with the text the key changes, but for one before an item's words on its marker line, which
- *  goes where the Proof editor's caret would stand (`listTabEdit`, `listSelectionTabEdit`), also
- *  when the key moves nothing. */
+ *  goes where the Proof editor's caret would stand when the key moves that item
+ *  (`listTabEdit`, `listSelectionTabEdit`). A key that moves nothing leaves the text and the
+ *  selection as they were. */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement
@@ -131,17 +132,13 @@ export function textareaListKey(
     event.shiftKey
   );
   if (edit === undefined) return false;
-  const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
   if (changesNothing(edit)) {
-    // No command, so no undo step: the caret alone moves.
-    const [from, to] = [edit.map(selectionStart), edit.map(selectionEnd)];
-    if (from !== selectionStart || to !== selectionEnd) {
-      field.setSelectionRange(from, to, selectionDirection);
-    }
+    // No command, so no undo step, and the selection stays; the key still keeps the focus.
     event.preventDefault();
     event.stopPropagation();
     return true;
   }
+  const { selectionStart, selectionEnd, selectionDirection, scrollTop } = field;
   // Native insertText can truncate a replacement at maxLength, so refuse the whole edit.
   const maxLength = field.maxLength;
   if (

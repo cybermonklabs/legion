@@ -200,37 +200,18 @@ for (const [before, nested, outdented] of [
   });
 }
 
-// Where Tab or Shift+Tab leaves the caret, or an end of a selection, at the one place of an empty
-// item whose marker has nothing after it, past the bare marker, it writes the space after that
-// marker, and the caret goes past it, where the newline key leaves it, so `Zed` typed there is the
-// item's words, an item, where after the bare marker it would make `*Zed`, no marker. The box
-// reads the parent's own marker alone under its words as the empty item Tab writes there, where
-// CommonMark and the editor read it as more of those words: the key moves that item, or is taken
-// with no change where it is the first of its list, and writes the space either way, in a bullet,
-// a `+` and a numbered list alike, and for a caret at the line's start, one after the bare marker,
-// and the end of a selection there. `|` marks the caret, or the selection's ends, before and after
-// the key; `typed` is GFM's reading with `Zed` put in at the caret, or at the selection's end.
+// Where Tab or Shift+Tab moves an item and leaves the caret, or an end of a selection, at the one
+// place of an empty item whose marker has nothing after it, past the bare marker, it writes the
+// space after that marker, and the caret goes past it, where the newline key leaves it, so `Zed`
+// typed there is the item's words, an item, where after the bare marker it would make `*Zed`, no
+// marker. The box reads the parent's own marker alone under its words as the empty item Tab
+// writes there, where CommonMark and the editor read it as more of those words: the key moves that
+// item, in a bullet, a `+` and a numbered list alike, for a caret at the line's start and the end
+// of a selection there. Where that item is the first of its list, Tab moves nothing and writes
+// nothing (`that moves nothing keeps the text and the selection`, below). `|` marks the caret, or
+// the selection's ends, before and after the key; `typed` is GFM's reading with `Zed` put in at the
+// caret, or at the selection's end.
 for (const [key, before, after, typed] of [
-  [
-    "Tab",
-    "* Alpha\n|  *\n* Charlie",
-    "* Alpha\n  * |\n* Charlie",
-    [
-      ["Alpha", null, 1, null],
-      ["Zed", "Alpha", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
-  [
-    "Tab",
-    "* Alpha\n  *|\n* Charlie",
-    "* Alpha\n  * |\n* Charlie",
-    [
-      ["Alpha", null, 1, null],
-      ["Zed", "Alpha", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
   [
     "Shift+Tab",
     "* Alpha\n|  *\n* Charlie",
@@ -242,32 +223,12 @@ for (const [key, before, after, typed] of [
     ],
   ],
   [
-    "Tab",
-    "+ Alpha\n|  +\n+ Charlie",
-    "+ Alpha\n  + |\n+ Charlie",
-    [
-      ["Alpha", null, 1, null],
-      ["Zed", "Alpha", 2, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
-  [
     "Shift+Tab",
     "+ Alpha\n|  +\n+ Charlie",
     "+ Alpha\n+ |\n+ Charlie",
     [
       ["Alpha", null, 1, null],
       ["Zed", null, 1, null],
-      ["Charlie", null, 1, null],
-    ],
-  ],
-  [
-    "Tab",
-    "1. Alpha\n|   1.\n2. Charlie",
-    "1. Alpha\n   1. |\n2. Charlie",
-    [
-      ["Alpha", null, 1, null],
-      ["Zed", "Alpha", 2, null],
       ["Charlie", null, 1, null],
     ],
   ],
@@ -697,9 +658,10 @@ for (const [key, before, after, items] of [
 // the row Shift+Tab lifts Alpha in as `* Zero\n* Alpha\n  * more even\n* Bravo`, in a bullet, `*`,
 // `+`, numbered, task and quoted list alike, also after a bare marker. A caret before the words on
 // the marker line ends at their start, where the editor's caret stands, also where the key moves
-// the item elsewhere or not at all; a caret in the words, on their first line too, stays where the
-// person put it, moved with them. GFM reads the box's item with the line break the editor holds as
-// a space. `|` marks the caret, before and after the key.
+// the item elsewhere; a caret in the words, on their first line too, stays where the person put
+// it, moved with them. Where the key moves nothing, the caret stays where it was (`that moves
+// nothing keeps the text and the selection`, below). GFM reads the box's item with the line break
+// the editor holds as a space. `|` marks the caret, before and after the key.
 for (const [key, before, after, items] of [
   [
     "Tab",
@@ -883,15 +845,6 @@ for (const [key, before, after, items] of [
     [
       ["Zero", null, 1, null],
       ["Alpha", "Zero", 2, null],
-      ["more", null, 1, null],
-      ["Bravo", null, 1, null],
-    ],
-  ],
-  [
-    "Tab",
-    "- |\n  more\n- Bravo",
-    "- \n  |more\n- Bravo",
-    [
       ["more", null, 1, null],
       ["Bravo", null, 1, null],
     ],
@@ -1099,126 +1052,85 @@ function outline(markdown: string): string {
 }
 
 // Indented code after an empty item that opens with a blank line is a block of what holds the
-// list, as the paragraph above is. Where Tab makes the item before it the list's last, the code
-// goes to the column of the blocks that hold the list as a fenced block, as the Proof editor
-// writes code: there an indented block would need an indent past that item's content column,
-// which puts it in the item. The blocks after it go there too, a list among them, and a block
-// after that list that would go on with its last item: the editor stores the first row as `* a\n
-// * k\n  *\n\n```\ncode\n```\n\nmore`. A fence is one backtick longer than the longest run of them
-// in the code, as the editor writes it. GFM reads the items and the blocks as the editor's
-// stored Markdown, and `typed`, with `Zed` typed at the caret, as the editor's after typing.
-for (const [before, after, items, blocks, typed] of [
+// list, as the paragraph above is. Where Tab would make the item before it the list's last, no
+// change of the code's leading spaces keeps the code there: as code it needs four columns past the
+// column of the blocks that hold the list, and there that item would take it in. So Tab changes
+// nothing, as on the first item of a list: the text and the caret stay, and GFM reads the items
+// and the blocks as before. The Proof editor moves the item and writes the code fenced, `* a\n  *
+// k\n  *\n\n```\ncode\n```\n\nmore` for the first row, which the box would do only by writing more
+// than leading spaces. The same holds where a later item of the list, which the key keeps out of
+// the item before it, would take the code in once it moves, and for Shift+Tab, whose lifted item
+// would take in the code after its parent's list, also over a selection. `|` marks the caret, or
+// the selection's ends; `blocks` is GFM's reading of the text, before and after the key.
+for (const [key, before, blocks] of [
   [
+    "Tab",
     "- a\n  - k\n-|\n\n    code\n\n  more",
-    "- a\n  - k\n  - |\n\n```\ncode\n```\n\nmore",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / code:"code" / p:"more"',
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-    ],
+    'list[item(p:"a", list[item(p:"k")]), item()] / code:"code" / p:"more"',
   ],
   [
+    "Tab",
     "1. a\n   1. k\n2.|\n\n    code\n\n   more",
-    "1. a\n   1. k\n   2. |\n\n```\ncode\n```\n\nmore",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-    ],
-    'list(ordered)[item(p:"a", list(ordered)[item(p:"k"), item()])] / code:"code" / p:"more"',
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-    ],
+    'list(ordered)[item(p:"a", list(ordered)[item(p:"k")]), item()] / code:"code" / p:"more"',
   ],
   [
+    "Tab",
     "- Zero\n  - a\n    - k\n  -|\n\n      code\n\n    more\n- Bravo",
-    "- Zero\n  - a\n    - k\n    - |\n\n  ```\n  code\n  ```\n\n  more\n- Bravo",
-    [
-      ["Zero", null, 1, null],
-      ["a", "Zero", 2, null],
-      ["k", "a", 3, null],
-      ["", "a", 3, null],
-      ["Bravo", null, 1, null],
-    ],
-    'list[item(p:"Zero", list[item(p:"a", list[item(p:"k"), item()])], code:"code", p:"more"), item(p:"Bravo")]',
-    [
-      ["Zero", null, 1, null],
-      ["a", "Zero", 2, null],
-      ["k", "a", 3, null],
-      ["Zed", "a", 3, null],
-      ["Bravo", null, 1, null],
-    ],
+    'list[item(p:"Zero", list[item(p:"a", list[item(p:"k")]), item()], code:"code", p:"more"), item(p:"Bravo")]',
   ],
   [
+    "Tab",
     "> - a\n>   - k\n> -|\n>\n>     code\n>\n>   more",
-    "> - a\n>   - k\n>   - |\n>\n> ```\n> code\n> ```\n>\n> more",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-    ],
-    'quote[list[item(p:"a", list[item(p:"k"), item()])], code:"code", p:"more"]',
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-    ],
+    'quote[list[item(p:"a", list[item(p:"k")]), item()], code:"code", p:"more"]',
   ],
   [
+    "Tab",
     "- a\n  - k\n-|\n\n\tcode\n\n  more",
-    "- a\n  - k\n  - |\n\n```\ncode\n```\n\nmore",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / code:"code" / p:"more"',
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-    ],
+    'list[item(p:"a", list[item(p:"k")]), item()] / code:"code" / p:"more"',
   ],
   [
+    "Tab",
     "- a\n  - k\n-|\n\n    a ``` b\n\n  more",
-    "- a\n  - k\n  - |\n\n````\na ``` b\n````\n\nmore",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / code:"a ``` b" / p:"more"',
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-    ],
+    'list[item(p:"a", list[item(p:"k")]), item()] / code:"a ``` b" / p:"more"',
   ],
   [
+    "Tab",
     "- a\n  - k\n-|\n\n    code\n\n  - x\n\n  more",
-    "- a\n  - k\n  - |\n\n```\ncode\n```\n\n- x\n\nmore",
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["", "a", 2, null],
-      ["x", null, 1, null],
-    ],
-    'list[item(p:"a", list[item(p:"k"), item()])] / code:"code" / list[item(p:"x")] / p:"more"',
-    [
-      ["a", null, 1, null],
-      ["k", "a", 2, null],
-      ["Zed", "a", 2, null],
-      ["x", null, 1, null],
-    ],
+    'list[item(p:"a", list[item(p:"k")]), item()] / code:"code" / list[item(p:"x")] / p:"more"',
   ],
+  ["Tab", "- a\n\n-|\n\n    - x", 'list[item(p:"a"), item()] / code:"- x"'],
+  ["Tab", "- a\n\n- |\n\n    - x", 'list[item(p:"a"), item()] / code:"- x"'],
+  ["Tab", "- a\n-|\n\n   - x\n\n    code", 'list[item(p:"a"), item(), item(p:"x")] / code:"code"'],
+  ["Tab", "- a\n- |b\n- |\n\n    - x", 'list[item(p:"a"), item(p:"b"), item()] / code:"- x"'],
+  [
+    "Shift+Tab",
+    "-    a\n     - b|\n\n    code",
+    'list[item(p:"a", list[item(p:"b")])] / code:"code"',
+  ],
+  [
+    "Shift+Tab",
+    "-    a\n     - |b\n     - c|\n\n    code",
+    'list[item(p:"a", list[item(p:"b"), item(p:"c")])] / code:"code"',
+  ],
+] as const) {
+  test(`${key} changes nothing where only more than leading spaces would keep code where GFM read it: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, before);
+    expect(outline(value)).toBe(blocks);
+  });
+}
+
+// A list of another kind after an empty item that opens with a blank line is a block of what
+// holds the list too. Where Tab makes the item before it the list's last, it moves that list, and
+// a block after it that it would then take in, to the column of the blocks that hold the list, as
+// the Proof editor stores them. GFM reads the items and the blocks as the editor's stored
+// Markdown, and `typed`, with `Zed` typed at the caret, as the editor's after typing.
+for (const [before, after, items, blocks, typed] of [
   [
     "1. a\n   1. k\n2.|\n\n   - x\n\n  more",
     "1. a\n   1. k\n   2. |\n\n- x\n\nmore",
@@ -1237,7 +1149,7 @@ for (const [before, after, items, blocks, typed] of [
     ],
   ],
 ] as const) {
-  test(`Tab keeps the code and the blocks after an empty item out of the list: ${JSON.stringify(before)}`, () => {
+  test(`Tab keeps the blocks after an empty item out of the list: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
     const caret = field.selectionStart;
     const edit = listTabEdit(field.value, caret, false);
@@ -1249,6 +1161,231 @@ for (const [before, after, items, blocks, typed] of [
     expect(outline(field.value)).toBe(blocks);
     const end = field.selectionEnd;
     expect(gfmItems(`${field.value.slice(0, end)}Zed${field.value.slice(end)}`)).toEqual(typed);
+  });
+}
+
+// An item of the list written further in than the item before it, after an empty item that a
+// blank line closes, is an item of that list to GFM, and so is a paragraph after the list written
+// as far in a block of what holds the list. Tab puts the empty item in the sublist of the item
+// before it, whose content column such a later item would then stand at or past, so GFM would
+// read it as more of that item; the Proof editor keeps it where it stood. Only its leading spaces
+// change: it moves, with its own lines, to the column of the blocks that hold the list, and a
+// later item and a block after the list that it would then take in move there too. A later item
+// left of that column, as one written one space in under a `-` item, stays as it is: no item's
+// content column is less than two columns past its marker. The editor stores the first row as `*
+// a\n\n  *\n\n* x\n\np`. While the moved item is empty, GFM reads its marker under a's words as a
+// heading underline, where the editor writes a blank line before it; `typed` is GFM's reading with
+// `Zed` typed at the caret, the editor's, and `blocks` the blocks it reads then. `|` marks the
+// caret, before and after the key.
+for (const [before, after, typed, blocks] of [
+  [
+    "- a\n-|\n\n  - x\n\n  p",
+    "- a\n  - |\n\n- x\n\np",
+    [
+      ["a", null, 1, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x")] / p:"p"',
+  ],
+  [
+    "- a\n-|\n\n   - x\n\n   p",
+    "- a\n  - |\n\n- x\n\np",
+    [
+      ["a", null, 1, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x")] / p:"p"',
+  ],
+  [
+    "- a\n  - k\n-|\n\n  - x\n\n  p",
+    "- a\n  - k\n  - |\n\n- x\n\np",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item(p:"Zed")]), item(p:"x")] / p:"p"',
+  ],
+  [
+    "- a\n-|\n\n  - x\n - y",
+    "- a\n  - |\n\n- x\n - y",
+    [
+      ["a", null, 1, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+      ["y", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x"), item(p:"y")]',
+  ],
+  [
+    "- a\n-|\n\n  - x\n   - y",
+    "- a\n  - |\n\n- x\n- y",
+    [
+      ["a", null, 1, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+      ["y", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x"), item(p:"y")]',
+  ],
+  [
+    "1. a\n2.|\n\n   3. x\n\n   p",
+    "1. a\n   1. |\n\n3. x\n\np",
+    [
+      ["a", null, 1, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list(ordered)[item(p:"a", list(ordered)[item(p:"Zed")]), item(p:"x")] / p:"p"',
+  ],
+  [
+    "- a\n-|\n\n  - x\n\n    more",
+    "- a\n  - |\n\n- x\n\n  more",
+    [
+      ["a", null, 1, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"Zed")]), item(p:"x", p:"more")]',
+  ],
+  [
+    "> - a\n> -|\n>\n>   - x\n>\n>   p",
+    "> - a\n>   - |\n>\n> - x\n>\n> p",
+    [
+      ["a", null, 1, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'quote[list[item(p:"a", list[item(p:"Zed")]), item(p:"x")], p:"p"]',
+  ],
+  [
+    "- z\n  - a\n  -|\n\n    - x\n\n    p",
+    "- z\n  - a\n    - |\n\n  - x\n\n  p",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+      ["Zed", "a", 3, null],
+      ["x", "z", 2, null],
+    ],
+    'list[item(p:"z", list[item(p:"a", list[item(p:"Zed")]), item(p:"x")], p:"p")]',
+  ],
+] as const) {
+  test(`Tab keeps a later item of the list where GFM read it: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const caret = field.selectionStart;
+    const edit = listTabEdit(field.value, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(caret), edit.map(caret));
+    expectMarked(field, after);
+    const end = field.selectionEnd;
+    const words = `${field.value.slice(0, end)}Zed${field.value.slice(end)}`;
+    expect(gfmItems(words)).toEqual(typed);
+    expect(outline(words)).toBe(blocks);
+  });
+}
+
+// The same holds for an item with words, after an item whose content starts further right than
+// the later item's marker, in a bullet and a numbered list, and for Shift+Tab, which lifts an item
+// out of its parent to the parent's marker column: a later item of the parent's list that stands
+// at or past the lifted item's content column, and a block after that list, move to the column of
+// the blocks that hold that list. Over a selection Tab and Shift+Tab keep the same lines out. The
+// Proof editor stores the first row as `* a\n  * b\n* x`, and the Shift+Tab row as `* a\n* b\n*
+// c`. GFM reads the items and the blocks after the key as the editor's. `|` marks the caret, or
+// the selection's ends, before and after the key.
+for (const [key, before, after, items, blocks] of [
+  [
+    "Tab",
+    "- a\n-   b|\n   - x",
+    "- a\n  -   b|\n- x",
+    [
+      ["a", null, 1, null],
+      ["b", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"b")]), item(p:"x")]',
+  ],
+  [
+    "Tab",
+    "1. a\n2.  b|\n   3. x",
+    "1. a\n   1.  b|\n3. x",
+    [
+      ["a", null, 1, null],
+      ["b", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list(ordered)[item(p:"a", list(ordered)[item(p:"b")]), item(p:"x")]',
+  ],
+  [
+    "Shift+Tab",
+    "-   a\n    - b|\n  - c",
+    "-   a\n- b|\n- c",
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+      ["c", null, 1, null],
+    ],
+    'list[item(p:"a"), item(p:"b"), item(p:"c")]',
+  ],
+  [
+    "Shift+Tab",
+    "10. a\n    1. b|\n   11. c",
+    "10. a\n1. b|\n11. c",
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+      ["c", null, 1, null],
+    ],
+    'list(ordered)[item(p:"a"), item(p:"b"), item(p:"c")]',
+  ],
+  [
+    "Shift+Tab",
+    "-   a\n    - b|\n\n  p",
+    "-   a\n- b|\n\np",
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    'list[item(p:"a"), item(p:"b")] / p:"p"',
+  ],
+  [
+    "Tab",
+    "- a\n- |b\n-|\n\n  - x",
+    "- a\n  - |b\n  - |\n\n- x",
+    [
+      ["a", null, 1, null],
+      ["b", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"b"), item()]), item(p:"x")]',
+  ],
+  [
+    "Shift+Tab",
+    "-   a\n    - |b\n    - c|\n  - d",
+    "-   a\n- |b\n- c|\n- d",
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+      ["c", null, 1, null],
+      ["d", null, 1, null],
+    ],
+    'list[item(p:"a"), item(p:"b"), item(p:"c"), item(p:"d")]',
+  ],
+] as const) {
+  test(`${key} keeps the lines after the items it moves where GFM read them: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+    expect(outline(field.value)).toBe(blocks);
   });
 }
 
@@ -1369,9 +1506,10 @@ for (const [before, word, later] of [
 
 // The document editor's caret is always in an item's words: it has no place in the line's indent,
 // quote prefix, marker, padding or task box. A caret there ends at the start of the item's words
-// after the key, as the editor's does, so the words typed next go into the item. That holds where
-// the key is taken with no change too: only the caret moves. An item with no words has one place,
-// after its marker, padding and box. A caret already at the words stays on the same characters.
+// after a key that moves the item, as the editor's does, so the words typed next go into the item;
+// a key that moves nothing keeps it where it was (`that moves nothing keeps the text and the
+// selection`, below). An item with no words has one place, after its marker, padding and box. A
+// caret already at the words stays on the same characters.
 for (const { before, caret, outdent, after, place } of [
   { after: "- Alpha\n  - Bravo", before: "- Alpha\n- Bravo", caret: 8, outdent: false, place: 12 },
   { after: "- Alpha\n  - Bravo", before: "- Alpha\n- Bravo", caret: 9, outdent: false, place: 12 },
@@ -1392,8 +1530,6 @@ for (const { before, caret, outdent, after, place } of [
     outdent: false,
     place: 16,
   },
-  { after: "- Alpha\n- Bravo", before: "- Alpha\n- Bravo", caret: 0, outdent: false, place: 2 },
-  { after: "- Alpha\n- Bravo", before: "- Alpha\n- Bravo", caret: 9, outdent: true, place: 10 },
   { after: "- Alpha\n  - ", before: "- Alpha\n- ", caret: 8, outdent: false, place: 12 },
 ] as const) {
   test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends at the item's words: ${JSON.stringify(before)}`, () => {
@@ -1407,9 +1543,9 @@ for (const { before, caret, outdent, after, place } of [
 // Where an item's words open with strong, emphasis, strikethrough, a link or a full reference link
 // `[words][label]`, the editor's caret at their start takes that mark, so the words typed there
 // join it; it does not take a code span's. A caret the key moves from before the words on their
-// line ends past the opening delimiters of those marks, and before a code span's backtick, also
-// where the key moves nothing. A caret the person put at the start of the words, before those
-// delimiters, or inside them, stays where it was, moved only with the text the key changes.
+// line, with the item, ends past the opening delimiters of those marks, and before a code span's
+// backtick. A caret the person put at the start of the words, before those delimiters, or inside
+// them, stays where it was, moved only with the text the key changes.
 for (const [before, caret, outdent, after, place] of [
   ["- Alpha\n- **Bravo**", 8, false, "- Alpha\n  - **Bravo**", 14],
   ["- Alpha\n- *Bravo*", 9, false, "- Alpha\n  - *Bravo*", 13],
@@ -1423,7 +1559,6 @@ for (const [before, caret, outdent, after, place] of [
   ],
   ["- Alpha\n- `Bravo`", 8, false, "- Alpha\n  - `Bravo`", 12],
   ["- Alpha\n  - **Bravo**", 8, true, "- Alpha\n- **Bravo**", 12],
-  ["- **Bravo**", 0, false, "- **Bravo**", 4],
   ["- Alpha\n- **Bravo**", 11, false, "- Alpha\n  - **Bravo**", 13],
   ["- Alpha\n- ~~Bravo~~", 11, false, "- Alpha\n  - ~~Bravo~~", 13],
   ["- Alpha\n  - **Bravo**", 13, true, "- Alpha\n- **Bravo**", 11],
@@ -1434,19 +1569,47 @@ for (const [before, caret, outdent, after, place] of [
     "- Alpha\n  - [ref text][r]\n\n[r]: https://example.com",
     13,
   ],
-  [
-    "- [ref text][r]\n\n[r]: https://example.com",
-    0,
-    false,
-    "- [ref text][r]\n\n[r]: https://example.com",
-    3,
-  ],
 ] as const) {
   test(`${outdent ? "Shift+Tab" : "Tab"} with the caret at ${caret} ends past the opening delimiters of the item's words only from before them: ${JSON.stringify(before)}`, () => {
     const edit = listTabEdit(before, caret, outdent);
     if (edit === undefined) throw new Error("The key was not taken");
     expect(applyEdit(before, edit)).toBe(after);
     expect(edit.map(caret)).toBe(place);
+  });
+}
+
+// Where the key moves nothing, as Tab on the first item of a list, Shift+Tab on an item at the
+// first level, and Tab at a bare marker the box reads as the first item of its parent's sublist,
+// the key is taken, and the text, the caret and the selection stay where they were: no move to the
+// start of the item's words, and no space after a bare marker, which go with a move of the item.
+// That holds for a caret at the line's start, in the marker, in a task's box, before a mark's or a
+// link's delimiters and on a marker line whose words open on the next line, and for an end of a
+// selection there. `|` marks the caret, or the selection's ends, before and after the key.
+for (const [key, before] of [
+  ["Tab", "|- Alpha\n- Bravo"],
+  ["Tab", "-| Alpha\n- Bravo"],
+  ["Tab", "- [|x] Alpha\n- Bravo"],
+  ["Tab", "|- **Bravo**"],
+  ["Tab", "|- [ref text][r]\n\n[r]: https://example.com"],
+  ["Tab", "- |\n  more\n- Bravo"],
+  ["Tab", "* Alpha\n|  *\n* Charlie"],
+  ["Tab", "* Alpha\n  *|\n* Charlie"],
+  ["Tab", "+ Alpha\n|  +\n+ Charlie"],
+  ["Tab", "1. Alpha\n|   1.\n2. Charlie"],
+  ["Shift+Tab", "- Alpha\n|- Bravo"],
+  ["Shift+Tab", "- Alpha\n-| Bravo"],
+  ["Tab", "|- Alpha|\n- Bravo"],
+  ["Tab", "- Al|pha\n-| Bravo"],
+  ["Shift+Tab", "- Alpha\n|- Bra|vo"],
+] as const) {
+  test(`${key} that moves nothing keeps the text and the selection: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, before);
   });
 }
 
@@ -1716,9 +1879,9 @@ for (const [before, caret, outdent, after, place, items] of [
   });
 }
 
-// At the nesting limit Tab is taken with no change, and a caret at the item's line start still
-// ends at the start of its words.
-test("Tab at the nesting limit moves a caret at the line start to the item's words", () => {
+// At the nesting limit Tab moves nothing: it is taken, and the text and a caret at the item's line
+// start stay as they were.
+test("Tab at the nesting limit keeps the text and the caret", () => {
   const levels = maxBlockNesting / 2;
   const lines = Array.from(
     { length: levels },
@@ -1730,34 +1893,35 @@ test("Tab at the nesting limit moves a caret at the line start to the item's wor
   const edit = listTabEdit(before, caret, false);
   if (edit === undefined) throw new Error("The key was not taken");
   expect(edit.replacement).toBe("");
-  expect(edit.map(caret)).toBe(before.indexOf("Target"));
+  expect(edit.map(caret)).toBe(caret);
 });
 
 // The box makes a key's edit with one native insertText, so one undo takes it back; a key taken
-// with no change makes no command, so it adds no undo step. Either way a caret, or an end of a
-// selection, that stood before an item's words on their line ends where the editor's caret
-// stands: at the start of the words, past the opening delimiters of a mark they open with. Any
-// other caret or end stays where the person put it, moved only by the indent the key adds or
-// takes away, at the start of the words before a mark's delimiters, inside an autolink or a
-// picture alike. The newline key at those places still puts its caret where the editor's stands:
-// past the opening delimiters of the new item's words, before an autolink the split leaves whole,
-// and at the start of the new item's words. A caret on a later line of an item's words, in them or
-// in the line's indent, stays where the person put it after Tab and Shift+Tab, which move that
-// item or are taken with no change, and the newline key, which splits the item there, ends it at
-// the start of the new item's words. At an empty item's bare marker, the space the key writes
-// after it is one command, also where the key moves nothing else. `|` marks the caret, or the
+// with no change makes no command, so it adds no undo step. Where the key moves an item, a caret,
+// or an end of a selection, that stood before an item's words on their line ends where the
+// editor's caret stands: at the start of the words, past the opening delimiters of a mark they
+// open with. Where the key moves nothing, as on a list's first item, every caret and end stays
+// where it was. Any other caret or end stays where the person put it, moved only by the indent the
+// key adds or takes away, at the start of the words before a mark's delimiters, inside an autolink
+// or a picture alike. The newline key at those places still puts its caret where the editor's
+// stands: past the opening delimiters of the new item's words, before an autolink the split leaves
+// whole, and at the start of the new item's words. A caret on a later line of an item's words, in
+// them or in the line's indent, stays where the person put it after Tab and Shift+Tab, which move
+// that item or are taken with no change, and the newline key, which splits the item there, ends it
+// at the start of the new item's words. At an empty item's bare marker, the space the key writes
+// after it where it moves the item is part of the same command. `|` marks the caret, or the
 // selection's ends, before and after the key.
 for (const [key, before, after, made] of [
   ["Tab", "- Alpha\n|- Bravo", "- Alpha\n  - |Bravo", 1],
-  ["Tab", "|- Alpha\n- Bravo", "- |Alpha\n- Bravo", 0],
-  ["Tab", "|- **Bravo**", "- **|Bravo**", 0],
+  ["Tab", "|- Alpha\n- Bravo", "|- Alpha\n- Bravo", 0],
+  ["Tab", "|- **Bravo**", "|- **Bravo**", 0],
   [
     "Tab",
     "- a ![a|lt](https://example.com/a.png) c",
     "- a ![a|lt](https://example.com/a.png) c",
     0,
   ],
-  ["Tab", "|- **Bold text** Alpha", "- **|Bold text** Alpha", 0],
+  ["Tab", "|- **Bold text** Alpha", "|- **Bold text** Alpha", 0],
   ["Tab", "- |**Bold text** Alpha", "- |**Bold text** Alpha", 0],
   ["Tab", "- Alpha\n- |**Bravo**", "- Alpha\n  - |**Bravo**", 1],
   ["Shift+Tab", "- Alpha\n  - |**Bravo**", "- Alpha\n- |**Bravo**", 1],
@@ -1775,12 +1939,12 @@ for (const [key, before, after, made] of [
     "- [ ] One\n- [ ] |Two\n- [ ] Th|ree",
     1,
   ],
-  ["Tab", "- |One\n-| Two", "- |One\n- |Two", 0],
+  ["Tab", "- |One\n-| Two", "- |One\n-| Two", 0],
   ["Tab", "- Zero\n- Alpha\n  mo|re", "- Zero\n  - Alpha\n    mo|re", 1],
   ["Shift+Tab", "- Zero\n  - Alpha\nmo|re", "- Zero\n- Alpha\nmo|re", 1],
   ["Tab", "- Alpha\n | more", "- Alpha\n | more", 0],
   ["Enter", "- Zero\n- Alpha\n | more", "- Zero\n- Alpha\n- |more", 1],
-  ["Tab", "* Alpha\n|  *\n* Charlie", "* Alpha\n  * |\n* Charlie", 1],
+  ["Tab", "* Alpha\n|  *\n* Charlie", "* Alpha\n|  *\n* Charlie", 0],
   ["Shift+Tab", "* Alpha\n|  *\n* Charlie", "* Alpha\n* |\n* Charlie", 1],
 ] as const) {
   test(`${key} puts the caret where the editor's caret stands: ${JSON.stringify(before)}`, () => {
@@ -1805,3 +1969,65 @@ for (const [key, before, after, made] of [
     }
   });
 }
+
+// A row of a table is no list item line, also where the table starts on an item's marker line: in
+// a table inside an item, Tab and Shift+Tab are the browser's own, as in a table outside a list,
+// where the Proof editor's Tab moves between cells and is no list key. That holds in a header
+// cell, in the delimiter row and in a body cell, on a marker line where the table starts, in a
+// sublist and in a numbered list. Each caret stands right after `mark`; a table's own `|` would
+// read as a caret mark, so these rows place the caret by its offset.
+for (const [text, mark] of [
+  ["- Alpha\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo", "| 1"],
+  ["- Alpha\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo", "| a"],
+  ["- | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo", "| a"],
+  ["- Alpha\n  - | a | b |\n    | - | - |\n- Bravo", "| a"],
+  ["1. Alpha\n\n   | a | b |\n   | - | - |\n2. Bravo", "| a"],
+  ["1. Alpha\n\n   | a | b |\n   | - | - |\n2. Bravo", "| -"],
+] as const) {
+  for (const outdent of [false, true]) {
+    test(`${outdent ? "Shift+Tab" : "Tab"} in a table row is the browser's own: ${JSON.stringify(text)} after ${JSON.stringify(mark)}`, () => {
+      const caret = text.indexOf(mark) + mark.length;
+      expect(listSelectionTabEdit(text, caret, caret, outdent)).toBeUndefined();
+    });
+  }
+}
+
+// The lines of a table make no item touched: a selection whose ends are both in the rows of one
+// table is the browser's own, on the lines under an item's words and on a marker line where the
+// table starts alike. A selection that also holds an item's words moves that item as before, and
+// no item for the table rows it holds: Tab moves Bravo alone into Alpha, and Shift+Tab, over
+// Alpha's words and the table of the item in Alpha, moves nothing, since Alpha is at the first
+// level. Each end stands right after its mark.
+for (const [text, fromMark, toMark] of [
+  ["- Alpha\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo", "| a", "| 1"],
+  ["- | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo", "| a", "| 1"],
+] as const) {
+  for (const outdent of [false, true]) {
+    test(`${outdent ? "Shift+Tab" : "Tab"} over table rows alone is the browser's own: ${JSON.stringify(text)}`, () => {
+      const from = text.indexOf(fromMark) + fromMark.length;
+      const to = text.indexOf(toMark) + toMark.length;
+      expect(listSelectionTabEdit(text, from, to, outdent)).toBeUndefined();
+    });
+  }
+}
+
+test("Tab over a table row and the next item's words moves that item alone", () => {
+  const text = "- Alpha\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo";
+  const from = text.indexOf("| 1") + "| 1".length;
+  const to = text.indexOf("Bravo") + "Bra".length;
+  const edit = listSelectionTabEdit(text, from, to, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  const moved = applyEdit(text, edit);
+  expect(moved).toBe("- Alpha\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n  - Bravo");
+  expect(moved.slice(edit.map(from), edit.map(to))).toBe(" | 2 |\n  - Bra");
+});
+
+test("Shift+Tab over an item's words and a table row of the item in it moves nothing", () => {
+  const text = "- Alpha\n  - | a | b |\n    | - | - |\n- Bravo";
+  const from = text.indexOf("Alpha") + 2;
+  const to = text.indexOf("| a") + "| a".length;
+  const edit = listSelectionTabEdit(text, from, to, true);
+  if (edit === undefined) throw new Error("The key was not taken");
+  expect(applyEdit(text, edit)).toBe(text);
+  expect([edit.map(from), edit.map(to)]).toEqual([from, to]);
+});

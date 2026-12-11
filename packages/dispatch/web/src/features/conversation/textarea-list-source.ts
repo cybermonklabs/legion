@@ -2,8 +2,10 @@ import { boundBlockNesting, maxBlockNesting } from "@legion/proof-editor/block-n
 import { fromMarkdown, type Options, type Transform } from "mdast-util-from-markdown";
 import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
 import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
+import { gfmTable } from "micromark-extension-gfm-table";
 
 /**
  * How the list keys read a list's Markdown source: the tree they read (`ITEM_WORDS`), the item a
@@ -13,11 +15,11 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
  * holds none of its words (`openingWords`, `wordsPlace`, `itemWordsPlace`), a marker and its
  * columns (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list
  * context (`withProbes`, `nestedByTab`), the paragraph an item's line opens right after or
- * continues (`lineParagraph`, `lineContinuesParagraph`), and the blank line inside a line's quotes
- * (`quotedBlankLine`). It plans no edit, but names the shapes of the plans' edits (`SourceEdit`,
- * `NewlineEdit`): the item moves both keys plan with are in `textarea-list-move.ts`, the places in
- * an item's words in `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
- * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
+ * continues (`lineParagraph`, `lineContinuesParagraph`), the blank line inside a line's quotes
+ * (`quotedBlankLine`), and the lines a table holds (`tableLines`). It plans no edit, but names the
+ * shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with are
+ * in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`, and each
+ * key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and `textarea-list-typing.ts`.
  */
 
 boundBlockNesting();
@@ -34,9 +36,10 @@ export type Inline = Extract<Block, { type: "paragraph" }>["children"][number];
 /** CommonMark with GFM's strikethrough and bare web addresses, so that the list keys read the
  *  marks and the units of an item's words as the Proof editor holds them (`splitMarks`,
  *  `unitEdge`). A task's box stays words, as the list keys read it, and no other GFM construct
- *  changes which lines are list items. The bare addresses' transform, which finds a few more of
- *  them in the text after the parse, is left out: it leaves the links it makes, and the text
- *  around them, with no place in the source. */
+ *  changes which lines are list items; a table's rows stay words here, and are read apart
+ *  (`tableLines`). The bare addresses' transform, which finds a few more of them in the text after
+ *  the parse, is left out: it leaves the links it makes, and the text around them, with no place
+ *  in the source. */
 export const ITEM_WORDS: Options = {
   extensions: [gfmStrikethrough(), gfmAutolinkLiteral()],
   mdastExtensions: [
@@ -44,6 +47,39 @@ export const ITEM_WORDS: Options = {
     { ...gfmAutolinkLiteralFromMarkdown(), transforms: [] },
   ],
 };
+
+/** CommonMark with GFM's tables, read only for the lines a table holds (`tableLines`). */
+const TABLES: Options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
+
+/** The lines of `text`, counted from 1, that a GFM table holds, in an item, a quote or neither. A
+ *  row of a table is no list item line, also where the table starts on an item's marker line: the
+ *  list keys do there what they do in a table outside a list, where the Proof editor's Tab moves
+ *  between cells and is no list key. Every table holds a `|`, so text with none is not parsed. */
+export function tableLines(text: string): ReadonlySet<number> {
+  const lines = new Set<number>();
+  if (!text.includes("|")) return lines;
+  const visit = (nodes: readonly Block[]) => {
+    for (const node of nodes) {
+      if (node.type === "table" && node.position !== undefined) {
+        for (let line = node.position.start.line; line <= node.position.end.line; line++) {
+          lines.add(line);
+        }
+      } else if (node.type === "blockquote" || node.type === "list" || node.type === "listItem") {
+        visit(node.children);
+      }
+    }
+  };
+  visit(fromMarkdown(text, TABLES).children);
+  return lines;
+}
+
+/** A list where the blocks that hold it place it: the list, the blocks after it there, and the item
+ *  those blocks are in, undefined for blocks in no item. */
+export interface PlacedList {
+  readonly list: List;
+  readonly after: readonly Block[];
+  readonly parent: Item | undefined;
+}
 
 export interface Located {
   readonly item: Item;
@@ -58,15 +94,20 @@ export interface Located {
   /** The item whose marker opens `item`'s line, where `item`'s marker follows others on it
    *  (`caretItem`). */
   readonly lineFirst?: Located;
+  /** Where `parent` stands, where `item` is in one: its list, the blocks after that list and the
+   *  item that holds them, where Shift+Tab puts `item` (`itemTabEdit`). */
+  readonly outer?: PlacedList;
 }
 
-/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
+/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings.
+ *  `outer` is where `parent` stands. */
 function locate(
   nodes: readonly Block[],
   line: number,
   parent?: Item,
   quotes = 0,
-  depth = 0
+  depth = 0,
+  outer?: PlacedList
 ): Located | undefined {
   for (const node of nodes) {
     if (node.type === "blockquote") {
@@ -74,21 +115,24 @@ function locate(
       if (nested !== undefined) return nested;
     }
     if (node.type !== "list") continue;
+    const after = nodes.slice(nodes.indexOf(node) + 1);
     for (let index = 0; index < node.children.length; index++) {
       const item = node.children[index];
       if (item.position?.start.line === line) {
         return {
-          after: nodes.slice(nodes.indexOf(node) + 1),
+          after,
           before: nodes[nodes.indexOf(node) - 1],
           depth: depth + 2,
           item,
           list: node,
+          outer,
           parent,
           previous: node.children[index - 1],
           quotes,
         };
       }
-      const nested = locate(item.children, line, item, quotes, depth + 2);
+      const placed = { after, list: node, parent };
+      const nested = locate(item.children, line, item, quotes, depth + 2, placed);
       if (nested !== undefined) return nested;
     }
   }
@@ -726,6 +770,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
       item: inner,
       lineFirst: found,
       list,
+      outer: { after: item.after, list: item.list, parent: item.parent },
       parent: item.item,
       previous: undefined,
       quotes: item.quotes,

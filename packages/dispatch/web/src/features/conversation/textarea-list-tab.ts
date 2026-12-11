@@ -2,14 +2,16 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { afterOpeners, splitMarks, unitEdge, wordsAt } from "./textarea-list-inline";
 import {
+  changesNothing,
   itemOpening,
   itemTabEdit,
   joinEdits,
   joinsList,
-  keepBlocksOut,
+  keepItemsOut,
   type ListTabEdit,
   liftItems,
   moveItem,
+  shiftBlocksOut,
 } from "./textarea-list-move";
 import {
   afterTaskBox,
@@ -37,6 +39,7 @@ import {
   type SourceEdit,
   sameOffset,
   selectionMarker,
+  tableLines,
   withProbes,
   wordsPlace,
 } from "./textarea-list-source";
@@ -52,22 +55,25 @@ import {
 /** Moves the item whose words the caret stands in, an inner item where markers share its line
  *  (`caretLineItem`), with its source subtree, and on lift adopts its later siblings at their old
  *  depth and the blocks after its list in its parent item. A caret before the item's words on its
- *  marker line stands in that item, and `map` puts it where the Proof editor's caret stands, which
- *  has no place before the words: at their start (`itemPlace`), on the next line where the marker
- *  line holds none of them and the item's first paragraph opens there (`wordsPlace`), past the
- *  opening delimiters of the marks they open with (`afterOpeners`), whether the key moves the item
- *  or is taken with no change. Where that place is the one place of an empty item whose marker has
- *  nothing after it, the key writes the space after the marker, and the caret goes past it, where
- *  the newline key leaves it, so the words typed there are the item's (`spaceAfterMarker`). Any
- *  other caret `map` keeps where the person put it, moved only with the text the key changes. A
- *  caret on a line of an item's words after their first, lazy or indented, on the first line of
- *  its words where they open after a marker line that holds none of them, and one that only looks
- *  like a marker alike, stands in those words (`continuedLine`), as the editor's caret stands in
- *  the item whose words it holds: the key moves that item as a caret in its words on its marker
- *  line does (`ownLineItem`), an inner item where markers share that line, and keeps the caret
- *  where the person put it, its line's quotes and indent included, which the move only shifts.
- *  The bare marker Tab writes there for an empty item is that item's own line, and moves it.
- *  `tree` is `text`'s own, read with `ITEM_WORDS`, where the caller has already parsed it. */
+ *  marker line stands in that item, and where the key moves the item, `map` puts it where the
+ *  Proof editor's caret stands, which has no place before the words: at their start (`itemPlace`),
+ *  on the next line where the marker line holds none of them and the item's first paragraph opens
+ *  there (`wordsPlace`), past the opening delimiters of the marks they open with (`afterOpeners`).
+ *  Where that place is the one place of an empty item whose marker has nothing after it, the key
+ *  writes the space after the marker, and the caret goes past it, where the newline key leaves it,
+ *  so the words typed there are the item's (`spaceAfterMarker`). Any other caret `map` keeps where
+ *  the person put it, moved only with the text the key changes. Where the key moves nothing, as on
+ *  the first item of a list, the text and the caret stay as they were. A caret on a line of an
+ *  item's words after their first, lazy or indented, on the first line of its words where they open
+ *  after a marker line that holds none of them, and one that only looks like a marker alike,
+ *  stands in those words (`continuedLine`), as the editor's caret stands in the item whose words it
+ *  holds: the key moves that item as a caret in its words on its marker line does (`ownLineItem`),
+ *  an inner item where markers share that line, and keeps the caret where the person put it, its
+ *  line's quotes and indent included, which the move only shifts. The bare marker Tab writes there
+ *  for an empty item is that item's own line, and moves it. A row of a table is no list item line,
+ *  also where the table starts on an item's marker line (`tableLines`): there the key is the
+ *  browser's own, as in a table outside a list. `tree` is `text`'s own, read with `ITEM_WORDS`,
+ *  where the caller has already parsed it. */
 export function listTabEdit(
   text: string,
   caret: number,
@@ -77,6 +83,7 @@ export function listTabEdit(
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
   if (candidate === undefined && !markerBefore(text, start)) return undefined;
+  if (tableLines(text).has(text.slice(0, start).split("\n").length)) return undefined;
   const blocks = tree ?? fromMarkdown(text, ITEM_WORDS).children;
   const continued = continuedLine(text, start, candidate, blocks, true);
   if (continued !== undefined) {
@@ -87,7 +94,7 @@ export function listTabEdit(
   const item = caretLineItem(text, start, caret, candidate, blocks);
   if (item === undefined) return undefined;
   const itemEdit = itemTabEdit(text, start, item, outdent);
-  if (itemEdit === undefined) return undefined;
+  if (itemEdit === undefined || changesNothing(itemEdit)) return itemEdit;
   const words = wordsPlace(text, item.head, caret, item.found.item, item.original);
   const edit = atBareMarker(text, item.head, words)
     ? spaceAfterMarker(text, itemEdit, words)
@@ -158,14 +165,17 @@ function toItemWords(
  *  the item's own paragraphs, not of its nested lists, as the Proof editor's `touchesParagraph`
  *  reads it. A task's words start after its box. An item that opens with no words has one place,
  *  after its marker and box: the selection touches it when it reaches that place, including
- *  when its original end stood at the item's line start. */
+ *  when its original end stood at the item's line start. The lines of a table, which this tree
+ *  reads as a paragraph, are no words of the item (`tables`, `tableLines`): a selection that holds
+ *  only those does not touch it. */
 function touchesItem(
   text: string,
   item: Item,
   head: ListMarker | undefined,
   original: (offset: number) => number,
   from: number,
-  to: number
+  to: number,
+  tables: ReadonlySet<number>
 ): boolean {
   if (head === undefined) return false;
   const first = item.children[0];
@@ -176,6 +186,7 @@ function touchesItem(
     const end = head.empty ? head.end : head.at + head.token.length + head.padding.length;
     if (from <= end && end <= to) return true;
   }
+  const lineOf = (offset: number) => text.slice(0, offset).split("\n").length;
   return item.children.some((child, index) => {
     if (child.type !== "paragraph" || (index === 0 && !opensWithWords)) return false;
     const childStart = child.position?.start.offset;
@@ -184,7 +195,14 @@ function touchesItem(
       return false;
     }
     const words = index === 0 ? afterTaskBox(text, original(childStart)) : original(childStart);
-    return words < to;
+    if (words >= to) return false;
+    if (tables.size === 0) return true;
+    // The selected part of the paragraph holds a line that no table holds.
+    const last = lineOf(Math.min(to, original(childEnd)) - 1);
+    for (let line = lineOf(Math.max(from, words)); line <= last; line++) {
+      if (!tables.has(line)) return true;
+    }
+    return false;
   });
 }
 
@@ -239,7 +257,8 @@ interface SinkTarget {
   /** Whether an item has been put in `other` since it became the target. */
   filled: boolean;
   /** In a numbered list, whether the next item put in `other` joins the numbered list `other`
-   *  ends with; undefined before the first is put. */
+   *  ends with: read as the first item goes in `other` (`filled`), and true once an item has
+   *  opened that list. Undefined in a bullet list, and before any item is put. */
   joins: boolean | undefined;
   /** Where the paragraph ends that the next item put in `other` comes right after, if any: the
    *  one `other` ends with, for the first, and in a numbered list one the items before it became
@@ -251,9 +270,9 @@ interface SinkTarget {
  *  `head` reads: it moves into the sublist of `target.other` at that item's content column. In a
  *  numbered list it opens that sublist at 1 where it does not join the numbered list `other` ends
  *  with. An item that comes right after a paragraph is written as the Proof editor writes it there
- *  (`itemOpening`). `shift` is the columns `keepBlocksOut` has moved the list's lines by, where it
+ *  (`itemOpening`). `shift` is the columns `shiftBlocksOut` has moved the list's lines by, where it
  *  moved the list out of the item before it: the item moves from there, and writes each line it
- *  moves anew, so the edit `keepBlocksOut` planned for that line gives way (`selectionTabEdit`).
+ *  moves anew, so the edit `shiftBlocksOut` planned for that line gives way (`selectionTabEdit`).
  *  Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd` for the next item put
  *  in `other`, and returns whether `item` moved. */
 function sinkItem(
@@ -302,8 +321,9 @@ function sinkItem(
  *  to, outside it (`splitMarks`), as the Proof editor, which has no place in delimiters, reads it:
  *  an end in the closing delimiters of a mark that ends a paragraph stands at the paragraph's end
  *  and selects none of its words. `map` keeps such an end where the person put it, moved only with
- *  the text the key changes; an end before its item's words on its marker line it puts where the
- *  editor's caret stands (`selectionTabEdit`). A caret is `listTabEdit`'s. */
+ *  the text the key changes; where the key moves an item, an end before its item's words on its
+ *  marker line it puts where the editor's caret stands (`selectionTabEdit`). A caret is
+ *  `listTabEdit`'s. */
 export function listSelectionTabEdit(
   text: string,
   from: number,
@@ -327,13 +347,21 @@ export function listSelectionTabEdit(
  *  tree and re-indents each moved subtree once. A marker-only selection becomes a caret at the
  *  words and moves that item. Descendants of moved items are never revisited. Lifts adopt
  *  following siblings, and the blocks after their list in its parent item, under the last lifted
- *  item. The disjoint source edits share one replacement and position map, so the browser owns
- *  a single insertText and Undo. `map` puts an end that stood before its item's words on their
- *  line where the Proof editor's caret stands, which has no place there: at their start, past the
- *  opening delimiters of the marks they open with (`afterOpeners`), so typing over the selection
- *  keeps the marker; any other end it keeps. An end at the one place of an empty item whose
- *  marker has nothing after it gets the space after that marker and goes past it, as a caret
- *  there does (`spaceAfterMarker`). `plain` is the tree of `text`. */
+ *  item. Either key keeps the lines after the items it moves out of the item it puts right before
+ *  them, where CommonMark read them before the key (`keepItemsOut`, `shiftBlocksOut`): Tab the
+ *  later items of a list it put items of in another, and Shift+Tab the later items of the list of
+ *  an item it lifted items out of, and where those all move, or none comes after it, the blocks
+ *  after that list. The disjoint source edits share one replacement and position map, so the
+ *  browser owns a single insertText and Undo. Where the key moves an item, `map` puts an end that
+ *  stood before its item's words on their line where the Proof editor's caret stands, which has no
+ *  place there: at their start, past the opening delimiters of the marks they open with
+ *  (`afterOpeners`), so typing over the selection keeps the marker; any other end it keeps. An end
+ *  at the one place of an empty item whose marker has nothing after it gets the space after that
+ *  marker and goes past it, as a caret there does (`spaceAfterMarker`). Where the key moves
+ *  nothing, as where a later line could keep its place only by more than a change of its leading
+ *  spaces, the text and the selection stay as they were. The lines of a table make no item
+ *  touched (`touchesItem`), so a selection that holds only those is the browser's own. `plain` is
+ *  the tree of `text`. */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -356,8 +384,7 @@ function selectionTabEdit(
           const head = itemLineHead(text, end, items);
           return head !== undefined && atBareMarker(text, head, end);
         });
-  const placed = (edit: ListTabEdit | undefined): ListTabEdit | undefined => {
-    if (edit === undefined) return undefined;
+  const placed = (edit: ListTabEdit): ListTabEdit => {
     const spaced = spacedEnds.reduce((moved, at) => spaceAfterMarker(text, moved, at), edit);
     if (from === givenFrom && to === givenTo) return spaced;
     const fromPlace = from === givenFrom ? from : afterOpeners(text, wordsAt(plain, from), from);
@@ -368,18 +395,26 @@ function selectionTabEdit(
         spaced.map(position === givenFrom ? fromPlace : position === givenTo ? toPlace : position),
     };
   };
-  if (from === to) return placed(listTabEdit(text, from, outdent, plain));
+  if (from === to) {
+    const edit = listTabEdit(text, from, outdent, plain);
+    return edit === undefined || changesNothing(edit) ? edit : placed(edit);
+  }
   const edits: SourceEdit[] = [];
-  // The edits of `keepBlocksOut`. A move planned after one, inside a block it moved, starts from
-  // where the block then stands and writes each line it moves anew there (`shift`), so an edit of
-  // `keepBlocksOut` that a later edit overlaps gives way to it.
+  // The edits that keep later lines out of a moved item (`keepOut`). A move planned after one,
+  // inside a block it moved, starts from where the block then stands and writes each line it moves
+  // anew there (`shift`), so such an edit that a later edit overlaps gives way to it.
   const kept = new Set<SourceEdit>();
   let touched = false;
+  // Whether a later line could keep its place only by more than a change of its leading spaces,
+  // or only by a move that overlaps a move planned inside it: the key then changes nothing.
+  let stuck = false;
+  const tables = tableLines(text);
   /** Visits only unmoved original branches; their source spans remain disjoint. `parentParagraph`
    *  is where the paragraph ends that `parent`'s line opens right after, if any (`liftItems`).
-   *  `shift` is the columns `keepBlocksOut` has moved the lines of `nodes` by, which each move
+   *  `shift` is the columns `shiftBlocksOut` has moved the lines of `nodes` by, which each move
    *  inside them adds to its own: after their quotes, the lines in a quote among them stay where
-   *  they stood. */
+   *  they stood. Returns the column, its line's quotes counted, where the content of the last
+   *  item the lifts of `nodes` put right after `parent` starts, if any. */
   const visit = (
     nodes: readonly Block[],
     parent: ListMarker | undefined,
@@ -387,14 +422,15 @@ function selectionTabEdit(
     quotes: number,
     depth: number,
     shift: number
-  ): void => {
-    // The columns `keepBlocksOut` moves the lines of each block of `nodes` it moves by.
+  ): number | undefined => {
+    // The columns `shiftBlocksOut` moves the lines of each block of `nodes` it moves by.
     const moved = new Map<Block, number>();
     // The last list of `nodes` with items to lift, at `nodes[pending.at]`. Its lift waits for the
     // blocks that follow it in `parent`'s item, which go into its last lifted item.
     let pending:
       | { readonly at: number; readonly lifted: readonly number[]; readonly list: List }
       | undefined;
+    let liftedColumn: number | undefined;
     /** Lifts the pending list's items, with the blocks of `nodes` after it and before `end`. */
     const liftPending = (end: number) => {
       if (parent === undefined || pending === undefined) return;
@@ -413,6 +449,47 @@ function selectionTabEdit(
         edits
       );
       if (lift === undefined) edits.length = before;
+      else liftedColumn = lift.column;
+    };
+    /** Keeps the items of `list`, `nodes[at]`, from `index` on, and the blocks of `nodes` after
+     *  it, out of the item a key puts right before them, whose content starts at `column`
+     *  (`keepItemsOut`, `shiftBlocksOut`). The list's lines have moved by `listShift`, those of the
+     *  blocks after it by `shift`. */
+    const keepOut = (list: List, at: number, index: number, column: number, listShift: number) => {
+      const container = parent === undefined ? 0 : contentIndent(parent);
+      const before = edits.length;
+      const { last } = keepItemsOut(
+        text,
+        list,
+        index,
+        column,
+        container + shift - listShift,
+        quotes,
+        original,
+        edits,
+        listShift
+      );
+      const end =
+        last === undefined
+          ? undefined
+          : shiftBlocksOut(
+              text,
+              nodes.slice(at + 1),
+              last + listShift - shift,
+              container,
+              quotes,
+              original,
+              edits,
+              shift,
+              moved
+            );
+      const made = edits.slice(before);
+      const earlier = edits.slice(0, before).filter((edit) => !kept.has(edit));
+      const overlaps = made.some((edit) =>
+        earlier.some((other) => edit.start < other.end && other.start < edit.end)
+      );
+      if (end === false || overlaps) stuck = true;
+      for (const edit of made) kept.add(edit);
     };
     for (let at = 0; at < nodes.length; at++) {
       const node = nodes[at];
@@ -432,8 +509,12 @@ function selectionTabEdit(
         otherHead: undefined,
         paragraphEnd: undefined,
       };
-      // Whether Tab put the list's last item in another, which is then the list's last.
-      let sankLast = false;
+      // Where Tab last put an item in another: the index after it, and the marker of the item it
+      // went in, which then comes right before the items after it.
+      let sunk: { readonly into: ListMarker; readonly next: number } | undefined;
+      // For each item of the list that a lift put items right after, the index after it and the
+      // content column of the last item lifted, after the line's quotes.
+      const raised: { readonly column: number; readonly next: number }[] = [];
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];
         // The selection touches no item whose line starts after the selection's end, nor any
@@ -441,7 +522,7 @@ function selectionTabEdit(
         const start = item.position?.start;
         if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
         const head = selectionMarker(text, item, quotes, original);
-        const selected = touchesItem(text, item, head, original, from, to);
+        const selected = touchesItem(text, item, head, original, from, to, tables);
         if (selected) touched = true;
         // Selected parents carry their descendants; revisit only items that stay.
         if (selected && head !== undefined) {
@@ -453,7 +534,7 @@ function selectionTabEdit(
           } else if (
             sinkItem(text, node, target, item, head, depth + 2, quotes, original, edits, nodeShift)
           ) {
-            sankLast = index === node.children.length - 1;
+            if (target.otherHead !== undefined) sunk = { into: target.otherHead, next: index + 1 };
             continue;
           }
         }
@@ -477,18 +558,17 @@ function selectionTabEdit(
             head?.split === undefined
               ? paragraphBeforeList(node.children[index - 1], nodes[at - 1], original)
               : parentParagraph;
-          visit(item.children, head, opening, quotes, depth + 2, nodeShift);
+          const column = visit(item.children, head, opening, quotes, depth + 2, nodeShift);
+          if (column !== undefined && head !== undefined) {
+            raised.push({ column: column - head.baseColumn, next: index + 1 });
+          }
         }
       }
-      if (sankLast && target.otherHead !== undefined) {
-        const container = parent === undefined ? 0 : contentIndent(parent);
-        // The content column of the item now the list's last, read against the indents the later
-        // blocks have in `text`: the list's lines have moved by `nodeShift`, theirs by `shift`.
-        const column = contentIndent(target.otherHead) + nodeShift - shift;
-        const before = edits.length;
-        const after = nodes.slice(at + 1);
-        keepBlocksOut(text, after, column, container, quotes, original, edits, shift, moved);
-        for (const edit of edits.slice(before)) kept.add(edit);
+      if (sunk !== undefined) keepOut(node, at, sunk.next, contentIndent(sunk.into), nodeShift);
+      // A lift of items of this list takes the items after the first of them, and the blocks
+      // after the list, into its last lifted item.
+      if (lifted.length === 0) {
+        for (const { column, next } of raised) keepOut(node, at, next, column, nodeShift);
       }
       if (parent !== undefined && lifted.length > 0) {
         // By then this list stands in the pending list's last lifted item, and the Proof editor
@@ -499,16 +579,23 @@ function selectionTabEdit(
       }
     }
     liftPending(nodes.length);
+    return liftedColumn;
   };
   visit(tree, undefined, undefined, 0, 0, 0);
   if (!touched) return undefined;
+  // A key that moves nothing leaves the text and the selection as they were.
+  const still = {
+    end: givenFrom,
+    map: (position: number) => position,
+    replacement: "",
+    start: givenFrom,
+  };
+  if (stuck) return still;
   const planned =
     kept.size === 0
       ? edits
       : edits.filter((edit, index) => !kept.has(edit) || !overlapsLater(edits, index));
-  if (planned.length === 0) {
-    return placed({ end: from, map: (position) => position, replacement: "", start: from });
-  }
+  if (planned.length === 0) return still;
   // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
   planned.sort((a, b) => a.start - b.start);
   return placed(joinEdits(text, planned[0].start, planned[planned.length - 1].end, planned));

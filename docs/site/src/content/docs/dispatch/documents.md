@@ -47,7 +47,7 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
 `Shift+Tab` leaves top-level items in place but can outdent selected nested items.
-If no item can move, the text and focus stay in place, and so does the caret, except in a textarea, where a caret before an item's words moves as described below.
+If no item can move, the text, the focus and the caret stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
@@ -57,11 +57,11 @@ This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its s
 An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
-In a textarea, put the caret on a bullet, numbered or task item's marker line to move that item.
+In a textarea, put the caret on a bullet, numbered or task item's marker line, or on a line that continues its paragraph, to move that item.
 On a line of two markers, such as `- - Bravo`, a caret past the start of the second marker moves the inner item, as in a document.
 Words typed, pasted, dropped or written with an input method at the start of the first item's words there, right before the second marker, go on the first item's own line, and the second marker moves to a line of its own under them, after a blank line where Markdown would otherwise not read it as an item, as in a document.
 Spaces at the start of words put in there, or typed alone there, add nothing, as in a document, so the items under the line stay where they are; empty lines before pasted or dropped words are left out, as a document leaves them out.
-With the caret before an item's words on its marker line, such as at the line's start or in the indent, quote prefix, marker or task box, each key moves that item and leaves the caret at the start of those words, also when it moves nothing, so the words you type next go into the item.
+With the caret before an item's words on its marker line, such as at the line's start or in the indent, quote prefix, marker or task box, a key that moves that item leaves the caret at the start of those words, so the words you type next go into the item; where the key moves nothing, the caret stays where it was.
 Where those words start with bold, italic, strikethrough, a link written `[words](address)` or a reference link written `[words][label]`, that caret goes inside that formatting, so the words you type take it, as in a document; before inline code, an autolink, a bare web address, or a reference link written `[words][]` or `[words]` it stays outside.
 An end of a selection before an item's words on its marker line moves to the start of those words in the same way, so typing over the selection keeps the marker.
 Any other caret, or end of a selection, stays where you put it, moved only with the text the key changes, such as the indent it adds or removes: at the start of an item's words before its formatting, inside formatting, or inside a construct the keys keep whole.
@@ -88,6 +88,7 @@ Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
 Outside a list, both keys move focus as before.
+In a textarea, a table row is outside a list, also where the table is inside a list item or starts on an item's marker line: `Tab` and `Shift+Tab` move focus there, and the newline key adds a new line, as in a table outside a list.
 The existing send and close keys do not change.
 
 ## Versions

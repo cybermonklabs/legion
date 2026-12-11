@@ -20,6 +20,7 @@ import {
   markerWidth,
   nextMarker,
   openingWords,
+  type PlacedList,
   quotedBlankLine,
   type SourceEdit,
   sameList,
@@ -29,9 +30,10 @@ import {
 /**
  * The item moves both keys plan with: the re-indent of an item's lines (`shiftLines`,
  * `moveItem`), how an item put right under a paragraph line is written there (`itemOpening`), the
- * blocks after a list kept out of the item Tab makes its last (`keepBlocksOut`), Tab and Shift+Tab
- * on one item (`itemTabEdit`), the lift of items out of their list (`liftItems`), and the one edit
- * that makes many source changes (`joinEdits`). Tab and Shift+Tab
+ * later items and blocks kept out of the item a key puts right before them (`keepItemsOut`,
+ * `shiftBlocksOut`, and the newline key's `keepBlocksOut`), Tab and Shift+Tab on one item
+ * (`itemTabEdit`), the lift of items out of their list (`liftItems`), and the one edit that makes
+ * many source changes (`joinEdits`). Tab and Shift+Tab
  * over a caret or a selection plan with them in `textarea-list-tab.ts`, and the newline key in
  * `textarea-list-newline.ts`. Reading the source they change is `textarea-list-source.ts`'s.
  */
@@ -223,25 +225,26 @@ export function moveItem(
 
 /** Moves the blocks `after`, which follow a list in the blocks that hold it, left to `container`,
  *  the column the content of those blocks starts at: each block, from the first on, that starts at
- *  `column` or further right. Where Tab makes the item whose content starts at `column` the list's
- *  last, as when it puts the last item in that item's sublist, CommonMark would read such a block
- *  as more of that item, though a blank line comes before it. Before the key it read the block as
- *  one of its own, since the list's last item held none of it: an empty item whose marker line a
- *  blank line follows holds nothing more, as an item may begin with one blank line only. The
- *  Proof editor keeps the block so. Indented code goes to `container` as a fenced block, as the
- *  editor writes code there (`fenceCode`): to stay indented code it would need an indent past the
- *  item's content column, which puts it in the item. A list moved left can take a later block into
- *  its own last item, so a later block that starts at that item's new content column, or further
- *  right, moves too, though it starts left of `column`. The first block that neither rule moves
- *  closes the item before it, so it and the blocks after it stay as they are, as does a block in
- *  `moved`, which a move before this one put at `container`, where it closes that item too.
- *  `shift` is the columns another `keepBlocksOut`, of the blocks that hold `after`, has already
- *  moved their lines by (`selectionTabEdit`): each move here adds to it and writes each line it
- *  moves anew, so that move's edit of the line gives way (`shiftLines`). Where `moved` is given,
- *  it gets each block moved, with the columns its lines move by from where they stand in `text`,
- *  which a move inside the block adds to its own. Adds the changes to `edits` and returns where the
- *  last block it moves ends. */
-export function keepBlocksOut(
+ *  `column` or further right. Where a key makes the item whose content starts at `column` the
+ *  list's last, as when it puts the last item in that item's sublist, CommonMark would read such a
+ *  block as more of that item, though a blank line comes before it. Before the key it read the
+ *  block as one of its own, since the list's last item held none of it: an empty item whose marker
+ *  line a blank line follows holds nothing more, as an item may begin with one blank line only.
+ *  The Proof editor keeps the block so. Indented code cannot stay indented code there: it would
+ *  need an indent past the item's content column, which puts it in the item. Where `fence`, it
+ *  goes to `container` as a fenced block, as the editor writes code there (`fenceCode`); else
+ *  the move stops there and answers false. A list moved left can take a later block into its own
+ *  last item, so a later block that starts at that item's new content column, or further right,
+ *  moves too, though it starts left of `column`. The first block that neither rule moves closes
+ *  the item before it, so it and the blocks after it stay as they are, as does a block in `moved`,
+ *  which a move before this one put at `container`, where it closes that item too. `shift` is the
+ *  columns another such move, of the blocks that hold `after`, has already moved their lines by
+ *  (`selectionTabEdit`): each move here adds to it and writes each line it moves anew, so that
+ *  move's edit of the line gives way (`shiftLines`). Where `moved` is given, it gets each block
+ *  moved, with the columns its lines move by from where they stand in `text`, which a move inside
+ *  the block adds to its own. Adds the changes to `edits` and returns where the last block it moves
+ *  ends. */
+function blocksOut(
   text: string,
   after: readonly Block[],
   column: number,
@@ -249,9 +252,10 @@ export function keepBlocksOut(
   quotes: number,
   original: (offset: number) => number,
   edits: SourceEdit[],
-  shift = 0,
-  moved?: Map<Block, number>
-): number | undefined {
+  shift: number,
+  moved: Map<Block, number> | undefined,
+  fence: boolean
+): number | false | undefined {
   let end: number | undefined;
   // A block that starts at `limit` or further right would go on with the item before it.
   let limit = column;
@@ -263,9 +267,11 @@ export function keepBlocksOut(
     const { indent } = indentation(text.slice(from, lineEndAt(text, from)), quotes);
     if (indent < limit) break;
     if (block.type === "code" && indent - container >= 4) {
+      if (!fence) return false;
+      // Only the newline key fences code, and no move of its lines comes before this one
+      // (`keepBlocksOut`).
       const code = { end: original(blockEnd), from, value: block.value };
-      end = fenceCode(text, code, container + shift, quotes, edits, shift);
-      moved?.set(block, shift - 4);
+      end = fenceCode(text, code, container, quotes, edits);
       continue;
     }
     const by = container - indent + shift;
@@ -281,20 +287,141 @@ export function keepBlocksOut(
   return end;
 }
 
+/** The newline key's move of the blocks after a list to `container` (`blocksOut`), as the
+ *  editor's Enter writes them: indented code goes there as a fenced block. Returns where the last
+ *  block it moves ends. */
+export function keepBlocksOut(
+  text: string,
+  after: readonly Block[],
+  column: number,
+  container: number,
+  quotes: number,
+  original: (offset: number) => number,
+  edits: SourceEdit[]
+): number | undefined {
+  const end = blocksOut(
+    text,
+    after,
+    column,
+    container,
+    quotes,
+    original,
+    edits,
+    0,
+    undefined,
+    true
+  );
+  return end === false ? undefined : end;
+}
+
+/** Tab's and Shift+Tab's move of the blocks after a list out of the item the key makes the list's
+ *  last (`blocksOut`), which changes only the blocks' leading spaces: where indented code would go
+ *  into that item, no such change keeps it out, and the answer is false, where the key changes
+ *  nothing. Returns where the last block it moves ends. */
+export function shiftBlocksOut(
+  text: string,
+  after: readonly Block[],
+  column: number,
+  container: number,
+  quotes: number,
+  original: (offset: number) => number,
+  edits: SourceEdit[],
+  shift = 0,
+  moved?: Map<Block, number>
+): number | false | undefined {
+  return blocksOut(text, after, column, container, quotes, original, edits, shift, moved, false);
+}
+
+/** Moves the items of `list` from `index` on to `container`, each with its lines (`moveItem`),
+ *  where it starts at `column` or further right. Where a key puts an item whose content starts at
+ *  `column` right before them, as Tab puts the item before them in the sublist of the item before
+ *  it, or Shift+Tab lifts an item out of that item, CommonMark would read such an item as more of
+ *  that item, where before the key it read it as an item of `list`: one written further in than
+ *  the item before it, after an empty item that a blank line closes or after an item whose content
+ *  starts further right. The Proof editor keeps it where it stood. Only its leading spaces change,
+ *  and those of its lines. Each item moved brings the limit to its own new content column, so a
+ *  later item it would take in moves too; the first item left of the limit stays, and so do the
+ *  items after it. The columns are read against the indents of `list`'s lines in `text`; where
+ *  those lines have already moved by `shift` (`selectionTabEdit`), each move starts from there and
+ *  writes each line it moves anew. Adds the changes to `edits` and returns where the last item it
+ *  moves ends, if any, and, where every item from `index` on moves, or none comes after it, the
+ *  column the content of the list's last item then starts at, which the blocks after the list must
+ *  stay left of (`shiftBlocksOut`). */
+export function keepItemsOut(
+  text: string,
+  list: List,
+  index: number,
+  column: number,
+  container: number,
+  quotes: number,
+  original: (offset: number) => number,
+  edits: SourceEdit[],
+  shift = 0
+): { readonly end: number | undefined; readonly last: number | undefined } {
+  let end: number | undefined;
+  let limit = column;
+  for (let at = index; at < list.children.length; at++) {
+    const item = list.children[at];
+    const head = selectionMarker(text, item, quotes, original);
+    if (head === undefined || head.indent < limit) return { end, last: undefined };
+    const by = container - head.indent;
+    // The item's lines keep their place in it: each moves as far as its marker.
+    const moved = moveItem(
+      text,
+      item,
+      head,
+      by + shift,
+      head.token,
+      quotes,
+      original,
+      edits,
+      undefined,
+      shift !== 0
+    );
+    if (moved === undefined) return { end, last: undefined };
+    end = moved.end;
+    limit = contentIndent(head) + by;
+  }
+  return { end, last: limit };
+}
+
+/** Keeps the lines after an item a key moves where CommonMark read them before the key, where the
+ *  key puts an item whose content starts at `column` right before them: the items of `placed.list`
+ *  from `index` on (`keepItemsOut`) and, where they all move, the blocks after that list
+ *  (`shiftBlocksOut`), each to the column the blocks that hold the list start at. Adds the changes
+ *  to `edits` and returns where the last line it moves ends, if any, or false where a line could
+ *  keep its place only by a change of more than its leading spaces, where the key changes nothing.
+ */
+function keepLinesOut(
+  text: string,
+  placed: PlacedList,
+  index: number,
+  column: number,
+  quotes: number,
+  original: (offset: number) => number,
+  edits: SourceEdit[]
+): number | false | undefined {
+  const container = blocksColumn(text, placed.parent, quotes, original);
+  if (container === undefined) return undefined;
+  const items = keepItemsOut(text, placed.list, index, column, container, quotes, original, edits);
+  if (items.last === undefined) return items.end;
+  const blocks = shiftBlocksOut(text, placed.after, items.last, container, quotes, original, edits);
+  if (blocks === false) return false;
+  return blocks ?? items.end;
+}
+
 /** Writes the indented code `code`, whose first line starts at `from` and whose last line holds
  *  `end`, its code `value`, as a fenced block whose fences stand at `column` after the line's
  *  `quotes` quotes, as the Proof editor writes code: each line of the code moves left by the four
- *  columns that made it code, and by `shift` more (`keepBlocksOut`), and a fence of backticks, one
- *  longer than the longest run of them in the code and three at least, goes on a line of its own
- *  before and after it. Adds the changes to `edits` and returns where the code's last line ends,
- *  where the fence after it goes. */
+ *  columns that made it code, and a fence of backticks, one longer than the longest run of them in
+ *  the code and three at least, goes on a line of its own before and after it. Adds the changes to
+ *  `edits` and returns where the code's last line ends, where the fence after it goes. */
 function fenceCode(
   text: string,
   code: { readonly from: number; readonly end: number; readonly value: string },
   column: number,
   quotes: number,
-  edits: SourceEdit[],
-  shift: number
+  edits: SourceEdit[]
 ): number {
   const end = lineEndAt(text, code.end);
   const runs = code.value.match(/`+/g) ?? [];
@@ -304,7 +431,7 @@ function fenceCode(
     return `${text.slice(at, at + prefixEnd)}${" ".repeat(column)}${fence}`;
   };
   edits.push({ end: code.from, start: code.from, text: `${fenceLine(code.from)}\n` });
-  shiftLines(text, code.from, end, shift - 4, quotes, edits, 0, 0, shift !== 0);
+  shiftLines(text, code.from, end, -4, quotes, edits);
   edits.push({ end, start: end, text: `\n${fenceLine(lineStart(text, end))}` });
   return end;
 }
@@ -382,7 +509,8 @@ export function joinsList(
  *  blocks stay in the lifted item, as Shift+Tab keeps them: the key still moves the item out.
  *  Where the lifted item goes on `parent`'s list, on a line of its own, the blank lines before it
  *  go too, so no blank line separates it from the item before it. Adds the changes to `edits` and
- *  returns where the last line it moves ends. */
+ *  returns where the last line it moves ends, and the column the content of the last lifted item
+ *  then starts at, its line's quotes counted. */
 export function liftItems(
   text: string,
   list: List,
@@ -394,7 +522,7 @@ export function liftItems(
   original: (offset: number) => number,
   edits: SourceEdit[],
   apart = false
-): number | undefined {
+): { readonly column: number; readonly end: number } | undefined {
   let column = 0;
   let last = -1;
   let next = 0;
@@ -464,7 +592,8 @@ export function liftItems(
   }
   const first = after[0]?.position?.start.offset;
   const lastBlock = after.at(-1)?.position?.end.offset;
-  if (end === undefined || first === undefined || lastBlock === undefined) return end;
+  if (end === undefined) return undefined;
+  if (first === undefined || lastBlock === undefined) return { column, end };
   const blocksStart = lineStart(text, original(first));
   const blocksEnd = original(lastBlock);
   let shift = column - (parent.baseColumn + contentIndent(parent));
@@ -498,8 +627,8 @@ export function liftItems(
       // first paragraph is empty, which Markdown cannot write before a later block, so the box
       // writes it as the server does: the new marker and the list's first marker on a line of
       // their own, in place of the blank lines, and the blocks on the lines after it. Each block
-      // moves to the new item's content column, left of the empty item's, as Tab keeps blocks out
-      // of an item (`keepBlocksOut`), indented code as fenced code, as the editor writes it.
+      // moves to the new item's content column, left of the empty item's, as `keepBlocksOut`
+      // moves blocks, indented code as fenced code, as the editor writes it.
       const first = selectionMarker(text, list.children[0], quotes, original);
       if (first === undefined) return undefined;
       const blocksLine = text.slice(blocksStart, lineEndAt(text, blocksStart));
@@ -511,7 +640,7 @@ export function liftItems(
       const content = parent.indent + token.length + 1;
       const parentContent = contentIndent(parent);
       const kept = keepBlocksOut(text, after, parentContent, content, quotes, original, edits);
-      return Math.max(blocksEnd, kept ?? blocksEnd);
+      return { column, end: Math.max(blocksEnd, kept ?? blocksEnd) };
     }
     // The blank lines after the empty item's marker line go.
     edits.push({ end: blocksStart - 1, start: afterEmpty - 1, text: "" });
@@ -557,7 +686,7 @@ export function liftItems(
     }
   }
   if (shift !== 0 && shiftFrom > 0) shiftLines(text, shiftFrom, blocksEnd, shift, quotes, edits);
-  return empty === undefined && shift === 0 && !spaced ? end : blocksEnd;
+  return { column, end: empty === undefined && shift === 0 && !spaced ? end : blocksEnd };
 }
 
 /** The edit that makes `edits`, in order of `start` and apart, to `text` from `start` to `end`. */
@@ -600,9 +729,13 @@ export function joinEdits(
  *  empty last item (`emptyItemEdit` in `textarea-list-newline.ts`), Shift+Tab puts the parent's
  *  blocks after the item's list in an item of their own after it (`liftItems`). Tab puts an item
  *  that lands right under the paragraph the item before it ends with as the Proof editor writes it
- *  there (`itemOpening`), and where it moves the list's last item, keeps the blocks after the list
- *  out of the item before it (`keepBlocksOut`). The changes are made in order of where they start,
- *  as a lift can take out the lines before a line it puts a blank line before. */
+ *  there (`itemOpening`). Either key keeps the lines after the item it moves out of the item it
+ *  then comes right after, where CommonMark read them before the key (`keepLinesOut`): Tab the
+ *  later items of the item's list and, where those all move or none comes after it, the blocks
+ *  after the list; Shift+Tab, but for the newline key, the later items of the parent's list and the
+ *  blocks after that list. Where no change of a line's leading spaces keeps it there, the key
+ *  changes nothing, as on the first item of a list. The changes are made in order of where they
+ *  start, as a lift can take out the lines before a line it puts a blank line before. */
 export function itemTabEdit(
   text: string,
   start: number,
@@ -626,7 +759,7 @@ export function itemTabEdit(
     const index = found.list.children.indexOf(found.item);
     const blocks = otherItem.children;
     const after = blocks.slice(blocks.indexOf(found.list) + 1);
-    const end = liftItems(
+    const lift = liftItems(
       text,
       found.list,
       [index],
@@ -638,11 +771,26 @@ export function itemTabEdit(
       edits,
       apart
     );
-    if (end === undefined) return undefined;
+    if (lift === undefined) return undefined;
+    // The lifted item now comes right before the parent's later items in the parent's list.
+    const outer = apart ? undefined : found.outer;
+    const kept =
+      outer === undefined
+        ? undefined
+        : keepLinesOut(
+            text,
+            outer,
+            outer.list.children.indexOf(otherItem) + 1,
+            lift.column - current.baseColumn,
+            quotes,
+            original,
+            edits
+          );
+    if (kept === false) return unchanged;
     // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
     edits.sort((a, b) => a.start - b.start);
     // Blank lines the lift takes out before the item's line start the edit there.
-    return joinEdits(text, Math.min(start, edits[0].start), end, edits);
+    return joinEdits(text, Math.min(start, edits[0].start), kept ?? lift.end, edits);
   }
   if (!fits(found.item, found.depth + 2)) return unchanged;
   const token =
@@ -659,13 +807,9 @@ export function itemTabEdit(
   );
   const moved = moveItem(text, found.item, current, by, token, quotes, original, edits, opening);
   if (moved === undefined) return undefined;
-  const container =
-    found.list.children.at(-1) === found.item
-      ? blocksColumn(text, found.parent, quotes, original)
-      : undefined;
-  const kept =
-    container === undefined
-      ? undefined
-      : keepBlocksOut(text, found.after, contentIndent(other), container, quotes, original, edits);
+  const placed = { after: found.after, list: found.list, parent: found.parent };
+  const index = found.list.children.indexOf(found.item);
+  const kept = keepLinesOut(text, placed, index + 1, contentIndent(other), quotes, original, edits);
+  if (kept === false) return unchanged;
   return joinEdits(text, start, kept ?? moved.end, edits);
 }

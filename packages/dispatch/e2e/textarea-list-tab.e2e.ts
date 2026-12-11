@@ -193,14 +193,15 @@ test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page })
 
 // SLOW(>=2s): Opens a real comment and presses Tab, Shift+Tab and Enter with the caret before an
 // item's bold words, inside an autolink and inside a numbered marker, and Tab with the caret at
-// the line start of an item whose words open bold. Tab and Shift+Tab move the item the caret
+// the line start of a first item whose words open bold. Tab and Shift+Tab move the item the caret
 // stands in. A caret inside the words, at their start before `**` included, stays where it was,
 // moved only by the indent the key adds or takes away; one before the words on their line, at the
-// line's start or in the marker, goes where the document editor's stands: at the start of the
-// words, past the opening delimiters of the marks they open with, also where the key moves
-// nothing. The newline key there still puts its caret where the editor's stands: past the opening
-// delimiters of the new item's words, before an autolink the split leaves whole, and at the start
-// of the new item's words. `|` marks the caret before and after each key.
+// line's start or in the marker, goes where the document editor's stands when the key moves the
+// item: at the start of the words, past the opening delimiters of the marks they open with. Where
+// the key moves nothing, as Tab on a list's first item, the caret stays where it was. The newline
+// key there still puts its caret where the editor's stands: past the opening delimiters of the new
+// item's words, before an autolink the split leaves whole, and at the start of the new item's
+// words. `|` marks the caret before and after each key.
 test("comment: Tab and Shift+Tab keep a caret inside the words and move one before them to their start, and the newline key puts it where the editor's stands", async ({
   page,
 }) => {
@@ -216,7 +217,7 @@ test("comment: Tab and Shift+Tab keep a caret inside the words and move one befo
     ["Tab", "1. Alpha\n2|. Bravo", "1. Alpha\n   1. |Bravo"],
     ["Shift+Tab", "1. Alpha\n   1|. Bravo", "1. Alpha\n1. |Bravo"],
     ["Enter", "1. Alpha\n2|. Bravo", "1. Alpha\n2. \n3. |Bravo"],
-    ["Tab", "|- **Bold text** Alpha", "- **|Bold text** Alpha"],
+    ["Tab", "|- **Bold text** Alpha", "|- **Bold text** Alpha"],
     ["Tab", "- |**Bold text** Alpha", "- |**Bold text** Alpha"],
   ] as const) {
     await field.fill(before.replace("|", ""));
@@ -224,6 +225,41 @@ test("comment: Tab and Shift+Tab keep a caret inside the words and move one befo
     await field.press(key);
     await expect(field).toHaveValue(after.replace("|", ""));
     await expectCaret(field, after.indexOf("|"));
+  }
+});
+
+// SLOW(>=2s): Opens a real comment and presses Tab, Shift+Tab and Enter in the header and body
+// cells of a table inside a list item with an item after it, and in a header cell on an item's
+// marker line where the table starts, at the first level and in a sublist. A table row is no list
+// item line: the keys do what they do in a table outside a list. Tab and Shift+Tab move the focus
+// and change nothing, and Enter is the browser's own new line at the caret.
+test("comment: in a table inside a list item, Tab and Shift+Tab move the focus and Enter adds a new line", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const inItem = "- Alpha\n\n  | a | b |\n  | - | - |\n  | c | d |\n- Bravo";
+  const onMarker = "- | a | b |\n  | - | - |\n  | c | d |\n- Bravo";
+  const nested = "- Alpha\n  - | a | b |\n    | - | - |\n- Bravo";
+  for (const [text, at] of [
+    [inItem, inItem.indexOf("a |") + 1],
+    [inItem, inItem.indexOf("c |") + 1],
+    [onMarker, onMarker.indexOf("a |") + 1],
+    [nested, nested.indexOf("a |") + 1],
+  ] as const) {
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await field.fill(text);
+      await caret(field, at);
+      await field.press(key);
+      await expect(field).not.toBeFocused();
+      await expect(field).toHaveValue(text);
+    }
+    await field.fill(text);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(`${text.slice(0, at)}\n${text.slice(at)}`);
+    await expectCaret(field, at + 1);
+    await expect(field).toBeFocused();
   }
 });
 

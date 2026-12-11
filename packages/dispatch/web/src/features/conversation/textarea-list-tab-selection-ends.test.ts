@@ -550,12 +550,14 @@ for (const [before, from, to, outdent, after, items] of [
 
 // CommonMark reads `- - ` under A as an item whose words are `-`. An end at its line's start
 // stands at the start of those words and holds none of them, so the selection touches A alone,
-// which is in no other item: Shift+Tab is taken and moves nothing.
+// which is in no other item: Shift+Tab is taken and moves nothing, and the selection stays where
+// the person put it.
 test("a selection ending at the start of a line of markers leaves that line's item", () => {
   const text = "- A\n  - - \n  - Tail";
   const edit = listSelectionTabEdit(text, 0, 4, true);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect([edit.start, edit.end, edit.replacement]).toEqual([2, 2, ""]);
+  expect([edit.start, edit.end, edit.replacement]).toEqual([0, 0, ""]);
+  expect([edit.map(0), edit.map(4)]).toEqual([0, 4]);
 });
 
 // GFM's words start one space or tab after a task's box, so of the two spaces after Three's box

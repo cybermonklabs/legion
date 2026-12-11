@@ -70,7 +70,8 @@ body: |-
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
   start of its line or in its marker or task box, move that item, as a document does, and leave
   the caret at the start of the item's words, past the opening delimiters of formatting they
-  start with, also when the key moves nothing; an end of a selection there moves the same way.
+  start with; where the key moves nothing, the caret stays where it was. An end of a selection
+  there moves the same way.
   Any other caret, or end of a selection, stays where it was, moved only with the text the key
   changes, where the keys moved it to the nearer edge of a picture, an autolink or a reference.
   In a writing box, words typed, pasted, dropped or written with an input method right before the
