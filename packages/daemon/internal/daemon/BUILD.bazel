@@ -222,6 +222,7 @@ go_test(
         "adoption_background_test.go",
         "adoption_builders_test.go",
         "adoption_notice_test.go",
+        "agent_eviction_parity_test.go",
         "agentmodels_omp_test.go",
         "ancestor_tree_test.go",
         "appmint_ratelimit_test.go",

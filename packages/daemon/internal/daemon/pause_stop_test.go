@@ -916,6 +916,60 @@ func TestAPauseStopReadsAnEvictedRetiredClaim(t *testing.T) {
 	}
 }
 
+func pauseStopRetiredOutcome(t *testing.T, keep bool) (store.PauseStopEnd, string) {
+	t.Helper()
+	r := newPauseRig(t, claim.RoleTester)
+	held := r.pauseLegion()
+	retired := r.claim(claim.RoleTester, supervise.StateRetired)
+	if err := r.st.PutClaim(r.ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+	sup, _ := r.supervisor()
+	sup.store, sup.deps.Store = r.st, r.st
+	sup.keepRetiredMachines = keep
+	_, release, found, err := sup.MachineOf(r.ctx, retired.Token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load retired claim: found=%t err=%v", found, err)
+	}
+	release()
+	want := 0
+	if keep {
+		want = 1
+	}
+	if got := sup.count(); got != want {
+		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
+	}
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
+	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+		Role: claim.RoleTester, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	stops := r.stops(held.ID, claim.RoleTester)
+	if len(stops) != 1 {
+		t.Fatalf("keep=%t: stop rows = %+v, want one", keep, stops)
+	}
+	lines := loggedLines(t, r.logs.String(), "outbox pause stop ended its stop row")
+	if len(lines) != 1 {
+		t.Fatalf("keep=%t: stop log = %v, want one line", keep, lines)
+	}
+	why, _ := lines[0]["why"].(string)
+	return stops[0].end, why
+}
+
+func TestPauseStopMatchesBeforeAndAfterEviction(t *testing.T) {
+	t.Parallel()
+	retainedEnd, retainedWhy := pauseStopRetiredOutcome(t, true)
+	evictedEnd, evictedWhy := pauseStopRetiredOutcome(t, false)
+	if retainedEnd != evictedEnd || retainedWhy != evictedWhy {
+		t.Fatalf("retained: %s %q; evicted: %s %q", retainedEnd, retainedWhy, evictedEnd, evictedWhy)
+	}
+	if evictedEnd != store.PauseStopFailed || evictedWhy != "the claim has failed or retired" {
+		t.Fatalf("retired stop = %s %q, want failed and the retired reason", evictedEnd, evictedWhy)
+	}
+}
+
 // A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
 // step, beside the tester's own `…-tester` — runs through pauseStop on the row pause.StopRow wrote
 // naming that claim (ClaimOf). Both claims are queued, so pauseStop ends each stop row through the
