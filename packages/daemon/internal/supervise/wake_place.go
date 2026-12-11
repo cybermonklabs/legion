@@ -270,9 +270,9 @@ func (m *Machine) leaveUntaken(carried *wakepace.Place) {
 // messageMarked is the MessageMarked row: the claim is marked for the message the listener's
 // report carried (markMessage). A released claim whose mark stands is owed its wake where none is
 // owed already (Machine.releaseWakeDue), and the wake is tried at once (wakeOwedRelease): through
-// the pacing's message queue, unless the daemon says an idle release, an issue departure or a
-// queued start row already owns it (Deps.MayWakeReleasedMessage). A wake the store fails is tried
-// again at the probe interval; one already owed after such a failure waits for that retry.
+// the pacing's message queue, unless the daemon refuses the wake (Deps.MayWakeReleasedMessage). A
+// wake the store fails is tried again at the probe interval; one already owed after such a failure
+// waits for that retry.
 func messageMarked(m *Machine, ctx context.Context, ev Event) error {
 	m.markMessage(ev.(MessageMarked).At)
 	if !m.claim.Released() || !m.claim.MessageMarked() {

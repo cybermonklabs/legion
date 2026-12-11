@@ -751,10 +751,9 @@ type RequestRuleResume struct {
 // it posts this, and posts it before the start it belongs to, so the launch that start raises
 // joins the first queue. A claim in any state may be marked. A claim the idle release suspended
 // (StateSuspended with SuspendedByReleased) is also woken into the message queue, to launching or
-// failed (messageMarked, wakeOwedRelease), unless an idle release, the issue's departure from the
-// workflow or a queued start row already owns its wake (Deps.MayWakeReleasedMessage), or it
-// records a session it does not hold; a wake the store fails is tried again at the probe
-// interval. Every other claim takes the mark and does not move.
+// failed (messageMarked, wakeOwedRelease), unless the daemon refuses the wake
+// (Deps.MayWakeReleasedMessage) or the claim records a session it does not hold; a wake the store
+// fails is tried again at the probe interval. Every other claim takes the mark and does not move.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time
@@ -1856,7 +1855,7 @@ func fillTable(t *builder) {
 	// A wake for a waiting Envoy message reaching the claim (MessageMarked). A claim in any state
 	// may be marked: a wake waiting in the pacing's second queue moves to the first (WakeQueue),
 	// and a released claim (StateSuspended with SuspendedByReleased) is woken into the message
-	// queue when no idle release, closed issue or queued start row already owns it.
+	// queue unless the daemon refuses the wake (Deps.MayWakeReleasedMessage).
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim and wakes a released claim into the message queue", messageMarked,
 		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
