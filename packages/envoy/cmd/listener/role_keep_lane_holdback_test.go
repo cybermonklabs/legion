@@ -87,8 +87,8 @@ func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 	listener := rig.listeners[0]
 	listener.driveClock(t)
 	const role, holder = "kept-lane-behind-a-broken-cursor", "ses_kept_lane_behind_a_broken_cursor"
-	rig.goneHolder(holder, role)
-	rig.settle(role)
+	rig.goneHolder(t, holder, role)
+	rig.settle(t, role)
 
 	storeInterleavedLaneCopy(t, rig, role, bus.KeptRoleSubject(role), "", "default-behind-a-broken-cursor")
 	if _, err := rig.client().PublishCursorAt(rig.ctx, bus.KeptRoleCursorSubject(role), []byte("not a cursor"), 0); err != nil {
@@ -100,7 +100,7 @@ func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 	ctx, cancel := context.WithTimeout(rig.ctx, 5*time.Second)
 	defer cancel()
 	_ = drainKeptRole(ctx, listener.cfg, role, rig.now)
-	if got := rig.expiryNotices(role); len(got) != 1 || got[0].notice.Sequence != short.Sequence {
+	if got := rig.expiryNotices(t, role); len(got) != 1 || got[0].notice.Sequence != short.Sequence {
 		t.Fatalf("expiry notices after a handover with a broken cursor on the default lane = %+v, want the 30-minute copy's notice at %d", got, short.Sequence)
 	}
 }
@@ -125,7 +125,7 @@ func TestALaneDiscoveryThatIsNotAnsweredStillWalksTheDefaultLane(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the handover returned %v, want the lane discovery's deadline error", err)
 	}
-	if got := rig.expiryNotices(role); len(got) != 1 || got[0].notice.Sequence != stored.sequence {
+	if got := rig.expiryNotices(t, role); len(got) != 1 || got[0].notice.Sequence != stored.sequence {
 		t.Fatalf("expiry notices after unanswered lane discovery = %+v, want the default lane copy's notice at %d", got, stored.sequence)
 	}
 }

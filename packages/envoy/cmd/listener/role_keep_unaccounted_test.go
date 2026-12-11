@@ -39,12 +39,12 @@ func keepAll(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy 
 
 // dropAtHourEnd keeps items on role's kept lane of rig, makes a sweep pass on each listener
 // after the copies' hour, and returns the copies after the walk has ended and reported each one.
-func dropAtHourEnd(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
-	rig.t.Helper()
+func dropAtHourEnd(t *testing.T, rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
+	t.Helper()
 	held := keepAll(rig, role, items...)
 	rig.moveClock(time.Hour + time.Minute)
-	rig.settle(role)
-	rig.sweep()
+	rig.settle(t, role)
+	rig.sweep(t)
 	rig.waitPassed(role, held[len(held)-1].sequence)
 	rig.waitReported(role, hourDropLine, len(held))
 	return held
@@ -54,17 +54,17 @@ func dropAtHourEnd(rig *hourRig, role string, items ...contracts.Envelope) []lan
 // has a live holder that takes btw alone claim the role, and waits until the walk for that holder
 // has passed the last copy and reported a delivery mode line for each, inside the copies' hour,
 // and returns the copies the lane held.
-func dropForDeliveryMode(rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
-	rig.t.Helper()
+func dropForDeliveryMode(t *testing.T, rig *hourRig, role string, items ...contracts.Envelope) []laneCopy {
+	t.Helper()
 	for i := range items {
 		items[i].Payload = `{"delivery":{"mode":"steer"}}`
 	}
 	held := keepAll(rig, role, items...)
-	rig.claim(rig.listeners[1], "ses_unaccounted_mode_holder", role,
+	rig.claim(t, rig.listeners[1], "ses_unaccounted_mode_holder", role,
 		session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 	rig.waitPassed(role, held[len(held)-1].sequence)
 	rig.waitReported(role, hourModeLine, len(held))
-	rig.settle(role)
+	rig.settle(t, role)
 	return held
 }
 
@@ -105,10 +105,10 @@ func TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-unaccounted-level"
 		unanswered, session, outbox, delivery := keptCopyOfEachKind(role)
-		held := dropAtHourEnd(rig, role, unanswered, session, outbox, delivery)
+		held := dropAtHourEnd(t, rig, role, unanswered, session, outbox, delivery)
 		requireLevels(t, rig, hourDropLine, role, held, names("when its hour ends"), levels)
 		t.Run("preserved: each copy is counted once on envoy_role_kept_expired_total", func(t *testing.T) {
-			if listener, dispatchOutbox := rig.count(hourExpired), rig.count(hourExpiredOutbox); listener != 3 || dispatchOutbox != 1 {
+			if listener, dispatchOutbox := rig.count(t, hourExpired), rig.count(t, hourExpiredOutbox); listener != 3 || dispatchOutbox != 1 {
 				t.Fatalf("envoy_role_kept_expired_total counts %d listener copies and %d outbox copies, want 3 and 1", listener, dispatchOutbox)
 			}
 		})
@@ -118,7 +118,7 @@ func TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-unaccounted-mode-level"
 		unanswered, session, outbox, delivery := keptCopyOfEachKind(role)
-		held := dropForDeliveryMode(rig, role, unanswered, session, outbox, delivery)
+		held := dropForDeliveryMode(t, rig, role, unanswered, session, outbox, delivery)
 		requireLevels(t, rig, hourModeLine, role, held, names("when its delivery mode is refused"), levels)
 	})
 	t.Run("changed: a copy whose forward may have reached the holder names forward_unconfirmed on its ERROR line", func(t *testing.T) {
@@ -129,8 +129,8 @@ func TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError(t *testing.T) {
 		held := rig.keep(role, unanswered)
 		rig.writeForwardClaim(role, held.sequence)
 		rig.moveClock(time.Hour + time.Minute)
-		rig.settle(role)
-		rig.sweep()
+		rig.settle(t, role)
+		rig.sweep(t)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDropLine, 1)
 		drops := rig.lines(hourDropLine, map[string]any{"role": role, "event_id": held.item.EventID})

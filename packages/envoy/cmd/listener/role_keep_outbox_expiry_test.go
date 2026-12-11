@@ -30,13 +30,13 @@ type storedNotice struct {
 }
 
 // expiryNotices is every expiry notice the stream holds for role, in stream order.
-func (r *hourRig) expiryNotices(role string) []storedNotice {
-	r.t.Helper()
+func (r *hourRig) expiryNotices(t *testing.T, role string) []storedNotice {
+	t.Helper()
 	var found []storedNotice
-	for _, stored := range r.stored(bus.KeptExpiredSubject(role)) {
+	for _, stored := range r.stored(t, bus.KeptExpiredSubject(role)) {
 		held := storedNotice{stored: stored}
 		if err := json.Unmarshal(stored.Data, &held.notice); err != nil {
-			r.t.Fatalf("decode the expiry notice stored at %d: %v", stored.Sequence, err)
+			t.Fatalf("decode the expiry notice stored at %d: %v", stored.Sequence, err)
 		}
 		found = append(found, held)
 	}
@@ -69,12 +69,12 @@ func (r *hourRig) waitReported(role, name string, n int) {
 
 // keepAttempt writes item to role's kept lane as Dispatch's outbox writes the copy it keeps for
 // the attempt'th time, under bus.KeptAttemptMsgID, and returns the copy the stream holds.
-func (r *hourRig) keepAttempt(role string, item contracts.Envelope, attempt int) laneCopy {
-	r.t.Helper()
+func (r *hourRig) keepAttempt(t *testing.T, role string, item contracts.Envelope, attempt int) laneCopy {
+	t.Helper()
 	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, attempt)); err != nil {
-		r.t.Fatalf("write attempt %d of event %s to role %s's kept lane: %v", attempt, item.EventID, role, err)
+		t.Fatalf("write attempt %d of event %s to role %s's kept lane: %v", attempt, item.EventID, role, err)
 	}
-	return r.copyOf(role, item.EventID)
+	return r.copyOf(t, role, item.EventID)
 }
 
 // assertNoticeOf fails unless notice is the expiry notice of held, kept for the attempt'th time
@@ -112,13 +112,13 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-outbox-told"
 		first := rig.keep(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event routed to the role"))
-		again := rig.keepAttempt(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again"), 2)
+		again := rig.keepAttempt(t, role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again"), 2)
 		listened := rig.keep(role, listenerCopy(role, "ses_listener_told_sender", "a publish the listener kept"))
 		// Both listeners walk the lane together each time, so their walks race for its cursor and,
 		// once the clock is past the copies' hour, take each other's claims over.
 		rig.driveClocks()
 		rig.sweepTogether()
-		if notices := rig.expiryNotices(role); len(notices) != 0 {
+		if notices := rig.expiryNotices(t, role); len(notices) != 0 {
 			t.Fatalf("inside the copies' hour the stream holds expiry notices %+v, want none", notices)
 		}
 
@@ -127,19 +127,19 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		droppedAfter := before.Add(time.Hour)
 		rig.sweepTogether()
 		rig.waitPassed(role, listened.sequence)
-		rig.waitDeadLetter(listened)
+		rig.waitDeadLetter(t, listened)
 		rig.waitReported(role, expiryNoticeLine, 2)
 		rig.sweepTogether()
 		droppedBy := rig.now()
 
-		notices := rig.expiryNotices(role)
+		notices := rig.expiryNotices(t, role)
 		if len(notices) != 2 {
 			t.Fatalf("the stream holds %d expiry notices for role %s, want one for each of the outbox's two copies and none for the listener's: %+v",
 				len(notices), role, notices)
 		}
 		assertNoticeOf(t, notices[0], role, first, 1, droppedAfter, droppedBy)
 		assertNoticeOf(t, notices[1], role, again, 2, droppedAfter, droppedBy)
-		if stored := rig.count(expiryNoticesStored); stored != 2 {
+		if stored := rig.count(t, expiryNoticesStored); stored != 2 {
 			t.Fatalf("envoy_role_kept_expiry_notices_total counts %d stored, want two", stored)
 		}
 		for _, held := range []laneCopy{first, again} {
@@ -147,11 +147,11 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 			if len(lines) != 1 || lines[0]["kept_by"] != expiryNoticeDispatchLabel {
 				t.Fatalf("the notice lines of event %s are %v, want one naming kept_by %s", held.item.EventID, lines, expiryNoticeDispatchLabel)
 			}
-			if letters := rig.deadLetters(held.item.SourceSession, held.item.EventID); len(letters) != 0 {
+			if letters := rig.deadLetters(t, held.item.SourceSession, held.item.EventID); len(letters) != 0 {
 				t.Fatalf("event %s's sender was sent dead letters %+v, want none", held.item.EventID, letters)
 			}
 		}
-		if drops := rig.count(hourExpiredOutbox); drops != 2 {
+		if drops := rig.count(t, hourExpiredOutbox); drops != 2 {
 			t.Fatalf("%s is %d, want the two outbox copies", hourExpiredOutbox, drops)
 		}
 	})
@@ -175,16 +175,16 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		defer release()
 		before := rig.now()
 		rig.moveClock(3 * time.Hour)
-		rig.sweep()
+		rig.sweep(t)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.sweep()
-		notices := rig.expiryNotices(role)
+		rig.sweep(t)
+		notices := rig.expiryNotices(t, role)
 		if len(notices) != 1 {
 			t.Fatalf("the stream holds %d expiry notices for the stale copy, want one: %+v", len(notices), notices)
 		}
 		assertNoticeOf(t, notices[0], role, held, 1, before.Add(3*time.Hour), rig.now())
-		if drops := rig.count(`test_role_kept_expired{kept_by="dispatch_outbox",stale="true"}`); drops != 1 {
+		if drops := rig.count(t, `test_role_kept_expired{kept_by="dispatch_outbox",stale="true"}`); drops != 1 {
 			t.Fatalf("the stale outbox copy's drop is counted %d times, want once as stale", drops)
 		}
 	})
@@ -314,10 +314,10 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 			testwait.Receive(t, "the second listener's walk to stop in the notice's publish", stopped)
 			// The first listener's pass takes the stopped walk's claim over; the second listener's
 			// passes the lane over, whose guard the stopped walk holds.
-			rig.sweep()
+			rig.sweep(t)
 			rig.waitPassed(role, held.sequence)
 			rig.waitReported(role, expiryNoticeLine, 1)
-			rig.sweep()
+			rig.sweep(t)
 
 			calls := seam.assertTakenOver(t, "expiry notice", held, row.heldBefore)
 			if calls[0].listener != 1 || calls[1].listener == 1 {
@@ -328,12 +328,12 @@ func TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites(t *test
 					t.Fatalf("call %d of the notice's publish found the claim %+v, want an expired claim", i+1, call.cursor)
 				}
 			}
-			notices := rig.expiryNotices(role)
+			notices := rig.expiryNotices(t, role)
 			if len(notices) != 1 {
 				t.Fatalf("the stream holds %d expiry notices for the copy, want one: %+v", len(notices), notices)
 			}
 			assertNoticeOf(t, notices[0], role, held, 1, before.Add(time.Hour), rig.now())
-			if stored := rig.count(expiryNoticesStored); stored != 1 {
+			if stored := rig.count(t, expiryNoticesStored); stored != 1 {
 				t.Fatalf("envoy_role_kept_expiry_notices_total counts %d stored, want one: the walk whose confirm landed", stored)
 			}
 			if lines := rig.lines(expiryNoticeLine, map[string]any{"role": role}); len(lines) != 1 {

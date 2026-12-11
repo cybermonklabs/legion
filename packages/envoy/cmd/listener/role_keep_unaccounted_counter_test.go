@@ -32,29 +32,29 @@ func TestAKeptCopyThatEndsTellingNoOneIsCounted(t *testing.T) {
 		name string
 		// line is the line of the end: the drop line at the hour, or the delivery mode line.
 		line string
-		drop func(rig *hourRig, role string, untold bool) []laneCopy
+		drop func(t *testing.T, rig *hourRig, role string, untold bool) []laneCopy
 	}{
-		{"at the end of the hour", hourDropLine, func(rig *hourRig, role string, untold bool) []laneCopy {
+		{"at the end of the hour", hourDropLine, func(t *testing.T, rig *hourRig, role string, untold bool) []laneCopy {
 			unanswered, session, outbox, delivery := keptCopyOfEachKind(role)
 			if untold {
-				return dropAtHourEnd(rig, role, unanswered)
+				return dropAtHourEnd(t, rig, role, unanswered)
 			}
-			return dropAtHourEnd(rig, role, session, outbox, delivery)
+			return dropAtHourEnd(t, rig, role, session, outbox, delivery)
 		}},
-		{"for a delivery mode the live holder does not take", hourModeLine, func(rig *hourRig, role string, untold bool) []laneCopy {
+		{"for a delivery mode the live holder does not take", hourModeLine, func(t *testing.T, rig *hourRig, role string, untold bool) []laneCopy {
 			unanswered, session, outbox, delivery := keptCopyOfEachKind(role)
 			if untold {
-				return dropForDeliveryMode(rig, role, unanswered)
+				return dropForDeliveryMode(t, rig, role, unanswered)
 			}
-			return dropForDeliveryMode(rig, role, session, outbox, delivery)
+			return dropForDeliveryMode(t, rig, role, session, outbox, delivery)
 		}},
 	} {
 		t.Run("+1: a copy that names no source session is counted once, beside its ERROR line, "+row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := unaccountedRig(t)
 			const role = "hour-unaccounted-counted"
-			held := row.drop(rig, role, true)
-			if got := rig.count(hourExpiredUnaccounted); got != 1 {
+			held := row.drop(t, rig, role, true)
+			if got := rig.count(t, hourExpiredUnaccounted); got != 1 {
 				t.Fatalf("envoy_role_kept_expired_unaccounted_total is %d, want 1", got)
 			}
 			if lines := rig.lines(row.line, map[string]any{"role": role, "level": "ERROR"}); len(lines) != 1 || lines[0]["event_id"] != held[0].item.EventID {
@@ -65,8 +65,8 @@ func TestAKeptCopyThatEndsTellingNoOneIsCounted(t *testing.T) {
 			t.Parallel()
 			rig := unaccountedRig(t)
 			const role = "hour-unaccounted-told"
-			row.drop(rig, role, false)
-			if got := rig.count(hourExpiredUnaccounted); got != 0 {
+			row.drop(t, rig, role, false)
+			if got := rig.count(t, hourExpiredUnaccounted); got != 0 {
 				t.Fatalf("envoy_role_kept_expired_unaccounted_total is %d, want 0: no copy's end tells no one", got)
 			}
 			if lines := rig.lines(row.line, map[string]any{"role": role, "level": "ERROR"}); len(lines) != 0 {

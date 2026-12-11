@@ -99,11 +99,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					subject := "notifications.envoy.kept.for.180.role." + role
 					cursorSubject := "notifications.envoy.kept.for.180.cursor." + role
 					lane := keptLane{role: role, keepFor: 3 * time.Hour}
-					copies := rig.stored(subject)
+					copies := rig.stored(t, subject)
 					if len(copies) != 1 {
 						t.Fatalf("kept lane has %d copies, want one", len(copies))
 					}
-					if defaults := rig.stored("notifications.envoy.kept.role." + role); len(defaults) != 0 {
+					if defaults := rig.stored(t, "notifications.envoy.kept.role."+role); len(defaults) != 0 {
 						t.Fatalf("the default lane has %d copies, want none", len(defaults))
 					}
 					readCursor := func() bus.KeptRoleCursor {
@@ -128,11 +128,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if got := raw.Header.Get("Envoy-Keep-Key"); got != wantKey || copy.Keep.Key != wantKey {
 						t.Fatalf("Envoy-Keep-Key = %q, decoded %q, want %q", got, copy.Keep.Key, wantKey)
 					}
-					rig.settle(role)
+					rig.settle(t, role)
 					rig.holdClock(copy.Time.Add(2*time.Hour + 30*time.Minute))
 					sweep := newKeptRoleSweep()
 					sweepAgain(t, listener.cfg, sweep)
-					if cursor := readCursor(); sweep.from != copy.Sequence || cursor.Kept >= copy.Sequence || len(rig.expiryNotices(role)) != 0 {
+					if cursor := readCursor(); sweep.from != copy.Sequence || cursor.Kept >= copy.Sequence || len(rig.expiryNotices(t, role)) != 0 {
 						t.Fatalf("the sweep did not leave the walk at the copy still inside its keep: from %d, cursor %+v, copy %d", sweep.from, cursor, copy.Sequence)
 					}
 					if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.client(), lane, copy.Sequence, rig.now(), 1); err != nil || !wakes {
@@ -144,11 +144,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if end == "forward" {
 						holder := "ses_" + strings.ReplaceAll(role, "-", "_")
 						frames := startStandIn(t, rig.uri, holder)
-						rig.claim(listener, holder, role, liveRoleActEntry)
+						rig.claim(t, listener, holder, role, liveRoleActEntry)
 						if got := expectFrames(t, frames, 1)[0]; got.EventID != kept.EventID {
 							t.Fatalf("holder received %s, want kept event %s", got.EventID, kept.EventID)
 						}
-						rig.settle(role)
+						rig.settle(t, role)
 						if passed := readCursor().Kept; passed < copy.Sequence {
 							t.Fatalf("the 180-minute cursor passed %d, want it to pass copy %d", passed, copy.Sequence)
 						}
@@ -158,10 +158,10 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					fields["keep_for"] = "30m"
 					repeated := postMessage(mux, tc.path, token, mustJSON(t, fields))
 					var repeat hourAnswer
-					if err := json.Unmarshal(repeated.Body.Bytes(), &repeat); err != nil || repeated.Code != http.StatusAccepted || !repeat.Kept || repeat.KeptUntil != kept.KeptUntil || len(rig.stored(subject)) != 1 || len(rig.stored("notifications.envoy.kept.for.30.role."+role)) != 0 {
+					if err := json.Unmarshal(repeated.Body.Bytes(), &repeat); err != nil || repeated.Code != http.StatusAccepted || !repeat.Kept || repeat.KeptUntil != kept.KeptUntil || len(rig.stored(t, subject)) != 1 || len(rig.stored(t, "notifications.envoy.kept.for.30.role."+role)) != 0 {
 						t.Fatalf("repeat = %d %s (%v), want the first copy's keep ending at %d", repeated.Code, repeated.Body.String(), err, kept.KeptUntil)
 					}
-					rig.settle(role)
+					rig.settle(t, role)
 					expiredAt := copy.Time.Add(3*time.Hour + time.Minute)
 					if tc.path == "send" {
 						// Even a copy over one hour past its deadline still owes Dispatch a notice.
@@ -175,7 +175,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if cursor := readCursor(); cursor.Kept < copy.Sequence || cursor.Claiming != 0 {
 						t.Fatalf("cursor after expiry = %+v, want the ended copy at %d passed", cursor, copy.Sequence)
 					}
-					notices := rig.expiryNotices(role)
+					notices := rig.expiryNotices(t, role)
 					if len(notices) != 1 {
 						t.Fatalf("expiry lane has %d notices, want one", len(notices))
 					}
@@ -214,12 +214,12 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		if keepForSeen != 3*time.Hour {
 			t.Fatalf("the keep publisher saw %s, want 3h", keepForSeen)
 		}
-		copies := rig.stored(laneSubject)
+		copies := rig.stored(t, laneSubject)
 		if len(copies) != 1 {
 			t.Fatalf("kept lane has %d copies, want one", len(copies))
 		}
 		copy := copies[0]
-		rig.settle(role)
+		rig.settle(t, role)
 		if _, err := rig.client().PublishCursorAt(rig.ctx, "notifications.envoy.kept.for.180.cursor."+role, []byte("{"), 0); err != nil {
 			t.Fatalf("write an unreadable 180-minute cursor: %v", err)
 		}
@@ -253,7 +253,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		if err := json.Unmarshal(answer.Body.Bytes(), &kept); err != nil || answer.Code != http.StatusAccepted || !kept.Kept {
 			t.Fatalf("default keep response = %d %s (%v), want 202 kept", answer.Code, answer.Body.String(), err)
 		}
-		copies := rig.stored(bus.KeptRoleSubject(role))
+		copies := rig.stored(t, bus.KeptRoleSubject(role))
 		if len(copies) != 1 {
 			t.Fatalf("kept lane has %d copies, want one", len(copies))
 		}
@@ -367,7 +367,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	entry := legionAgentEntry("ses_connected_only_stopped", "INFRA-204", "tester")
 	withLegionAgent(t, d, entry)
 	wakes := reportWakes(t, d)
-	publish := func(topic string, connectedOnly bool) *httptest.ResponseRecorder {
+	publish := func(t *testing.T, topic string, connectedOnly bool) *httptest.ResponseRecorder {
 		return postMessage(mux, "publish", rigSharedToken, mustJSON(t, map[string]any{
 			"topic": topic, "source": "agent", "source_session": "ses_connected_only_sender", "message": "For the running holder", "connected_only": connectedOnly,
 		}))
@@ -396,26 +396,26 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	}
 	for _, role := range []string{"connected-only-unclaimed", lapsedRole, entry.RoleToken} {
 		t.Run(role, func(t *testing.T) {
-			assertStopped(t, role, publish(contracts.RoleTopicPrefix+role, true))
+			assertStopped(t, role, publish(t, contracts.RoleTopicPrefix+role, true))
 		})
 	}
 	if count, _ := handoffs(t, client, entry.SessionID); count != 0 {
 		t.Fatalf("stored %d hand-offs, want none with connected_only", count)
 	}
-	if answer := publish(contracts.RoleTopicPrefix+entry.RoleToken, false); answer.Code != http.StatusOK {
+	if answer := publish(t, contracts.RoleTopicPrefix+entry.RoleToken, false); answer.Code != http.StatusOK {
 		t.Fatalf("publish without connected_only = %d %s, want 200 handed off", answer.Code, answer.Body.String())
 	}
 	if count, _ := handoffs(t, client, entry.SessionID); count != 1 {
 		t.Fatalf("stored %d hand-offs after ordinary publish, want one", count)
 	}
-	if answer := publish(contracts.RoleTopicPrefix+liveRole, true); answer.Code != http.StatusOK {
+	if answer := publish(t, contracts.RoleTopicPrefix+liveRole, true); answer.Code != http.StatusOK {
 		t.Fatalf("live holder's publish = %d %s, want 200", answer.Code, answer.Body.String())
 	}
 	if got := expectFrames(t, frames, 1)[0]; got.PayloadSummary != "For the running holder" {
 		t.Fatalf("live holder received %q, want the connected_only publish", got.PayloadSummary)
 	}
 	assertNothingKept(t, client, liveRole)
-	requireFieldRefusal(t, publish("notifications.team.connected-only", true), http.StatusBadRequest, "connected_only")
+	requireFieldRefusal(t, publish(t, "notifications.team.connected-only", true), http.StatusBadRequest, "connected_only")
 	t.Run("holder disappears during the forward", func(t *testing.T) {
 		d.delivery.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 			if err := d.sessions.Delete(t.Context(), holder); err != nil {
@@ -423,6 +423,6 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 			}
 			return bus.ErrUnacknowledged
 		})
-		assertStopped(t, liveRole, publish(contracts.RoleTopicPrefix+liveRole, true))
+		assertStopped(t, liveRole, publish(t, contracts.RoleTopicPrefix+liveRole, true))
 	})
 }

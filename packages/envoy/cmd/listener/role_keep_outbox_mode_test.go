@@ -19,14 +19,14 @@ func TestAnOutboxCopyALiveHolderDoesNotTakeIsToldToDispatch(t *testing.T) {
 	const role = "hour-outbox-mode-told"
 	unanswered, session, outbox, delivery := keptCopyOfEachKind(role)
 	before := rig.now()
-	held := dropForDeliveryMode(rig, role, unanswered, session, outbox, delivery)
+	held := dropForDeliveryMode(t, rig, role, unanswered, session, outbox, delivery)
 	// The walk ends the copies in lane order, each with its notice stored before its cursor moves
 	// on, so the delivery copy's notice line, the last copy's, comes after the outbox copy's notice.
 	rig.waitReported(role, expiryNoticeLine, 1)
 	droppedBy := rig.now()
-	noticesOf := func(eventID string) []storedNotice {
+	noticesOf := func(t *testing.T, eventID string) []storedNotice {
 		var found []storedNotice
-		for _, n := range rig.expiryNotices(role) {
+		for _, n := range rig.expiryNotices(t, role) {
 			if n.notice.EventID == eventID {
 				found = append(found, n)
 			}
@@ -36,39 +36,39 @@ func TestAnOutboxCopyALiveHolderDoesNotTakeIsToldToDispatch(t *testing.T) {
 
 	t.Run("changed: the outbox copy is told to Dispatch with one expiry notice and no dead letter", func(t *testing.T) {
 		copied := held[2]
-		notices := noticesOf(copied.item.EventID)
+		notices := noticesOf(t, copied.item.EventID)
 		if len(notices) != 1 {
-			t.Fatalf("the stream holds %d expiry notices for the outbox copy %s, want one: %+v", len(notices), copied.item.EventID, rig.expiryNotices(role))
+			t.Fatalf("the stream holds %d expiry notices for the outbox copy %s, want one: %+v", len(notices), copied.item.EventID, rig.expiryNotices(t, role))
 		}
 		assertNoticeOf(t, notices[0], role, copied, 1, before, droppedBy)
 		if lines := rig.lines(expiryNoticeLine, map[string]any{"role": role, "event_id": copied.item.EventID}); len(lines) != 1 || lines[0]["kept_by"] != expiryNoticeDispatchLabel {
 			t.Fatalf("the notice lines of the outbox copy are %v, want one naming kept_by %s", lines, expiryNoticeDispatchLabel)
 		}
-		if letters := rig.deadLetters(copied.item.SourceSession, copied.item.EventID); len(letters) != 0 {
+		if letters := rig.deadLetters(t, copied.item.SourceSession, copied.item.EventID); len(letters) != 0 {
 			t.Fatalf("the outbox copy's author was sent dead letters %+v, want none", letters)
 		}
 	})
 	t.Run("preserved: the copy of Dispatch's delivery of a post is told to Dispatch with one expiry notice", func(t *testing.T) {
-		if notices := noticesOf(held[3].item.EventID); len(notices) != 1 {
+		if notices := noticesOf(t, held[3].item.EventID); len(notices) != 1 {
 			t.Fatalf("the stream holds %d expiry notices for the delivery copy, want one", len(notices))
 		}
 	})
 	t.Run("preserved: the copy that names its sender gets a dead letter and no notice", func(t *testing.T) {
-		if notices := noticesOf(held[1].item.EventID); len(notices) != 0 {
+		if notices := noticesOf(t, held[1].item.EventID); len(notices) != 0 {
 			t.Fatalf("the stream holds expiry notices %+v for the copy that names its sender, want none", notices)
 		}
-		rig.waitDeadLetter(held[1])
+		rig.waitDeadLetter(t, held[1])
 	})
 	t.Run("preserved: the copy that names no source session gets no notice and no dead letter", func(t *testing.T) {
-		if notices := noticesOf(held[0].item.EventID); len(notices) != 0 {
+		if notices := noticesOf(t, held[0].item.EventID); len(notices) != 0 {
 			t.Fatalf("the stream holds expiry notices %+v for the copy that names no source session, want none", notices)
 		}
-		if letters := rig.envoyLetters(); len(letters) != 1 || letters[0].SourceEventID != held[1].item.EventID {
+		if letters := rig.envoyLetters(t); len(letters) != 1 || letters[0].SourceEventID != held[1].item.EventID {
 			t.Fatalf("the stream holds dead letters %+v, want only the one for the copy that names its sender", letters)
 		}
 	})
 	t.Run("preserved: no copy is counted on envoy_role_kept_expired_total", func(t *testing.T) {
-		if listener, dispatchOutbox := rig.count(hourExpired), rig.count(hourExpiredOutbox); listener != 0 || dispatchOutbox != 0 {
+		if listener, dispatchOutbox := rig.count(t, hourExpired), rig.count(t, hourExpiredOutbox); listener != 0 || dispatchOutbox != 0 {
 			t.Fatalf("envoy_role_kept_expired_total counts %d listener copies and %d outbox copies, want none: each copy ended inside its hour", listener, dispatchOutbox)
 		}
 	})

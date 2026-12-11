@@ -216,11 +216,11 @@ const hourSweepInterval = 200 * time.Millisecond
 // held on its listener (roleKeepGuards.tryHold) - by the row itself, or by a handover a route or
 // the role lane started - and nothing walks that lane after it, so a row whose pass must walk a
 // lane waits for such handovers first (settle).
-func (r *hourRig) sweep() {
-	r.t.Helper()
+func (r *hourRig) sweep(t *testing.T) {
+	t.Helper()
 	for i, l := range r.listeners {
 		cfg, state := l.cfg, l.sweep
-		testwait.Returns(r.t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), func() {
+		testwait.Returns(t, fmt.Sprintf("listener %d's pass of its kept-lane sweep, with every handover it started", i), func() {
 			sweepPassEnded(r.ctx, cfg, state)
 		})
 	}
@@ -273,10 +273,10 @@ func (r *hourRig) sweepTogether() {
 // lane's keep or a registration started for it has then made every forward and every end it makes,
 // and a pass after it walks the lane rather than passing it over. A row that holds a listener's
 // guard itself waits for the other listener alone.
-func (r *hourRig) settle(role string) {
-	r.t.Helper()
+func (r *hourRig) settle(t *testing.T, role string) {
+	t.Helper()
 	for _, l := range r.listeners {
-		awaitKeptHandoversIdle(r.t, &l.cfg, role)
+		awaitKeptHandoversIdle(t, &l.cfg, role)
 	}
 }
 
@@ -333,16 +333,16 @@ func (r *hourRig) kept(l *hourListener, fields map[string]any) hourAnswer {
 
 // claim registers sessionID with entry and claims role for it through l's POST /v1/roles/set,
 // whose answer starts a handover of the role's kept lane on l's configuration.
-func (r *hourRig) claim(l *hourListener, sessionID, role string, entry session.SessionEntry) {
-	r.t.Helper()
+func (r *hourRig) claim(t *testing.T, l *hourListener, sessionID, role string, entry session.SessionEntry) {
+	t.Helper()
 	if err := l.harness.sessions.Put(sessionID, entry); err != nil {
-		r.t.Fatalf("register %s: %v", sessionID, err)
+		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	recorder := httptest.NewRecorder()
 	roleSetHandler(l.route, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 		strings.NewReader(`{"session_id":"`+sessionID+`","role":"`+role+`"}`)))
 	if recorder.Code != http.StatusOK {
-		r.t.Fatalf("claim of %s by %s: status %d, body %s", role, sessionID, recorder.Code, recorder.Body.String())
+		t.Fatalf("claim of %s by %s: status %d, body %s", role, sessionID, recorder.Code, recorder.Body.String())
 	}
 }
 
@@ -365,15 +365,15 @@ func (r *hourRig) register(l *hourListener, sessionID, instance string) {
 // not seen the delete yet. It waits first for the consumer delete the route starts after its answer
 // (awaitConsumerDeletes): that delete reads l's session registry and runs on l's session-consumer
 // connection, which the rig closes at its end.
-func (r *hourRig) deregister(l *hourListener, sessionID string) {
-	r.t.Helper()
+func (r *hourRig) deregister(t *testing.T, l *hourListener, sessionID string) {
+	t.Helper()
 	recorder := httptest.NewRecorder()
 	deleteSessionHandler(l.route, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+sessionID, nil))
 	if recorder.Code != http.StatusOK {
-		r.t.Fatalf("DELETE /v1/sessions/%s: status %d, body %s", sessionID, recorder.Code, recorder.Body.String())
+		t.Fatalf("DELETE /v1/sessions/%s: status %d, body %s", sessionID, recorder.Code, recorder.Body.String())
 	}
-	awaitConsumerDeletes(r.t, l.route.consumers, "the deregistration of "+sessionID+" returns")
-	testwait.Eventually(r.t, "both listeners read "+sessionID+" as not live", func() bool {
+	awaitConsumerDeletes(t, l.route.consumers, "the deregistration of "+sessionID+" returns")
+	testwait.Eventually(t, "both listeners read "+sessionID+" as not live", func() bool {
 		for _, l := range r.listeners {
 			if _, state := l.harness.sessions.Lookup(sessionID); state == session.Live {
 				return false
@@ -385,10 +385,10 @@ func (r *hourRig) deregister(l *hourListener, sessionID string) {
 
 // goneHolder makes holder claim role through the first listener's claim route and then delete its
 // session record, so the claim names a gone session.
-func (r *hourRig) goneHolder(holder, role string) {
-	r.t.Helper()
-	r.claim(r.listeners[0], holder, role, liveRoleActEntry)
-	r.deregister(r.listeners[0], holder)
+func (r *hourRig) goneHolder(t *testing.T, holder, role string) {
+	t.Helper()
+	r.claim(t, r.listeners[0], holder, role, liveRoleActEntry)
+	r.deregister(t, r.listeners[0], holder)
 }
 
 // reapClaim frees role's claim, whose holder's session is gone, through a pass of the first
@@ -475,23 +475,23 @@ func readStoredFrom(ctx context.Context, client *bus.Client, subject string, fro
 }
 
 // stored is readStored for the test's own goroutine.
-func (r *hourRig) stored(subject string) []bus.StoredMessage {
-	r.t.Helper()
+func (r *hourRig) stored(t *testing.T, subject string) []bus.StoredMessage {
+	t.Helper()
 	found, err := readStored(r.ctx, r.client(), subject)
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return found
 }
 
 // envelopesOn is every envelope the stream holds on subject, in stream order.
-func (r *hourRig) envelopesOn(subject string) []contracts.Envelope {
-	r.t.Helper()
+func (r *hourRig) envelopesOn(t *testing.T, subject string) []contracts.Envelope {
+	t.Helper()
 	var found []contracts.Envelope
-	for _, stored := range r.stored(subject) {
+	for _, stored := range r.stored(t, subject) {
 		var item contracts.Envelope
 		if err := json.Unmarshal(stored.Data, &item); err != nil {
-			r.t.Fatalf("decode the message stored at %d on %s: %v", stored.Sequence, stored.Subject, err)
+			t.Fatalf("decode the message stored at %d on %s: %v", stored.Sequence, stored.Subject, err)
 		}
 		found = append(found, item)
 	}
@@ -499,13 +499,13 @@ func (r *hourRig) envelopesOn(subject string) []contracts.Envelope {
 }
 
 // laneCopies is every copy on role's kept lane.
-func (r *hourRig) laneCopies(role string) []laneCopy {
-	r.t.Helper()
+func (r *hourRig) laneCopies(t *testing.T, role string) []laneCopy {
+	t.Helper()
 	var copies []laneCopy
-	for _, stored := range r.stored(bus.KeptRoleSubject(role)) {
+	for _, stored := range r.stored(t, bus.KeptRoleSubject(role)) {
 		held := laneCopy{sequence: stored.Sequence, stored: stored.Time}
 		if err := json.Unmarshal(stored.Data, &held.item); err != nil {
-			r.t.Fatalf("decode role %s's copy at %d: %v", role, stored.Sequence, err)
+			t.Fatalf("decode role %s's copy at %d: %v", role, stored.Sequence, err)
 		}
 		copies = append(copies, held)
 	}
@@ -513,23 +513,23 @@ func (r *hourRig) laneCopies(role string) []laneCopy {
 }
 
 // copyOf is the copy of eventID on role's kept lane.
-func (r *hourRig) copyOf(role, eventID string) laneCopy {
-	r.t.Helper()
-	for _, held := range r.laneCopies(role) {
+func (r *hourRig) copyOf(t *testing.T, role, eventID string) laneCopy {
+	t.Helper()
+	for _, held := range r.laneCopies(t, role) {
 		if held.item.EventID == eventID {
 			return held
 		}
 	}
-	r.t.Fatalf("role %s's kept lane holds no copy of event %s", role, eventID)
+	t.Fatalf("role %s's kept lane holds no copy of event %s", role, eventID)
 	return laneCopy{}
 }
 
 // deadLetters is every envelope from Envoy on sender's agent subject that names eventID as its
 // source event.
-func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
-	r.t.Helper()
+func (r *hourRig) deadLetters(t *testing.T, sender, eventID string) []contracts.Envelope {
+	t.Helper()
 	var found []contracts.Envelope
-	for _, item := range r.envelopesOn(contracts.LegacyAgentSubject(sender)) {
+	for _, item := range r.envelopesOn(t, contracts.LegacyAgentSubject(sender)) {
 		if item.Source == "envoy" && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
@@ -538,10 +538,10 @@ func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
 }
 
 // envoyLetters is every envelope from Envoy on any session's agent subject.
-func (r *hourRig) envoyLetters() []contracts.Envelope {
-	r.t.Helper()
+func (r *hourRig) envoyLetters(t *testing.T) []contracts.Envelope {
+	t.Helper()
 	var found []contracts.Envelope
-	for _, item := range r.envelopesOn(contracts.AgentTopicPrefix + ">") {
+	for _, item := range r.envelopesOn(t, contracts.AgentTopicPrefix+">") {
 		if item.Source == "envoy" {
 			found = append(found, item)
 		}
@@ -572,19 +572,19 @@ func (r *hourRig) waitPassed(role string, seq uint64) {
 
 // waitDeadLetter waits until the stream holds the dead letter of held on its sender's agent
 // subject.
-func (r *hourRig) waitDeadLetter(held laneCopy) {
-	r.t.Helper()
-	testwait.Eventually(r.t, "the dead letter of event "+held.item.EventID, func() bool {
-		return len(r.deadLetters(held.item.SourceSession, held.item.EventID)) > 0
+func (r *hourRig) waitDeadLetter(t *testing.T, held laneCopy) {
+	t.Helper()
+	testwait.Eventually(t, "the dead letter of event "+held.item.EventID, func() bool {
+		return len(r.deadLetters(t, held.item.SourceSession, held.item.EventID)) > 0
 	})
 }
 
 // count is the sum of series over both listeners' metrics, 0 where neither has counted it.
-func (r *hourRig) count(series string) int64 {
-	r.t.Helper()
+func (r *hourRig) count(t *testing.T, series string) int64 {
+	t.Helper()
 	var total int64
 	for _, l := range r.listeners {
-		total += max(0, counterValue(r.t, metricsBody(r.t, l.harness), series))
+		total += max(0, counterValue(t, metricsBody(t, l.harness), series))
 	}
 	return total
 }
@@ -627,29 +627,29 @@ func (r *hourRig) lines(name string, where map[string]any) []map[string]any {
 // frames, holder's own subscription of that subject, receives it once and nothing after it. The
 // handovers the claim and the keep before it started have ended first (settle), so each pass
 // walks the lane.
-func (r *hourRig) returnTo(holder, role, eventID string, frames <-chan contracts.Envelope) {
-	r.t.Helper()
+func (r *hourRig) returnTo(t *testing.T, holder, role, eventID string, frames <-chan contracts.Envelope) {
+	t.Helper()
 	subject := contracts.LegacyAgentSubject(holder)
-	r.settle(role)
-	r.sweep()
-	if held := r.envelopesOn(subject); len(held) != 0 {
-		r.t.Fatalf("%s's agent subject holds %d messages while it is not live, want none", holder, len(held))
+	r.settle(t, role)
+	r.sweep(t)
+	if held := r.envelopesOn(t, subject); len(held) != 0 {
+		t.Fatalf("%s's agent subject holds %d messages while it is not live, want none", holder, len(held))
 	}
 	if err := r.listeners[1].harness.sessions.Put(holder, liveRoleActEntry); err != nil {
-		r.t.Fatalf("register %s again: %v", holder, err)
+		t.Fatalf("register %s again: %v", holder, err)
 	}
-	r.sweep()
-	if held := r.envelopesOn(subject); len(held) == 0 {
-		r.t.Fatalf("the pass after %s registered again handed it nothing, want the kept copy of event %s", holder, eventID)
+	r.sweep(t)
+	if held := r.envelopesOn(t, subject); len(held) == 0 {
+		t.Fatalf("the pass after %s registered again handed it nothing, want the kept copy of event %s", holder, eventID)
 	}
-	r.sweep()
-	if held := r.envelopesOn(subject); len(held) != 1 || held[0].EventID != eventID {
-		r.t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, eventID)
+	r.sweep(t)
+	if held := r.envelopesOn(t, subject); len(held) != 1 || held[0].EventID != eventID {
+		t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, eventID)
 	}
-	if got := expectFrames(r.t, frames, 1); got[0].EventID != eventID {
-		r.t.Fatalf("%s received event %s, want the kept %s", holder, got[0].EventID, eventID)
+	if got := expectFrames(t, frames, 1); got[0].EventID != eventID {
+		t.Fatalf("%s received event %s, want the kept %s", holder, got[0].EventID, eventID)
 	}
-	noFurtherFrame(r.t, r.client().Conn, holder, frames)
+	noFurtherFrame(t, r.client().Conn, holder, frames)
 }
 
 // assertDeadLetterOf fails unless letter is the dead letter of held, a copy of role's lane: from
@@ -821,7 +821,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if answer.KeptReason != "unclaimed" {
 			t.Fatalf("the answer's kept_reason is %q, want unclaimed", answer.KeptReason)
 		}
-		held := rig.copyOf(role, answer.EventID)
+		held := rig.copyOf(t, role, answer.EventID)
 		if want := held.stored.Add(time.Hour).UnixMilli(); answer.KeptUntil != want {
 			t.Fatalf("the answer's kept_until is %d, want %d: one hour after the stream stored the copy at %s", answer.KeptUntil, want, held.stored)
 		}
@@ -836,7 +836,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			sender = "ses_hour_late_sender"
 		)
 		answer := rig.kept(rig.listeners[0], roleMessage(role, sender, "hand this to the role's next holder"))
-		held := rig.copyOf(role, answer.EventID)
+		held := rig.copyOf(t, role, answer.EventID)
 		// The clock is held at the copy's stored time plus 50 minutes below, so every claim reads
 		// older than bus.KeptRoleClaimWindow to the listeners the moment it is written: a pass of the
 		// first listener's sweep could take over the claim the claim's handover writes on the second
@@ -848,14 +848,14 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("take role %s's handover guard on the first listener", role)
 		}
 		defer release()
-		rig.sweep()
+		rig.sweep(t)
 		if forwards := rig.lines(hourForwardLine, map[string]any{"role": role}); len(forwards) != 0 {
 			t.Fatalf("the copy was forwarded with no claim: %v", forwards)
 		}
 
 		rig.holdClock(held.stored.Add(50 * time.Minute))
 		frames := startStandIn(t, rig.uri, holder)
-		rig.claim(rig.listeners[1], holder, role, liveRoleActEntry)
+		rig.claim(t, rig.listeners[1], holder, role, liveRoleActEntry)
 		got := expectFrames(t, frames, 1)[0]
 		if got.EventID != answer.EventID {
 			t.Fatalf("the claimant received event %s, want the kept %s", got.EventID, answer.EventID)
@@ -866,7 +866,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		// The claim's handover has made every forward it makes once the second listener is idle for
 		// the role, and the first listener's guard is the row's own.
 		awaitKeptHandoversIdle(t, &rig.listeners[1].cfg, role)
-		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != 1 {
+		if stored := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(stored) != 1 {
 			t.Fatalf("the claimant's agent subject holds %d copies, want one", len(stored))
 		}
 		rig.waitReported(role, hourForwardLine, 1)
@@ -885,31 +885,31 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			sender = "ses_hour_dropped_sender"
 		)
 		answer := rig.kept(rig.listeners[0], roleMessage(role, sender, "this waits for a holder that never comes"))
-		held := rig.copyOf(role, answer.EventID)
+		held := rig.copyOf(t, role, answer.EventID)
 		// The keep's own handover has ended, so each pass below walks the lane.
-		rig.settle(role)
+		rig.settle(t, role)
 		for _, by := range []time.Duration{0, 59 * time.Minute} {
 			rig.holdClock(held.stored.Add(by))
-			rig.sweep()
-			if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
+			rig.sweep(t)
+			if dropped, letters := rig.count(t, hourExpired), rig.deadLetters(t, sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 				t.Fatalf("with the clock held at the copy's stored time plus %s, inside its hour, the sweeps counted %d drops and stored %d dead letters, want none", by, dropped, len(letters))
 			}
 		}
 
 		rig.holdClock(held.stored.Add(time.Hour + time.Minute))
-		rig.sweep()
-		rig.waitDeadLetter(held)
+		rig.sweep(t)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
-		rig.sweep()
-		if dropped := rig.count(hourExpired); dropped != 1 {
+		rig.sweep(t)
+		if dropped := rig.count(t, hourExpired); dropped != 1 {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want one", dropped)
 		}
 		drops := rig.lines(hourDropLine, map[string]any{"role": role})
 		if len(drops) != 1 || drops[0]["event_id"] != held.item.EventID || drops[0]["source_session"] != sender {
 			t.Fatalf("the drop lines are %v, want one naming role %s, event %s and the sender's session %s", drops, role, held.item.EventID, sender)
 		}
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
 		}
@@ -928,30 +928,30 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		var held []laneCopy
 		for i, sender := range senders {
 			answer := rig.kept(rig.listeners[i], roleMessage(role, sender, "a message from "+sender))
-			held = append(held, rig.copyOf(role, answer.EventID))
+			held = append(held, rig.copyOf(t, role, answer.EventID))
 		}
 		// The keeps' own handovers have ended, so each pass below walks the lane.
-		rig.settle(role)
-		rig.sweep()
+		rig.settle(t, role)
+		rig.sweep(t)
 		for i, sender := range senders {
-			if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held[i].item.EventID); dropped != 0 || len(letters) != 0 {
+			if dropped, letters := rig.count(t, hourExpired), rig.deadLetters(t, sender, held[i].item.EventID); dropped != 0 || len(letters) != 0 {
 				t.Fatalf("inside the copies' hour, the sweeps counted %d drops and stored %d dead letters for %s, want none", dropped, len(letters), sender)
 			}
 		}
 
 		rig.moveClock(time.Hour + time.Minute)
-		rig.sweep()
+		rig.sweep(t)
 		rig.waitPassed(role, held[1].sequence)
 		rig.waitReported(role, hourDeadLetterLine, 2)
-		rig.sweep()
+		rig.sweep(t)
 		for i, sender := range senders {
-			letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+			letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 			if len(letters) != 1 {
 				t.Fatalf("%s's agent subject holds %d messages, want one dead letter: %+v", sender, len(letters), letters)
 			}
 			assertDeadLetterOf(t, letters[0], role, held[i], held[i].stored.Add(time.Hour), rig.now(), hourExpiryExplained)
 		}
-		if dropped := rig.count(hourExpired); dropped != 2 {
+		if dropped := rig.count(t, hourExpired); dropped != 2 {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want two", dropped)
 		}
 	})
@@ -964,16 +964,16 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		// stored it: the route answers such a publish 404 now (roleSend.noHolder).
 		unnamed := rig.keep(role, listenerCopy(role, "", "a publish that names no session"))
 		outbox := rig.keep(role, outboxCopy(role, "ses_hour_outbox_sender", "a Dispatch event routed to the role"))
-		rig.sweep()
-		if dropped, letters := rig.count(hourExpired)+rig.count(hourExpiredOutbox), rig.envoyLetters(); dropped != 0 || len(letters) != 0 {
+		rig.sweep(t)
+		if dropped, letters := rig.count(t, hourExpired)+rig.count(t, hourExpiredOutbox), rig.envoyLetters(t); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copies' hour, the sweeps counted %d drops and stored dead letters %+v, want none", dropped, letters)
 		}
 
 		rig.moveClock(time.Hour + time.Minute)
-		rig.sweep()
+		rig.sweep(t)
 		rig.waitPassed(role, outbox.sequence)
 		rig.waitReported(role, hourDropLine, 2)
-		rig.sweep()
+		rig.sweep(t)
 		for _, tc := range []struct {
 			held   laneCopy
 			keptBy string
@@ -982,7 +982,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			{held: unnamed, keptBy: "listener", series: hourExpired},
 			{held: outbox, keptBy: "dispatch_outbox", series: hourExpiredOutbox},
 		} {
-			if dropped := rig.count(tc.series); dropped != 1 {
+			if dropped := rig.count(t, tc.series); dropped != 1 {
 				t.Fatalf("%s is %d, want one", tc.series, dropped)
 			}
 			drops := rig.lines(hourDropLine, map[string]any{"role": role, "event_id": tc.held.item.EventID})
@@ -993,10 +993,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 0 {
 			t.Fatalf("the listeners logged dead letters %v, want none", lines)
 		}
-		if stored := rig.count(hourLettersStored); stored != 0 {
+		if stored := rig.count(t, hourLettersStored); stored != 0 {
 			t.Fatalf("envoy_role_dead_letters_total counts %d stored, want none", stored)
 		}
-		if letters := rig.envoyLetters(); len(letters) != 0 {
+		if letters := rig.envoyLetters(t); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
 	})
@@ -1012,11 +1012,11 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		held := rig.keep(role, listenerCopy(role, sender, "a copy whose hour ends before any claim"))
 		rig.moveClock(time.Hour + time.Minute)
 		frames := startStandIn(t, rig.uri, holder)
-		rig.claim(rig.listeners[0], holder, role, liveRoleActEntry)
-		rig.waitDeadLetter(held)
+		rig.claim(t, rig.listeners[0], holder, role, liveRoleActEntry)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
 		}
@@ -1030,7 +1030,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if strings.Contains(letters[0].Payload, hourExpiryExplained) {
 			t.Fatalf("the dead letter says no session held the role, while %s held it live:\n%s", holder, letters[0].Payload)
 		}
-		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
+		if stored := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
 			t.Fatalf("the claimant's agent subject holds %+v, want nothing: a copy past its hour is not forwarded", stored)
 		}
 		// The claim's handover has made every forward it makes once the first listener is idle for
@@ -1067,7 +1067,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 
 		for _, each := range held {
 			event, sender := each.item.EventID, each.item.SourceSession
-			if letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender)); len(letters) != 1 || letters[0].SourceEventID != event {
+			if letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender)); len(letters) != 1 || letters[0].SourceEventID != event {
 				t.Fatalf("%s's agent subject holds %+v, want one dead letter of event %s", sender, letters, event)
 			}
 			if drops := rig.lines(hourDropLine, map[string]any{"role": role, "event_id": event}); len(drops) != 1 {
@@ -1077,10 +1077,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 				t.Fatalf("event %s's dead letter is logged %d times, want once: %v", event, len(stored), stored)
 			}
 		}
-		if dropped := rig.count(hourExpired); dropped != copies {
+		if dropped := rig.count(t, hourExpired); dropped != copies {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want %d", dropped, copies)
 		}
-		if stored := rig.count(hourLettersStored); stored != copies {
+		if stored := rig.count(t, hourLettersStored); stored != copies {
 			t.Fatalf("envoy_role_dead_letters_total counts %d stored, want %d", stored, copies)
 		}
 	})
@@ -1116,23 +1116,23 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
 		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		testwait.Receive(t, "the first listener's pass, whose handover walks the lane again after its pause", pass)
-		rig.waitDeadLetter(held)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
 		seam.assertTakenOver(t, "dead letter", held, 0)
-		if letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender)); len(letters) != 1 {
+		if letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender)); len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
-		if dropped := rig.count(hourExpired); dropped != 1 {
+		if dropped := rig.count(t, hourExpired); dropped != 1 {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want one", dropped)
 		}
 		if drops := rig.lines(hourDropLine, map[string]any{"role": role}); len(drops) != 1 {
 			t.Fatalf("the copy's drop is logged %d times, want once: %v", len(drops), drops)
 		}
-		if stored := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(stored) != 1 || rig.count(hourLettersStored) != 1 {
-			t.Fatalf("the dead letter is logged %d times and counted %d times, want once each: %v", len(stored), rig.count(hourLettersStored), stored)
+		if stored := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(stored) != 1 || rig.count(t, hourLettersStored) != 1 {
+			t.Fatalf("the dead letter is logged %d times and counted %d times, want once each: %v", len(stored), rig.count(t, hourLettersStored), stored)
 		}
 	})
 
@@ -1152,7 +1152,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		frames := startStandIn(t, rig.uri, holder)
 		claimRoleWith(t, rig.listeners[0].harness, holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
-		rig.sweep()
+		rig.sweep(t)
 
 		got := expectFrames(t, frames, 1)
 		if got[0].EventID != later.item.EventID {
@@ -1166,13 +1166,13 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if lines := rig.lines(hourModeLine, map[string]any{"role": role, "event_id": refused.item.EventID}); len(lines) != 1 {
 			t.Fatalf("the first copy's drop is logged %d times, want once: %v", len(lines), lines)
 		}
-		if refusedCount, storedCount := rig.count(hourLettersRefused), rig.count(hourLettersStored); refusedCount != 1 || storedCount != 0 {
+		if refusedCount, storedCount := rig.count(t, hourLettersRefused), rig.count(t, hourLettersStored); refusedCount != 1 || storedCount != 0 {
 			t.Fatalf("envoy_role_dead_letters_total counts %d refused and %d stored, want one refused", refusedCount, storedCount)
 		}
-		if letters := rig.envoyLetters(); len(letters) != 0 {
+		if letters := rig.envoyLetters(t); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
-		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != 1 || stored[0].EventID != later.item.EventID {
+		if stored := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(stored) != 1 || stored[0].EventID != later.item.EventID {
 			t.Fatalf("the holder's agent subject holds %+v, want the later copy once", stored)
 		}
 		noFurtherFrame(t, rig.client().Conn, holder, frames)
@@ -1189,18 +1189,18 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		message := roleMessage(role, sender, "steer the next holder")
 		message["payload"] = `{"delivery":{"mode":"steer"}}`
 		answer := rig.kept(rig.listeners[0], message)
-		held := rig.copyOf(role, answer.EventID)
+		held := rig.copyOf(t, role, answer.EventID)
 		// The keep's own handover has ended, so the pass before the claim walks the lane.
-		rig.settle(role)
-		rig.sweep()
-		rig.claim(rig.listeners[1], holder, role,
+		rig.settle(t, role)
+		rig.sweep(t)
+		rig.claim(t, rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
-		rig.waitDeadLetter(held)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
@@ -1209,7 +1209,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if stored := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(stored) != 1 || stored[0]["reason"] != "delivery_mode" {
 			t.Fatalf("the dead letter lines are %v, want one with reason delivery_mode", stored)
 		}
-		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
+		if stored := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
 			t.Fatalf("the holder's agent subject holds %+v, want nothing", stored)
 		}
 	})
@@ -1223,22 +1223,22 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy no listener walked for two hours"))
 		rig.moveClock(2*time.Hour + time.Minute)
-		rig.sweep()
+		rig.sweep(t)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDropLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
-		if stale, fresh := rig.count(hourExpiredStale), rig.count(hourExpired); stale != 1 || fresh != 0 {
+		if stale, fresh := rig.count(t, hourExpiredStale), rig.count(t, hourExpired); stale != 1 || fresh != 0 {
 			t.Fatalf("envoy_role_kept_expired_total counts %d stale and %d not stale, want one stale", stale, fresh)
 		}
 		drops := rig.lines(hourDropLine, map[string]any{"role": role})
 		if len(drops) != 1 || drops[0]["event_id"] != held.item.EventID || drops[0]["stale"] != true {
 			t.Fatalf("the drop lines are %v, want one naming event %s with stale true", drops, held.item.EventID)
 		}
-		if letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender)); len(letters) != 0 {
+		if letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender)); len(letters) != 0 {
 			t.Fatalf("the sender's agent subject holds %+v, want no dead letter", letters)
 		}
-		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 0 || rig.count(hourLettersStored) != 0 {
+		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 0 || rig.count(t, hourLettersStored) != 0 {
 			t.Fatalf("the listeners logged dead letters %v, want none", lines)
 		}
 	})
@@ -1275,16 +1275,16 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
 		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		testwait.Receive(t, "the first listener's pass, whose handover walks the lane again after its pause", pass)
-		rig.waitDeadLetter(held)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
 		seam.assertTakenOver(t, "dead letter", held, 0)
-		if letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender)); len(letters) != 1 {
+		if letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender)); len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
-		if fresh, stale := rig.count(hourExpired), rig.count(hourExpiredStale); fresh != 1 || stale != 0 {
+		if fresh, stale := rig.count(t, hourExpired), rig.count(t, hourExpiredStale); fresh != 1 || stale != 0 {
 			t.Fatalf("envoy_role_kept_expired_total counts %d not stale and %d stale, want one not stale", fresh, stale)
 		}
 		drops := rig.lines(hourDropLine, map[string]any{"role": role})
@@ -1312,23 +1312,23 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		item := listenerCopy(role, sender, "a publish that names source dispatch")
 		item.Source = "dispatch"
 		held := rig.keep(role, item)
-		rig.sweep()
-		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
+		rig.sweep(t)
+		if dropped, letters := rig.count(t, hourExpired), rig.deadLetters(t, sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copy's hour, the sweeps counted %d drops and stored %d dead letters, want none", dropped, len(letters))
 		}
 
 		rig.moveClock(time.Hour + time.Minute)
-		rig.sweep()
-		rig.waitDeadLetter(held)
+		rig.sweep(t)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
-		rig.sweep()
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		rig.sweep(t)
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
-		if listener, outbox := rig.count(hourExpired), rig.count(hourExpiredOutbox); listener != 1 || outbox != 0 {
+		if listener, outbox := rig.count(t, hourExpired), rig.count(t, hourExpiredOutbox); listener != 1 || outbox != 0 {
 			t.Fatalf("envoy_role_kept_expired_total counts %d kept by the listener and %d by the outbox, want one by the listener", listener, outbox)
 		}
 		if drops := rig.lines(hourDropLine, map[string]any{"role": role}); len(drops) != 1 || drops[0]["kept_by"] != "listener" {
@@ -1350,7 +1350,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.waitReported(role, hourUndecodableLine, 1)
 		rig.sweepTogether()
 
-		if ended := rig.count(hourUndecodable); ended != 1 {
+		if ended := rig.count(t, hourUndecodable); ended != 1 {
 			t.Fatalf("envoy_role_kept_undecodable_total is %d, want one", ended)
 		}
 		lines := rig.lines(hourUndecodableLine, map[string]any{"role": role})
@@ -1393,7 +1393,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.waitPassed(role, last.sequence)
 		rig.sweepTogether()
 
-		if dropped := rig.count(hourExpired); dropped != copies {
+		if dropped := rig.count(t, hourExpired); dropped != copies {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want %d", dropped, copies)
 		}
 		drops := rig.lines(hourDropLine, map[string]any{"role": role})
@@ -1452,10 +1452,10 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 				t.Fatalf("event %s's forward is logged %d times, want once: %v", each.item.EventID, len(forwards), forwards)
 			}
 		}
-		if delivered := rig.count(deliveredSeries("delivered")); delivered != copies {
+		if delivered := rig.count(t, deliveredSeries("delivered")); delivered != copies {
 			t.Fatalf("envoy_messages_delivered_total counts %d delivered, want %d", delivered, copies)
 		}
-		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != copies {
+		if stored := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(stored) != copies {
 			t.Fatalf("the holder's agent subject holds %d copies, want %d", len(stored), copies)
 		}
 		noFurtherFrame(t, rig.client().Conn, holder, frames)
@@ -1479,7 +1479,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		message := roleMessage(role, sender, "steer the next holder, whose dead letter fails once")
 		message["payload"] = `{"delivery":{"mode":"steer"}}`
 		answer := rig.kept(rig.listeners[0], message)
-		held := rig.copyOf(role, answer.EventID)
+		held := rig.copyOf(t, role, answer.EventID)
 		// The claim's handover on the second listener drops the copy for its delivery mode, and
 		// the first publish of its dead letter fails and moves the clock past the copy's hour,
 		// which earns the handover its retry pause (roleKeepDrainRetryPause) on that listener's
@@ -1492,19 +1492,19 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		})
 		seam.installDeadLetters(t, rig)
 		// The keep's own handover has ended, so the pass before the claim walks the lane.
-		rig.settle(role)
-		rig.sweep()
-		rig.claim(rig.listeners[1], holder, role,
+		rig.settle(t, role)
+		rig.sweep(t)
+		rig.claim(t, rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
 		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		awaitKeptHandoversIdle(t, &rig.listeners[1].cfg, role)
-		rig.waitDeadLetter(held)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
@@ -1557,14 +1557,14 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
 		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		testwait.Receive(t, "the first listener's pass, whose handover walks the lane again after its pause", pass)
-		rig.waitDeadLetter(held)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
-		rig.sweep()
+		rig.sweep(t)
 
 		if calls := seam.made(); len(calls) < 2 {
 			t.Fatalf("the dead letter was published %d times, want the failed one and the one sent again: %+v", len(calls), calls)
 		}
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
@@ -1628,18 +1628,18 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 		defer release()
 		rig.holdClock(held.stored.Add(59 * time.Minute))
-		rig.sweep()
-		rig.claim(rig.listeners[1], holder, role,
+		rig.sweep(t)
+		rig.claim(t, rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
 		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		awaitKeptHandoversIdle(t, &rig.listeners[1].cfg, role)
-		rig.waitDeadLetter(held)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
@@ -1653,7 +1653,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if stored := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(stored) != 1 || stored[0]["reason"] != "delivery_mode" {
 			t.Fatalf("the dead letter lines are %v, want one with reason delivery_mode", stored)
 		}
-		if dropped := rig.count(hourExpired); dropped != 0 {
+		if dropped := rig.count(t, hourExpired); dropped != 0 {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want none: the copy was dropped inside its hour", dropped)
 		}
 		for i, call := range seam.assertTakenOver(t, "dead letter", held, 0) {
@@ -1713,7 +1713,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		testwait.Eventually(t, "the first pass's wake report of role "+role+", raised after its walk of the lane", func() bool {
 			return len(rig.sweptWakes(role)) == 1
 		})
-		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
+		if dropped, letters := rig.count(t, hourExpired), rig.deadLetters(t, sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
 			t.Fatalf("inside the copy's hour, the first pass counted %d drops and stored %d dead letters, want none", dropped, len(letters))
 		}
 		if cursor := rig.cursor(role); cursor.Kept >= held.sequence {
@@ -1724,14 +1724,14 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		secondPass := firstPass.Add(interval)
 		awaitArmed(2, secondPass)
 		clk.Set(secondPass)
-		rig.waitDeadLetter(held)
+		rig.waitDeadLetter(t, held)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, hourDeadLetterLine, 1)
 		awaitArmed(3, secondPass.Add(interval))
-		if dropped := rig.count(hourExpired); dropped != 1 {
+		if dropped := rig.count(t, hourExpired); dropped != 1 {
 			t.Fatalf("envoy_role_kept_expired_total rose by %d, want one", dropped)
 		}
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 1 {
 			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
 		}
@@ -2111,7 +2111,7 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 		if len(sends) != 1 || sends[0]["event_id"] != first.EventID || sends[0]["reason"] != "kept" {
 			t.Fatalf("the repeat's role send lines are %v, want one naming the first copy's event %s as kept", sends, first.EventID)
 		}
-		if copies := rig.laneCopies(role); len(copies) != 1 || copies[0].item.EventID != first.EventID {
+		if copies := rig.laneCopies(t, role); len(copies) != 1 || copies[0].item.EventID != first.EventID {
 			t.Fatalf("the lane holds %d copies, want the first copy alone", len(copies))
 		}
 	})
@@ -2145,28 +2145,28 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 		forwardedKey := "hour-forwarded-" + id.New()
 		firstCopy := publishKey(first, forwarded, forwardedKey, "the first copy, which a holder takes")
 		firstFrames := startStandIn(t, rig.uri, firstHolder)
-		rig.claim(first, firstHolder, forwarded, liveRoleActEntry)
+		rig.claim(t, first, firstHolder, forwarded, liveRoleActEntry)
 		if got := expectFrames(t, firstFrames, 1); got[0].EventID != firstCopy.EventID {
 			t.Fatalf("the first holder received event %s, want the first copy %s", got[0].EventID, firstCopy.EventID)
 		}
-		rig.settle(forwarded)
+		rig.settle(t, forwarded)
 		noFurtherFrame(t, first.harness.client.Conn, firstHolder, firstFrames)
-		rig.waitPassed(forwarded, rig.copyOf(forwarded, firstCopy.EventID).sequence)
-		rig.deregister(first, firstHolder)
+		rig.waitPassed(forwarded, rig.copyOf(t, forwarded, firstCopy.EventID).sequence)
+		rig.deregister(t, first, firstHolder)
 		rig.reapClaim(forwarded)
 		secondCopy := publishKey(second, forwarded, forwardedKey, "the key again, after its copy was forwarded")
 		if secondCopy.EventID == firstCopy.EventID {
 			t.Fatalf("the repeat after the forward was answered with the forwarded copy %s, want a new copy", firstCopy.EventID)
 		}
-		if copies := rig.laneCopies(forwarded); len(copies) != 2 || copies[1].item.EventID != secondCopy.EventID {
+		if copies := rig.laneCopies(t, forwarded); len(copies) != 2 || copies[1].item.EventID != secondCopy.EventID {
 			t.Fatalf("the lane holds %d copies, want the forwarded copy and the new one", len(copies))
 		}
 		nextFrames := startStandIn(t, rig.uri, nextHolder)
-		rig.claim(second, nextHolder, forwarded, liveRoleActEntry)
+		rig.claim(t, second, nextHolder, forwarded, liveRoleActEntry)
 		if got := expectFrames(t, nextFrames, 1); got[0].EventID != secondCopy.EventID {
 			t.Fatalf("the next holder received event %s, want the second copy %s", got[0].EventID, secondCopy.EventID)
 		}
-		rig.settle(forwarded)
+		rig.settle(t, forwarded)
 		noFurtherFrame(t, second.harness.client.Conn, nextHolder, nextFrames)
 		// The first holder, which left, is sent nothing more either.
 		noFurtherFrame(t, second.harness.client.Conn, firstHolder, firstFrames)
@@ -2179,11 +2179,11 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 		endedKey := "hour-ended-" + id.New()
 		answers := []hourAnswer{publishKey(first, ended, endedKey, "the first copy, whose hour ends")}
 		for i, l := range []*hourListener{second, first} {
-			held := rig.copyOf(ended, answers[i].EventID)
-			rig.settle(ended)
+			held := rig.copyOf(t, ended, answers[i].EventID)
+			rig.settle(t, ended)
 			rig.moveClock(time.Hour + time.Minute)
-			rig.sweep()
-			rig.waitDeadLetter(held)
+			rig.sweep(t)
+			rig.waitDeadLetter(t, held)
 			rig.waitPassed(ended, held.sequence)
 			rig.moveClock(0)
 			next := publishKey(l, ended, endedKey, fmt.Sprintf("the key again, after copy %d ended", i+1))
@@ -2196,21 +2196,21 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 				t.Fatalf("the new copy's kept_until is %d, want an hour of its own after the ended copy's %d", next.KeptUntil, answers[i].KeptUntil)
 			}
 			answers = append(answers, next)
-			if copies := rig.laneCopies(ended); len(copies) != i+2 {
+			if copies := rig.laneCopies(t, ended); len(copies) != i+2 {
 				t.Fatalf("the lane holds %d copies after publish %d, want %d", len(copies), i+2, i+2)
 			}
 		}
 		endedFrames := startStandIn(t, rig.uri, endedHolder)
 		// The last keep's own handover has ended before the claim, so the claim's handover is the
 		// one that hands the lane over.
-		rig.settle(ended)
-		rig.claim(second, endedHolder, ended, liveRoleActEntry)
+		rig.settle(t, ended)
+		rig.claim(t, second, endedHolder, ended, liveRoleActEntry)
 		if got := expectFrames(t, endedFrames, 1); got[0].EventID != answers[2].EventID {
 			t.Fatalf("the holder of the second lane received event %s, want the third copy %s", got[0].EventID, answers[2].EventID)
 		}
-		rig.settle(ended)
+		rig.settle(t, ended)
 		noFurtherFrame(t, second.harness.client.Conn, endedHolder, endedFrames)
-		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		letters := rig.envelopesOn(t, contracts.LegacyAgentSubject(sender))
 		if len(letters) != 2 || letters[0].SourceEventID != answers[0].EventID || letters[1].SourceEventID != answers[1].EventID || letters[0].EventID == letters[1].EventID {
 			t.Fatalf("the sender's agent subject holds %+v, want one dead letter of its own for each of the two ended copies %s and %s",
 				letters, answers[0].EventID, answers[1].EventID)
@@ -2239,13 +2239,13 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 			role   = "hour-lapsed-gone"
 			holder = "ses_hour_gone_holder"
 		)
-		rig.goneHolder(holder, role)
+		rig.goneHolder(t, holder, role)
 		frames := startStandIn(t, rig.uri, holder)
 		answer := rig.kept(rig.listeners[1], roleMessage(role, "ses_hour_gone_sender", "are you coming back?"))
 		if answer.KeptReason != "holder_lapsed" || answer.Holder != holder || answer.HolderState != "gone" {
 			t.Fatalf("the answer is %+v, want kept_reason holder_lapsed naming %s as gone", answer, holder)
 		}
-		rig.returnTo(holder, role, answer.EventID, frames)
+		rig.returnTo(t, holder, role, answer.EventID, frames)
 	})
 
 	t.Run("b a copy kept for a gone holder reaches the session that claims the role after the reaper frees it", func(t *testing.T) {
@@ -2256,29 +2256,29 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 			holder    = "ses_hour_reaped_holder"
 			successor = "ses_hour_reaped_successor"
 		)
-		rig.goneHolder(holder, role)
+		rig.goneHolder(t, holder, role)
 		answer := rig.kept(rig.listeners[1], roleMessage(role, "ses_hour_reaped_sender", "for whoever holds the role next"))
 		if answer.KeptReason != "holder_lapsed" || answer.Holder != holder {
 			t.Fatalf("the answer is %+v, want kept_reason holder_lapsed naming %s", answer, holder)
 		}
 		// The claim's handover and the keep's have ended, so the pass walks the lane, and it hands
 		// the gone holder nothing.
-		rig.settle(role)
-		rig.sweep()
+		rig.settle(t, role)
+		rig.sweep(t)
 		rig.reapClaim(role)
 		frames := startStandIn(t, rig.uri, successor)
-		rig.claim(rig.listeners[1], successor, role, liveRoleActEntry)
+		rig.claim(t, rig.listeners[1], successor, role, liveRoleActEntry)
 		// The successor's claim's handover has made every forward it makes once the listeners are
 		// idle for the role, and a pass after it hands nothing more.
-		rig.settle(role)
-		rig.sweep()
-		if held := rig.envelopesOn(contracts.LegacyAgentSubject(successor)); len(held) != 1 || held[0].EventID != answer.EventID {
+		rig.settle(t, role)
+		rig.sweep(t)
+		if held := rig.envelopesOn(t, contracts.LegacyAgentSubject(successor)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", successor, held, answer.EventID)
 		}
 		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
 			t.Fatalf("%s received event %s, want the kept %s", successor, got[0].EventID, answer.EventID)
 		}
-		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 0 {
+		if held := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(held) != 0 {
 			t.Fatalf("the gone holder's agent subject holds %+v, want nothing", held)
 		}
 		noFurtherFrame(t, rig.listeners[1].harness.client.Conn, successor, frames)
@@ -2291,7 +2291,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 			role   = "hour-lapsed-opted-out"
 			holder = "ses_hour_opted_out_holder"
 		)
-		rig.goneHolder(holder, role)
+		rig.goneHolder(t, holder, role)
 		message := roleMessage(role, "ses_hour_opted_out_sender", "the sender queues this itself")
 		message["keep"] = false
 		recorder, _ := rig.publish(rig.listeners[1], message)
@@ -2308,13 +2308,13 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 			role   = "hour-lapsed-lane"
 			holder = "ses_hour_lane_holder"
 		)
-		rig.goneHolder(holder, role)
+		rig.goneHolder(t, holder, role)
 		frames := startStandIn(t, rig.uri, holder)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "lane-"+id.New())
 		item.SourceSession = "ses_hour_lane_sender"
 		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), role, item.EventID)
-		rig.returnTo(holder, role, item.EventID, frames)
+		rig.returnTo(t, holder, role, item.EventID, frames)
 	})
 
 	t.Run("e a publish to an unresponsive holder is kept and reaches that session once it registers again", func(t *testing.T) {
@@ -2336,7 +2336,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if answer.KeptReason != "holder_lapsed" || answer.Holder != holder || answer.HolderState != "unresponsive" {
 			t.Fatalf("the answer is %+v, want kept_reason holder_lapsed naming %s as unresponsive", answer, holder)
 		}
-		rig.returnTo(holder, role, answer.EventID, frames)
+		rig.returnTo(t, holder, role, answer.EventID, frames)
 	})
 
 	t.Run("g a holder that answers again gets its kept copy at its registration with no sweep", func(t *testing.T) {
@@ -2371,12 +2371,12 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 
 		rig.register(rig.listeners[0], holder, "")
 		testwait.Eventually(t, "the kept copy reaching "+holder+" at its registration", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+			return len(rig.envelopesOn(t, contracts.LegacyAgentSubject(holder))) > 0
 		})
 		// The registration's handover has made every forward it makes once the first listener is
 		// idle for the role; the keeper's handover waits on the row's guard.
 		awaitKeptHandoversIdle(t, &rig.listeners[0].cfg, role)
-		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
+		if held := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, answer.EventID)
 		}
 		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
@@ -2408,7 +2408,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("claim %s for %s under process %s: %v", role, holder, stopped, err)
 		}
-		rig.deregister(first, holder)
+		rig.deregister(t, first, holder)
 		// The keep's own handover waits on its guard for the whole row, as in row (g).
 		keeper := rig.listeners[1]
 		release, taken := keeper.cfg.roleKeepDrains.hold(context.Background(), role)
@@ -2424,12 +2424,12 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// A new process resumes the session under the same id and registers, stating itself.
 		rig.register(first, holder, resumed)
 		testwait.Eventually(t, "the kept copy reaching "+holder+" at its resumed process's registration", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+			return len(rig.envelopesOn(t, contracts.LegacyAgentSubject(holder))) > 0
 		})
 		// The registration's handover has made every forward it makes once the first listener is
 		// idle for the role; the keeper's handover waits on the row's guard.
 		awaitKeptHandoversIdle(t, &first.cfg, role)
-		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
+		if held := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, answer.EventID)
 		}
 		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
@@ -2522,12 +2522,12 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 			t.Fatalf("the claim route's lines are %s, want one refusal of process %s naming process %s as the holder", logs.String(), resumed, stalled)
 		}
 		testwait.Eventually(t, "the kept copy reaching "+holder+" after its resumed process's refused claim", func() bool {
-			return len(rig.envelopesOn(contracts.LegacyAgentSubject(holder))) > 0
+			return len(rig.envelopesOn(t, contracts.LegacyAgentSubject(holder))) > 0
 		})
 		// The claim route's handover has made every forward it makes once the first listener is
 		// idle for the role; the keeper's handover waits on the row's guard.
 		awaitKeptHandoversIdle(t, &first.cfg, role)
-		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
+		if held := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, answer.EventID)
 		}
 		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
@@ -2655,13 +2655,13 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		stored := map[string]laneCopy{}
 		for _, role := range []string{routed, taken} {
 			answer := rig.kept(first, roleMessage(role, sender, "wake role "+role))
-			stored[role] = rig.copyOf(role, answer.EventID)
+			stored[role] = rig.copyOf(t, role, answer.EventID)
 		}
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+laned, "lane-"+id.New())
 		item.SourceSession = sender
 		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), laned, item.EventID)
-		stored[laned] = rig.copyOf(laned, item.EventID)
+		stored[laned] = rig.copyOf(t, laned, item.EventID)
 		stored[outbox] = rig.keep(outbox, outboxCopy(outbox, sender, "a Dispatch event routed to the role"))
 		testwait.Eventually(t, "the wake reports of the route's two keeps", func() bool {
 			return len(rig.keepWakes(routed)) == 1 && len(rig.keepWakes(taken)) == 1
@@ -2670,7 +2670,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		// listener's pass raises each report a lane owes in the step's interval, and the second's
 		// finds it stored.
 		for _, role := range []string{routed, laned, taken} {
-			rig.settle(role)
+			rig.settle(t, role)
 		}
 
 		kept := stored[routed].stored
@@ -2680,7 +2680,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		for step := 1; step <= 14; step++ {
 			rig.holdClock(kept.Add(time.Duration(step)*5*time.Minute + shift))
 			at := rig.now()
-			rig.sweep()
+			rig.sweep(t)
 			for _, role := range []string{routed, laned, taken} {
 				if !waiting[role] || at.Sub(stored[role].stored) > 40*time.Minute {
 					continue
@@ -2698,8 +2698,8 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 				// A live session takes the copy, then leaves the role with no live holder: the
 				// lane holds nothing more that waits for one.
 				claimRoleWith(t, first.harness, taker, taken, liveRoleActEntry)
-				rig.sweep()
-				if got := rig.envelopesOn(contracts.LegacyAgentSubject(taker)); len(got) != 1 {
+				rig.sweep(t)
+				if got := rig.envelopesOn(t, contracts.LegacyAgentSubject(taker)); len(got) != 1 {
 					t.Fatalf("the pass after %s claimed role %s handed it %+v, want the copy once", taker, taken, got)
 				}
 				rig.waitPassed(taken, stored[taken].sequence)

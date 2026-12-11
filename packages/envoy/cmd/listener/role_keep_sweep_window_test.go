@@ -166,14 +166,14 @@ func TestALaneWhoseHeadReadFailedIsReadByTheNextPass(t *testing.T) {
 	unreadableLaneHead(t, rig.client(), role)
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, cfg, sweep)
-	if letters := rig.deadLetters(sender, held.item.EventID); len(letters) != 0 {
+	if letters := rig.deadLetters(t, sender, held.item.EventID); len(letters) != 0 {
 		t.Fatalf("the pass that could not read the lane's head stored dead letters %+v, want none: the copy's hour has not ended", letters)
 	}
 
 	readableLaneHead(t, rig.client(), role)
 	rig.moveClock(roleKeepWindow + time.Minute)
 	sweepAgain(t, cfg, sweep)
-	rig.waitDeadLetter(held)
+	rig.waitDeadLetter(t, held)
 	rig.waitPassed(role, held.sequence)
 }
 
@@ -199,7 +199,7 @@ func TestALanePassedOverForARunningHandoverIsReadByTheNextPass(t *testing.T) {
 
 	rig.moveClock(roleKeepWindow + time.Minute)
 	sweepAgain(t, cfg, sweep)
-	rig.waitDeadLetter(held)
+	rig.waitDeadLetter(t, held)
 	rig.waitPassed(role, held.sequence)
 }
 
@@ -225,7 +225,7 @@ func TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore(t *testin
 	})
 	rig.waitPassed(role, held.sequence)
 	rig.waitReported(role, hourDropLine, 1)
-	if stale := rig.count(hourExpiredStale); stale != 1 {
+	if stale := rig.count(t, hourExpiredStale); stale != 1 {
 		t.Fatalf("%s is %d, want the one copy, dropped as stale", hourExpiredStale, stale)
 	}
 }
@@ -273,7 +273,7 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 	sweepAgain(t, cfg, sweep)
 	rig.moveClock(roleKeepWindow + time.Minute)
 	sweepAgain(t, cfg, sweep)
-	rig.waitDeadLetter(held)
+	rig.waitDeadLetter(t, held)
 	rig.waitPassed(role, held.sequence)
 }
 
@@ -332,7 +332,7 @@ func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) l
 		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
 		return err == nil
 	})
-	return rig.copyOf(role, item.EventID)
+	return rig.copyOf(t, role, item.EventID)
 }
 
 func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
@@ -390,7 +390,7 @@ func TestAStreamWhoseSequencesWentBackUnderARunningSweepIsWalkedFromItsFirstCopy
 			}
 			rig.moveClock(roleKeepWindow + time.Minute)
 			sweepAgain(t, cfg, sweep)
-			rig.waitDeadLetter(held)
+			rig.waitDeadLetter(t, held)
 			rig.waitPassed(role, held.sequence)
 		})
 	}
@@ -457,7 +457,7 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	rig.moveClock(roleKeepWindow + time.Minute)
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, cfg, sweep)
-	rig.waitDeadLetter(ended)
+	rig.waitDeadLetter(t, ended)
 	rig.waitPassed(role, ended.sequence)
 	sweepAgain(t, cfg, sweep)
 	walkedIn := sweep.stream
@@ -470,19 +470,19 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	}
 
 	restoreNotificationStream(t, rig.client(), snap)
-	if letters := rig.deadLetters(sender, ended.item.EventID); len(letters) != 0 {
+	if letters := rig.deadLetters(t, sender, ended.item.EventID); len(letters) != 0 {
 		t.Fatalf("the restored stream holds the dead letter %+v, want none: it was stored after the snapshot", letters)
 	}
 	if cursor := rig.cursor(role); cursor.Kept >= ended.sequence {
 		t.Fatalf("role %s's cursor on the restored stream is %+v, want it short of the copy at %d: its end was written after the snapshot", role, cursor, ended.sequence)
 	}
-	for i := 0; i < 3 && len(rig.deadLetters(sender, ended.item.EventID)) == 0; i++ {
+	for i := 0; i < 3 && len(rig.deadLetters(t, sender, ended.item.EventID)) == 0; i++ {
 		sweepAgain(t, cfg, sweep)
 	}
 	if sweep.stream != walkedIn {
 		t.Fatalf("the pass read the restored stream under identity %q, want %q", sweep.stream, walkedIn)
 	}
-	rig.waitDeadLetter(ended)
+	rig.waitDeadLetter(t, ended)
 	rig.waitPassed(role, ended.sequence)
 }
 
@@ -638,7 +638,7 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 	}
 
 	sweepAgain(t, first.cfg, sweep)
-	if walked := rig.count(sweepWalkedSeries); walked != 1 {
+	if walked := rig.count(t, sweepWalkedSeries); walked != 1 {
 		t.Fatalf("%s is %d after the first pass, want the one copy", sweepWalkedSeries, walked)
 	}
 	if age := holdAge(); age >= 60 {
@@ -650,7 +650,7 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 
 	rig.moveClock(2*time.Hour + time.Minute)
 	sweepAgain(t, first.cfg, sweep)
-	if walked := rig.count(sweepWalkedSeries); walked != 2 {
+	if walked := rig.count(t, sweepWalkedSeries); walked != 2 {
 		t.Fatalf("%s is %d after the second pass, want the copy read once in each pass", sweepWalkedSeries, walked)
 	}
 	if age := holdAge(); age < int64((2*time.Hour)/time.Second) {

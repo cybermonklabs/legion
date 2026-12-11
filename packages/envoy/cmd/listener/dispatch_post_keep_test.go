@@ -307,8 +307,8 @@ func TestRefuseDispatchPostRejectsInvalidPublishesWith400(t *testing.T) {
 // keptForDispatch publishes, through l's publish route on Dispatch's own principal, Dispatch's
 // delivery of post to role in the delivery mode the payload names, and fails unless the route
 // answered 202 kept. It returns the copy the role's kept lane holds for it.
-func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
-	r.t.Helper()
+func (r *hourRig) keptForDispatch(t *testing.T, l *hourListener, role, mode string) laneCopy {
+	t.Helper()
 	useDispatchPrincipal(l.route, rigDispatchPrincipal)
 	body, err := json.Marshal(listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{
@@ -320,7 +320,7 @@ func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
 		DispatchPost: &deliveredPost,
 	})
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -329,9 +329,9 @@ func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
 	publishHandler(l.route, logging.New("test")).ServeHTTP(recorder, request)
 	var answer hourAnswer
 	if recorder.Code != http.StatusAccepted || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil || !answer.Kept {
-		r.t.Fatalf("Dispatch's delivery to role %s: status %d, body %s; want 202 kept", role, recorder.Code, recorder.Body.String())
+		t.Fatalf("Dispatch's delivery to role %s: status %d, body %s; want 202 kept", role, recorder.Code, recorder.Body.String())
 	}
-	return r.copyOf(role, answer.EventID)
+	return r.copyOf(t, role, answer.EventID)
 }
 
 // assertDeliveryNoticeOf fails unless notices is the one expiry notice of held, the copy of
@@ -372,29 +372,29 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Run("a the copy's hour ends: one notice naming the post, and no dead letter", func(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-delivery-told"
-		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
+		held := rig.keptForDispatch(t, rig.listeners[0], role, "btw")
 		if held.item.SourceSession != "" {
 			t.Fatalf("the kept copy names source session %q, want none", held.item.SourceSession)
 		}
-		rig.sweep()
-		if notices := rig.expiryNotices(role); len(notices) != 0 {
+		rig.sweep(t)
+		if notices := rig.expiryNotices(t, role); len(notices) != 0 {
 			t.Fatalf("inside the copy's hour the stream holds expiry notices %+v, want none", notices)
 		}
 
 		rig.moveClock(time.Hour + time.Minute)
-		rig.sweep()
+		rig.sweep(t)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
-		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
-		if letters := rig.envoyLetters(); len(letters) != 0 {
+		assertDeliveryNoticeOf(t, rig.expiryNotices(t, role), role, held, false)
+		if letters := rig.envoyLetters(t); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
-		if stored := rig.count(expiryNoticesStored); stored != 1 {
+		if stored := rig.count(t, expiryNoticesStored); stored != 1 {
 			t.Fatalf("envoy_role_kept_expiry_notices_total counts %d stored, want one", stored)
 		}
-		if drops := rig.count(hourExpired); drops != 1 {
+		if drops := rig.count(t, hourExpired); drops != 1 {
 			t.Fatalf("%s is %d, want the one copy, kept by the listener", hourExpired, drops)
 		}
 		if lines := rig.lines(expiryNoticeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 || lines[0]["kept_by"] != keptByListener {
@@ -405,7 +405,7 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 	t.Run("b a copy no walk reached until its hour had ended more than an hour before is told to Dispatch all the same", func(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-delivery-stale"
-		held := rig.keptForDispatch(rig.listeners[0], role, "btw")
+		held := rig.keptForDispatch(t, rig.listeners[0], role, "btw")
 		// Every claim reads older than bus.KeptRoleClaimWindow under the clock moved 3 h on, so the
 		// second listener's guard is held for the row and one walk judges the copy, as row (b) of
 		// TestAnOutboxCopyWhoseHourEndsIsToldToDispatch holds it.
@@ -416,16 +416,16 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 		defer release()
 		awaitKeptHandoversIdle(t, &rig.listeners[0].cfg, role)
 		rig.moveClock(3 * time.Hour)
-		rig.sweep()
+		rig.sweep(t)
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
-		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
-		if letters := rig.envoyLetters(); len(letters) != 0 {
+		assertDeliveryNoticeOf(t, rig.expiryNotices(t, role), role, held, false)
+		if letters := rig.envoyLetters(t); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
-		if drops := rig.count(hourExpiredStale); drops != 1 {
+		if drops := rig.count(t, hourExpiredStale); drops != 1 {
 			t.Fatalf("%s is %d, want the stale copy counted once", hourExpiredStale, drops)
 		}
 	})
@@ -436,25 +436,25 @@ func TestADispatchDeliverysKeptCopyEndsWithANoticeToDispatch(t *testing.T) {
 			role   = "hour-delivery-mode"
 			holder = "ses_hour_delivery_mode_holder"
 		)
-		held := rig.keptForDispatch(rig.listeners[0], role, "steer")
-		rig.sweep()
-		rig.claim(rig.listeners[1], holder, role,
+		held := rig.keptForDispatch(t, rig.listeners[0], role, "steer")
+		rig.sweep(t)
+		rig.claim(t, rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 		rig.waitPassed(role, held.sequence)
 		rig.waitReported(role, expiryNoticeLine, 1)
-		rig.sweep()
+		rig.sweep(t)
 
-		assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, false)
+		assertDeliveryNoticeOf(t, rig.expiryNotices(t, role), role, held, false)
 		if lines := rig.lines(hourModeLine, map[string]any{"role": role, "event_id": held.item.EventID}); len(lines) != 1 {
 			t.Fatalf("the copy's refusal for its delivery mode is logged %d times, want once: %v", len(lines), lines)
 		}
-		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
+		if stored := rig.envelopesOn(t, contracts.LegacyAgentSubject(holder)); len(stored) != 0 {
 			t.Fatalf("the holder's agent subject holds %+v, want nothing", stored)
 		}
-		if letters := rig.envoyLetters(); len(letters) != 0 {
+		if letters := rig.envoyLetters(t); len(letters) != 0 {
 			t.Fatalf("the stream holds dead letters %+v, want none", letters)
 		}
-		if drops := rig.count(hourExpired); drops != 0 {
+		if drops := rig.count(t, hourExpired); drops != 0 {
 			t.Fatalf("%s is %d, want no expired copy: the copy ended inside its hour", hourExpired, drops)
 		}
 	})
@@ -516,7 +516,7 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 			if tc.refused {
 				mode = "steer"
 			}
-			held := rig.keptForDispatch(rig.listeners[0], role, mode)
+			held := rig.keptForDispatch(t, rig.listeners[0], role, mode)
 			if tc.forward {
 				rig.writeForwardClaim(role, held.sequence)
 			}
@@ -538,22 +538,22 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 			} else {
 				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 			}
-			rig.sweep()
+			rig.sweep(t)
 			if tc.refused {
-				rig.claim(rig.listeners[1], holder, role,
+				rig.claim(t, rig.listeners[1], holder, role,
 					session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 			}
 			rig.waitPassed(role, held.sequence)
 			rig.waitReported(role, expiryNoticeLine, 1)
-			rig.sweep()
+			rig.sweep(t)
 
-			assertDeliveryNoticeOf(t, rig.expiryNotices(role), role, held, tc.forward)
+			assertDeliveryNoticeOf(t, rig.expiryNotices(t, role), role, held, tc.forward)
 			for i, call := range seam.assertTakenOver(t, "expiry notice", held, 0) {
 				if call.cursor.DeadLetter != tc.claim {
 					t.Fatalf("call %d of the notice's publish found the claim %+v, want its dead_letter to be %q", i+1, call.cursor, tc.claim)
 				}
 			}
-			expired, stale := rig.count(hourExpired), rig.count(hourExpiredStale)
+			expired, stale := rig.count(t, hourExpired), rig.count(t, hourExpiredStale)
 			drops := rig.lines(hourDropLine, map[string]any{"role": role})
 			if tc.refused && (expired != 0 || stale != 0 || len(drops) != 0) {
 				t.Fatalf("a delivery mode refusal taken over counts %d expired and %d stale copies and logs %d drop lines %v, want none: the copy ended inside its hour",

@@ -95,14 +95,14 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			route.ServeHTTP(recorder, request)
 			return recorder
 		}
-		fields := func(topic, source string) string {
+		fields := func(t *testing.T, topic, source string) string {
 			return messageJSON(t, map[string]any{"topic": topic, "source": source, "source_session": "ses_source_refusal_sender", "message": "a forged event"}, nil)
 		}
 		const team = "notifications.team.source-refusal"
 
 		t.Run("source dispatch or github on a team topic is refused 400 naming source", func(t *testing.T) {
 			for _, source := range []string{"dispatch", "github", " dispatch "} {
-				refused := publish(t, false, fields(team, source))
+				refused := publish(t, false, fields(t, team, source))
 				requireRefusalNaming(t, fmt.Sprintf("a publish as source %q to %s", source, team), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 			}
 		})
@@ -110,7 +110,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		t.Run("source dispatch or github on a role topic no session holds is refused 400 naming source, keeps nothing and wakes no role", func(t *testing.T) {
 			for i, source := range []string{"dispatch", "github"} {
 				role := legionclaim.RoleToken("infra", fmt.Sprintf("INFRA-%d", 401+i), "planner")
-				refused := publish(t, false, fields(contracts.RoleTopicPrefix+role, source))
+				refused := publish(t, false, fields(t, contracts.RoleTopicPrefix+role, source))
 				requireRefusalNaming(t, fmt.Sprintf("a publish as source %s to role %s", source, role), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 				assertNothingKept(t, client, role)
 				requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
@@ -139,7 +139,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 				bus.KeptRoleSubject("source-refusal"),
 			} {
 				for _, source := range []string{"dispatch", "github"} {
-					refused := publish(t, false, fields(topic, source))
+					refused := publish(t, false, fields(t, topic, source))
 					requireRefusalNaming(t, fmt.Sprintf("a publish as source %s to %s", source, topic), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 				}
 			}
@@ -148,7 +148,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		t.Run("source agent on a publisher's lane is still refused 400 naming topic", func(t *testing.T) {
 			for _, lane := range []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix} {
 				topic := lane + "source-refusal.event"
-				refused := publish(t, false, fields(topic, "agent"))
+				refused := publish(t, false, fields(t, topic, "agent"))
 				refusal := requireRefusalNaming(t, "a publish as source agent to "+topic, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
 				if !strings.Contains(refusal.Error, lane) {
 					t.Fatalf("the refusal of a publish to %s reads %q, want it to name the lane %s", topic, refusal.Error, lane)

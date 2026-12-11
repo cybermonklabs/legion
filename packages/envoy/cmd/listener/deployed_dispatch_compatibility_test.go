@@ -218,7 +218,7 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 		kept.SourceEventID != bus.DispatchPostEventID(deliveredPost) || kept.Holder != "" || kept.Recipient != "" {
 		t.Fatalf("post publish = %d %s (%v), want 202 kept for the unclaimed role", answer.Code, answer.Body.String(), err)
 	}
-	post := rig.copyOf(postRole, kept.EventID)
+	post := rig.copyOf(t, postRole, kept.EventID)
 	if want := post.stored.Add(time.Hour).UnixMilli(); kept.KeptUntil != want {
 		t.Fatalf("kept_until = %d, want one hour after store time (%d)", kept.KeptUntil, want)
 	}
@@ -242,7 +242,7 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 	}
 	assertNothingKept(t, rig.client(), "compat-send")
 
-	outbox := rig.keepAttempt(outboxRole, outboxCopy(outboxRole, "ses_outbox_sender", "A Dispatch event for the role"), 2)
+	outbox := rig.keepAttempt(t, outboxRole, outboxCopy(outboxRole, "ses_outbox_sender", "A Dispatch event for the role"), 2)
 	for _, tc := range []struct {
 		role    string
 		copy    laneCopy
@@ -259,17 +259,17 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 		if _, present := raw.Header[bus.KeptKeepForHeader]; present {
 			t.Errorf("%s: legacy kept copy carries %s", tc.role, bus.KeptKeepForHeader)
 		}
-		rig.settle(tc.role)
+		rig.settle(t, tc.role)
 		deadline := tc.copy.stored.Add(time.Hour)
 		rig.holdClock(deadline.Add(-time.Millisecond))
-		rig.sweep()
-		if notices := rig.expiryNotices(tc.role); len(notices) != 0 {
+		rig.sweep(t)
+		if notices := rig.expiryNotices(t, tc.role); len(notices) != 0 {
 			t.Fatalf("%s: expiry notices inside the hour = %+v, want none", tc.role, notices)
 		}
 		after := deadline.Add(time.Millisecond)
 		rig.holdClock(after)
-		rig.sweep()
-		notices := rig.expiryNotices(tc.role)
+		rig.sweep(t)
+		notices := rig.expiryNotices(t, tc.role)
 		if len(notices) != 1 {
 			t.Fatalf("%s: expiry notices after one hour = %+v, want one", tc.role, notices)
 		}
@@ -286,7 +286,7 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 			t.Errorf("%s: legacy expiry notice carries keep_for: %s", tc.role, notice.stored.Data)
 		}
 	}
-	if letters := rig.envoyLetters(); len(letters) != 0 {
+	if letters := rig.envoyLetters(t); len(letters) != 0 {
 		t.Errorf("legacy Dispatch expiries stored dead letters %+v, want none", letters)
 	}
 }
