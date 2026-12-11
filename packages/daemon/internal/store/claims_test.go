@@ -723,9 +723,8 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
-// (ReviewLaunchGeneration) are columns of their own: a daemon restarted while the reviewer's
-// process runs reads them back, and with them where the reviewer's own clone stands, so the
-// reviewer's next task goes to the process it found when the head has not moved. A claim written
+// (ReviewLaunchGeneration) survive a daemon restart. An unchanged recorded head can continue in
+// the process the daemon found. A claim written
 // with no reviewer's launch reads back with neither, "" at generation 0.
 func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -2452,11 +2451,11 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 // it, in a transaction of its own, and reads it back through that read, which reads the claims of
 // slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
 // updated_at, which the same statement stamps with Postgres's now(). The read gives the start
-// apart from the claim's task (QueuedAt), and the reading dates a starting claim by its start only
-// where nothing else of it holds a time (record.HolderClaimFacts), as an architect retried or
-// woken with no task stands: a claim starting with a handshake time is dated by that time, and one
-// whose role's start the outbox holds by that start row (StartQueuedAt), though each began its
-// start before.
+// apart from the claim's task (QueuedAt), and the reading takes the oldest of the claim's start,
+// any pending task it holds, and any start row or wake of its role on its way
+// (record.HolderClaimFacts): an earlier entry's handshake never dates anything, a start row queued
+// after the claim's start leaves the claim's own start as the oldest, and a start row queued
+// before it dates the holder at that older start row.
 func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -2504,12 +2503,12 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		return at
 	}
 	_, start = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
-	handshake := start.Add(time.Minute)
+	handshake := start.Add(-time.Minute)
 	read, _ := putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, func(c *supervise.Claim) {
 		c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: handshake}
 	})
-	if at := since(read); !read.QueuedAt.Equal(handshake) || !read.StartingSince.Equal(start) || at == nil || !at.Equal(handshake) {
-		t.Errorf("a claim starting since %v with a handshake queued at %v reads its task at %v and its start at %v and is dated %v, want the handshake's, its start's and the handshake's",
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || at == nil || !at.Equal(start) {
+		t.Errorf("a claim starting since %v with an older handshake queued at %v reads its task at %v and its start at %v and is dated %v, want none, its start's and its start's",
 			start, handshake, read.QueuedAt, read.StartingSince, at)
 	}
 	if _, err := st.Pool().Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -2517,8 +2516,17 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		t.Fatalf("queue a start of the architect: %v", err)
 	}
 	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
-	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(read.StartQueuedAt) {
-		t.Errorf("a claim starting since %v with no task and no handshake whose role's start the outbox holds reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
-			start, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(start) {
+		t.Errorf("a claim starting since %v with a newer start row at %v reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and its start's",
+			start, read.StartQueuedAt, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
+	}
+	earlier := start.Add(-time.Minute)
+	if _, err := st.Pool().Exec(t.Context(), `update outbox set created_at = $1 where issue = 'ACME-1'`, earlier); err != nil {
+		t.Fatalf("backdate the architect's start row: %v", err)
+	}
+	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || !read.StartQueuedAt.Equal(earlier) || at == nil || !at.Equal(earlier) {
+		t.Errorf("a claim starting since %v with an older start row at %v reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
+			start, earlier, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
 	}
 }
