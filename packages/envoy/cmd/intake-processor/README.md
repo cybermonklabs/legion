@@ -187,12 +187,44 @@ Once the hand-over lets it (`internal/intake/handover`: the stopped marker in `e
 The sweep calls GitHub only through the transport the processor is given, Cipher's proxy under the App's profile entry, and only `GET /app/hook/deliveries` and `POST /app/hook/deliveries/<id>/attempts`, refusing HTTP redirects (`internal/redirects.Refused`).
 A processor given no such transport sweeps no hook, and writes `intake sweep: no GitHub transport, so no hook of the hook list is swept` at WARN as it starts.
 One process at a time runs the sweep, under the lease `lease.sweep.app.<webhook id>` of `envoy_intake_state`, with a one-minute term.
-A pass every two minutes lists the App's deliveries and asks GitHub again for each failed one that is due, until GitHub records an OK attempt for it or three days have passed since its first failed attempt.
+The loop waits two minutes after each pass, then lists the App's attempts newest first and asks GitHub again for each failed delivery that is due, until GitHub records an OK attempt or three days have passed since its first failed attempt.
 The next request for a delivery is due nine tenths of 2, 4, 8, 16 and 32 minutes after the one before, then of 60 minutes each time; every answer but a 202 and a rate limit is a refusal, asked again on the same schedule.
 The processor sends at most one sweep request a second, counting listing GETs and redelivery POSTs together.
 With at most ten requests a second from the reads and two from the reconcile, all three callers together send at most thirteen, including at the start of a sweep.
 The sweep keeps its records, their index and its cursor in `envoy_webhook_redelivery` in the format Dispatch's sweep keeps them, written through the processor's marked handle, and writes no Dispatch table.
 A 429, a 403 that names a rate limit, a Retry-After, or an answer that leaves no request before `X-RateLimit-Reset` holds `backoff.app` of `envoy_intake_state`, `{"until": <time>}`, which every caller of the App's token reads before it calls GitHub.
+
+The durable `cursor` is the **start of the last complete pass**, not its end, its last delivery time or GitHub's page cursor.
+With a cursor, discovery stops at the first attempt strictly older than that cursor minus two minutes; equality is included and no following page is requested.
+With no cursor, it reads the full 72 hours GitHub retains.
+After a gap, it resumes from the old cursor minus the same overlap within retained history, never a short window relative to now.
+The two-minute overlap covers clock skew between holders.
+The at-most-twice bound in continuous successful operation applies to examining and acting on attempts, not page transfers: a whole boundary page can contain older attempts that are not examined, and an incomplete pass can transfer earlier pages again.
+
+`TestTheAppSweepListsOnlyItsCursorWindow` records actual URLs, transferred page ids, examined ids and POSTs.
+Its 66-minute fixture has 660 attempts on seven real 100-item pages (the last has 60).
+The next pass, one scheduled interval later, transfers one whole 100-item boundary page, examines 21 attempts including equality at the cutoff, and requests no following page.
+The sparse-boundary row transfers 100 then one item and examines only the first 100.
+The incomplete-listing row counts two failed-pass GETs plus all three replay GETs; page one really transfers twice.
+These are deterministic fake-GitHub request counts, not production measurements.
+
+Before advancing the cursor, the sweep stores a later listed result in the existing `guid.<GUID>` record, even when its next retry is not due.
+An OK result closes the pending retry durably; an older overlapping failure cannot reopen it.
+A later failed attempt replaces the retained attempt without changing request counters, the original three-day lifetime or the stored backoff.
+A 202 means the POST was accepted, not that the receiver took the delivery.
+A durably recorded transient POST refusal keeps its retry and does not alone make a complete listing incomplete.
+The `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` due index retries records independently of discovery's cutoff.
+
+Complete GUID-record recovery repairs records from older writers that have no pending entry; its scan keeps only those records, not every open indexed one.
+It runs on a new sweeper, for a cursor without `indexed`, or when the existing `index` recovery marker is stale (the maximum retry wait plus three loop intervals).
+The marker and record/index/cursor members keep Dispatch's bucket format; this recovery interval never widens the GitHub listing.
+A live legacy claim gets an entry at claim end without changing the claimant's record revision.
+Other repairs keep the crash-safe order: new index entry, GUID compare-and-swap, old-entry deletion.
+A refused required write or lost record compare-and-swap leaves the pass incomplete rather than assuming a successor stored its outcome.
+A GUID record that does not decode, wherever the pass meets it, writes an ERROR line naming the GUID and is left as it is; complete recovery treats an open record whose delivery names another GUID the same way.
+The pass still decides every other delivery, but stays incomplete and keeps the exact old cursor until that record is rewritten or its 72-hour TTL removes it.
+Failed/partial listing or recovery, cancellation (including just before an empty commit), lost lease and required state-write failures keep the exact old cursor; earlier completed record writes remain.
+A complete empty pass may advance to its start, under the original cursor revision and live lease context.
 
 Each pass under the lease writes one `intake sweep pass` line at INFO with these fields:
 

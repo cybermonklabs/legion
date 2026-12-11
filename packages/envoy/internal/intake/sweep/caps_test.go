@@ -50,7 +50,7 @@ func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 			}
 			state, records := open(bus.IntakeStateBucket), open(bus.WebhookRedeliveryBucket)
 			clock := clocktest.New(at)
-			hook := hooks.Hook{Kind: hooks.App, Owner: "example-app", ID: "500000001", AppID: "900000001", Profile: "example-app-hook"}
+			hook := hooks.Hook{Kind: hooks.App, Owner: "example-app", ID: "500000001", AppID: "900000001", Profile: "example-app-hook", Installations: map[string]int64{"example": 123}}
 			held, err := lease.New(lease.Config{State: state.Legacy(), Name: LeaseName(hook), Holder: "caps-test", Term: LeaseTerm, Clock: clock})
 			require.NoError(t, err)
 			attempt := delivery{ID: 7001, GUID: guid, DeliveredAt: at.Add(-time.Hour), Status: "ERROR", StatusCode: http.StatusBadGateway, Event: "push"}
@@ -91,7 +91,7 @@ func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 				require.Equal(t, guid, parsed)
 			} else {
 				require.Zero(t, report.Asked)
-				require.Equal(t, []string{cursorKey}, keys, "an oversized GUID must write no record or index key")
+				require.ElementsMatch(t, []string{indexKey, cursorKey}, keys, "an oversized GUID must write no record or pending index key")
 			}
 			_, logged := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
 				return line["level"] == "ERROR" && line["hook"] == hook.ID &&
@@ -116,8 +116,9 @@ func TestAGUIDOverItsCapWritesNoKey(t *testing.T) {
 			require.NoError(t, err)
 			logs := &logtest.Buffer{}
 			sweeper := &Sweeper{config: Config{Records: records}, logger: slog.New(slog.NewJSONHandler(logs, nil))}
-			due, err := sweeper.due(nil, at.Add(-2*time.Hour), at)
+			due, indexed, err := sweeper.due(t.Context(), nil, at.Add(-2*time.Hour), at)
 			require.NoError(t, err)
+			require.True(t, indexed, "an index key, valid or refused, names no unreadable record")
 			require.Empty(t, due, "an index-only key names no record to redeliver")
 			_, logged := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
 				return line["level"] == "ERROR" && line["key"] == key && line["guid"] == guid

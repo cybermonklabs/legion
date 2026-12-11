@@ -137,6 +137,7 @@ type Sweeper struct {
 	// went, which the next one waits RedeliveryPace after.
 	mu        sync.Mutex
 	lastAsked time.Time
+	recovered bool
 }
 
 // New is the sweep config describes. It refuses a hook that is no App's webhook, since no other

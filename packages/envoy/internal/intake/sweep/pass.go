@@ -18,10 +18,6 @@ const (
 	// 16 and 32 minutes, then 60 each time.
 	firstBackoff = 2 * time.Minute
 	maxBackoff   = time.Hour
-	// lookback is how far back a pass with a cursor lists: the longest wait between two requests
-	// for one delivery and three intervals, so GitHub's answer to a request is still listed when
-	// the pass that judges it comes. A pass with no cursor lists every page GitHub keeps.
-	lookback = maxBackoff + 3*Interval
 	// cursorOverlap is how far before its cursor a pass starts, for the clock skew between
 	// processes and the minute an index entry is keyed to.
 	cursorOverlap = 2 * time.Minute
@@ -141,39 +137,40 @@ func (s *Sweeper) sweep(ctx context.Context) (report Report, err error) {
 	if err != nil {
 		return Report{}, err
 	}
-	failed := map[string][]delivery{}
-	delivered := map[string]bool{}
+	attempts := map[string][]delivery{}
 	var order []string
 	for _, d := range listed {
 		if len(d.GUID) > guidLimit {
 			s.logger.Error("intake sweep left out a delivery whose GUID exceeds its byte limit", "id", d.ID, "guid", shown(d.GUID), "guid_bytes", len(d.GUID), "limit", guidLimit)
 			continue
 		}
-		if d.Status == "OK" {
-			delivered[d.GUID] = true
-			continue
-		}
-		line.listed++
-		if _, seen := failed[d.GUID]; !seen {
+		if _, seen := attempts[d.GUID]; !seen {
 			order = append(order, d.GUID)
 		}
-		failed[d.GUID] = append(failed[d.GUID], d)
+		attempts[d.GUID] = append(attempts[d.GUID], d)
+		if d.Status != "OK" {
+			line.listed++
+		}
 	}
-	due, err := s.due(failed, floor, now)
+	recovered, err := s.recoverIndex(ctx, attempts, now, cursorRevision != 0 && !cursor.Indexed)
 	if err != nil {
-		return Report{}, err
+		return report, err
 	}
+	due, indexed, err := s.due(ctx, attempts, floor, now)
+	if err != nil {
+		return report, err
+	}
+	complete := recovered && indexed
 	for _, open := range due {
 		order = append(order, open.guid)
-		failed[open.guid] = []delivery{open.record.Delivery}
+		attempts[open.guid] = []delivery{open.record.Delivery}
 	}
-	complete := true
 	for _, guid := range order {
 		if refused := s.config.Records.RefusesWrite(PendingKey(now, guid)); refused != nil {
 			s.logger.Warn("intake sweep left out a delivery whose GUID the bucket cannot key", "guid", shown(guid), "error", shown(refused.Error()))
 			continue
 		}
-		err := s.decide(ctx, guid, failed[guid], delivered[guid], now, line, &report)
+		err := s.decide(ctx, guid, attempts[guid], now, line, &report)
 		if held, ok := asLimited(err); ok {
 			line.waitUntil, report.WaitUntil = held.until, held.until
 			return report, nil
@@ -185,41 +182,34 @@ func (s *Sweeper) sweep(ctx context.Context) (report Report, err error) {
 			return report, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
 	if complete {
-		s.writeCursor(now, cursorRevision)
+		complete, err = s.writeCursor(ctx, now, cursorRevision)
 	}
 	line.complete = complete
-	return report, nil
+	return report, err
 }
 
-// window is the listing's since and the index read's floor of a pass at now: with no cursor, every
-// page GitHub keeps and every entry of the keep; with one, lookback, or back to the cursor less
-// cursorOverlap after a gap, and the index from the cursor less cursorOverlap, never further back
-// than the keep.
+// window resumes listing at the last complete pass's start less the clock-skew overlap.
+// With no cursor it reads every page GitHub retains. The due index has its own retention floor.
 func window(cursor cursorRecord, found bool, now time.Time) (since, floor time.Time) {
 	floor = now.Add(-Keep)
 	if !found {
 		return time.Time{}, floor
 	}
-	resume := cursor.At.Add(-cursorOverlap)
-	if resume.After(floor) {
-		floor = resume
-	}
-	since = now.Add(-lookback)
-	if resume.Before(since) {
-		since = resume
+	since = cursor.At.Add(-cursorOverlap)
+	if since.After(floor) {
+		floor = since
 	}
 	return since, floor
 }
 
-// decide settles one delivery from its failed attempts (newest first), whether GitHub recorded an
-// OK attempt for it, and its record, in this order: closed by an earlier pass, held by a live claim
-// Dispatch's sweep left, delivered, given up at the keep, waiting for its next request, or asked
-// for. Every answer to a request but a 202 and a rate limit is a refusal, counted on the record and
-// asked again at its next_attempt_at: a delivery GitHub no longer has is given up at the keep in
-// any case, so no answer drops one sooner. A rate limit leaves the record as it was and ends the
-// pass.
-func (s *Sweeper) decide(ctx context.Context, guid string, attempts []delivery, delivered bool, now time.Time, line *passLine, report *Report) error {
+// decide records the newest listed result before deciding whether another request is due.
+// A closed record is sticky; an older overlapping failure cannot reopen it or replace a newer
+// retained attempt. Accepted requests are not successful deliveries.
+func (s *Sweeper) decide(ctx context.Context, guid string, attempts []delivery, now time.Time, line *passLine, report *Report) error {
 	newest := attempts[0]
 	current, revision, err := s.readRecord(guid)
 	if errors.Is(err, errUnreadable) {
@@ -232,11 +222,24 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []delivery, 
 	if current.closed() {
 		return nil
 	}
+	if revision == 0 && newest.Status == "OK" {
+		return nil
+	}
+	if current.Delivery.GUID != "" && newerAttempt(current.Delivery, newest) {
+		newest = current.Delivery
+	}
 	if current.InFlight {
 		if ends := current.ClaimedAt.Add(claimDeadline); now.Before(ends) {
 			line.left = append(line.left, leftDelivery{ID: newest.ID, GUID: guid, DueAt: ends})
 			if current.Pending == "" {
-				return s.putPending(guid, PendingKey(ends, guid))
+				if err := s.putPending(guid, PendingKey(ends, guid)); err != nil {
+					return err
+				}
+			}
+			// A listed result cannot pass behind the cursor while the claimant can still
+			// overwrite it. Its entry brings the record back when the claim ends.
+			if newerAttempt(newest, current.Delivery) {
+				return errNotWritten
 			}
 			return nil
 		}
@@ -244,12 +247,9 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []delivery, 
 	}
 	requests := current.Attempts + current.Refusals
 	first := firstDeliveredAt(current, attempts)
-	if delivered {
-		if revision == 0 {
-			return nil
-		}
+	if newest.Status == "OK" {
 		next := current
-		next.Delivered, next.FirstDeliveredAt = true, first
+		next.Delivered, next.FirstDeliveredAt, next.Delivery = true, first, newest
 		_, _, err := s.writeRecord(ctx, guid, &next, revision, now)
 		return err
 	}
@@ -266,12 +266,10 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []delivery, 
 		}
 		return err
 	}
-	if revision != 0 && current.Pending == "" {
-		// A record a build without the index wrote names no entry, so nothing but the listing
-		// would bring it back; writing it gives it one. A write another writer beat leaves the
-		// delivery to the next pass, which reads what that writer wrote.
-		indexed, written, err := s.writeRecord(ctx, guid, &current, revision, now)
-		if err != nil || !written {
+	if revision != 0 && (current.Pending == "" || newerAttempt(newest, current.Delivery) || !first.Equal(current.FirstDeliveredAt)) {
+		current.Delivery, current.FirstDeliveredAt = newest, first
+		indexed, _, err := s.writeRecord(ctx, guid, &current, revision, now)
+		if err != nil {
 			return err
 		}
 		revision = indexed
@@ -322,11 +320,13 @@ func (s *Sweeper) ask(ctx context.Context, guid string, current record, revision
 		}
 		s.logger.Error(RefusedLine, attrs...)
 	}
-	_, written, err := s.writeRecord(ctx, guid, &next, revision, at)
-	if err == nil && !written {
-		s.logger.Warn("intake sweep outcome not recorded: another writer changed the record first; the next pass decides the delivery from it", "sender_id", guid, "delivery_id", newest.ID)
-	}
+	_, _, err = s.writeRecord(ctx, guid, &next, revision, at)
 	return err
+}
+
+// newerAttempt orders results by provider time, then the exact attempt id for equal timestamps.
+func newerAttempt(a, b delivery) bool {
+	return a.DeliveredAt.After(b.DeliveredAt) || a.DeliveredAt.Equal(b.DeliveredAt) && a.ID > b.ID
 }
 
 // pace waits until RedeliveryPace has passed since this sweeper's last redelivery request.
@@ -350,6 +350,9 @@ func firstDeliveredAt(current record, attempts []delivery) time.Time {
 		first = current.Delivery.DeliveredAt
 	}
 	for _, attempt := range attempts {
+		if attempt.Status == "OK" {
+			continue
+		}
 		if first.IsZero() || attempt.DeliveredAt.Before(first) {
 			first = attempt.DeliveredAt
 		}

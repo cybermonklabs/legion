@@ -3,6 +3,7 @@
 package sweep_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,10 +44,10 @@ const (
 // proxyCall is one call the stand-in transport heard: its method and path, whether it admitted it,
 // when on the rig's clock, and whether the call's context ended while the stand-in held it.
 type proxyCall struct {
-	Method, Path string
-	Admitted     bool
-	At           time.Time
-	Canceled     bool
+	Method, Path, URL string
+	Admitted          bool
+	At                time.Time
+	Canceled          bool
 }
 
 // String is the call as "<method> <path>".
@@ -80,7 +81,7 @@ func (s *standIn) RoundTrip(r *http.Request) (*http.Response, error) {
 	admitted := redelivery || (r.Method == http.MethodGet && r.URL.Path == listPath && r.URL.RawPath == "")
 	s.mu.Lock()
 	at := len(s.calls)
-	s.calls = append(s.calls, proxyCall{Method: r.Method, Path: r.URL.Path, Admitted: admitted, At: s.clock.Now()})
+	s.calls = append(s.calls, proxyCall{Method: r.Method, Path: r.URL.Path, URL: r.URL.String(), Admitted: admitted, At: s.clock.Now()})
 	refuse, hold := s.refuseRedelivery, s.holdRedelivery
 	s.mu.Unlock()
 	if !admitted || (redelivery && refuse != nil && refuse(id)) {
@@ -320,21 +321,24 @@ func (r *sweepRig) passAtPace(t *testing.T, s *sweep.Sweeper) sweep.Report {
 
 // passMoving is passAtPace's pass, whatever it answered.
 func (r *sweepRig) passMoving(t *testing.T, s *sweep.Sweeper) passOutcome {
+	return r.passMovingContext(t, s, t.Context())
+}
+
+func (r *sweepRig) passMovingContext(t *testing.T, s *sweep.Sweeper, ctx context.Context) passOutcome {
 	t.Helper()
 	done := make(chan passOutcome, 1)
 	go func() {
-		report, err := s.Pass(t.Context())
+		report, err := s.Pass(ctx)
 		done <- passOutcome{report: report, err: err}
 	}()
 	for {
-		paced := r.clock.Now().Add(sweep.RedeliveryPace)
 		ended := testwait.Until(t, "the pass to end or to wait for its next redelivery request", func() (*passOutcome, bool) {
 			select {
 			case outcome := <-done:
 				return &outcome, true
 			default:
 			}
-			return nil, slices.Contains(r.clock.Armed(), paced)
+			return nil, slices.Contains(r.clock.Armed(), r.clock.Now().Add(sweep.RedeliveryPace))
 		})
 		if ended != nil {
 			return *ended

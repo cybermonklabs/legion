@@ -22,6 +22,7 @@ const (
 	recordPrefix      = "guid."
 	pendingPrefix     = "pending."
 	cursorKey         = "cursor"
+	indexKey          = "index"
 	pendingLayout     = "20060102.15.04"
 	pendingDayLayout  = "20060102"
 	pendingHourLayout = "20060102.15"
@@ -77,10 +78,16 @@ type cursorRecord struct {
 	Indexed bool      `json:"indexed"`
 }
 
-// openRecord is an open record the index brought back.
+// indexMarker is Dispatch's complete GUID-index recovery marker, not an attempt store.
+type indexMarker struct {
+	At time.Time `json:"at"`
+}
+
+// openRecord is an open record the index or complete recovery brought back.
 type openRecord struct {
-	guid   string
-	record record
+	guid     string
+	record   record
+	revision uint64
 }
 
 // errUnreadable is a record whose value does not decode as one; errNotWritten a write of a
@@ -180,20 +187,25 @@ func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
 	return cursor, entry.Revision(), nil
 }
 
-// writeCursor records the start of a pass that decided every delivery owed, over revision. A lost
-// race is another writer's cursor of the same moment, which serves as well.
-func (s *Sweeper) writeCursor(at time.Time, revision uint64) {
+// writeCursor publishes only a complete pass's start, under its original cursor revision and
+// live lease context. A lost CAS is not evidence this pass committed.
+func (s *Sweeper) writeCursor(ctx context.Context, at time.Time, revision uint64) (bool, error) {
 	data, err := json.Marshal(cursorRecord{At: at, Indexed: true})
-	if err == nil {
-		if revision == 0 {
-			_, err = s.config.Records.Create(cursorKey, data)
-		} else {
-			_, err = s.config.Records.Update(cursorKey, data, revision)
-		}
+	if err != nil {
+		return false, err
 	}
-	if err != nil && !bus.IsCASConflict(err) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if revision == 0 {
+		_, err = s.config.Records.Create(cursorKey, data)
+	} else {
+		_, err = s.config.Records.Update(cursorKey, data, revision)
+	}
+	if err != nil {
 		s.logger.Warn("intake sweep cursor not written; the next pass lists from the cursor before", "error", err.Error())
 	}
+	return err == nil, err
 }
 
 // readRecord reads guid's record and its revision, the zero record at revision zero where there is
@@ -215,9 +227,8 @@ func (s *Sweeper) readRecord(guid string) (record, uint64, error) {
 
 // writeRecord writes next as guid's record over revision (a create at zero) and keeps its index
 // entry with it, in Dispatch's order: the new entry, the record, then the entry the record named
-// before. It answers the record's new revision and whether the write landed: a write another
-// writer's change beat is no error and lands nothing, and a write the bucket refused is
-// errNotWritten. A context that has ended, a lease lost among the causes, writes nothing.
+// before. A refused write or lost CAS leaves the pass incomplete: another writer may not have
+// stored this listed outcome. A cancelled context, including a lost lease, starts no write.
 func (s *Sweeper) writeRecord(ctx context.Context, guid string, next *record, revision uint64, now time.Time) (uint64, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
@@ -229,6 +240,9 @@ func (s *Sweeper) writeRecord(ctx context.Context, guid string, next *record, re
 		if err := s.putPending(guid, want); err != nil {
 			return 0, false, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
 	}
 	data, err := json.Marshal(next)
 	if err != nil {
@@ -242,7 +256,7 @@ func (s *Sweeper) writeRecord(ctx context.Context, guid string, next *record, re
 	}
 	switch {
 	case bus.IsCASConflict(err):
-		return 0, false, nil
+		return 0, false, fmt.Errorf("%w: another writer changed the record of %s", errNotWritten, guid)
 	case err != nil:
 		s.logger.Error("intake sweep record not written; the next pass decides the delivery again", "sender_id", guid, "error", err.Error())
 		return 0, false, fmt.Errorf("%w: the record of %s: %w", errNotWritten, guid, err)
@@ -274,19 +288,30 @@ func (s *Sweeper) dropPending(key string) {
 // first, but those the listing returned, which it decides from their attempts. An entry no open
 // record names is a stray, deleted once it is keyed before now less strayMargin; a record that
 // names no entry adopts each entry that names it. Only a watch that delivered every entry of the
-// window is a reading of it (kvwatch.ScanFilteredKeys), so a cut one fails the pass.
-func (s *Sweeper) due(listed map[string][]delivery, floor, now time.Time) ([]openRecord, error) {
+// window is a reading of it (kvwatch.ScanFilteredKeys), so a cut one fails the pass. A record that
+// does not decode is logged and left out, and answers indexed false: the other due records are
+// still decided, and the cursor stays where it was.
+func (s *Sweeper) due(ctx context.Context, listed map[string][]delivery, floor, now time.Time) (open []openRecord, indexed bool, err error) {
 	var keys []string
 	if _, err := kvwatch.ScanFilteredKeys(s.config.Records, pendingFilters(floor, now), "intake sweep index", kvwatch.ScanIdleTimeout, s.logger, func(entry kvwatch.Entry) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		keys = append(keys, entry.Key)
 		return nil
 	}, kvwatch.ScanMetaOnly()); err != nil {
-		return nil, fmt.Errorf("intake sweep: read the due index entries: %w", err)
+		return nil, false, fmt.Errorf("intake sweep: read the due index entries: %w", err)
 	}
 	repairable := now.Add(-strayMargin)
 	seen := map[string]bool{}
-	var open []openRecord
+	indexed = true
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		at, guid, err := parsePendingKey(key)
 		if err != nil {
 			s.logger.Error("intake sweep skipped an unreadable index key", "key", key, "guid", shown(guid), "error", err.Error())
@@ -297,11 +322,12 @@ func (s *Sweeper) due(listed map[string][]delivery, floor, now time.Time) ([]ope
 		}
 		current, revision, err := s.readRecord(guid)
 		if errors.Is(err, errUnreadable) {
-			s.logger.Error("intake sweep left out a delivery whose record does not read", "guid", guid, "error", err.Error())
+			s.logger.Error("intake sweep left out a delivery whose record does not read; the pass stays incomplete", "guid", guid, "error", err.Error())
+			seen[guid], indexed = true, false
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if revision == 0 || !current.open() || current.Delivery.GUID != guid || (current.Pending != "" && current.Pending != key) {
 			if at.Before(repairable) {
@@ -318,5 +344,5 @@ func (s *Sweeper) due(listed map[string][]delivery, floor, now time.Time) ([]ope
 	slices.SortFunc(open, func(a, b openRecord) int {
 		return b.record.Delivery.DeliveredAt.Compare(a.record.Delivery.DeliveredAt)
 	})
-	return open, nil
+	return open, indexed, nil
 }
