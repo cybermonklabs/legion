@@ -150,8 +150,12 @@ func (s *sessionRewrites) run(sessionID string, p *pendingRewrite) {
 		// came while the failed one ran asks for nothing more.
 		again := p.again
 		p.again = false
-		if outcome == session.RewriteLanded || outcome == session.RewriteEntryGone {
-			if again {
+		failed := outcome == session.RewriteAnswerLost || outcome == session.RewriteReadFailed
+		if failed {
+			logRewriteFailed(s.logger, sessionID, outcome, err)
+		}
+		if outcome == session.RewriteLanded || outcome == session.RewriteEntryGone || failed {
+			if again && !failed {
 				s.mu.Unlock()
 				wait = rewriteFirstWait
 				continue
