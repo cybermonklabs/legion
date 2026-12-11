@@ -604,22 +604,22 @@ check "keeps it a failure" \
 
 # A job split into legs is judged through its caller. ci-ok needs the ci.yaml job that calls the
 # legs' file, and GitHub gives that job the combined result of every job the file ran: a job that
-# failed or was cancelled fails the call, and a job its own `if:` skipped fails nothing. So a
-# leg's result reaches ci-ok whole when the legs are jobs of the called file and the one `if:` a
-# job of that file carries is its own units' presence in `bazel_units` (the first job lists every
-# unit that has a reached target, and a job skipped by that test has nothing to fail:
-# .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). No job of the
-# file waits for the legs to pass their result on: such a job's only work
-# is a test of `needs.*.result`, and it costs a second wait for a runner between the last leg and
-# ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# failed or was cancelled fails the call, and a job its own `if:` skipped fails nothing.
+# Producers either run unconditionally or test only their own units' presence in `bazel_units`,
+# beside the caller's fail-open term where declared. A producer skipped by that test has no
+# reached target to fail (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# No job waits for the legs only to restate their result. The memory-guard case-proof consumer
+# does wait for its producer, but reads its artifacts through the shared evaluator rather than
+# running tests again or only forwarding a result.
+# .github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller
 # Each case below takes one caller as ci.yaml calls it, the classes ci-ok-classes.sh reads off
 # ci.yaml, and two legs of the file, named as GitHub names their check runs.
 # gate_facts <caller> <legs job> <removed job>: one line of facts read off ci.yaml and the file the
-# caller calls: whether ci-ok needs the caller, the file, the job ids of the file whose `if:` is
-# anything but a test of its own units' presence in `bazel_units` (each a BAZEL_UNIT or
-# BAZEL_UNIT_<n> of the job's env:, joined by ||) beside, at most, the caller's fail-open term (a
-# `changes` whose result is not success, which only adds runs), whether the removed job is still
-# in it, and the check runs of the legs job's first two legs.
+# caller calls: whether ci-ok needs the caller, the file, the job ids with unsupported `if:`
+# conditions, whether the removed job is still in it, and the check runs of the legs job's first
+# two legs. Producers may test only their own BAZEL_UNIT or BAZEL_UNIT_<n> presence, joined by ||,
+# beside the fail-open term. The evidence-only memory-guard consumer may instead test its
+# producer's plan, with its evaluator, proof and dependency identity checked below.
 gate_facts() {
   python3 - "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import pathlib, re, sys, yaml
@@ -637,10 +637,22 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1].split("[", 1)[0] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"BAZEL_UNIT(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
+def case_proof_consumer(job, condition):
+    if (caller != "daemon-go" or units(job) or job.get("needs") != "daemon-go-legs"
+            or condition != "!cancelled() && needs.daemon-go-legs.outputs.memory_guard_kill_retry == 'planned'"):
+        return False
+    steps = job.get("steps") or []
+    readers = [step for step in steps if step.get("uses") == "./.github/actions/ci-unit-result"]
+    return (len(readers) == 1 and readers[0].get("with") == {
+        "proof": "memory-guard-kill-retry",
+        "changes": "${{ inputs.ci-ok-changes }}",
+        "result": "${{ needs.daemon-go-legs.result }}",
+    } and all(step.get("uses") == "./.github/actions/ci-unit-result"
+              or str(step.get("uses", "")).startswith("actions/checkout@") for step in steps))
 def own_if(job):
     condition = str(job.get("if", "")).strip()
     condition = condition.removeprefix("${{").removesuffix("}}").strip()
-    if not condition:
+    if not condition or case_proof_consumer(job, condition):
         return False
     own = units(job)
     rest = UNIT_TERM.sub(lambda m: "" if m[1] == caller and m[2] in own else m[0], condition)
@@ -702,7 +714,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "no job of that file carries an if: but its own units' presence and the fail-open term, which only adds runs, so none ends skipped while it has a unit to run" \
+  check "producers carry only their own unit-presence and fail-open conditions; only the identified evidence consumer may gate on its producer's plan" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'

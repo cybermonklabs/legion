@@ -1188,23 +1188,28 @@ PY
 }
 echo "case: when changes did not succeed, the fail-open jobs' sub-jobs run, on every leg"
 # .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken: ci.yaml
-# starts daemon-go and text-checks when changes did not succeed, and each of their sub-jobs and
-# gated steps tests its unit in bazel_units, which such a changes did not write; so each carries
-# the same term, and .github/actions/bazel-test then runs the unit whole (bazel/bazel-select.test.sh).
+# starts daemon-go and text-checks when changes did not succeed. Each producer's test gates
+# carry the same fail-open term, and bazel-test runs the units whole. The memory-guard plan step
+# stays skipped, so the failed selector does not fail each producer or admit the stable proof.
 failed=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "daemon-go: all three of its sub-jobs run" \
-  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true daemon-go-race-legs=true daemon-go-race-rest=true ")"
+check "daemon-go: all three producers run, and the stable proof stays skipped" \
+  "$(is "$(sub_jobs "$failed" | tr '\n' ' ')" "daemon-go-legs=true unit-memory-guard-kill-retry=false daemon-go-race-legs=true daemon-go-race-rest=true ")"
 for sub in daemon-go-legs daemon-go-race-legs; do
   check "  $sub's matrix lists every leg its BAZEL_UNIT names" \
     "$(is "$(value "$failed" "$sub.matrix.leg")" "$(unit_legs ci-job-daemon-go.yaml "$sub")")"
 done
 gated=$(steps_of "$ci" daemon-go --event merge_group --verdicts false --changes-result failure)
-check "  every step its units gate runs" "$(is "$(grep -cv '=true$' <<<"$gated" || true)" 0)"
+check "  only the proof plan stays skipped; the test steps run" \
+  "$(is "$(grep -v '=true$' <<<"$gated" || true)" "Read whether this run selected the memory-guard kill retry tests=false")"
 check "  and there are some to run" "$(is "$(($(running "$gated" | grep -c . || true) > 0))" 1)"
 check "text-checks: its sub-job runs" \
   "$(is "$(jobs_of "$ci" text-checks --event merge_group --verdicts false --changes-result failure)" text-checks=true)"
 check "with changes succeeded and no unit of theirs in bazel_units, no sub-job of either runs" \
   "$(is "$( { sub_jobs "$(jobs_of "$ci" daemon-go --event merge_group --verdicts false)"; jobs_of "$ci" text-checks --event merge_group --verdicts false; } | grep -c '=true$' || true)" 0)"
+selected=$(jobs_of "$ci" daemon-go --event merge_group --verdicts false \
+  --verdict 'bazel_units={"daemon-go":{"legs":[1,3],"race-daemon":[2],"race":[1]}}')
+check "  the selected plain matrix keeps exactly its planned legs" \
+  "$(is "$(value "$selected" daemon-go-legs.matrix.leg)" '[1,3]')"
 broken=$(copy_with "$work/no-fail-open" ci-job-text-checks.yaml \
   "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(" "    if: fromJSON(")
 check "a sub-job whose term is gone skips when changes failed" \

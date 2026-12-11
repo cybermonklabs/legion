@@ -2,8 +2,8 @@
 """Evaluate selected CI work from the selector's plan and Bazel's own evidence.
 
 No selector, pass cache or check-run API lives here. plan and evaluate judge one selector unit's
-planned legs, and the component-inputs proof judges its required cases after that unit's
-evaluation; .github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi
+planned legs, and named proofs judge their required cases after that unit's evaluation;
+.github/actions/ci-unit-result runs both as steps of a workflow job. record-openapi
 runs the OpenAPI command and writes its receipt, and openapi judges the receipts. plan exits
 non-zero only for a refused plan, and evaluate and openapi exit 0 only for proven. For each
 result's meaning, see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
+sys.path.insert(0, str(Path(os.path.abspath(__file__)).parents[2] / "bazel"))
 from bazel_patterns import Graph  # noqa: E402
 
 
@@ -112,13 +112,49 @@ COMPONENT_CASES = {
         "TestSchemaServesTheDispatchComponentWithItsSecrets",
     ),
 }
-# Where a refusal of a listed case says the list lives, so that a renamed test finds its entry.
-CASE_LIST = "COMPONENT_CASES in .github/scripts/ci_unit_results.py"
-# The named component proof's check name and the declared unit whose legs it judges. A generic
-# --unit caller/unit is named `<caller> / unit <caller>/<unit>`, and the OpenAPI proof has no unit.
-COMPONENT = "component-inputs"
-COMPONENT_NAME = "envoy-infra-build / unit envoy-infra-build/component-inputs"
-COMPONENT_UNIT = "envoy-infra-build/envoy-infra-build"
+# These cases are already run by daemon-go/legs. Parent and leaf names are both required:
+# a parent-only pass must not stand in for either kind of pod.
+MEMORY_GUARD_RETRY_CASES = {
+    "//packages/daemon/internal/runtime/sandbox:sandbox_test": (
+        "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt",
+        "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/issue_pod",
+        "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/controller_pod",
+        "TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt",
+        "TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt/issue_pod",
+        "TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt/controller_pod",
+        "TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits",
+        "TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits/issue_pod",
+        "TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits/controller_pod",
+        "TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport",
+        "TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport/issue_pod",
+        "TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport/controller_pod",
+        "TestMemoryGuardAReportTheFrameRuleRefusesIsDroppedAndNeverRetried",
+        "TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake",
+        "TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake/an_issue_pod's_launcher",
+        "TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake/the_controller's_launcher",
+        "TestMemoryGuardEachFailedAttemptLogsOneLineNamingTheReportAndTheAttempt",
+        "TestMemoryGuardAReportNotAppliedIn24HoursIsLoggedLostOnceAndTriedNoMore",
+        "TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore",
+    ),
+}
+# Each named proof consumes an existing selector unit. The case-list location is part of a
+# refusal, so a renamed test points to the list that must change with it.
+PROOFS = {
+    "component-inputs": {
+        "name": "envoy-infra-build / unit envoy-infra-build/component-inputs",
+        "unit": "envoy-infra-build/envoy-infra-build",
+        "cases": COMPONENT_CASES,
+        "case_list": "COMPONENT_CASES in .github/scripts/ci_unit_results.py",
+        "coverage": "component",
+    },
+    "memory-guard-kill-retry": {
+        "name": "daemon-go / unit daemon-go/memory-guard-kill-retry",
+        "unit": "daemon-go/legs",
+        "cases": MEMORY_GUARD_RETRY_CASES,
+        "case_list": "MEMORY_GUARD_RETRY_CASES in .github/scripts/ci_unit_results.py",
+        "coverage": "memory-guard retry",
+    },
+}
 OPENAPI_NAME = "envoy-go-build / unit envoy-go-build/openapi"
 
 
@@ -230,11 +266,11 @@ def sets_env(value, variable):
     return value == variable or (value.startswith(variable + "=") and value != variable + "=")
 
 
-def reject_component_filter(events):
+def reject_assertion_filters(events):
     canonical = [e["structuredCommandLine"] for e in events
                  if e.get("structuredCommandLine", {}).get("commandLineLabel") == "canonical"]
     if len(canonical) != 1:
-        raise Refused("component evidence has no unique canonical Bazel command line")
+        raise Refused("evidence has no unique canonical Bazel command line")
     options = [option for section in canonical[0].get("sections", [])
                for option in section.get("optionList", {}).get("option", [])]
     for option in options:
@@ -244,7 +280,7 @@ def reject_component_filter(events):
         if ((name == "test_filter" and value)
                 or (name == "test_arg" and value.lstrip("-").startswith(("test.run", "test.skip")))
                 or (name == "test_env" and sets_env(value, "TESTBRIDGE_TEST_ONLY"))):
-            raise Refused("component evidence uses a test-name filter instead of the complete assertions")
+            raise Refused("evidence uses a test-name filter instead of the complete assertions")
         if name == "test_env" and sets_env(value, "PRODUCTION_RENDER_OUT"):
             raise Refused("PRODUCTION_RENDER_OUT disables golden comparison")
 
@@ -252,24 +288,24 @@ def reject_component_filter(events):
 def xml_cases(folder, result):
     outputs = [o for o in result.get("testActionOutput", []) if o.get("name") == "test.xml"]
     if len(outputs) != 1:
-        raise Refused("component result has no unique test.xml output")
+        raise Refused("test result has no unique test.xml output")
     uri = urlparse(outputs[0]["uri"])
     if uri.scheme != "file" or "/testlogs/" not in uri.path:
-        raise Refused("component test.xml has no local testlogs path")
+        raise Refused("test.xml has no local testlogs path")
     relative = PurePosixPath(unquote(uri.path.split("/testlogs/", 1)[1]))
     if relative.is_absolute() or ".." in relative.parts:
-        raise Refused("component test.xml escapes its artifact")
+        raise Refused("test.xml escapes its artifact")
     root = ET.parse(Path(folder) / "testlogs" / relative).getroot()
     if root.tag != "testsuites":
-        raise Refused("component test.xml is not rules_go's testsuites report")
+        raise Refused("test.xml is not rules_go's testsuites report")
     cases = {}
     for case in root.iter("testcase"):
         name = case.get("name")
         if not name or name in cases:
-            raise Refused("component test.xml has an unnamed or repeated testcase")
+            raise Refused("test.xml has an unnamed or repeated testcase")
         cases[name] = not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
     if not cases:
-        raise Refused("component test.xml contains no assertions")
+        raise Refused("test.xml contains no assertions")
     return cases
 
 
@@ -313,9 +349,9 @@ def evaluate_leg(folder, whole, planned):
     return rows, events, results
 
 
-def component_missing(plan):
-    """The component targets that the plan does not select."""
-    required = set(COMPONENT_CASES)
+def missing_targets(plan, required_cases):
+    """The proof's required targets that the plan does not select."""
+    required = set(required_cases)
     covered = set()
     for leg, (whole, planned) in plan.items():
         if whole:
@@ -330,41 +366,44 @@ def component_missing(plan):
     return required - covered
 
 
-def component_assertions(legs):
+def required_assertions(legs, required_cases, case_list):
     """Judge the listed cases of the judged legs, each its folder, BEP events and test results:
-    every leg ran with no test-name filter, and both targets reported every listed case as passed.
-    Return each target's listed cases."""
+    every leg ran with no test-name filter, and every required target reported its listed cases
+    as passed. Return each target's listed cases."""
     assertions = {}
     for folder, events, results in legs:
         if events:
-            reject_component_filter(events)
-        for label in sorted(set(COMPONENT_CASES) & set(results)):
-            cases, passing = set(COMPONENT_CASES[label]), set()
+            reject_assertion_filters(events)
+        for label in sorted(set(required_cases) & set(results)):
+            cases, passing = set(required_cases[label]), set()
             for _, payload in results[label]:
                 reported = xml_cases(folder, payload)
-                if any(not passed and name in cases for name, passed in reported.items()):
-                    raise Refused(f"{label}: a required assertion of {CASE_LIST} was skipped or failed")
+                unsuccessful = {name for name, passed in reported.items() if not passed} & cases
+                if unsuccessful:
+                    raise Refused(f"{label}: a required assertion of {case_list} was skipped or failed: "
+                                  + ", ".join(sorted(unsuccessful)))
                 passing.update(name for name, passed in reported.items() if passed)
             if cases - passing:
-                raise Refused(f"{label}: missing passing assertions of {CASE_LIST}: " + ", ".join(sorted(cases - passing)))
+                raise Refused(f"{label}: missing passing assertions of {case_list}: " + ", ".join(sorted(cases - passing)))
             assertions[label] = sorted(cases)
-    if set(COMPONENT_CASES) - set(assertions):
-        raise Refused("a required component target was planned but omitted from execution")
+    if set(required_cases) - set(assertions):
+        raise Refused(f"a required target of {case_list} was planned but omitted from execution")
     return assertions
 
 
-def verdict(name, unit, changes, reached, component, evidence, producer):
-    """Judge one selector unit: read its plan, which for the component proof must select both
-    component targets, else the result is absent. Given evidence, judge every planned leg's
-    artifact, after its producing job's result, and then the component proof's listed cases. With
-    no evidence this is plan mode: the plan alone is read."""
+def verdict(name, unit, changes, reached, proof, evidence, producer):
+    """Judge one selector unit: read its plan, which for a named proof must select every required
+    target, else the result is absent. Given evidence, judge every planned leg's artifact, after
+    its producing job's result, and then the named proof's listed cases. With no evidence this is
+    plan mode: the plan alone is read."""
     result = new_result(name, unit)
     try:
         plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
-        if component and state == "planned":
-            missing = component_missing(plan)
+        if proof and state == "planned":
+            missing = missing_targets(plan, proof["cases"])
             if missing:
-                state, reasons = "absent", ["not selected for complete component coverage: " + ", ".join(sorted(missing))]
+                state, reasons = "absent", [f"not selected for complete {proof['coverage']} coverage: "
+                                            + ", ".join(sorted(missing))]
         result.update(planned_legs=list(plan), state=state, reasons=reasons)
         if state == "absent" or evidence is None:
             return result
@@ -383,8 +422,8 @@ def verdict(name, unit, changes, reached, component, evidence, producer):
             legs.append((folder, events, results))
         if not seen:
             raise Refused("empty selected work cannot produce a successful proof")
-        if component:
-            result["assertions"] = component_assertions(legs)
+        if proof:
+            result["assertions"] = required_assertions(legs, proof["cases"], proof["case_list"])
         result["state"] = "proven"
     except FAULTS as error:
         refuse(result, error)
@@ -472,7 +511,7 @@ def main():
     evaluate = commands.add_parser("evaluate", help="judge every planned leg's artifact: proven, absent or refused")
     for sub in (plan, evaluate):
         identity = sub.add_mutually_exclusive_group(required=True)
-        identity.add_argument("--proof", choices=[COMPONENT])
+        identity.add_argument("--proof", choices=PROOFS)
         identity.add_argument("--unit", help="an existing selector unit, caller/unit without [legs]")
         sub.add_argument("--changes", type=Path)
         sub.add_argument("--reached", type=Path, default=Path("bazel-reached"))
@@ -491,14 +530,15 @@ def main():
         result = openapi_verdict(args.receipts, args.run_id, args.run_attempt)
         outputs, passed = [], result["state"] == "proven"
     else:
-        if args.proof:
-            name, unit = COMPONENT_NAME, COMPONENT_UNIT
+        proof = PROOFS.get(args.proof)
+        if proof:
+            name, unit = proof["name"], proof["unit"]
         else:
             unit = args.unit
             if unit.count("/") != 1 or "[" in unit or any(not p for p in unit.split("/")):
                 parser.error("--unit must be caller/unit without [legs]")
             name = f"{unit.split('/', 1)[0]} / unit {unit}"
-        result = verdict(name, unit, args.changes, args.reached, bool(args.proof), args.evidence, args.result)
+        result = verdict(name, unit, args.changes, args.reached, proof, args.evidence, args.result)
         outputs = [f"state={result['state']}"]
         if args.mode == "plan":
             # The download steps of .github/actions/ci-unit-result/action.yml read these.

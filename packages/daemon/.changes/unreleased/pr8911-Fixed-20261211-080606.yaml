@@ -8,4 +8,4 @@ body: >-
   warnings within its existing stop budget, including a failed boot.
 time: 2026-12-11T08:06:06Z
 custom:
-    Issue: memory-guard-kill-report-retry
+    Issue: pr8911

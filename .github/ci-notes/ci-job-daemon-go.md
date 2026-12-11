@@ -108,13 +108,17 @@ The rules the legs keep under Bazel:
   `.github/actions/bazel-test` with the same `flags` (`--config=race`, timeouts, `--test_env`), so
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
-  whose result GitHub makes out of every job of this file, legs included, so no job here waits
-  for the legs only to pass their result on
-  ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)). Each leg also ends with the
-  ci-ok report, so a leg that fails while its merge group is at the front of the queue posts the
-  group's failing ci-ok without waiting for the others. A leg whose runner is lost never reaches
-  that step, and a leg that fails while its group is behind the front posts nothing; in both cases
-  ci.yaml's ci-ok job carries the failing verdict at the end of the run.
+  whose result GitHub makes out of every job of this file, legs included.
+  The producers run independently; only the stable memory-guard case proof waits for the plain legs
+  ([ci.md](ci.md#the-stable-proof-names-and-what-each-one-covers)).
+  It judges the selected legs' artifacts and every case of `MEMORY_GUARD_RETRY_CASES`, without
+  running tests again, and refuses a producer matrix whose result is not success.
+  Each producer leg ends with the ci-ok report, so a leg that fails while its merge group is at
+  the front of the queue posts the group's failing ci-ok without waiting for the others.
+  A leg whose runner is lost never reaches that step, and a leg that fails while its group is
+  behind the front posts nothing; in both cases ci.yaml's ci-ok job carries the failing verdict
+  at the end of the run.
+  The stable proof has no report step of its own, matching the component-input proof's convention.
 
 What it costs:
 

@@ -268,6 +268,11 @@ jobs:
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
       - name: Test the router outputs' label terms
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-router-outputs.test.sh .github/scripts/ci-router-outputs.test.sh
+      - name: Test the stable CI proof evaluator
+        run: ./harness-pool.sh start .github/scripts/ci_unit_results_test.py python3 -m unittest -v ci_unit_results_test
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        working-directory: .github/scripts
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 
