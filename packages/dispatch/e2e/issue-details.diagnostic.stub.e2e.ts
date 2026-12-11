@@ -11,7 +11,6 @@ import { openIssueDetails } from "./issue-details";
 import { clickExpandedControl, clickWithRendererDiagnosis } from "./settled";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed();
 
 /** Draws a Details button and its panel as the issue header lays them out, with a click handler
