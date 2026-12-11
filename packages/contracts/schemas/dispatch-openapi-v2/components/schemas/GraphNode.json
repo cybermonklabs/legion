@@ -69,6 +69,7 @@
         "message_block",
         "page",
         "person",
+        "result",
         "risk",
         "role",
         "session"

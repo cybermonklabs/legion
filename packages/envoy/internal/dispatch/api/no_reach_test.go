@@ -53,7 +53,7 @@ var traversalWords = []string{
 // contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
 // in, relative to the repository root, one per version: the module every consumer of /api/v1
 // imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
-// version's document, which every `bun install` renders and git does not hold
+// version's document, rendered by local postinstall or explicit CI generation and not held in git
 // (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
 const (
 	contractsModule   = "packages/contracts/src/dispatch-api.ts"
@@ -362,8 +362,9 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // into its document, so a committed document that differs from a fresh render is a table whose
 // shapes nobody published; this test holds that link, and every route below to a path and a
 // method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document by every `bun install` and
-// committed nowhere, so it cannot be left stale beside a table that moved, and
+// `dispatch-api-v2.generated.ts`) is rendered from that document explicitly in CI and by a
+// developer's root postinstall, and committed nowhere, so it cannot be left stale beside a table
+// that moved, and
 // packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
 // every schema of each document, field for field. And the version's module re-exports its
 // generated module whole, which this test holds, so what a consumer imports is what the table
@@ -957,10 +958,16 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/references":        url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/reference-targets": url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v2/block-links":       url.Values{"from": {spec}, "to": {spec}}.Encode(),
+		"GET /api/v2/lenses":            url.Values{"on": {spec}}.Encode(),
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
+			"base": {"main"},
+			"from": {"1111111111111111111111111111111111111111"},
+			"to":   {"2222222222222222222222222222222222222222"},
+		}.Encode(),
 
 		// The probe cursor, beside the session id seededProbePath gives, so each read reaches
 		// the relay, which this server has none of (routesNoSeedAnswers).

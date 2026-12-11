@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The Agent half's dismissal on its root's side-table row: 20261125052902 creates
@@ -188,44 +186,3 @@ func TestTheLiveAgentRootsIndexHoldsTheRootsNoDismissalMarks(t *testing.T) {
 	}
 }
 
-// The census of the two migrations, as each is pending alone at the schema before it, over a
-// database whose every table is above a limit of one byte: the side table and its live index are
-// catalog-only on a new empty table so the census admits them at any size; the triggers and
-// catch-up migration is held to the limit, since its backfill reads messages and writes
-// message_direct_roots with a foreign key to messages, and is admitted under the shipped limit.
-// Each prints the tables it touches, which a deploy's census reads.
-func TestCensusAdmitsTheAgentDismissedSideTableAtAnySizeAndHoldsTheCatchUpToTheLimit(t *testing.T) {
-	t.Parallel()
-	take := func(t *testing.T, migration int, limit int64) *pgmigrate.Report {
-		t.Helper()
-		store := openMigratedTestStore(t, migration-1)
-		report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, migration), pgmigrate.CensusOptions{TableLimit: limit})
-		if err != nil {
-			t.Fatalf("census of %d: %v", migration, err)
-		}
-		if len(report.Pending) != 1 || report.Pending[0].Migration.Version != migration {
-			t.Fatalf("pending = %+v, want %d alone; report:\n%s", report.Pending, migration, reportText(report))
-		}
-		t.Logf("census of %d at a limit of %d bytes:\n%s", migration, limit, reportText(report))
-		return report
-	}
-	t.Run("the side table and its index at any size", func(t *testing.T) {
-		report := take(t, agentDismissedSideTable, 1)
-		if report.Refused() {
-			t.Errorf("refused: %v", refusals(report))
-		}
-		exemption := report.Pending[0].TableSizeExemption
-		if !strings.Contains(exemption, "create table") || !strings.Contains(exemption, "create index") {
-			t.Errorf("TableSizeExemption = %q, want one naming create table and create index", exemption)
-		}
-	})
-	t.Run("the triggers and catch-up under the limit", func(t *testing.T) {
-		if report := take(t, agentDismissedRoot, 0); report.Refused() {
-			t.Errorf("refused under the shipped limit: %v", refusals(report))
-		}
-		report := take(t, agentDismissedRoot, 1)
-		if !report.Refused() || !strings.Contains(strings.Join(refusals(report), "\n"), "messages") {
-			t.Errorf("admitted with messages above the limit, want the triggers and catch-up touching messages refused: %v", refusals(report))
-		}
-	})
-}

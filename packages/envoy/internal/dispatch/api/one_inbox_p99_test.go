@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -712,7 +713,7 @@ func measureOneInboxRead(t *testing.T, reader oneInboxReader, base, this *oneInb
 				}
 				asks = len(listed)
 			case 1:
-				var listed model.MyRepliesResponse
+				var listed displaymodel.MyRepliesResponse
 				if err := json.Unmarshal(answer.body, &listed); err != nil {
 					t.Fatalf("decode the base build's Replies of %s: %v", reader.shape, err)
 				}

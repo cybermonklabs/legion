@@ -575,19 +575,14 @@ const edgesProbeDocuments = 100
 // true, which runs no probe.
 const edgesWholeDocumentRead = "whole document"
 
-// edgesProbeCarryingReads is the list "The in reads that carry heldByABlock's probe" of the plan of
-// the graph read's one-hop change: refs.Edges' in read of a node of every kind nodeRegistry
-// resolves, whose first arm carries the probe for every kind, and the whole-document read, which
-// carries none. The kinds case compares it with nodeKinds first, so a kind a later build resolves
-// fails it until it is listed here, and the fixture writes a node of each. The store's own kinds
-// (graphstore.KindPerson and its four siblings) are read as an issue is, by the node's address,
-// and so are the kinds of the store cybermonklabs/legion#4193 registers: an interaction, a lens, a
-// finding of a lens (lens_block), a kind of the lens catalogue, a risk and a constraint.
+// edgesProbeCarryingReads lists every node kind nodeRegistry resolves and the whole-document
+// read. The kinds case compares it with nodeKinds first and writes a node of each, so a kind a
+// later build resolves fails it until the fixture lists and writes that kind too.
 var edgesProbeCarryingReads = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 	graphstore.KindConstraint, graphstore.KindDeliveryAttempt, graphstore.KindInteraction, "issue", graphstore.KindLens,
-	graphstore.KindLensBlock, graphstore.KindLensKind, "message", "message_block", "page", "person", graphstore.KindRisk,
-	"role", "session", edgesWholeDocumentRead,
+	graphstore.KindLensBlock, graphstore.KindLensKind, "message", "message_block", "page", "person", ResultNodeKind,
+	graphstore.KindRisk, "role", "session", edgesWholeDocumentRead,
 }
 
 // edgesPlanSettings are the two settings each plan is read under: sequential scans off, which
@@ -2386,7 +2381,7 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 // block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
 // no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
 // the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
-// Query: mainEdgesInIssue with n's kind bound as $1 for the fourteen kinds with no arm over
+// Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
 // blocks, and the held text of its read for a document, an ask, a comment, a message and the whole
 // document. Main lists E's mentions and those of D's block, and hides D's own behind its block's,
 // which a probe of D's block links found; the whole-document read lists D and E by their own
@@ -2412,7 +2407,8 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		case "component":
 			node = w.kindsComponent()
 		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage, graphstore.KindDeliveryAttempt,
-			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind, graphstore.KindRisk:
+			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
+			ResultNodeKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}
 		case graphstore.KindLensBlock:
 			// A finding is addressed by its lens and its block id (graphstore.ParseFindingID).

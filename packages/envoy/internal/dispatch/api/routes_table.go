@@ -10,10 +10,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 )
 
 // routeAuth names who may call a route. It describes the check the handler performs; the
@@ -383,6 +386,52 @@ func declareRoute(route routeDecl) routeDecl {
 	return route
 }
 
+var routeDescriptionNumbers = message.NewPrinter(language.English)
+
+// wholeDurationUnits refuses a duration that would be truncated in a route description.
+func wholeDurationUnits(d, unit time.Duration) int {
+	if d%unit != 0 {
+		panic(fmt.Sprintf("route description: %s is not a whole number of %s units", d, unit))
+	}
+	return int(d / unit)
+}
+
+// countInWords spells out a small count and pluralizes a regular unit.
+func countInWords(n int, unit string) string {
+	if n != 1 {
+		unit += "s"
+	}
+	return countWord(n) + " " + unit
+}
+
+// countWord spells out a small count.
+func countWord(n int) string {
+	words := [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen"}
+	if n >= 0 && n < len(words) {
+		return words[n]
+	}
+	return strconv.Itoa(n)
+}
+
+// intervalInWords omits "one" after "every" or "the last."
+func intervalInWords(n int, unit string) string {
+	if n == 1 {
+		return unit
+	}
+	return countInWords(n, unit)
+}
+
+func countAsFrequency(n int) string {
+	switch n {
+	case 1:
+		return "once"
+	case 2:
+		return "twice"
+	default:
+		return countInWords(n, "time")
+	}
+}
+
 // rowRegistry is the constructor of every routeRow a /api/v2 row file declares, in the order the
 // files were initialized. routeRows reads
 // it.
@@ -499,7 +548,7 @@ func searchRefusalDescription() string {
 // and every generated client. The rows differ in one paragraph alone, `declares`, which says
 // which of the ten members that route declares and why there are two routes.
 func searchDescription(declares string) string {
-	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches by meaning too wherever an embedder is configured, except that until comments and documents have vector indexes of their own a search of the present finds them by keyword only: a hit of either carries no block_id, and a search whose ?kind= names only comments, documents or both runs the keyword leg alone, unstamped and with no embedding call. A search at a past time (?as_of=) is unchanged and searches every kind by meaning too. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
+	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. Only items of the projects the caller's credential may read now match at all, at a past time too: an item of a project it may not read is in no page, no total and no ranking, so the answer is the one it would be were that project never written. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches by meaning too wherever an embedder is configured, except that until comments and documents have vector indexes of their own a search of the present finds them by keyword only: a hit of either carries no block_id, and a search whose ?kind= names only comments, documents or both runs the keyword leg alone, unstamped and with no embedding call. A search at a past time (?as_of=) is unchanged and searches every kind by meaning too. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
 		contracts.SearchKindDepth, searchBroadenWords, declares, contracts.SearchQueryMax, searchRefusalDescription())
 }
 
@@ -523,6 +572,10 @@ const commentPartiesDescription = "A party address the body writes names that pa
 const unsettledText = "unsettled is true when the markdown answered equals no stored version's markdown: the " +
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
+
+// resultLineMarksText is what the result record and its dry run, under /api/v1 and /api/v2, say of
+// the `…` marks of the line they answer (lineWords).
+const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count
@@ -563,11 +616,12 @@ const blockIndexOwedResolved = "the document and that version, but for a decisio
 // referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
 // (GET /api/v1/references and GET /api/v2/references), with the decisions and readings they refuse
 // that the other rows answer - one the owed version does not hold, whose node an earlier version's
-// typed-node pass left standing (blockWithText) - and the text and the last change they answer of
-// a block that answers.
+// typed-node pass left standing (blockWithText) - the text and the last change they answer of
+// a block that answers, and such a block that a moved_to reaches (movedBlockNode).
 func referenceBlockIndexOwedDescription() string {
 	return blockIndexOwedDescription("An unpinned reference to a block", blockIndexOwedResolved) +
-		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed."
+		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed. " +
+		"Such a decision or reading that a moved_to reaches answers the same."
 }
 
 // threadPageDescription is what each of the three issue thread lists says of its page

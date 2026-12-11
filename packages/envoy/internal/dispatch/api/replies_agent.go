@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -23,7 +24,7 @@ import (
 // user_threads row read through one of three partial indexes; an Agent row is built from the
 // messages themselves, one walk per root, under unread_replies.go's definition of an unread reply,
 // and the pair of them in one file ran to twelve hundred lines of which no reader needed both.
-// What the split costs is that a change to the answer's shape (model.MyReplyRow) touches two
+// What the split costs is that a change to the answer's shape (displaymodel.MyReplyRow) touches two
 // files, which is what the route's own comment on the two blocks already says of its two reads.
 
 // The Agent half of every Inbox state, read one root at a time.
@@ -440,13 +441,13 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 // once the merged page is cut.
 func (s *server) readMyAgentRows(
 	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
-) ([]model.MyReplyRow, int, error) {
+) ([]displaymodel.MyReplyRow, int, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	defer rows.Close()
-	read := []model.MyReplyRow{}
+	read := []displaymodel.MyReplyRow{}
 	total := 0
 	var extra []any
 	if counted {
@@ -470,8 +471,8 @@ func (s *server) readMyAgentRows(
 // answers. Its session is named by its id until its reader names it by the title it stamped
 // (delivery.SessionTitle), and its subject and its reply's first line are cut against origins,
 // this server's web origins (refs.FirstLine).
-func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (model.MyReplyRow, error) {
-	row := model.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
+func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displaymodel.MyReplyRow, error) {
+	row := displaymodel.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
 	var session, subject, body string
 	var author []byte
 	var repliedAt time.Time
@@ -480,10 +481,10 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (model.
 		&row.Reply.ID, &author, &body, &row.Reply.CreatedAt,
 		&row.UnreadCount, &row.UnreadReplyIDs,
 	}, extra...)...); err != nil {
-		return model.MyReplyRow{}, fmt.Errorf("scan my agent thread: %w", err)
+		return displaymodel.MyReplyRow{}, fmt.Errorf("scan my agent thread: %w", err)
 	}
 	if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
-		return model.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
+		return displaymodel.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
 	}
 	row.Ref = "/agents/" + session + "/live"
 	row.Subject = refs.FirstLine(subject, origins)

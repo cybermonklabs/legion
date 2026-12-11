@@ -467,8 +467,9 @@ var (
 	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
 	// which /api/v1 answers under the same name, and of the version a Define body names
 	// (definitions.go) in both.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
+	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
+	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 	// WriterInput is a fail-between test hook's {writer} that names no writer the census holds to
 	// the store (failpoint.Writers).
 	WriterInput = both("WRITER_INPUT", http.StatusBadRequest)
@@ -921,9 +922,9 @@ var (
 	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
 	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
 	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
-	LensInput            = v1Only("LENS_INPUT", http.StatusBadRequest)
-	LensKindRequired     = v1Only("LENS_KIND_REQUIRED", http.StatusBadRequest)
-	NodeGone             = v1Only("NODE_GONE", http.StatusConflict)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
 	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)

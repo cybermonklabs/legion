@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,11 +21,11 @@ func TestTheOneReadsAnswerHasTheBytesWriteJSONWritesWhateverItsWorkers(t *testin
 	at := time.Date(2026, 11, 25, 9, 30, 0, 123456789, time.UTC)
 	entry := func(index int) meInboxEntry {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index)
-		row := &model.MyReplyRow{
+		row := &displaymodel.MyReplyRow{
 			ThreadID: id, Kind: "comment", Ref: "/issues/CORE-1/comments/" + id,
 			// A subject the encoder escapes, as it escapes every text of a page.
 			Subject:     fmt.Sprintf("Entry %d <b>&</b> \u2028 \"quoted\"", index),
-			SubjectTree: model.DisplayTree(fmt.Sprintf(`{"type":"doc","content":[{"type":"text","text":"%d"}]}`, index)),
+			SubjectTree: displaymodel.DisplayTree(fmt.Sprintf(`{"type":"doc","content":[{"type":"text","text":"%d"}]}`, index)),
 			Reply:       model.MyReplyReply{ID: id, Kind: "comment", Author: model.Actor{Kind: "user", ID: "carol"}, CreatedAt: at},
 			Unread:      index%2 == 0, UnreadCount: index % 5,
 		}

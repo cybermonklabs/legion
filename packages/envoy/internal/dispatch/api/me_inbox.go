@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -111,7 +112,7 @@ type meInboxRelation struct {
 // meInboxAgent is an Agent row of the page with the conversation it draws: the one-off message the
 // person sent a session, and every reply under it in order, each with its deliveries.
 type meInboxAgent struct {
-	model.MyReplyRow
+	displaymodel.MyReplyRow
 	Conversation messageRead `json:"conversation"`
 }
 
@@ -123,10 +124,10 @@ type meInboxEntry struct {
 	// Moment is when the entry last moved: under a state the time that state's own list orders the
 	// row by (the newest reply somebody else wrote, or the dismissal), and otherwise the newest of
 	// its relations.
-	Moment time.Time         `json:"moment"`
-	Ask    *openAskRow       `json:"ask,omitempty"`
-	Thread *model.MyReplyRow `json:"thread,omitempty"`
-	Agent  *meInboxAgent     `json:"agent,omitempty"`
+	Moment time.Time                `json:"moment"`
+	Ask    *openAskRow              `json:"ask,omitempty"`
+	Thread *displaymodel.MyReplyRow `json:"thread,omitempty"`
+	Agent  *meInboxAgent            `json:"agent,omitempty"`
 }
 
 // meInboxResponse is what GET /api/v1/me/inbox answers.
@@ -703,7 +704,7 @@ type meInboxPage struct {
 	replies   map[string][]model.Comment
 	edits     map[string][]model.AskEdit
 	followers map[string][]model.AskFollower
-	threads   map[string]model.MyReplyRow
+	threads   map[string]displaymodel.MyReplyRow
 	roots     map[string]model.Message
 	chains    map[string][]model.Message
 	titles    map[string]string
@@ -952,7 +953,7 @@ func (read *meInboxRead) assemble(row *meInboxRow) error {
 			return missing("ask")
 		}
 		thread := askThread{
-			Answers:   []model.AskAnswerWithTree{},
+			Answers:   []displaymodel.AskAnswerWithTree{},
 			Followers: append([]model.AskFollower{}, page.followers[row.Node.ID]...),
 		}
 		if reach, held := page.reaches[row.Node.ID]; held {
@@ -996,7 +997,7 @@ func (read *meInboxRead) readPage(types *pgtype.Map, columns *meInboxOnceColumns
 	page := meInboxPage{
 		asks: make(map[string]openAskRow, len(columns.asks)), reaches: make(map[string]askReach, len(columns.reach)),
 		replies: map[string][]model.Comment{}, edits: map[string][]model.AskEdit{}, followers: map[string][]model.AskFollower{},
-		threads: make(map[string]model.MyReplyRow, len(columns.threads)),
+		threads: make(map[string]displaymodel.MyReplyRow, len(columns.threads)),
 		roots:   make(map[string]model.Message, len(columns.roots)),
 		chains:  make(map[string][]model.Message, len(columns.roots)),
 		titles:  make(map[string]string, len(columns.titles)),

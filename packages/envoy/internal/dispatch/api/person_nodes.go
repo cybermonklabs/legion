@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -19,7 +20,7 @@ import (
 
 // personNodeFirstLineRunes is how much of a row's text the page shows: its first line, cut here
 // so the answer carries a line and not a whole comment, by refs.FirstLineWithin, which moves the
-// cut back before a reference that crosses it, except where text.HeadRefs says the cut by length
+// cut back before a reference that crosses it, except where mentions.HeadRefs says the cut by length
 // stands.
 const personNodeFirstLineRunes = 240
 
@@ -49,12 +50,12 @@ type personNode struct {
 	// that sent `Dispatch-Trees: 1`: the page's preview draws the line through the one renderer
 	// every stored text is drawn with. The line is a cut, which no writer stores a tree of, so it
 	// is read where it stands (shapeBuilt), neither asked of the table nor stored in it.
-	FirstLineTree model.DisplayTree `json:"first_line_tree,omitempty"`
+	FirstLineTree displaymodel.DisplayTree `json:"first_line_tree,omitempty"`
 	// TitleTree is FirstLineTree again, under the name the release before answers it by
 	// (title_tree), as Title is FirstLine again: a page of that release draws the row's line from
 	// it under `Dispatch-Trees: 1`. It goes with Title (root-deletes.txt).
 	// kept for one release: person-node-title
-	TitleTree model.DisplayTree `json:"title_tree,omitempty"`
+	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:

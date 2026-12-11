@@ -939,7 +939,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	// A mention is a reference, so who this comment names is in its body (R4): the parties are
 	// read beside any the request's own array carries. The grammar alone answers them
-	// (text.ExtractAt, the reading text.Mentions itself begins with), so this costs no query:
+	// (text.ExtractAt, the reading mentions.Mentions itself begins with), so this costs no query:
 	// a resolver can only add the issue a bare key names and the ask a `#id` names, and rewrite
 	// an ask, comment, message or block id written short, and none of those is a party. A bare
 	// key and a short id do change what a resolving read answers - a `#id` would not, the

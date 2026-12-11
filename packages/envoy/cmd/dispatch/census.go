@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// census is `envoy-dispatch census`, in three forms, each reading DATABASE_URL and each
-// writing nothing:
+// census is `envoy-dispatch census --store`, reading DATABASE_URL and writing nothing:
 //
-//   - with no flag, the pre-deploy migration census (store.Census). A deployment runs it, as a
-//     one-off task under the service's own database credentials, before it rolls the service to
-//     this binary's image.
 //   - `--store`, the node and tuple store held against the tables that project it
 //     (graphcensus.StoreCensus), in both directions and for every kind, refusing a kind it
 //     checked no row of but a tie kind of decisions, readings and asks or a kind of the one inbox
@@ -40,10 +36,7 @@ import (
 //     that refused it for that would refuse it for good, so the flag is the caller's to give.
 //   - `--store --sizing`, that census and the growth pass after it: what the database is
 //     written at, what every table this branch's migrations touch holds now, and where
-//     graph_tuples and graph_nodes reach in a year against pgmigrate.CensusTableLimit. The
-//     growth pass refuses nothing: beside a table at or above that limit, and a store table it
-//     projects past it, it names the migration census's bounded-write rule, the gate a pending
-//     migration that writes rows of such a table meets (pgmigrate.BoundedWriteRows), so this form
+//     graph_tuples and graph_nodes reach in a year. The growth pass refuses nothing, so this form
 //     refuses only where the store census does. The growth pass counts only tables that exist
 //     before this branch's first migration, so it runs on a database the store does not exist in
 //     yet, where the census says so and passes on the growth pass alone; where the store exists
@@ -58,9 +51,9 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 	flags := flag.NewFlagSet("census", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	storeSide := flags.Bool("store", false,
-		"census the node and tuple store against the tables that project it, rather than the pending migrations")
+		"census the graph's node and tuple store against the tables that project it")
 	sizing := flags.Bool("sizing", false,
-		"with --store, add the growth pass: the write rate, each table's size, and a year's projection against the census limit")
+		"with --store, add the growth pass: the write rate, each table's size, and a year's projection")
 	verbose := flags.Bool("verbose", false,
 		"with --store, print one line for each citation the dangling-citation counter counted")
 	deadline := flags.Duration("deadline", graphcensus.DefaultStoreCensusDeadline,
@@ -82,10 +75,8 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		fmt.Fprintln(errOut, "census: --verbose lists the citations the store census counts; run it as `census --store --verbose`")
 		return 2
 	}
-	deadlineGiven := false
-	flags.Visit(func(f *flag.Flag) { deadlineGiven = deadlineGiven || f.Name == "deadline" })
-	if (*bothReleases || deadlineGiven) && !*storeSide {
-		fmt.Fprintln(errOut, "census: --deadline and --both-releases are the store census's; run them as `census --store --deadline 10m --both-releases`")
+	if !*storeSide {
+		fmt.Fprintln(errOut, "census: the pre-deploy migration census was removed. --store is the graph store census")
 		return 2
 	}
 	if *deadline <= 0 {
@@ -96,19 +87,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		fmt.Fprintln(errOut, "census: DATABASE_URL is required")
 		return 2
 	}
-	if *storeSide {
-		return storeCensus(ctx, databaseURL, storeCensusOptions{sizing: *sizing, verbose: *verbose, deadline: *deadline, bothReleases: *bothReleases}, out, errOut)
-	}
-	report, err := store.Census(ctx, databaseURL)
-	if err != nil {
-		writeCensusFailure(errOut, err)
-		return 2
-	}
-	report.Write(out)
-	if report.Refused() {
-		return 1
-	}
-	return 0
+	return storeCensus(ctx, databaseURL, storeCensusOptions{sizing: *sizing, verbose: *verbose, deadline: *deadline, bothReleases: *bothReleases}, out, errOut)
 }
 
 // storeCensusOptions are `census --store`'s flags: the growth pass, the citation lines, the
@@ -120,8 +99,7 @@ type storeCensusOptions struct {
 }
 
 // storeCensus runs `census --store`: it migrates nothing and writes nothing, reading one
-// read-only snapshot of its own within options.deadline, so a deployment can take it before it
-// rolls, exactly as it takes the migration census. options.verbose prints each citation the
+// read-only snapshot of its own within options.deadline. options.verbose prints each citation the
 // dangling-citation counter counted, whose returning set holds the returns the restore makes,
 // judged by the restore's own test of a person's removal (docs.ReturnDeclined), which graphcensus
 // cannot read itself. Beside the store's lines it prints what the decisions step's third phase
