@@ -697,3 +697,49 @@ test("the comparison fixtures hold every case's, shape's and context's control a
     { blockSchema: serverBlockSchema }
   );
 });
+
+// The comparison fixture span-escape-space-start is one document: the paragraph `  Zed` unmarked,
+// then under each span mark in the fixture's order. Both writers write the whole document, and the
+// engine reads each paragraph back as the case space-start gives it: the unmarked one as `  Zed`,
+// and each marked one as both spaces unmarked, which Milkdown moved out of the span, then `Zed`
+// under the span's mark with every attribute.
+test("span-space whole document: headless and live keep each paragraph's two spaces and each span's mark on Zed", async () => {
+  const row = fixture.cases.find((item) => item.name === "space-start");
+  const entry = fixture.comparisonFixtures.find((item) => item.name === "span-escape-space-start");
+  if (row === undefined || entry === undefined) {
+    throw new Error("no case space-start or comparison fixture span-escape-space-start");
+  }
+  const paragraphs = [paragraph(row), ...fixture.marks.map((mark) => paragraph(row, mark))];
+  const labels = ["unmarked", ...fixture.marks.map((mark) => mark.mark)];
+  expect(entry.pm_json.content).toHaveLength(paragraphs.length);
+  entry.pm_json.content?.forEach((block, index) => {
+    expect(runs(documentFromJSON(engine.schema, document(block))), labels[index]).toEqual(
+      runs(documentFromJSON(engine.schema, document(paragraphs[index])))
+    );
+  });
+  const want = [
+    expected(row.unmarkedReading),
+    ...fixture.marks.map((mark) => expected(row.reading, [mark])),
+  ];
+  // The engine reads back each paragraph that writer wrote as want gives it; runs reads a
+  // document of one paragraph, so each paragraph is compared as a document of its own.
+  const readsBack = (writer: string, written: string) => {
+    const back = engine.parseMarkdown(written);
+    expect(back.childCount, writer).toBe(want.length);
+    back.forEach((block, _offset, index) => {
+      const label = `${writer}/${labels[index]}`;
+      expect(runs(back.type.create(null, block)), label).toEqual(want[index]);
+    });
+  };
+  const headless = engine.serializeMarkdown(documentFromJSON(engine.schema, entry.pm_json));
+  expect(headless).toBe(entry.rendered_by_milkdown);
+  readsBack("headless", headless);
+  await withMarksEditor(
+    "",
+    ({ handle }) => {
+      handle.setDocumentJSON(entry.pm_json);
+      readsBack("live", handle.getMarkdown());
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
