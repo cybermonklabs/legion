@@ -1,8 +1,8 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { waitFor, within } from "@testing-library/react";
+import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -223,14 +223,78 @@ test("Ask back is the split button's menu item, and a question-shaped answer off
   }
 });
 
+// The choice a question-shaped answer offers is the form's, which outlives the body that drew it:
+// an ask closed and reopened elsewhere draws it again. Ask back instead takes the focus for the
+// reader's own submit, once: drawn again after the close took away the reader's control or Ask
+// back instead itself, the focus on the body, it takes none, whether or not the reader acted
+// meanwhile. The module doc of `components/focus-place.ts` states the rule.
+test.each(["after the reader acted elsewhere", "with no act of the reader's since"] as const)(
+  "Ask back instead drawn again for the kept choice, %s, takes no focus",
+  async (since) => {
+    const user = userEvent.setup();
+    const draft = "Can we try the smaller batch first?";
+    const open = openAsk();
+    const withdrawn = openAsk({
+      resolution: {
+        actor: { id: "bob", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "withdrawn",
+        reason: "Withdrawn by the close of CORE-1.",
+      },
+      state: "resolved",
+    });
+    const held: { reopen?: (isOpen: boolean) => void } = {};
+    function Reopened(): ReactNode {
+      const [isOpen, setOpen] = useState(true);
+      held.reopen = setOpen;
+      return (
+        <>
+          {/* The page's own control, which the close takes away, as it takes Edit title. */}
+          {isOpen ? <button type="button">Edit title</button> : null}
+          <Body ask={isOpen ? open : withdrawn} />
+        </>
+      );
+    }
+    const view = draw(<Reopened />);
+    try {
+      const page = within(view.container);
+      await user.click(await page.findByRole("textbox", { name: "Your answer" }));
+      await user.paste(draft);
+      await user.click(page.getByRole("button", { name: "Answer" }));
+      const offered = await page.findByRole("button", { name: "Ask back instead" });
+      expect(offered, "the reader's own submit gave Ask back instead no focus").toHaveFocus();
+
+      if (since === "after the reader acted elsewhere") {
+        await user.click(page.getByRole("button", { name: "Edit title" }));
+      }
+      act(() => held.reopen?.(false));
+      expect(page.queryByRole("button", { name: "Ask back instead" })).toBe(null);
+      expect(document.activeElement, "the close did not leave the focus on the body").toBe(
+        document.body
+      );
+
+      act(() => held.reopen?.(true));
+      await page.findByRole("button", { name: "Ask back instead" });
+      expect(page.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" }).value).toBe(
+        draft
+      );
+      expect(document.activeElement, "Ask back instead drawn again took the focus").toBe(
+        document.body
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("an approval request draws its mark, its document, Approve and Request changes, and the approval it follows with Show diff", async () => {
   const view = draw(<Body ask={approvalAsk()} kindWords />);
   try {
     const body = within(bodyOf(view.container));
     expect(body.getByText("Approval requested")).toBeTruthy();
     expect(body.getByRole("link", { name: /spec\.md/ })).toBeTruthy();
-    expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
-    expect(await body.findByRole("radio", { name: "Request changes" })).toBeTruthy();
+    expect(await body.findByRole("button", { name: "Approve", exact: true })).toBeTruthy();
+    expect(await body.findByRole("button", { name: "Request changes", exact: true })).toBeTruthy();
     expect(body.queryByRole("radio", { name: "Other" })).toBe(null);
     const line = body.getByText(/^Approved at version 11 on/);
     expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice");
@@ -475,7 +539,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("a rewrite's badge stands under the first line's end, outside it, so it takes no width from the words", async () => {
+test("a rewrite's badge stands in the shared byline after the time", async () => {
   const rewritten = openAsk({
     rewrite: {
       at: "2026-10-08T00:05:00Z",
@@ -484,16 +548,19 @@ test("a rewrite's badge stands under the first line's end, outside it, so it tak
       state: "rewritten",
     },
   });
-  const card = draw(<Body ask={rewritten} />);
+  const card = draw(<Body ask={rewritten} framed />);
   try {
     const body = bodyOf(card.container);
     const badge = await within(body).findByRole("button", { name: "Rewritten" });
-    const end = within(body).getByText("question", { exact: true }).parentElement;
-    if (end === null) throw new Error("the kind stands in no line");
-    // Not inside the header line, whose width it would take, but on its own row under it.
-    expect(end.contains(badge)).toBe(false);
-    expect(end.parentElement?.contains(badge)).toBe(true);
-    expect(precedes(end, badge)).toBe(true);
+    const byline = body.querySelector("[data-ask-byline]");
+    if (byline === null) throw new Error("the body draws no byline");
+    const group = byline.querySelector("[data-byline-time-badge]");
+    if (group === null) throw new Error("the byline draws no time and badge group");
+    const time = group.querySelector("time");
+    if (time === null) throw new Error("the group draws no time");
+    expect(byline.contains(badge)).toBe(true);
+    expect(group.contains(badge)).toBe(true);
+    expect(precedes(time, badge)).toBe(true);
   } finally {
     card.unmount();
   }
@@ -503,7 +570,7 @@ test("inside NoTooltips no time carries a title", async () => {
   const outside = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(outside.container);
-    await within(body).findByRole("radio", { name: "Approve" });
+    await within(body).findByRole("button", { name: "Approve", exact: true });
     const times = [...body.querySelectorAll("time")];
     // The first line's time, and the earlier approval's.
     expect(times).toHaveLength(2);
@@ -518,7 +585,7 @@ test("inside NoTooltips no time carries a title", async () => {
   );
   try {
     const body = bodyOf(inside.container);
-    await within(body).findByRole("radio", { name: "Approve" });
+    await within(body).findByRole("button", { name: "Approve", exact: true });
     const times = [...body.querySelectorAll("time")];
     expect(times).toHaveLength(2);
     for (const time of times) expect(time.hasAttribute("title")).toBe(false);
@@ -537,7 +604,7 @@ test("the ask body sends no request", async () => {
   );
   try {
     const body = within(bodyOf(view.container));
-    expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
+    expect(await body.findByRole("button", { name: "Approve", exact: true })).toBeTruthy();
     expect(body.getByRole("textbox", { name: "Reason" })).toBeTruthy();
     expect(body.getByRole("button", { name: "More actions" })).toBeTruthy();
     // Every read the body could start has had its chance to.

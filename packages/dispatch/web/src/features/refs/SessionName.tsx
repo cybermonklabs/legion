@@ -612,7 +612,14 @@ export function SessionAgentName({
     >
       {markAfterName ? null : mark}
       {named}
-      {fallbackMark === undefined || attribution === "" ? (
+      {variant.kind === "control" && attribution !== "" ? (
+        <span
+          data-agent-attribution=""
+          {...(fallbackMark === undefined ? undefined : page?.authorText)}
+        >
+          {attribution}
+        </span>
+      ) : fallbackMark === undefined || attribution === "" ? (
         attribution
       ) : (
         <span {...page?.authorText}>{attribution}</span>

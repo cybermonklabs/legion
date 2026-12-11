@@ -418,6 +418,10 @@ block is in. The drawer draws the card in the ask's own row.
 The ask leaves the Inbox once your answer is saved. Its question, options, and your answer stay on
 the issue's Conversation tab.
 
+The rewrite badge follows the time in the byline. The whole byline stays on one line when it
+fits; otherwise its words wrap under the name, with the time and badge together. A rewrite
+starting, failing or finishing does not move the question.
+
 If the agent edits the question while you are answering, the card loads the new wording, keeps your
 text, and clears your pick. Pick again so your answer matches the question you read. If someone
 answered or closed the ask before you, the card says so and offers no retry.
@@ -447,7 +451,7 @@ Inside the answer box they type text.
 
 **Rewrite** asks Dispatch to write an open question again, for you, from what Dispatch holds on its issue.
 When the session that asked has not ended and its host takes side questions, Dispatch first asks it one side question and waits up to a minute for the answer.
-A badge under who asked reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
+A badge after the time in the card header reads **Rewriting…** while Dispatch works, then **Rewritten** once the new wording is in place.
 Press the badge, or `w`, to see the agent's own wording in place; the badge then reads **Original**, and a second press shows the rewrite again.
 
 Dispatch keeps the agent's wording whenever a rewrite would lose what the question needs: its options, their order, a link, a picture or more than two thirds of its words.

@@ -13,8 +13,9 @@
  * says "(M new)" where some of them are unread. The folded set is always the oldest stretch of the
  * thread. **Oldest first** draws the fold control under the root, then the replies oldest first,
  * then the reply box; **Newest first** draws the reply box under the root, then the replies
- * newest first, then the fold control. Either way the reply box - and an ask's options and
- * answer box - sits at the end of the chosen order, next to the newest message.
+ * newest first, then the fold control. Either way the reply box and an ask's answer box sit next
+ * to the newest message. The root comes first: an ask's question and options precede its thread
+ * and answer box in both orders.
  *
  * Which replies are unread is the other half of that rule, and `unreadWrites` below is the one
  * place it is written: both are pure, so neither reads anything of its own - a surface hands in
@@ -43,7 +44,7 @@ export function earlierRepliesLabel(count: number, unread = 0): string {
   return unread === 0 ? label : `${label} (${unread} new)`;
 }
 
-/** Whether the reply box - and an ask's options and answer box - sits above the replies rather
+/** Whether the reply box - or an ask's answer box - sits above the replies rather
  *  than below them. The box sits next to the newest message, so **Newest first** puts it under
  *  the root and **Oldest first** at the end; the fold control takes the other end. A surface
  *  that draws no replies of its own, and so calls no `threadLayout`, reads it here. */

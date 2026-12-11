@@ -530,10 +530,12 @@ function landAfterOwnSend(
 
 /** A form owns its descendants and controls naming it from the thread's separate control line. */
 export function formOwnsControl(form: HTMLElement, control: Element | null): boolean {
-  return (
-    control !== null &&
-    (form.contains(control) || (form.id !== "" && control.getAttribute("form") === form.id))
-  );
+  if (control === null) return false;
+  if (form.contains(control)) return true;
+  if (form.id === "") return false;
+  if (control.closest("[form]")?.getAttribute("form") === form.id) return true;
+  const input = control.closest("label")?.control;
+  return input != null && (form.contains(input) || input.getAttribute("form") === form.id);
 }
 
 /** The ref detaches before the form disappears. Changing callbacks must not detach it. */

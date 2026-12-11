@@ -123,9 +123,8 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  The words are the rendered text (`innerText`), so a word the place leaves out, or hides, is
  *  missing here whatever its attributes say.
  *
- *  The byline says its time in its long form at every width (the design's Part 2, 9.2 row 4),
- *  so the places compare the instant, and each time's drawn words are checked here as one
- *  reported check each: they are `relativeTimeLabel` of that instant, at the page's own clock. */
+ *  Compare each instant across surfaces. A tooltip-enabled byline shortens its age below
+ * 32rem; NoTooltips keeps the long value. Each drawn label is checked against the page's clock. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the card is drawn, and the read returns that clock beside them.
@@ -154,10 +153,12 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
       heads.map((head) => head.querySelector<HTMLElement>("[data-ask-kind]")?.dataset.askKind)
     );
     held.state = wordsOf(heads, "[data-ask-urgency], [data-ask-state]");
-    held.asker = wordsOf(bylines, "[data-one-line-name]");
+    held.asker = wordsOf(bylines, "[data-ask-asker-name]");
     const times = bylines.flatMap((byline) => {
       const time = byline.querySelector("time");
-      return time === null ? [] : [{ at: time.dateTime, text: time.innerText }];
+      if (time === null) return [];
+      const short = time.querySelector('[data-time-form="short"]');
+      return [{ at: time.dateTime, text: time.innerText, short: short !== null && shown(short) }];
     });
     held.at = joined(times.map((time) => time.at));
     const quote = node.querySelector("blockquote");
@@ -165,10 +166,10 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
     // Run in the page by `evaluate`: the page's own clock, which each time's words were read at.
     return { held, now: Date.now(), times };
   });
-  for (const { at, text } of times) {
+  for (const { at, text, short } of times) {
     expect
-      .soft(text.trim(), `the time of ${at} says its long form`)
-      .toBe(relativeTimeLabel(new Date(at), now));
+      .soft(text.trim(), `the time of ${at} says its ${short ? "short" : "long"} form`)
+      .toBe(relativeTimeLabel(new Date(at), now, short ? "short" : "long"));
   }
   return held;
 }

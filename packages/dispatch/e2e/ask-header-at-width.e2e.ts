@@ -15,7 +15,13 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
+import {
+  drawnField,
+  expectNarrowCard,
+  firstLine,
+  lastLine,
+  readAtHostWidth,
+} from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
   ASK_BODY_WIDE,
@@ -41,11 +47,9 @@ import { asUser } from "./users";
  * read through the same reader (`readHeader`, `e2e/ask-header-reader.ts`, which holds what every
  * header row of both files reads with and no row) a sweep reads each of its widths with: the Inbox
  * card at 1280 px, the margin card beside a 1280 px document, the Inbox card on an iPhone 13, a
- * closed issue's answered block at 1280, 1024, 768 and 390 px, and that block's own card in the
- * Inbox's narrowest reading pane, where the pane draws the ask as the one card and the block's
- * header is no part of it. Each holds there the seven assertions that file's head names, and what
- * that width draws: the layout the row's width picks, the line each part stands on, and the
- * block's height against `main`'s. The one row that reads no header, "on a phone the empty
+ * closed issue's answered block at 1280, 1024, 768 and 390 px, and its shared card in the
+ * Inbox's narrowest reading pane. Each holds the shared geometry and ordered-group checks,
+ * and the host's line placement and block height. The one row that reads no header, "on a phone the empty
  * Request changes reason box and the empty answer box are each two of their lines tall", reads
  * the content height of the empty reason box, which the issue page's sidebar opens, and of the
  * empty answer box in the Inbox, on an iPhone 13, against two of each box's lines. What the rows
@@ -340,14 +344,17 @@ async function expectTurnLine(
   }
 }
 
-/** Reads the framed byline at its actual host width; copies belong to the head's menu. */
-async function cardLine(card: Locator) {
+/** Reads the shared byline at its host width; the head's menu owns the copy control. */
+async function cardLine(card: Locator, name: string) {
   const viewport = card.page().viewportSize();
   if (viewport === null) throw new Error("the page has no viewport");
   const reading = await readAtHostWidth(card.locator("[data-ask-byline]").first(), CARD_BYLINE);
   const asker = drawnField(reading, "asker");
   if (reading.row === null) {
     throw new Error(`the card draws no byline: ${reading.failures.join("; ")}`);
+  }
+  if (reading.width < ASK_BODY_WIDE) {
+    expectNarrowCard(reading, name);
   }
   return {
     askerWhole: asker.drawn >= asker.whole - 0.5,
@@ -378,7 +385,7 @@ test("the Inbox card's copy control is in its head's menu and its byline stands 
       const { ask, name } = entry;
       const card = await askCard(page, ask.id);
       await expectTurnLine(card, entry);
-      const line = await cardLine(card);
+      const line = await cardLine(card, name);
       expect(line.failures, `${name}: the Inbox card's byline at its own width`).toEqual([]);
       await copyControlInMenu(card, `${name}: the copy control is in the head's menu`);
     }
@@ -400,7 +407,7 @@ test("the margin card's copy control is in its head's menu and its byline stands
       const { ask, name } = entry;
       const card = marginCard(page, ask.id);
       await expectTurnLine(card, entry);
-      const line = await cardLine(card);
+      const line = await cardLine(card, name);
       expect(line.failures, `${name}: the margin card's byline at its own width`).toEqual([]);
       // The viewport check does not pick that layout; it says this row reads the margin as a
       // desktop reader does, at `md` or wider.
@@ -441,7 +448,7 @@ test("on a phone the Inbox card's copy control is in its head's menu, the asker'
       const { ask, asker: author, name } = entry;
       const card = await askCard(page, ask.id);
       await expectTurnLine(card, entry);
-      const line = await cardLine(card);
+      const line = await cardLine(card, name);
       expect(line.failures, `${name}: the phone card's byline at its own width`).toEqual([]);
       expect(line.viewport, `${name}: the viewport is under md`).toBeLessThan(768);
       const { body, designed } = await cardBodyWidths(card, CARD_INSET.phone);
@@ -450,12 +457,10 @@ test("on a phone the Inbox card's copy control is in its head's menu, the asker'
         `${name}: the phone card's body is ${body} px, its designed content width ${designed} px`
       ).toBeLessThanOrEqual(1);
       await copyControlInMenu(card, `${name}: the copy control is in the head's menu`);
-      await expect(card.locator("[data-ask-byline] [data-one-line-name]")).toContainText(
+      await expect(card.locator("[data-ask-byline] [data-ask-asker-name]")).toContainText(
         author.title
       );
-      // A name that fits its line is drawn whole. The agent's own title does not fit a phone's
-      // line beside the time, so it is cut there, and its tooltip holds it whole.
-      if (author === ledger) continue;
+      // Wrapping keeps even the long agent title whole; no tooltip replaces visible text.
       expect(line.askerWhole, `${name}: the asker's name is not cut short`).toBe(true);
     }
     // The answer box draws two of its lines, its placeholder's two at a phone's width: the touch

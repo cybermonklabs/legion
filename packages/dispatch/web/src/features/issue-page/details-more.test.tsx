@@ -11,8 +11,8 @@ import {
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useState } from "react";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -50,25 +50,41 @@ import type {
   MessageRead,
   StepRecord,
   UserState,
+  Subscriber,
 } from "../../api/types";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { ISSUE_SIDEBAR_ATTRIBUTE, SidebarRow } from "../issue/IssueSidebar";
 import { CollaboratorsValue } from "../issue/IssueSidebarGroups";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import {
+  DESKTOP_WIDTH,
+  PHONE_WIDTH,
+  stubViewport,
+} from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { focusPageMain } from "../shell/roving";
+import { dialogOpen } from "../shell/useDialog";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { DetailsFocusedNode, DetailsHistory } from "./details-more";
+import { HeaderFollowing } from "./HeaderFollowing";
+import { useIssueSubscribers } from "./useIssueSubscribers";
 import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
 import { arriveInHistoryLog } from "./history-log-fixture";
+import { IssueIdentityRow } from "./IssueIdentityRow";
 import { presetPath } from "./issue-address";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  type MarginDrawer,
+  MarginSlotProvider,
+  useMarginDrawer,
+} from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { OutlineWriterProvider } from "./outline-writer";
@@ -84,6 +100,7 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { PAGE_SIZE, SHOW_MORE } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 
@@ -342,6 +359,68 @@ function readTo(seq: number): UserState {
   return { [KEY]: { dismissed: [], last_read_seq: seq, pinned: false, seq: 0 } };
 }
 
+// Agents following in the approved header replaced the retired Details Subscribers row.
+test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const subscriber: Subscriber = {
+    last_seen: Date.parse("2026-11-15T10:00:00Z"),
+    live: false, removable: true, session_id: "planner", title: "Planner",
+    topics: [`dispatch.issue.${KEY}`],
+  };
+  let subscribed = [
+    subscriber,
+    { ...subscriber, session_id: "tester", title: "Tester" },
+    { ...subscriber, session_id: "reviewer", title: "Reviewer" },
+  ];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => subscribed);
+  const written = Promise.withResolvers<void>();
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      await written.promise;
+      subscribed = subscribed.filter((one) => one.session_id !== session);
+    }
+  );
+  function FollowingAgents(): ReactNode {
+    const header = useRef<HTMLDivElement>(null);
+    const subscribers = useIssueSubscribers(KEY);
+    return (
+      <div ref={header}>
+        <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project={issue.project} />
+        <HeaderFollowing header={header} issueKey={KEY} subscribers={subscribers} />
+      </div>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <QueryClientProvider client={readsHeld()}><FollowingAgents /></QueryClientProvider>
+    </MemoryRouter>
+  );
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.textContent = "Elsewhere";
+  try {
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Unsubscribe" })).toHaveLength(3));
+    const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    if (testerOff === undefined || reviewerOff === undefined) throw new Error("Unsubscribe controls are missing");
+    await userEvent.click(testerOff);
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt));
+    expect(document.activeElement, "Confirm did not return the tester's focus").toBe(testerOff);
+    act(() => elsewhere.focus());
+    act(() => elsewhere.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { written.resolve(); await written.promise; });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Unsubscribe" })).toHaveLength(2));
+    expect(testerOff.isConnected).toBe(false);
+    expect(reviewerOff.isConnected).toBe(true);
+    await nextFrame();
+    expect(document.activeElement, "the late Unsubscribe reclaimed body focus").toBe(document.body);
+  } finally {
+    written.resolve();
+    elsewhere.remove();
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
 // Under "The row you are on", the facts of the row the reader is on: its kind, its state where
 // its kind has one, and who wrote it. They draw no line of its text, since the row beside them
 // draws it whole.
@@ -502,7 +581,12 @@ function FactsInDrawer({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   hold.open = setOpen;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
     <MarginSlotProvider drawer={drawer}>
       <FocusedNodeProvider>
@@ -1397,8 +1481,14 @@ function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDet
   hold.open = setOpen;
   hold.navigate = useNavigate();
   hold.read = setState;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
+    <FollowingReaderActsProvider>
     <MarginSlotProvider drawer={drawer}>
       {/* The line the page folds the sidebar to from 761 to 1279 px
           (`issue/IssueSidebar.tsx`'s `SidebarFold`), which is what an address of the history
@@ -1418,6 +1508,7 @@ function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDet
         <DetailsHistory issue={of} state={state} />
       </div>
     </MarginSlotProvider>
+    </FollowingReaderActsProvider>
   );
 }
 
@@ -2591,19 +2682,47 @@ const SIDEBAR_ROW_ATTRIBUTE = "data-sidebar-row";
 /** What opens and shuts Details around the People rows, and takes the page to another address:
  *  the test's hold on `PeopleInDrawer`. */
 interface PeopleHold {
+  draw?: () => void;
   navigate?: NavigateFunction;
   open?: (open: boolean) => void;
+}
+
+
+/** The app's page-change effect, after its cached child's effects in the same commit. */
+function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => focusPageMain(main.current), []);
+  return (
+    <main ref={main} tabIndex={-1}>
+      {children}
+    </main>
+  );
 }
 
 /** Details as the new page draws it around its People rows: a drawer, shut, fixed over the page as
  *  `Margin.tsx` fixes it, whose box scrolls what Details holds - a row above the People rows, the
  *  People rows, a row below them, and the history, which an address that opens Details waits for.
  *  `of` is the issue. */
-function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): ReactNode {
+function PeopleInDrawer({
+  hold,
+  of,
+  waiting = false,
+}: {
+  hold: PeopleHold;
+  of: IssueDetails;
+  waiting?: boolean;
+}): ReactNode {
+  const [drawn, setDrawn] = useState(!waiting);
+  hold.draw = () => setDrawn(true);
   const [open, setOpen] = useState(false);
   hold.open = setOpen;
   hold.navigate = useNavigate();
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
     <MarginSlotProvider drawer={drawer}>
       <IssueScope />
@@ -2636,11 +2755,13 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
             <div data-testid="row-above" />
             {/* The sidebar's Collaborators row, which `t o` and its address land on: a value
                 with "Count them" (the design's 11.2), where the panel drew a list. */}
+            {drawn ? (
             <SidebarRow label="Collaborators">
               <CollaboratorsValue issueKey={of.key} openAtAddress />
             </SidebarRow>
+            ) : null}
             <div data-testid="row-below" />
-            <DetailsHistory issue={of} state={READ_THROUGH_TWO} />
+            {drawn ? <DetailsHistory issue={of} state={READ_THROUGH_TWO} /> : null}
           </div>
         </div>
       </aside>
@@ -2666,6 +2787,10 @@ interface DetailsDrawn {
   log?: Promise<DispatchEvent[]>;
   /** The answer to each read of a next page of the log, which Show more sends. */
   older?: () => Promise<DispatchEvent[]>;
+  /** Places the app's own main focus after the cached child's address effect. */
+  pageMain?: boolean;
+  /** Holds the issue's panel back until `hold.draw`, while the following's watch is live. */
+  waiting?: boolean;
 }
 
 /** Waits `count` frames of the page. */
@@ -2683,8 +2808,9 @@ async function nextFrames(count: number): Promise<void> {
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
  * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
- * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
- * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
+ * the page names what is drawn there (`elementFromPoint` and `elementsFromPoint`). The drawer is
+ * fixed, so a placing in view scrolls the box and stops there, never the page
+ * (`readers-place.ts`'s `placeInView`).
  * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
  * `grow` sets a row's height, by its `data-testid` or its `data-sidebar-row`, or an entry's by
  * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
@@ -2818,15 +2944,18 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }
     return box;
   });
-  // A chord's first key draws the chord indicator, a float of the foot (`ChordIndicator`,
-  // `useFootInset`), and while it floats the foot's pass asks what stands under it by
-  // `document.elementsFromPoint` (`clearScrollers`), which happy-dom lacks. The indicator floats
-  // at the window's right (`right-4`), and this layout's box is 100 px wide at its left, so
-  // nothing of the layout stands under the float. `restore` puts back the document's own
-  // descriptor, where it had one, after the page is unmounted, so no pass is asked for once this
-  // has gone.
-  const ownHitTest = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
-  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+  // The foot's float pass reads the content under each point from this clipped row geometry.
+  const hitStack = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: (x: number, y: number): Element[] => {
+      const elements: Element[] = [];
+      for (let hit = document.elementFromPoint(x, y); hit !== null; hit = hit.parentElement) {
+        elements.push(hit);
+      }
+      return elements;
+    },
+  });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
   const anchoredOn = (parent: Element): Element | null => {
@@ -2861,11 +2990,20 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }),
   ];
   const hold: PeopleHold = {};
+  const content = (
+    <PeopleInDrawer
+      hold={hold}
+      of={drawn.issue ?? issue}
+      waiting={drawn.waiting === true}
+    />
+  );
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={drawn.client ?? readsHeld()}>
         <KeymapProvider>
-          <PeopleInDrawer hold={hold} of={drawn.issue ?? issue} />
+          <FollowingReaderActsProvider>
+            {drawn.pageMain ? <PageChangeMain>{content}</PageChangeMain> : content}
+          </FollowingReaderActsProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -2972,11 +3110,11 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     },
     restore(): void {
       view.unmount();
-      if (ownHitTest === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
-      else Object.defineProperty(document, "elementsFromPoint", ownHitTest);
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
+      if (hitStack === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
+      else Object.defineProperty(document, "elementsFromPoint", hitStack);
       heldNow?.mockRestore();
       for (const read of reads) read.mockRestore();
     },
@@ -3907,3 +4045,349 @@ test("after t o and the pointer resting on an entry of the history, the reader's
     page.restore();
   }
 });
+
+for (const chord of ["tv", "to"] as const) {
+  test.each(["reader act", "unrelated focus loss"] as const)(
+    `the delayed ${chord} landing yields after a %s`,
+    async (after) => {
+      const page = drawPeopleInDrawer(`/issues/${KEY}`);
+      const controls = render(
+        <div>
+          <button type="button">Chord source</button>
+          <button type="button">Elsewhere</button>
+        </div>
+      );
+      let frames: HeldFrames | undefined;
+      try {
+        act(() => page.hold.open?.(true));
+        await waitFor(() => expect(page.box.querySelector(HISTORY_BLOCK)).not.toBeNull());
+        await nextFrames(2);
+        const source = controls.getByRole("button", { name: "Chord source" });
+        act(() => source.focus());
+        frames = framesByHand();
+        await userEvent.keyboard(chord);
+        expect(frames.asked().length, "the chord queued no landing").toBeGreaterThan(0);
+        if (chord === "to") await frames.run();
+        if (after === "reader act") {
+          act(() => window.dispatchEvent(new WheelEvent("wheel")));
+        } else {
+          const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+          act(() => elsewhere.focus());
+          expect(elsewhere).toHaveFocus();
+          elsewhere.remove();
+          expect(document.body).toHaveFocus();
+        }
+        const before = page.box.scrollTop;
+        for (let frame = 0; frame < 25; frame += 1) await frames.run();
+        expect(document.activeElement, `the expired ${chord} landing took the focus`).toBe(
+          after === "reader act" ? source : document.body
+        );
+        expect(page.box.scrollTop, `the expired ${chord} landing scrolled Details`).toBe(before);
+      } finally {
+        page.restore();
+        controls.unmount();
+        frames?.restore();
+      }
+    }
+  );
+}
+
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a collaborators address held before its panel draws yields after a %s and still expands Collaborators",
+  async (after) => {
+    const controls = render(
+      <div>
+        <button type="button">Address source</button>
+        <button type="button">Elsewhere</button>
+      </div>
+    );
+    const source = controls.getByRole("button", { name: "Address source" });
+    act(() => source.focus());
+    const frames = framesByHand();
+    const page = drawPeopleInDrawer(`/issues/${KEY}/collaborators`, { waiting: true });
+    try {
+      expect(page.box.querySelector('[data-details-row="collaborators"]')).toBeNull();
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else {
+        const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        elsewhere.remove();
+        expect(document.body).toHaveFocus();
+      }
+      act(() => page.hold.draw?.());
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-expanded", "true"));
+      for (let frame = 0; frame < 25; frame += 1) await frames.run();
+      expect(page.box.closest("aside")).not.toHaveAttribute("hidden");
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(document.activeElement, "the expired collaborators address took the focus").toBe(
+        after === "reader act" ? source : document.body
+      );
+    } finally {
+      page.restore();
+      controls.unmount();
+      frames.restore();
+    }
+  }
+);
+
+/** A deferred target in the approved inline sidebar, not the retired property modal. */
+function drawPendingSidebar(path: string, width = DESKTOP_WIDTH) {
+  const viewport = stubViewport(width);
+  const controls = render(
+    <div>
+      <button type="button">Address source</button>
+      <button type="button">Reader's next place</button>
+    </div>
+  );
+  const source = controls.getByRole("button", { name: "Address source" });
+  const reader = controls.getByRole("button", { name: "Reader's next place" });
+  act(() => source.focus());
+  const moves: Element[] = [];
+  const focused = (event: Event) => {
+    if (event.target instanceof Element) moves.push(event.target);
+  };
+  document.addEventListener("focusin", focused, true);
+  const page = drawPeopleInDrawer(path, { waiting: true });
+  const sidebar = page.box.closest("aside");
+  if (sidebar === null) throw new Error("the fixture drew no sidebar");
+  act(() => page.hold.open?.(true));
+  return {
+    ...page, moves, reader, sidebar, source,
+    fold: screen.getByRole("button", { name: "People · History" }),
+    restore(): void {
+      page.restore();
+      controls.unmount();
+      document.removeEventListener("focusin", focused, true);
+      viewport();
+    },
+  };
+}
+
+test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
+  "the address's sidebar landing respects a %s before the issue read answers",
+  async (after) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`);
+    try {
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else if (after === "unrelated focus loss") {
+        act(() => page.reader.focus());
+        page.reader.remove();
+        expect(document.body).toHaveFocus();
+      }
+      act(() => page.hold.draw?.());
+      await nextFrames(3);
+      expect(document.activeElement, "the sidebar ignored the original address watch").toBe(
+        after === "no later act" ? page.control() : after === "reader act" ? page.source : document.body
+      );
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(dialogOpen()).toBe(false);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("a pending collaborators reveal from an unmounted page cannot reopen the next sidebar fold or its Collaborators", async () => {
+  const controls = render(<button type="button">Reader's next place</button>);
+  const source = controls.getByRole("button", { name: "Reader's next place" });
+  act(() => source.focus());
+  const frames = framesByHand();
+  const client = readsHeld();
+  const hold: { navigate?: NavigateFunction } = {};
+  function Page(): ReactNode {
+    const { pathname } = useLocation();
+    hold.navigate = useNavigate();
+    const [open, setOpen] = useState(true);
+    return pathname.endsWith("/collaborators") ? (
+      <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
+    ) : (
+      <>
+        <div data-sidebar-fold={open ? "open" : "folded"}>
+          <button aria-controls="next-sidebar" aria-expanded={open} onClick={() => setOpen(!open)} type="button">
+            People · History
+          </button>
+        </div>
+        <aside hidden={!open} id="next-sidebar" {...{ [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}>
+          <SidebarRow label="Collaborators"><CollaboratorsValue issueKey={KEY} openAtAddress /></SidebarRow>
+        </aside>
+      </>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}/collaborators`]}>
+      <QueryClientProvider client={client}>
+        <FollowingReaderActsProvider><Page /></FollowingReaderActsProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(frames.asked().length, "the first address queued no reveal").toBeGreaterThan(0);
+    act(() => hold.navigate?.(`/issues/${KEY}`));
+    const fold = view.getByRole("button", { name: "People · History" });
+    await userEvent.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    act(() => source.focus());
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(source).toHaveFocus();
+    expect(fold, "the unmounted address reopened the next fold").toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(fold);
+    const target = view.getByRole("button", { name: "Count them" });
+    expect(target, "the unmounted address expanded the next Collaborators").toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+    controls.unmount();
+    client.clear();
+    frames.restore();
+  }
+});
+
+for (const address of ["collaborators", "activity"] as const) {
+  test.each(["reader's Tab", "reader stays"] as const)(
+    `the phone /${address} address respects the %s before its issue read answers`,
+    async (after) => {
+      const page = drawPendingSidebar(`/issues/${KEY}/${address}`, PHONE_WIDTH);
+      try {
+        expect(page.source).toHaveFocus();
+        if (after === "reader's Tab") {
+          await userEvent.keyboard("{Tab}");
+          expect(page.reader).toHaveFocus();
+        }
+        act(() => page.hold.draw?.());
+        await nextFrames(4);
+        const target = address === "collaborators" ? page.control() : screen.getByTestId("issue-history");
+        expect(document.activeElement, "the phone sidebar renewed an expired address landing").toBe(
+          after === "reader's Tab" ? page.reader : target
+        );
+        if (address === "collaborators") expect(target).toHaveAttribute("aria-expanded", "true");
+        expect(page.sidebar).not.toHaveAttribute("aria-modal");
+        expect(page.moves, "the properties created an obsolete modal opening stop").not.toContain(page.sidebar);
+        expect(dialogOpen()).toBe(false);
+      } finally {
+        page.restore();
+      }
+    }
+  );
+}
+
+test.each(["tv", "to"] as const)(
+  "the fresh phone %s chord keeps its final sidebar destination without a property modal",
+  async (chord) => {
+    const page = drawPendingSidebar(`/issues/${KEY}`, PHONE_WIDTH);
+    try {
+      act(() => page.hold.draw?.());
+      await userEvent.keyboard(chord);
+      await nextFrames(4);
+      const target = chord === "tv" ? screen.getByTestId("issue-history") : page.control();
+      expect(document.activeElement, "the fresh phone chord lost its intended destination").toBe(target);
+      expect(page.sidebar).not.toHaveAttribute("aria-modal");
+      expect(dialogOpen()).toBe(false);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each(["reader", "automatic"] as const)(
+  "an expired address cannot reopen the folded sidebar after the %s close, and a fresh chord still reaches Collaborators",
+  async (close) => {
+    const page = drawPendingSidebar(`/issues/${KEY}/collaborators`, 1024);
+    try {
+      if (close === "reader") await userEvent.click(page.fold);
+      else act(() => {
+        window.dispatchEvent(new WheelEvent("wheel"));
+        page.hold.open?.(false);
+      });
+      act(() => page.reader.focus());
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      expect(page.fold).toHaveAttribute("aria-expanded", "false");
+      expect(page.reader, "the expired address reclaimed focus after the close").toHaveFocus();
+      expect(dialogOpen()).toBe(false);
+      await userEvent.keyboard("to");
+      await nextFrames(4);
+      expect(page.fold).toHaveAttribute("aria-expanded", "true");
+      expect(page.control(), "the fresh chord lost its Collaborators landing").toHaveFocus();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("a cancelled Collaborators chord leaves the sidebar folded, while Back reveals and focuses Collaborators", async () => {
+  const page = drawPeopleInDrawer(`/issues/${KEY}`);
+  const controls = render(<button type="button">Chord source</button>);
+  let frames: HeldFrames | undefined;
+  try {
+    act(() => page.hold.open?.(true));
+    await waitFor(() => expect(page.box.querySelector(HISTORY_BLOCK)).not.toBeNull());
+    await nextFrames(2);
+    const fold = screen.getByRole("button", { name: "People · History" });
+    const source = controls.getByRole("button", { name: "Chord source" });
+    act(() => source.focus());
+    frames = framesByHand();
+    await userEvent.keyboard("to");
+    await userEvent.click(fold);
+    act(() => source.focus());
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(fold, "the cancelled chord reopened the reader's fold").toHaveAttribute("aria-expanded", "false");
+    expect(source).toHaveFocus();
+    act(() => page.hold.navigate?.(`/issues/${KEY}`));
+    act(() => page.hold.navigate?.(-1));
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    expect(page.control(), "Back lost the fresh address's landing").toHaveFocus();
+  } finally {
+    page.restore();
+    controls.unmount();
+    frames?.restore();
+  }
+});
+test.each(["reader stays", "reader act", "unrelated focus loss", "unmarked main focus"] as const)(
+  "a cached collaborators address with the app's main placement respects a %s",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const frames = framesByHand();
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    const page = drawPeopleInDrawer(`/issues/${KEY}/collaborators`, { pageMain: true });
+    try {
+      const main = page.box.closest("main");
+      if (main === null) throw new Error("the cached address fixture drew no app main");
+      expect(main, "the app's main placement did not run before the address's frame").toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else if (after === "unrelated focus loss") {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      } else if (after === "unmarked main focus") {
+        act(() => page.control().focus());
+        expect(page.control()).toHaveFocus();
+        act(() => main.focus());
+        expect(main).toHaveFocus();
+      }
+      for (let frame = 0; frame < 25; frame += 1) await frames.run();
+      expect(
+        document.activeElement,
+        "the cached address ignored its following's focus permission after main"
+      ).toBe(
+        after === "reader stays"
+          ? page.control()
+          : after === "unrelated focus loss"
+            ? document.body
+            : main
+      );
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      page.restore();
+      elsewhere.remove();
+      frames.restore();
+    }
+  }
+);

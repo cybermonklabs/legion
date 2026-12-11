@@ -25,6 +25,7 @@ const REASONS = {
   12: "12. On a phone the writer opens Details again for a landing in the history (`opensDetails`, decision 581): it does so once the send has landed, so the box holds no draft of that write, and Details is a sheet over the page, so the box stays mounted at the foot with its address and any draft typed since.",
   13: "13. The sidebar's place changes with the width (`IssueOutline`'s `folded`): from 761 to 1279 px its groups stand in the fold under the header, and at every other width in the column beside the body or after it. The box they are drawn into changes with it, so the groups are drawn again there; they hold no composer and no draft of the reader's - the box at the foot, the outline's rows and the margin's cards are elsewhere on the page and each keeps its own mount through the change - and the editors the sidebar does hold, the parent's and the route's, are the page's own state, which the change keeps (`SidebarSlot`).",
   14: "14. What references the issue stands at the page's foot, which at 760 px and below is under the sidebar and at every other width is the last thing in the body's column (`afterTheBody`; the design's 11.2 and 11.3, the triage's item 42). Neither box holds a composer or a draft of the reader's: the box at the foot is the foot slot's, elsewhere on the page, and keeps its mount through the change, as the sidebar's own place does (reason 13).",
+  15: "15. The opensDetails and act === undefined branches choose a landing's mayFocus watch. Expiring its original reader permission changes no composer address, draft or mount; the phone sheet's opening is (12)'s.",
 } as const;
 
 const WRITE_MOUNT = "WriteLine <MentionComposer mutationKey={writer.sendKey}>";
@@ -231,9 +232,12 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · a view, then back`),
     cells(`${HOST} · a document opened, then back`)
   ),
-  ...answers(
-    'IssuePage | IssueOutlinePage | conditional | (useIssuePageChoice()[0] === "outline") ? …',
-    { reason: REASONS[6] }
-  ),
+  ...answers('IssuePage | IssueOutlinePage | conditional | (choice === "outline") ? …', {
+    reason: REASONS[6],
+  }),
   ...answers("OutlineWriterProvider | - | form | if (opensDetails)", { reason: REASONS[12] }),
+  ...answers("OutlineWriterProvider | - | form | (opensDetails) ? …", { reason: REASONS[15] }),
+  ...answers("OutlineWriterProvider | - | form | (act === undefined) ? …", {
+    reason: REASONS[15],
+  }),
 ];

@@ -9,6 +9,7 @@ import { dsGhostControlStart } from "../../components/design-controls";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { usePageWords } from "../../components/tooltips";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -22,7 +23,6 @@ import { firstUsable } from "../issue-page/usable-control";
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { focusOnDocument } from "../shell/roving";
 import { BLOCKED_BY_REFUSAL_WORDS } from "./blocked-by-words";
 import { closesOnEscape } from "./closes-on-escape";
 import { EmptyValue } from "./IssueSidebar";
@@ -200,27 +200,15 @@ export function BlockedByControl({
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
-  // Whether the editor was open at the last commit, so that its close - by Cancel, by Escape or
-  // by a save that lands - is told apart from the row's first draw, with the editor closed.
-  const wasEditing = useRef(editing);
   const isClosed = issue.closed_at !== null;
-  // The editor opens with the issue's own list in it, and the focus in the box: the control that
-  // opened it is still on the page, so a reader on the keyboard would otherwise have to find the
-  // box themselves. It closes with the focus back on that control, where the focus fell to the
-  // document with the box, the one focus the page takes back (`shell/roving.ts`). It passes over
-  // a control that takes no press (`usableControl`): on a closed issue the row draws no control,
-  // so the focus goes to the first issue the row waits on.
+  // Opening focuses the box. Closing answers only the reader's still-live editor press,
+  // including Safari's ancestor focus; a live removal of another control grants no landing.
   useEffect(() => {
-    const closed = wasEditing.current && !editing;
-    wasEditing.current = editing;
-    if (closed) {
-      if (focusOnDocument()) {
-        firstUsable(control.current, row.current?.querySelector<HTMLElement>("a[href]"))?.focus();
-      }
-      return;
-    }
     if (editing) input.current?.focus();
   }, [editing]);
+  const editorLeft = useFormFocusHandOff(() =>
+    firstUsable(control.current, row.current?.querySelector<HTMLElement>("a[href]"))
+  );
   const open = () => {
     write.forgetRefusal();
     onDraft(blockers.join(" "));
@@ -263,6 +251,7 @@ export function BlockedByControl({
           // held as Cancel is while the save is out (`close`).
           onKeyDown={closesOnEscape(close)}
           onSubmit={save}
+          ref={editorLeft}
         >
           <input
             aria-describedby="issue-blocked-by-help"

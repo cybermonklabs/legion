@@ -25,6 +25,7 @@ import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { COLUMNS_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { FootSlot, OutlineEndSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
@@ -46,15 +47,17 @@ export function IssueOutlinePage(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (
-    <div data-issue-page="">
-      {route === undefined ? (
-        <NotFoundPage />
-      ) : (
-        // key={route.key}: a move to another issue starts every slot fresh, as today's page
-        // keys `IssueDetail`.
-        <IssueOutline key={route.key} route={route} />
-      )}
-    </div>
+    <FollowingReaderActsProvider>
+      <div data-issue-page="">
+        {route === undefined ? (
+          <NotFoundPage />
+        ) : (
+          // key={route.key}: a move to another issue starts every slot fresh, as today's page
+          // keys `IssueDetail`.
+          <IssueOutline key={route.key} route={route} />
+        )}
+      </div>
+    </FollowingReaderActsProvider>
   );
 }
 

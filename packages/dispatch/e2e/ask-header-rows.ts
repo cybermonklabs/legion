@@ -58,11 +58,7 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
 /** From this width a read-only decision block's header is one line, below it rows
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
-/** From this width of the ask body the byline's parts stand on one line, and below it they wrap
- *  (`@max-[32rem]/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s source line), above the
- *  question's words on both sides of it; where nothing leads the line (a decision block's card)
- *  its end takes the row's width from its left below it. The body is the container
- *  (`@container/ask-body` on `AskBody.tsx`'s root). The time says its long form at every width. */
+/** At 32rem of ask body the shared byline's age changes from short to long outside NoTooltips. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
 /** 20rem of ask body, a width the 20 px default font rows read just under and at
  *  (`switchWidths` in `ask-header-sweep.e2e.ts`). No header the rows read switches at it: the
@@ -94,13 +90,6 @@ export async function cardBodyWidths(
   }, inset);
 }
 
-/** The lines the card's byline draws (the design's Part 2, 9.2 row 4, "one line above it for
- *  who asked, for whom and when"): one, at every width. The asker's avatar, their name,
- *  "· asked" and the time stand on it; the name gives up width, cut with an ellipsis
- *  (`data-one-line-name`), and the time, which may not shrink below its words, stands beside
- *  it whole. The kind and the state stand in the card's own head (`CARD_HEAD`) and the copy
- *  control in the head's "⋯" menu, so nothing else stands on the byline. */
-const BYLINE_LINES: Lines = [[0, 1, 1]];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
  *  "Answered by" on it or on the next; below, the urgency, `Decision` and the label - in two
@@ -133,15 +122,18 @@ export const CARD_HEAD: Drawn = {
 
 /** The card's byline, the line above the question at every place a card is drawn, settled as
  *  well as open (`ask-body/AskBody.tsx`'s `sourceLine`, handed to a record as well): the
- *  asker's avatar, their name, "· asked" and the time. Its layout follows the ask body's width,
- *  which the sweeps size, since the line wraps under `ASK_BODY_WIDE`. */
+ *  asker's avatar, their name, "· asked", and the time with its rewrite badge. Its natural
+ *  whole run stays on one line when it fits; otherwise words wrap at the avatar's 28 px indent. */
 export const CARD_BYLINE: Drawn = {
   fields: {
     avatar: "[data-ask-avatar]",
-    asker: "[data-one-line-name]",
+    asked: "[data-byline-words]",
+    asker: "[data-ask-asker-name]",
+    "asker group": "[data-ask-asker-name]",
     time: "time",
+    "asked word": "[data-byline-asked]",
+    "time and badge": "[data-byline-time-badge]",
   },
-  lines: BYLINE_LINES,
   row: "[data-ask-byline]",
   sized: "[data-ask-body]",
 };

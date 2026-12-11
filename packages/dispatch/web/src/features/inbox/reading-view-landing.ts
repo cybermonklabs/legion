@@ -1,5 +1,6 @@
-import { type RefObject, useLayoutEffect, useRef } from "react";
+import { type RefObject, useLayoutEffect } from "react";
 
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
@@ -74,29 +75,30 @@ export function usePendingLanding<T>({
   /** Where what the landing names is looked up. */
   rootRef: RefObject<HTMLElement | null>;
 }): (id: string, target: T) => void {
-  const pending = useRef<{ id: string; target: T } | null>(null);
+  const pending = useLeavingWatch<{ id: string; target: T }>();
   useLayoutEffect(() => {
-    const want = pending.current;
+    const want = pending.held();
     const root = rootRef.current;
-    if (want === null) return;
+    if (want === undefined) return;
     if (want.id !== openId) {
-      pending.current = null;
+      pending.take();
       return;
     }
     if (root === null) return;
     const land = (): boolean => {
+      if (pending.held() !== want) return true;
       const active = document.activeElement;
       if (
         active !== null &&
         active !== document.body &&
         closestMatching(active, ROW_SELECTOR) === null
       ) {
-        pending.current = null;
+        pending.take();
         return true;
       }
       const act = find(root, want);
       if (act === null) return false;
-      pending.current = null;
+      pending.take();
       act();
       return true;
     };
@@ -108,7 +110,10 @@ export function usePendingLanding<T>({
     return () => observer.disconnect();
   });
   return (id, target) => {
-    pending.current = { id, target };
+    pending.start(
+      { id, target },
+      (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null
+    );
   };
 }
 

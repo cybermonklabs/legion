@@ -5,7 +5,9 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
@@ -65,10 +67,11 @@ async function drawerRow(
   return row;
 }
 
-function renderDrawer() {
-  const queryClient = new QueryClient({
+function renderDrawer(
+  queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
+  })
+) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -217,6 +220,71 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
     await waitFor(() => expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument());
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a drawer option-key landing cancelled by the reader stays cancelled after a live update removes their control", async () => {
+  const user = userEvent.setup();
+  // The second option is not drawn yet. The real drawer holds the numeric key until a later
+  // thread read supplies it; a newer read must not resurrect the key once the reader moved.
+  const original = issueAsk({
+    options: [{ label: "Ship" }],
+    snoozed_until: new Date(Date.now() + 60 * 60_000).toISOString(),
+  });
+  const served = [original];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(served);
+  const answerAsk = answerAskAnswers();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = renderDrawer(queryClient);
+  let stopScrolls = () => {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const later = await within(dialog).findByRole("button", { name: /^Later \(1\)/ });
+    await user.click(later);
+    const row = await drawerRow(user, dialog, "ask-a", false);
+    act(() => row.focus());
+    await user.keyboard("2");
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    expect(await within(card).findByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(within(card).queryByRole("radio", { name: "Hold" })).toBeNull();
+
+    // The group control is outside every row. The reader moves there before another session's
+    // Un-snooze removes the last Later group and drops the focus onto the body.
+    act(() => later.focus());
+    expect(later).toHaveFocus();
+    served[0] = { ...original, snoozed_until: null };
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(within(dialog).queryByRole("button", { name: /^Later / })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    const scrolls: WatchedScroll[] = [];
+    stopScrolls = watchScrolls((scroll) => scrolls.push(scroll));
+
+    served[0] = { ...original, snoozed_until: null, options: [{ label: "Ship" }, { label: "Hold" }] };
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["ask-thread", "ask-a"] });
+    });
+    const hold = await within(dialog).findByRole("radio", { name: "Hold" });
+    expect(hold).not.toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    await afterFrameAndTasks();
+    expect(hold).not.toBeChecked();
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    stopScrolls();
     view.unmount();
     answerAsk.mockRestore();
     getAsk.mockRestore();

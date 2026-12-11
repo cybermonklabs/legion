@@ -1,5 +1,7 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusIsLoose } from "../shell/roving";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
@@ -62,11 +64,9 @@ export function HeaderFollowing({
   };
   const readRetry = useRetryHandOff(afterRetry);
   const writeRetry = useRetryHandOff(afterRetry);
-  // The control of the list the focus was last on (`onFocus` below); each agent's Unsubscribe as
-  // the last drawing left it, with the session it is of; and the session whose Unsubscribe the
-  // reader pressed and confirmed, until that Unsubscribe leaves the page or its write fails, which
-  // took nothing away.
-  const held = useRef<Element | null>(null);
+  // Leaving this list ends the original press's permission, even if a live update later
+  // drops the reader's outside focus onto the body.
+  const focusInList = useLeavingWatch<Element>();
   const unsubscribes = useRef<
     readonly { readonly control: HTMLButtonElement; readonly session: string | undefined }[]
   >([]);
@@ -90,9 +90,9 @@ export function HeaderFollowing({
     // A press belongs to the Unsubscribe it was made on: once that leaves, with the focus or not,
     // the press answers no later loss.
     unsubscribing.current = null;
-    if (held.current !== gone) return;
-    held.current = null;
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    if (focusInList.held() !== gone) return;
+    focusInList.take();
+    if (!focusIsLoose(list.current)) return;
     const next =
       now.slice(at).find((control) => !control.disabled) ??
       now
@@ -106,7 +106,7 @@ export function HeaderFollowing({
     <div
       className="flex min-w-0 flex-col gap-2"
       onFocus={(event) => {
-        held.current = event.target;
+        focusInList.start(event.target, (node) => list.current?.contains(node) === true);
       }}
       ref={list}
     >

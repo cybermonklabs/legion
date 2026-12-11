@@ -308,10 +308,14 @@ export function UnsentBox({
   );
 }
 
-/** `useUnsentReply`'s text, read-only and copyable, in the reply composer's place. */
+/** `useUnsentReply`'s text, read-only and copyable, in the reply composer's place. Its words are
+ *  the reader's, not the ask's, so Define is not offered over them (`data-ask-unsent-reply`,
+ *  `useAskCardMenu`'s `NOT_THE_ASKS`). */
 export function UnsentReply({ className, text }: { className?: string; text: string }): ReactNode {
   return (
-    <UnsentBox className={className} testId="ask-unsent-reply" text={text} why={UNSENT_REPLY_WHY} />
+    <div className={className} data-ask-unsent-reply="">
+      <UnsentBox testId="ask-unsent-reply" text={text} why={UNSENT_REPLY_WHY} />
+    </div>
   );
 }
 
@@ -368,6 +372,7 @@ export function AskReplyComposer({
   ask,
   sendInto,
   quoteKey,
+  takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
@@ -377,6 +382,8 @@ export function AskReplyComposer({
   sendInto?: HTMLElement | null;
   /** This card's own Quote reply intake, including a quote that opens its collapsed box. */
   quoteKey?: MutationKey;
+  /** The collapsed disclosure's live quote landing, separate from the words it always takes. */
+  takeQuoteFocus?: () => boolean;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
   uploadOwner?: ArtifactOwner;
@@ -409,7 +416,12 @@ export function AskReplyComposer({
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
   // mounts.
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
-  const placeQuote = useQuotePlacement(useFieldTextarea(fieldHandle), draft.text);
+  const placeQuote = useQuotePlacement(
+    useFieldTextarea(fieldHandle),
+    draft.text,
+    undefined,
+    takeQuoteFocus
+  );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
   useQuoteIntake(quoteName, (blocks) => {
     setDraft((current) => {
@@ -875,6 +887,7 @@ export function AskThread({
     <section
       aria-label="Replies"
       className={`@container/ask-thread mt-4 space-y-3 ${pinsWhole ? "" : `border-t pt-4 ${tooltips ? borderDefault : ON_PAGE.rule}`}`}
+      // The handle the browser rows find the ask's thread by (`e2e/ask-card-quote.e2e.ts`).
       data-ask-thread=""
       data-testid={`thread-${ask.id}`}
       ref={threadRef}

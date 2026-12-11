@@ -1,15 +1,17 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, answerAskRequest, api, NetworkError } from "../../api/client";
 import type { Artifact, Ask } from "../../api/types";
+import { requestRefusalKey, takeFormRefusalFocus, useRefusalSurface } from "../doc/form-refusals";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -534,3 +536,84 @@ test("the column's kept approval's refused own Retry is the card's one alert, in
     realClock();
   }
 });
+
+// The retired column's kept approval is now answered by the shared card. Retry owns its
+// original permission across a same-kind replacement, never permission inferred from body focus.
+for (const moved of [true, false]) {
+  const outcome = moved
+    ? "owes no focus after a move inside main; a later same-key card takes none"
+    : "keeps its original permission and focuses the replacement card's required reason";
+  test(`a kept approval's Retry pressed with WebKit's focus on main ${outcome}`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const ask = approvalAsk();
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await columnApprovalBeforeReload(ask, true);
+    const retried = Promise.withResolvers<Ask>();
+    answerAsk.mockReturnValue(retried.promise);
+    const { client, writes } = reloadWith(key, kept);
+    const draw = (shown: boolean, elsewhere: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <main tabIndex={-1}>
+            {shown ? (
+              <AskCard
+                ask={ask}
+                getAskThread={async () => thread(ask, [])}
+                initialThread={thread(ask, [])}
+              />
+            ) : <div data-testid="stand-in"><button type="button">Approve</button></div>}
+            {elsewhere ? <button type="button">Another question</button> : null}
+          </main>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const page = render(draw(true, true));
+    try {
+      const note = await screen.findByText(S3_APPROVAL);
+      const originalForm = page.container.querySelector("[data-ask-answer-form]");
+      act(() => screen.getByRole("main").focus());
+      const retry = within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" });
+      retry.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+      await user.click(retry);
+      expect(document.activeElement).toBe(screen.getByRole("main"));
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+      expect(answerAsk.mock.calls[1]?.[2].key).toBe(key);
+      expect(answerAsk.mock.calls[1]?.[1]).toEqual({
+        expected_edited_at: ask.edited_at,
+        selected: ["Approve"],
+      });
+      if (moved) {
+        act(() => screen.getByRole("button", { name: "Another question" }).focus());
+        page.rerender(draw(true, false));
+        expect(document.activeElement).toBe(document.body);
+      }
+      page.rerender(draw(false, !moved));
+      await act(async () => retried.reject(specFormRefusal()));
+      page.rerender(draw(true, !moved));
+      const reason = await screen.findByRole("textbox", { name: "Reason (required)" });
+      expect(page.container.querySelector("[data-ask-answer-form]")).not.toBe(originalForm);
+      expect((await screen.findByRole("alert")).textContent).toContain(specFormRefusalBody.error);
+      if (moved) {
+        expect(document.activeElement).toBe(document.body);
+        expect(reason).not.toHaveFocus();
+      } else {
+        await waitFor(() => expect(reason).toHaveFocus());
+      }
+      page.rerender(draw(false, !moved));
+      const replacement = renderHook(() => useRefusalSurface("card"));
+      try {
+        const root = screen.getByTestId("stand-in");
+        expect(takeFormRefusalFocus(requestRefusalKey(ask.id), replacement.result.current, root)).toBe(false);
+        expect(within(root).getByRole("button", { name: "Approve" })).not.toHaveFocus();
+        if (moved) expect(document.activeElement).toBe(document.body);
+      } finally {
+        replacement.unmount();
+      }
+    } finally {
+      writes.clear();
+      page.unmount();
+      realClock();
+    }
+  });
+}

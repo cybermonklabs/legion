@@ -76,13 +76,13 @@ import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
-import type { DetailsRow } from "./details-rows";
 import { IssuePins } from "./IssuePins";
 import { narrowIssue, patchAnswer, sessionClaim, settleFocus } from "./issue-fixtures";
 import {
   FilledMarginSlot,
   type MarginDrawer,
   MarginSlotProvider,
+  useMarginDrawerState,
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
@@ -95,6 +95,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { SidebarSlot } from "./slots/sidebar";
@@ -152,6 +153,7 @@ function keysFrom2(count: number): string[] {
 
 /** An open Details drawer, whose `setOpen` and `setPage` do nothing. */
 const OPEN_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
   open: true,
   setOpen: () => undefined,
   setPage: () => undefined,
@@ -192,16 +194,18 @@ function renderDetails(
         <MarginProvider>
           <ReferenceNamesProvider>
             <MarginSlotProvider drawer={inDrawer}>
-              <NoTooltips>
-                <CachedIssue>
-                  {(details, state) => (
-                    <>
-                      {beside?.(details)}
-                      <Details editsBlockedBy={editsBlockedBy} issue={details} state={state} />
-                    </>
-                  )}
-                </CachedIssue>
-              </NoTooltips>
+              <FollowingReaderActsProvider>
+                <NoTooltips>
+                  <CachedIssue>
+                    {(details, state) => (
+                      <>
+                        {beside?.(details)}
+                        <Details editsBlockedBy={editsBlockedBy} issue={details} state={state} />
+                      </>
+                    )}
+                  </CachedIssue>
+                </NoTooltips>
+              </FollowingReaderActsProvider>
             </MarginSlotProvider>
           </ReferenceNamesProvider>
         </MarginProvider>
@@ -337,16 +341,14 @@ function sidebarPlace(): { box: HTMLElement; report: null } {
   return { box, report: null };
 }
 
-/** Where in the sidebar each row a control elsewhere on the page opens Details at now stands
- *  (`details-rows.ts`'s four): each under its own label, and Labels under its group, whose
- *  heading is the property's one name, since the sidebar holds every property the panel held
- *  (the design's 11.2). */
-const SIDEBAR_PLACE_OF: Readonly<Record<DetailsRow, string>> = {
+/** Where a page control reaches each sidebar property: under its row or group label. */
+const SIDEBAR_PLACE_OF = {
   collaborators: '[data-sidebar-row="Collaborators"]',
   labels: '[data-sidebar-group="Labels"]',
   parent: '[data-sidebar-row="Parent"]',
   route: '[data-sidebar-row="Messages go to"]',
-};
+} as const;
+type SidebarPlace = keyof typeof SIDEBAR_PLACE_OF;
 
 /** The Parent row's control while the issue has no parent. Its words are the row's value,
  *  "None", and its name starts with them, since a name that does not hold the visible text
@@ -355,7 +357,7 @@ const SIDEBAR_PLACE_OF: Readonly<Record<DetailsRow, string>> = {
 const SET_PARENT_IN_ROW = "None, set parent issue";
 
 /** The row of the sidebar a control elsewhere on the page opens it at. */
-function rowAt(row: DetailsRow): HTMLElement {
+function rowAt(row: SidebarPlace): HTMLElement {
   const found = document.querySelector(SIDEBAR_PLACE_OF[row]);
   if (!(found instanceof HTMLElement)) throw new Error(`the sidebar draws no ${row} row`);
   return found;
@@ -965,6 +967,63 @@ test("on a closed issue, leaving the blocked-by editor focuses its first issue, 
       "Escape in the blocked-by editor of a closed issue did not give the focus to the first issue it waits on"
     ).toBe(blockerLink("CORE-3"));
   } finally {
+    unmount();
+    restore();
+  }
+});
+
+// The editor's Save and Cancel are held while its save is out, never disabled, so the reader's
+// own save keeps the focus in the editor until it lands, and the editor hands that focus back to
+// the row's control as it closes (the rows above). A focus on the page's body as the save lands
+// says only that a control went, not who took it: here the reader moved to the parent's link
+// while the save was out, and another session cleared the parent, which took the link away. The
+// editor closing as the save lands leaves that focus on the body, as every page of Dispatch
+// leaves a loss no act of the reader's caused, rather than taking it for the save's own.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const { queryClient, unmount } = renderDetails();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-3");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "the save left the editor's box without the focus"
+    ).toHaveFocus();
+
+    const parentLink = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: "CORE-2",
+    });
+    act(() => parentLink.focus());
+    drawIssue(getIssue, queryClient, { ...issue, parent: null });
+    await waitFor(() => expect(parentLink).not.toBeInTheDocument());
+    expect(document.activeElement, "the parent's link went with the focus elsewhere").toBe(
+      document.body
+    );
+
+    await act(async () => {
+      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+      await saving.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await settleFocus();
+    expect(
+      document.activeElement,
+      "the save landing took the focus off the page's body a live update had left it on"
+    ).toBe(document.body);
+  } finally {
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
     unmount();
     restore();
   }
@@ -2458,11 +2517,13 @@ test("the margin's own cards are drawn only while a document's editor is on the 
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <SidebarSlot
-              issue={issue}
-              place={sidebarPlace()}
-              route={{ key: "CORE-1", kind: "issue" }}
-            />
+            <FollowingReaderActsProvider>
+              <SidebarSlot
+                issue={issue}
+                place={sidebarPlace()}
+                route={{ key: "CORE-1", kind: "issue" }}
+              />
+            </FollowingReaderActsProvider>
             <MarginBody />
             <DocumentEditor />
           </MarginSlotProvider>
@@ -2544,11 +2605,13 @@ function renderWithKeys(details: IssueDetails) {
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <SidebarSlot
-                issue={details}
-                place={sidebarPlace()}
-                route={{ key: "CORE-1", kind: "issue" }}
-              />
+              <FollowingReaderActsProvider>
+                <SidebarSlot
+                  issue={details}
+                  place={sidebarPlace()}
+                  route={{ key: "CORE-1", kind: "issue" }}
+                />
+              </FollowingReaderActsProvider>
               <MarginBody />
             </MarginSlotProvider>
           </MarginProvider>
@@ -3575,7 +3638,7 @@ test("leaving the parent's or the route's editor gives the focus back to its row
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const { unmount } = renderDetails();
-  const control = (row: DetailsRow) => firstUsableControlIn(rowAt(row)) ?? null;
+  const control = (row: SidebarPlace) => firstUsableControlIn(rowAt(row)) ?? null;
 
   try {
     await user.click(await screen.findByRole("button", { name: SET_PARENT_IN_ROW }));

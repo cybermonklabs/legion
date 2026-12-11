@@ -23,6 +23,7 @@ const REASONS = {
   11: "11. A box answers its thread's root; a read that no longer holds the root draws no box, since there is no message left to answer, and a read that holds it again draws the box at the same thread, as the move to another row and back does.",
   12: "12. The Inbox page draws a thread box once for its selected row: in ReadingPane beside the list from the split width (columns), or below it in the reading view in the list's place. The drawer draws the box only in its one open card (mode === cards && id === openInDrawer). Closing that card or drawer, leaving the route, an empty or loading or failed list, or a column with no selection ends the box as moving to another row does; returning uses the same thread send name. ROUTES in route-data.ts names the InboxPage paths / and /credentials/*; route-table.tsx supplies their one component and AppShell maps those paths, so the route census keys name those literal paths without requiring handwritten routes. The list stays mounted hidden under the reading view, never over the drawer's card.",
   13: "13. Below the split width the Inbox page lists PhoneAskRow and PhoneThreadRow, which draw no box. The row opened from that list is read through the same ReadingPane under PhoneReadingView; crossing the split width remounts that row's box as moving away and back does. PhoneInboxBar, its narrowing fields, the absent first band heading and the address-owned search text (filter.q) are chrome and move no box. While rows are marked, the selection bar replaces the phone bar and hosts the item's controls without changing its open row or draft. The drawer (pane=false) keeps one row open, whose ThreadRowCard holds its own thread box at every width; opening another card, collapsing it, closing Peek (inboxDrawerOpen) or losing its row unmounts the box, and the same ThreadBody restores its own draft on return. The other mode, usePaneSelection and useReadingViewLanding branches pick, focus or scroll, write the address and history state (inboxOverList and inboxDefaultPick), show the list beside the pane, or end rowLeft; none changes the send address. AppShell's other forms belong to the sign-in matrix.",
+  21: "21. A row removed without the reader's act closes its reading view and shows the plain-text line This item left your Inbox. The line holds no box; returning to the thread restores its own draft as in (12).",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. A decision block's thread opens its document inside the ask's own card, which draws the question and answers it (`ThreadPane`'s `AskThreadPane`, `DocumentPane`'s `around`, `inbox/AskCard.tsx` and `ask-body/AskBody.tsx`; the design's Part 2, 9.6 row 3). Each host hands the pane the card it draws around the document, or none, by the kind of row it draws, so no row moves its document between the card and the bare pane; and the card draws the document it is handed in every state it has - under its record once its ask is settled (`completed`), in its frame and out of it (`framed`, `inBlock`) - so none of those takes the document's threads off the screen. The card is keyed by its ask, so another ask draws it afresh, which is the move to another row (12), and the box drawn with it is that row's.",
   16: "16. From the split width to 1279 px the Inbox page draws the list and the reading column it draws above 1280 px, under a head of one row: the page draws no header line there (`InboxBody`'s `headerLineOf`, which draws none at `tightPage`), the Inbox's head is the bar's one row with the search box, the Blocked on you part of its switch and the Done control beside it (`InboxBody`'s `tightPage`), and the list's first band draws no heading over its first row, as the phone layout's does not (13). Every one of those is chrome above the list: none of them draws, ends or moves a box, and the box of the row the reader opened is the column's wherever the head above it stands (12). A resize across 1024 px or across 1280 px changes that head alone, as a resize across the split width does (13).",
@@ -560,9 +561,10 @@ export const coverage: readonly CoverageEntry[] = [
     'InboxBody | - | form | if (stop === null && lost && mode === "columns" && presented.current.length > 0) return …',
     { reason: REASONS[13] }
   ),
-  ...answers("InboxBody | - | form | if (paneSelection.id !== question || ownLeave)", {
-    reason: REASONS[13],
-  }),
+  ...answers(
+    "InboxBody | - | form | if ((paneSelection.id !== question && pressMadeIn(noted.pane)) || ownLeave)",
+    { reason: REASONS[13] }
+  ),
   // The row hand-off reads the layout to choose where a focused row its own Send took away hands
   // the focus: the column's stop beside the list, the row's place in the list below it. It draws
   // nothing, so no box moves with it.
@@ -700,6 +702,41 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("usePaneSelection | - | form | (kept) ? …", { reason: REASONS[13] }),
+  ...answers("usePaneSelection | - | form | (selectedId === undefined) ? …", {
+    reason: REASONS[13],
+  }),
+  ...answers("usePaneSelection | - | form | if (selectedId === undefined)", {
+    reason: REASONS[13],
+  }),
+  ...answers(
+    "usePaneSelection | - | form | if (!snoozing.has(selectedId) && bulkSnoozing.size === 0)",
+    { reason: REASONS[13] }
+  ),
+  ...answers(
+    "usePaneSelection | - | form | if (selectedId !== undefined && (ownSendLanded(selectedId) || (paneSubject.current?.kept !== true && !candidates.some((row) => rowId(row) === selectedId))))",
+    { reason: REASONS[13] }
+  ),
+  ...answers("usePaneSelection | - | form | if (shown(visible, selectedId)) return …", {
+    reason: REASONS[13],
+  }),
+  ...answers("usePaneSelection | - | form | if (selectedId !== filter.item)", {
+    reason: REASONS[13],
+  }),
+  ...answers("usePaneSelection | - | form | if (selectedId !== undefined)", {
+    reason: REASONS[13],
+  }),
+  ...answers(
+    "usePaneSelection | - | form | if (selectedId !== undefined && !leftByReader(selectedId))",
+    { reason: REASONS[13] }
+  ),
+  ...answers(
+    "usePaneSelection | - | form | if (selectedId !== undefined && handOff?.acted.has(selectedId) === true) return …",
+    { reason: REASONS[13] }
+  ),
+  ...answers(
+    "usePaneSelection | - | form | if (selectedId !== undefined && !leftByReader(selectedId)) return …",
+    { reason: REASONS[13] }
+  ),
   ...answers("DismissedWindow | ThreadCardRow | form | (props.box === undefined) ? …", {
     reason: REASONS[20],
   }),

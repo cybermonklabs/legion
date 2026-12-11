@@ -34,6 +34,7 @@ import { expectHosted } from "./ask-blocks-rows";
 import {
   type Drawn,
   drawnField,
+  expectNarrowCard,
   firstLine,
   holds,
   holdsAt,
@@ -46,7 +47,6 @@ import {
 } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
-  ASK_BODY_STACKED,
   ASK_BODY_WIDE,
   asker,
   CARD_BYLINE,
@@ -65,7 +65,6 @@ import { askCard } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
-import { settledValue } from "./settled";
 import { asUser } from "./users";
 
 /**
@@ -73,25 +72,29 @@ import { asUser } from "./users";
  * keeping its own layout. Each place below draws every state it draws, and each header is swept
  * through its own width, from 216 px to the widest it is drawn at, 4 px at a time, the way a host
  * of that width would draw it: the header reads its own width (`@container`) and nothing else,
- * so a host can only change the header's width. At every step the row asserts seven things of
- * what the page draws:
+ * so a host can only change the header's width. At every step the row checks what the page draws:
  *
  * - no drawn part of the header overlaps another;
  * - no drawn part crosses the header's own edge, read from the text's own ranges, clipped where
  *   a box clips it, and never from the box around the text: a time spilling out of a `min-w-0`
  *   box that has shrunk to nothing is drawn outside that box, and the box alone says nothing;
- * - the copy control is on the first line, the line of the row's first part;
+ * - the copy control shares a line with the row's topmost drawn part, not its first DOM part;
  * - every field the header draws there is drawn and visible, a name that truncates keeping at
  *   least 12 px of itself;
  * - the row draws the lines its place's layout draws at that width (`Lines`), so a header
  *   stacked into rows where its place draws one line fails, as a header that never wraps does;
  *   where it draws one line, every part of the row stands on it, each starting above the foot
  *   of every other;
- * - the words of the row's first line - the kind, who asked, the live link's arrow, the time,
- *   the label and the dots between them - stand on one baseline, within a pixel of the first
- *   one's, whatever the height of the boxes beside them;
+ * - text runs sharing a line with the row's first measured text run stand on that run's
+ *   baseline, within a pixel, whatever the height of the boxes beside them;
  * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
- *   drawn between them, each line read from what is drawn on it, clipped where a box clips it.
+ *   drawn between them, each line read from what is drawn on it, clipped where a box clips it;
+ * - card headers keep kind/state/copy on the top line, with the one-line asker/session group
+ *   below at the left edge, or after kind and before state/copy on a shared wide line; time is
+ *   one line, after the asker/session group on the same line or on its single next line at
+ *   provenance's left edge, with no extra group before or after provenance;
+ * - where `Drawn.kindAboveQuestion` is set, the question fills the row below the header and
+ *   the bullet stays vertically centred on the kind.
  *
  * Each project sweeps at its own size of control: the desktop's 32 px boxes and the phone's
  * 44 px touch boxes. Every button is a 44 px touch box below `xl` where a pointer is coarse,
@@ -100,23 +103,21 @@ import { asUser } from "./users";
  *
  * One row holds the margin card at the widths the margin column draws it at alone, from its own
  * width at a 1280 px window up, for an agent asker with its role control and the widest times a
- * card says in its short form: its byline one line, while a reader changes an answer too.
- * Another narrows the margin column with its own handle down to 280 px and widens it again, for
- * a person asker and an agent asker: the byline one line at every column, the asker's name whole
- * where it fits and cut where it does not.
+ * card says in its short form: its shared byline is read separately from its frame head.
+ * Another narrows the margin column with its own handle down to 280 px and widens it again,
+ * holding the byline's ordered groups and the asker's uncut name wherever it fits.
  *
  * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
  * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
- * 20 px and every width a header's layout switches at moves with it: the ask body's 20rem
- * (`ASK_BODY_STACKED`) and 32rem (`ASK_BODY_WIDE`), and the one container size `styles.css`'s
- * `@theme` names (`--container-ask-block-line`), all read from `e2e/ask-header-rows.ts`. They
- * read each header just under and at each of those widths alone rather than every width, on both
- * sides of the touch floor, which switches at `xl` and so moves with the font too - at 1279 px,
- * under the shell's compact width at the 16 px default and so under `xl` at 20 px as well, and at
- * `xl` (`XL_SIDES`) - and hold the same seven assertions there.
+ * 20 px and every width a header's layout switches at moves with it: the ask body's 32rem
+ * (`ASK_BODY_WIDE`) and the container size `styles.css`'s `@theme` names
+ * (`--container-ask-block-line`), read from `e2e/ask-header-rows.ts`. They also read a 20rem narrow
+ * body sample, where the long name must stay on one line. Each width is read just under and at
+ * it, on both sides of the touch floor, which switches at `xl` and moves with the font too: at
+ * 1279 px and at `xl` (`XL_SIDES`). Both hold the same checks there.
  *
  * The rows that read headers at the one width a reader meets each at are
- * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same seven assertions there. What the rows of
+ * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same checks there. What the rows of
  * both files share - the session that asks, the answered block they seed, the widths a layout
  * switches at and what a card's and that block's headers draw - is `e2e/ask-header-rows.ts`'s.
  *
@@ -125,12 +126,15 @@ import { asUser } from "./users";
 
 test.beforeEach(resetToPlanner);
 
-/** The widths a layout switches at, at a root whose `rem` is `rem` px, just under each and at
- *  it: 20rem of ask body (`ASK_BODY_STACKED`), 32rem, under which the byline's parts wrap
- *  (`ASK_BODY_WIDE`), and the decision block header's container size. */
-function switchWidths(rem: number): number[] {
+/** A narrow body sample in rem, where a long agent name must give up width without wrapping.
+ *  Time may take provenance's next line. It is not a layout breakpoint. */
+const NARROW_BODY_SAMPLE_REM = 20;
+
+/** Just under and at the narrow body sample and each layout switch, at a root whose `rem` is
+ *  `rem` px: 32rem of ask body and the decision block header's container size. */
+function headerWidths(rem: number): number[] {
   return [
-    (ASK_BODY_STACKED / DEFAULT_FONT) * rem,
+    NARROW_BODY_SAMPLE_REM * rem,
     (ASK_BODY_WIDE / DEFAULT_FONT) * rem,
     containerWidth("ask-block-line", rem),
   ].flatMap((width) => [width - 1, width]);
@@ -295,72 +299,9 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
 const LONG_QUESTION =
   "The mirror replays the ledger on every cold start, and the replay takes about forty minutes on the largest shard. The budget holds until the window closes, but a second replay inside the same window would overrun it. Should the mirror skip the replay when the ledger has not changed since its last snapshot, or replay it anyway and move the window?";
 
-/** What an ask card's byline draws at each body width a row reads it at
- *  (`firstLineFailures`): each width where the question's words do not stand under the byline
- *  across the body's whole width. `main` also read the bullet's dot beside the line; the card
- *  draws no bullet of its own now - the byline's avatar is the mark of its first line and the
- *  kind stands in the card's head (CR-4; c-fixes row 14; the design's Part 5, 21.2 rule 1) - so
- *  there is no dot to centre. */
-interface FirstLineReading {
-  readonly words: readonly string[];
-}
-
 /**
- * Reads, in the page, an ask card's byline (`node`, its `[data-ask-byline]`) at each body width
- * of `widths`, sizing the ask body as a sweep does (`ask-header-reader.ts`'s `readHeader`) and
- * putting the body's own `style` back afterwards. At each width the byline - the asker's
- * avatar, their name, "· asked" and the time - stands above the question's words, its foot at
- * or above their top, within half a pixel, and the words take the body's whole width, within a
- * pixel. The question is the element the card draws straight under its byline
- * (`ask-body/AskBody.tsx`'s `rest`, where the byline is the first line).
- */
-function firstLineFailures(
-  node: Element,
-  { widths }: { widths: readonly number[] }
-): FirstLineReading {
-  const line = node as HTMLElement;
-  const body = line.closest<HTMLElement>("[data-ask-body]");
-  const words = line.nextElementSibling;
-  if (!line.matches("[data-ask-byline]") || body == null || words == null) {
-    throw new Error("the card draws no byline, body or question");
-  }
-  // Run in the page by `evaluate`: the body's own style, kept so the sweep can put it back.
-  const style = body.getAttribute("style");
-  try {
-    const placed: string[] = [];
-    for (const width of widths) {
-      body.style.width = `${width}px`;
-      body.style.maxWidth = "none";
-      body.style.minWidth = "0px";
-      body.style.flex = "none";
-      const room = body.getBoundingClientRect().width;
-      const taken = words.getBoundingClientRect();
-      const over = line.getBoundingClientRect().bottom - taken.top;
-      if (Math.abs(taken.width - room) > 1) {
-        placed.push(
-          `${width} px: the words take ${Math.round(taken.width)} px of the ${Math.round(room)} px body`
-        );
-      }
-      if (over > 0.5) {
-        placed.push(
-          `${width} px: the byline's foot stands ${over.toFixed(1)} px under the words' top`
-        );
-      }
-    }
-    return { words: placed };
-  } finally {
-    if (style === null) body.removeAttribute("style");
-    else body.setAttribute("style", style);
-  }
-}
-
-/**
- * The Inbox card's byline for a long question, at each width a sweep reads, asked twice: by an
- * agent session with a long name - the long-titled session, acting for alice (" (for alice)",
- * its write made through alice's personal token) - and by a person, bob, whose name is short.
- * At every width the byline stands above the question's words and the words take the body's
- * whole width. Each card's byline holds the sweep's rules at the same widths (`CARD_BYLINE`), and
- * so does the card's head over it (`CARD_HEAD`).
+ * A long question asked by an agent acting for alice, and by bob. The shared settled reader
+ * measures question width, byline clearance and its mark at every original sweep sample.
  */
 // SLOW(>=2s): two asks seeded, one through a personal token, the Inbox loaded once, and each
 // byline read at 187 widths twice: where the question stands, then the sweep's rules.
@@ -377,8 +318,12 @@ test("an open ask's byline stands above the question, and the question takes the
   // (`holds`, as `what`); `line` names the card's byline in the messages.
   const holdsFirstLine = async (host: Locator, drawn: Drawn, line: string, what: string) => {
     const byline = host.locator("[data-ask-byline]").first();
-    const failures = await byline.evaluate(firstLineFailures, { widths: SWEPT_WIDTHS });
-    expect.soft(failures.words, `the Inbox card's question under ${line}`).toEqual([]);
+    await holdsAt(
+      byline,
+      { ...drawn, kindAboveQuestion: ASK_LINE_WORDS.kind },
+      SWEPT_WIDTHS,
+      `the Inbox card's question and avatar at ${line}`
+    );
     await holds(byline, drawn, `${what}: the card's byline`);
     await holds(
       host.locator("[data-ask-card-head]").first(),
@@ -389,11 +334,10 @@ test("an open ask's byline stands above the question, and the question takes the
   try {
     await page.goto("/");
     const ownedCard = await askCard(page, owned.id);
-    const ownedName = ownedCard.locator("[data-ask-byline] [data-one-line-name]");
+    const ownedName = ownedCard.locator("[data-ask-byline] [data-ask-asker-name]");
     await expect(ownedName).toContainText(`${planner.title} (for alice)`);
-    // The agent's name is one line of its own, cut with an ellipsis (`data-one-line-name`),
-    // whatever it holds, so the " (for alice)" suffix costs the byline no line and it draws what
-    // every card's byline draws (row 25 of this part's Verification).
+    // The whole asker/session group precedes asked and time; the reader checks one line
+    // whenever the natural run fits, and the text-column indent on every wrapped line.
     await holdsFirstLine(
       ownedCard,
       CARD_BYLINE,
@@ -402,7 +346,7 @@ test("an open ask's byline stands above the question, and the question takes the
     );
 
     const personCard = await askCard(page, person.id);
-    await expect(personCard.locator("[data-ask-byline] [data-one-line-name]")).toHaveText("bob");
+    await expect(personCard.locator("[data-ask-byline] [data-ask-asker-name]")).toHaveText("bob");
     await holdsFirstLine(
       personCard,
       CARD_BYLINE,
@@ -496,7 +440,7 @@ const AGES = [
  */
 // SLOW(>=2s): six asks seeded, four backdated and one answered, the issue page loaded once at
 // 1280 px, and six bylines swept from the margin's own width.
-test("the margin card's byline from its width at a 1280 px window up, for an agent asker with its live link, is one line on an open ask asked just now, 45 minutes, 23 hours, 25 hours and 40 days ago, and one line while a reader changes an answer, whose head says Answered", async ({
+test("the margin card's byline keeps its fit-based layout at each age and while an answer changes", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -541,14 +485,12 @@ test("the margin card's byline from its width at a 1280 px window up, for an age
       // The asker is the session, drawn as its name linking to its live conversation
       // (`SessionName`'s inline variant), inside the byline's one-line chip.
       await expect(byline.locator("[data-agent-name]")).toBeVisible();
-      // The byline says the time in its long form at every width, and its instant is the ask's:
-      // the card says the age in words everywhere (the design's Part 2, 9.2 row 4). Each is a
-      // check of its own, so a layout that says otherwise still reports its sweep.
+      // The body's actual 32rem boundary selects the short or long age.
       const time = byline.locator("time");
       await expect.soft(time).toHaveAttribute("datetime", createdAt);
       await expect
         .soft(time)
-        .toHaveText(relativeTimeLabel(new Date(createdAt), now, "long") ?? "", {
+        .toHaveText(relativeTimeLabel(new Date(createdAt), now, "short") ?? "", {
           useInnerText: true,
         });
       // The margin draws the card's body under 32rem, the one width at which this byline's
@@ -581,18 +523,9 @@ test("the margin card's byline from its width at a 1280 px window up, for an age
     const what = "the margin card while its answer changes";
     const byline = card.locator("[data-ask-byline]").first();
     const own = await drawn(card, answered.created_at, what);
-    // At the card's own width: one line. The state stands in the head, so the byline draws
-    // what it draws on an open ask - the avatar, the name and the time, each on that line.
     const reading = await readAtHostWidth(byline, CARD_BYLINE);
     expect(reading.failures, `${what}, at its ${own} px`).toEqual([]);
-    expect(reading.lines, `${what}: the lines it draws`).toBe(1);
-    const name = drawnField(reading, "asker").span;
-    const time = drawnField(reading, "time").span;
-    expect(
-      Math.min(name.bottom, time.bottom) - Math.max(name.top, time.top) > 1,
-      `${what}: the time is on the asker's name's line`
-    ).toBe(true);
-    // From there up, one line (`CARD_BYLINE`).
+    expectNarrowCard(reading, what);
     await holds(byline, CARD_BYLINE, `${what}, from its ${own} px`, own);
   } finally {
     await alice.close();
@@ -613,23 +546,13 @@ const WIDENED_MARGIN = 616;
  * (asked 23 hours ago). The app keeps the width a reader sets as a preference, so each width is
  * one the margin column draws the card at.
  *
- * At each step the byline holds every check of the sweep at the width the column draws it at,
- * and then its lines: one line at every column, the time whole on it, since it may not shrink
- * below its words (`min-w-fit`, `ask-body/AskBody.tsx`'s `sourceLine`). The name is cut with an
- * ellipsis before anything else gives up width, and never wraps: its whole text stays in the
- * chip, which is what a screen reader reads out (c-fixes row 25, this part's Verification row
- * 25). The state stands in the card's head and the copy control in that head's "⋯" menu (the
- * design's Part 2, 9.2 rows 1 and 4), so neither is read here.
- *
- * Whether every part fits is decided as the layout decides it, from what the parts take. At the
- * default column the byline is one line: the span from its left edge to the time's right edge,
- * with the part of the asker's name the line cut added back, is the width the whole line takes
- * with the name whole, its gaps included, and every part fits a line at least that wide. Within
- * a pixel of it either count is taken, as the two measures round apart.
+ * At each step every group remains whole and ordered. The reader measures the natural whole
+ * run, including the widest badge, and requires one line whenever it fits the available text
+ * column. Otherwise words wrap at the avatar's 28 px indent, with time and badge together.
  */
 // SLOW(>=2s): two asks seeded and backdated, the issue page loaded once at 1280 px, and two
 // bylines read at each of twenty widths of the margin column.
-test("the margin card's byline, as the reader narrows its column to 280 px and widens it again, is one line at every column, the asker's name drawn whole where it fits and cut where it does not, for a person and an agent asker", async ({
+test("the margin card's byline keeps whole ordered groups, on one line whenever they fit, as the reader narrows its column to 280 px and widens it again, for a person and an agent asker", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -661,55 +584,18 @@ test("the margin card's byline, as the reader narrows its column to 280 px and w
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
     const personByline = marginCard(page, person.id).locator("[data-ask-byline]").first();
     const agentByline = marginCard(page, agent.id).locator("[data-ask-byline]").first();
-    await expect(personByline.locator("[data-one-line-name]")).toHaveText("alice");
+    await expect(personByline.locator("[data-ask-asker-name]")).toHaveText("alice");
     await expect(agentByline.locator("[data-agent-name]")).toBeVisible();
     const bylines = [
       { byline: personByline, who: "a person" },
       { byline: agentByline, who: "an agent" },
     ] as const;
 
-    // Measure each full line independently of the unused room after its last drawn whole word.
-    // Clipped words retain their layout boxes; only the decorative ellipsis is removed.
-    // The existing checks still read the original byline at every column.
-    const measured: ((typeof bylines)[number] & { needs: number })[] = [];
-    for (const entry of bylines) {
-      const { byline, who } = entry;
-      // The page drew this byline at the default column before the waits above returned.
+    for (const { byline, who } of bylines) {
       const reading = await readAtHostWidth(byline, CARD_BYLINE);
       const what = `the margin card asked by ${who}, at its default ${DEFAULT_MARGIN_WIDTH} px column`;
       expect.soft(reading.failures, what).toEqual([]);
-      expect.soft(reading.lines, `${what}: the lines it draws`).toBe(1);
-      drawnField(reading, "asker");
-      if (reading.row === null) throw new Error(`${what}: the byline draws no row`);
-      drawnField(reading, "time");
-      // Read until two reads agree: an agent asker's name is the live sessions' read's
-      // (`SessionName`), which may answer after `[data-agent-name]` first shows, and the whole
-      // line's width moves with it.
-      const needs = await settledValue(`${who}'s byline: the width its whole line takes`, () =>
-        byline.evaluate((line) => {
-          const intrinsic = line.cloneNode(true) as HTMLElement;
-          intrinsic.setAttribute("aria-hidden", "true");
-          Object.assign(intrinsic.style, {
-            position: "fixed",
-            left: "0",
-            top: "0",
-            visibility: "hidden",
-            width: "max-content",
-            minWidth: "0",
-            maxWidth: "none",
-            flex: "none",
-          });
-          const ellipsis = intrinsic.querySelector("[data-name-cut] > [aria-hidden]");
-          if (ellipsis !== null) ellipsis.textContent = "";
-          try {
-            line.after(intrinsic);
-            return intrinsic.getBoundingClientRect().width;
-          } finally {
-            intrinsic.remove();
-          }
-        })
-      );
-      measured.push({ ...entry, needs });
+      expectNarrowCard(reading, what);
     }
 
     // Down to the narrowest column one step at a time, then up past the widest the row reads.
@@ -725,28 +611,13 @@ test("the margin card's byline, as the reader narrows its column to 280 px and w
     for (const { column, key } of columns) {
       await handle.press(key);
       await expect(handle).toHaveAttribute("aria-valuenow", String(column));
-      for (const { byline, needs, who } of measured) {
+      for (const { byline, who } of bylines) {
         // The column's width is drawn in the render that set the handle's value awaited above.
         const reading = await readAtHostWidth(byline, CARD_BYLINE);
         const body = reading.width;
         const what = `the margin card asked by ${who}, at a ${column} px column, ${body} px of body`;
         expect.soft(reading.failures, what).toEqual([]);
-        if (reading.row === null) throw new Error(`${what}: the byline draws no row`);
-        const room = reading.row.right - reading.row.left;
-        const name = drawnField(reading, "asker");
-        // One line at every column (`CARD_BYLINE`), with the time on it: what gives up width
-        // is the asker's name, cut with an ellipsis, and only where the whole line does not
-        // fit. Within a pixel of the whole line's width either count is the layout's to take.
-        expect
-          .soft(firstLine(drawnField(reading, "time")), `${what}: the time is on the line`)
-          .toBe(0);
-        if (Math.abs(needs - room) <= 1) continue;
-        expect
-          .soft(
-            name.drawn >= name.whole - 0.5,
-            `${what}: the asker's name is drawn whole on its ${Math.round(room)} px, where the whole line takes ${Math.round(needs)} px`
-          )
-          .toBe(needs <= room);
+        expectNarrowCard(reading, what);
       }
     }
   } finally {
@@ -803,7 +674,7 @@ test("the margin card's head and byline while its copy control says Copied keep 
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
     await expect(
-      marginCard(page, person.id).locator("[data-ask-byline] [data-one-line-name]")
+      marginCard(page, person.id).locator("[data-ask-byline] [data-ask-asker-name]")
     ).toHaveText("alice");
     const cards = [
       { card: marginCard(page, person.id), who: "a person" },
@@ -879,6 +750,8 @@ const CARDED_BLOCK: Drawn = {
   fields: {
     decision: "strong",
     state: "[data-ask-state-label]",
+    label: "[data-ask-state-label]",
+    more: "[data-ask-more]",
     urgency: "[data-dispatch-ask-pill]",
   },
   lines: [
@@ -1210,6 +1083,9 @@ test("a failed copy's words say the whole reference and change no line of the ca
     await expectHosted(block);
     // The block hosts the card under its own header, which holds the one copy control there.
     await expect(block.locator("article [data-ask-card-head]")).toHaveCount(0);
+    await holdsFailedCopy(
+      block.locator("header[data-ask-header]"), CARDED_BLOCK, "a decision block's header"
+    );
 
     await page.goto(`/issues/${issue.key}/conversation`);
     for (const [state, ask] of [
@@ -1391,6 +1267,9 @@ test("a press of the copy control changes no line of the card and moves no part 
     await expectHosted(block);
     // The block's card draws no head, and so no copy control: the block's header holds the one.
     await expect(block.locator("article [data-ask-card-head]")).toHaveCount(0);
+    await holdsCopied(
+      block.locator("header[data-ask-header]"), CARDED_BLOCK, "a decision block's header"
+    );
 
     await page.goto(`/issues/${issue.key}/conversation`);
     for (const [state, ask] of [
@@ -1406,7 +1285,7 @@ test("a press of the copy control changes no line of the card and moves no part 
 
 // SLOW(>=2s): one ask seeded and backdated, the issue page loaded once at 1280 px in German, and
 // its byline read at each of six widths of the margin column.
-test("in German the margin card's byline, as the reader narrows its column to 280 px, holds the sweep's rules on one line, the asker's name on it, for an agent asker", async ({
+test("in German the margin card's byline keeps its fit-based layout and whole asker as the reader narrows its column to 280 px", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1421,9 +1300,7 @@ test("in German the margin card's byline, as the reader narrows its column to 28
     asker
   );
   await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
-  // The time follows the reader's locale, as `main`'s `Timestamp` does, and German's short form
-  // ("vor 23 Std.") is wider than English's: where it does not fit beside the name it moves
-  // whole under it, and the name keeps the byline's first line.
+  // German's short age remains whole beside the name in the shared byline.
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();
@@ -1435,14 +1312,12 @@ test("in German the margin card's byline, as the reader narrows its column to 28
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
     const byline = marginCard(page, agent.id).locator("[data-ask-byline]").first();
-    // The card says the age in words everywhere, so the byline's time draws its long German
-    // form here, not the short one the margin's own line used to carry.
-    await expect(byline.locator("time")).toContainText("vor 23 Stunden");
+    await expect(byline.locator("time")).toHaveText("vor 23 Std.", { useInnerText: true });
     for (let column = DEFAULT_MARGIN_WIDTH; ; ) {
       const reading = await readAtHostWidth(byline, CARD_BYLINE);
       const what = `the margin card in German, at a ${column} px column`;
       expect.soft(reading.failures, what).toEqual([]);
-      expect.soft(reading.lines, `${what}: the lines it draws`).toBe(1);
+      expectNarrowCard(reading, what);
       expect
         .soft(
           firstLine(drawnField(reading, "asker")),
@@ -1495,15 +1370,15 @@ async function holdsCardAt(host: Locator, widths: readonly number[], what: strin
 }
 
 // SLOW(>=2s): six asks seeded, then on each side of `xl` the Inbox, the Conversation and the
-// issue page each loaded once, and eleven cards read at eight widths each.
-test("at a 20 px default font the cards' and records' heads and bylines hold their layout just under and at each width it switches at, on both sides of xl", async ({
+// issue page each loaded once; heads and bylines read at the narrow sample and switch widths.
+test("at a 20 px default font the cards' and records' heads and bylines hold their layout at a narrow sample and just under and at each layout switch, on both sides of xl", async ({
   browser,
 }) => {
   const { answered, declined, issue, resolved, retracted, theirs, yours } = await seedAsks();
   const { alice, page } = await alicePage(browser, { hasTouch: true });
   try {
     await setDefaultFont(page, LARGE_FONT);
-    const widths = switchWidths(LARGE_FONT);
+    const widths = headerWidths(LARGE_FONT);
     // The shell switches to its compact bar under `xl` at the default font in force
     // (`useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`): here under
     // `XL * LARGE_FONT`.
@@ -1577,8 +1452,8 @@ test("at a 20 px default font the cards' and records' heads and bylines hold the
 });
 
 // SLOW(>=2s): one decision block seeded, answered and its issue closed, then on each side of `xl`
-// the issue page loaded once and its block's header read at eight widths.
-test("at a 20 px default font a closed issue's answered block's header holds its layout just under and at each width it switches at, on both sides of xl", async ({
+// the issue page loaded once and its block's header read at the narrow sample and switch widths.
+test("at a 20 px default font a closed issue's answered block's header holds its layout at a narrow sample and just under and at each layout switch, on both sides of xl", async ({
   browser,
 }) => {
   const { issue } = await seedAnsweredBlock();
@@ -1601,7 +1476,7 @@ test("at a 20 px default font a closed issue's answered block's header holds its
       await holdsAt(
         header,
         atRem(ANSWERED_BLOCK, LARGE_FONT),
-        switchWidths(LARGE_FONT),
+        headerWidths(LARGE_FONT),
         `a closed issue's answered block, at ${viewport} px with a ${LARGE_FONT} px default font`
       );
     }

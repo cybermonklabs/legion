@@ -1,8 +1,9 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
+import { useDelayedFocus } from "../../components/reader-acts";
 import {
   moveTheBox,
   nearestScroll,
@@ -14,6 +15,8 @@ import { ISSUE_SIDEBAR_SELECTOR, sidebarRowSelector } from "../issue/IssueSideba
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
+import { focusIsLoose, isPageMainFocus } from "../shell/roving";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
@@ -32,6 +35,7 @@ import { useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
+import { useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { openSidebarFold } from "./sidebar-reach";
 import { useFollowing } from "./slots/following";
@@ -118,9 +122,11 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * whole history drawn holds one subscription of it and the three newest events hold none.
  */
 export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
-  const { hash, pathname, search } = useLocation();
+  const location = useLocation();
+  const { hash, pathname, search } = location;
   const following = useFollowing();
   const navigate = useNavigate();
+  const { navigator } = useContext(UNSAFE_NavigationContext);
   const route = parseIssuePath(pathname);
   const addressed =
     route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
@@ -148,61 +154,74 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
-  // The sidebar holds every property, and nothing stands behind a Details panel (the design's
-  // 11.4: "The Details panel, closed by default. Every field it held has a place above"). So an
-  // address of the history or of the collaborators opens no drawer over the page: it draws the
-  // whole list in the sidebar's History group and reaches the row there. The margin drawer this
-  // page still has is the document's threads' (`MarginFill`), and these addresses leave it as
-  // the reader left it. It is read here only to tell this page, which draws the sidebar and
-  // keeps a place in it, from every other page, which draws neither.
+  // Properties stay in the approved sidebar; the margin drawer holds document threads only.
   const drawsSidebar = useMarginDrawer() !== undefined;
   const holdLandedPlace = useLandedPlaceHold(drawsSidebar);
-  // The sidebar is reached once per following of an address that names a row of it: a link the
-  // reader follows to the address they are on, and a fragment the browser changes under the one
-  // key it gives every entry it makes, are each a following of their own and reach it again.
-  // `reachedFor` holds the following last reached for while the reader stays at it, and none
-  // once they are at another following that names no row. So an item's agents' turn, taken back
-  // until the outline's reads answer and told again at the same following, moves no focus twice.
+  const addressActs = useFollowingReaderActs();
+  const watchAddress = useDelayedFocus();
+  const watchChord = useDelayedFocus();
   const reachedFor = useRef<string | undefined>(undefined);
+  const addressWait = useRef<AbortController | undefined>(undefined);
+  const commandedAddress = useRef<
+    { readonly source: typeof location; readonly address: string } | undefined
+  >(undefined);
+  useEffect(
+    () => () => {
+      addressWait.current?.abort();
+      if (reachedFor.current === following) reachedFor.current = undefined;
+    },
+    [following]
+  );
   useEffect(() => {
     if (reachedFor.current === following) return;
     reachedFor.current = opensPanel ? following : undefined;
-    if (!opensPanel) return;
-    // From 761 to 1279 px the page folds the sidebar to one line of its group names, and what
-    // the address opens there is drawn inside that fold: it opens first, as a reader's press of
-    // the line does (`SidebarFold`, the design's 11.2). At every other width the groups are
-    // drawn already and this does nothing.
-    openSidebarFold();
-    // At the sidebar's Collaborators row, its control focused, and kept where it lands while
-    // the rows above it grow (`useLandedPlaceHold`). The sidebar holds every property now (the
-    // design's 11.2), so the row is reached there and not in a panel; a frame on, so the
-    // groups this following draws have mounted.
-    if (opensCollaborators) {
-      requestAnimationFrame(() => {
-        reachControlInSidebar(COLLABORATORS_ROW_IN_SIDEBAR);
-        holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
-      });
+    const command = commandedAddress.current;
+    if (command !== undefined && command.source !== location) {
+      commandedAddress.current = undefined;
+      if (command.address === `${pathname}${search}${hash}`) return;
     }
-    // The turn the address names is brought into view too, once for each following of it, as
-    // an address reached by a load brings it in: reached inside the app the whole list is
-    // drawn in the group and the entry is marked, and a turn below the first screen would
-    // otherwise stay there (`issue-page-m.e2e.ts`, "an agents' turn's address marks it").
-    if (turnId !== undefined) {
-      const entry = `[data-history-item="${CSS.escape(turnId)}"]`;
+    if (!opensPanel) return;
+    const landing = watchAddress(
+      (into) =>
+        isPageMainFocus(into) ||
+        detailsDestination(into, opensCollaborators ? COLLABORATORS_ROW : HISTORY_IN_DETAILS),
+      addressActs.current?.signal
+    );
+    const waiting = new AbortController();
+    addressWait.current = waiting;
+    if (!landing.signal.aborted) openSidebarFold();
+    if (opensCollaborators) {
       requestAnimationFrame(() =>
-        onceInDetails(entry, (found) => placeInView(found, { block: "nearest" }))
+        reachControlInSidebar(COLLABORATORS_ROW, landing, () =>
+          holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES)
+        )
       );
     }
-  }, [following, holdLandedPlace, opensCollaborators, opensPanel, turnId]);
-  // The sidebar's History group is always drawn (the design's 11.2), and holds the three newest
-  // events until "Show the history" draws the whole list in their place; an address of the
-  // history - `/activity`, a handoff, `/steps`, a turn - draws the whole list at once.
+    if (opensHistory && route?.kind === "activity") {
+      requestAnimationFrame(() =>
+        reachInDetails(HISTORY_IN_DETAILS, landing, () =>
+          holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES)
+        )
+      );
+    }
+    if (turnId !== undefined) {
+      const entry = `${ISSUE_SIDEBAR_SELECTOR} [data-history-item="${CSS.escape(turnId)}"]`;
+      requestAnimationFrame(() =>
+        onceInDetails(
+          entry,
+          (found) => placeInView(found, { block: "nearest" }),
+          DRAWING_FRAMES,
+          waiting
+        )
+      );
+    }
+  }, [
+    addressActs, following, hash, holdLandedPlace, location, opensCollaborators, opensHistory,
+    opensPanel, pathname, route?.kind, search, turnId, watchAddress,
+  ]);
+  // An opened history stays open; only the focus permission expires at a reader act.
   const [showAll, setShowAll] = useState(false);
   const drawsHistory = showAll || opensHistory;
-  // What an address opened stays open while the reader is on the page: the group offers no
-  // control that folds the whole list away again, and a move to a view, a filter or a row's own
-  // address is no word of theirs to fold what they opened (11.2; 11.4, where the panel's own
-  // Close was "the later word for as long as they stay there").
   useEffect(() => {
     if (opensHistory) setShowAll(true);
   }, [opensHistory]);
@@ -231,9 +250,16 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t v",
       label: CONTROL_LABELS.open_history,
       run: () => {
-        navigate(buildIssuePath({ key: issue.key, kind: "activity" }));
-        requestAnimationFrame(() => reachInDetails(HISTORY));
-        holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
+        const landing = watchChord((into) => detailsDestination(into, HISTORY_IN_DETAILS));
+        const address = buildIssuePath({ key: issue.key, kind: "activity" });
+        commandedAddress.current = { source: location, address: navigator.createHref(address) };
+        navigate(address);
+        openSidebarFold();
+        requestAnimationFrame(() =>
+          reachInDetails(HISTORY_IN_DETAILS, landing, () =>
+            holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES)
+          )
+        );
       },
     },
     {
@@ -242,11 +268,16 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t o",
       label: CONTROL_LABELS.open_collaborators,
       run: () => {
-        navigate(buildIssuePath({ key: issue.key, kind: "collaborators" }));
-        requestAnimationFrame(() => {
-          reachControlInSidebar(COLLABORATORS_ROW_IN_SIDEBAR);
-          holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
-        });
+        const landing = watchChord((into) => detailsDestination(into, COLLABORATORS_ROW));
+        const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
+        commandedAddress.current = { source: location, address: navigator.createHref(address) };
+        navigate(address);
+        openSidebarFold();
+        requestAnimationFrame(() =>
+          reachControlInSidebar(COLLABORATORS_ROW, landing, () =>
+            holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES)
+          )
+        );
       },
     },
   ]);
@@ -331,18 +362,23 @@ function AddressedHistoryTurn({
 }
 
 /**
- * Runs `then` with what `selector` names inside Details, once Details has drawn it: a key or an
- * address opens Details, and what that opens is on the page a frame or two later. A part inside
- * a hidden element is not drawn, and a page that never draws it runs nothing.
+ * Runs `then` with what a Details-scoped `selector` names once it is mounted; normally it must
+ * also be drawn, but an address can first reveal a row inside a closed section or drawer.
+ * The selector includes its `aside`. A page that never mounts it runs nothing.
  */
 function onceInDetails(
   selector: string,
   then: (found: HTMLElement) => void,
-  left = DRAWING_FRAMES
+  left = DRAWING_FRAMES,
+  landing?: AbortController,
+  drawn = true
 ): void {
-  const found = document.querySelector<HTMLElement>(`${ISSUE_SIDEBAR_SELECTOR} ${selector}`);
-  if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => onceInDetails(selector, then, left - 1));
+  if (landing?.signal.aborted === true) return;
+  const found = document.querySelector<HTMLElement>(selector);
+  if (found === null || (drawn && found.closest("[hidden]") !== null)) {
+    if (left > 0)
+      requestAnimationFrame(() => onceInDetails(selector, then, left - 1, landing, drawn));
+    else landing?.abort();
     return;
   }
   then(found);
@@ -350,21 +386,39 @@ function onceInDetails(
 
 /** Puts the focus on what `selector` names inside Details, once Details has drawn it; a page
  *  that never draws it leaves the focus where it was. */
-function reachInDetails(selector: string): void {
-  onceInDetails(selector, (found) => {
-    found.focus({ preventScroll: true });
-    placeInView(found, { block: "nearest" });
-  });
+function reachInDetails(selector: string, landing: AbortController, landed: () => void): void {
+  onceInDetails(
+    selector,
+    (found) => {
+      landing.abort();
+      found.focus({ preventScroll: true });
+      placeInView(found, { block: "nearest" });
+      landed();
+    },
+    DRAWING_FRAMES,
+    landing
+  );
+}
+
+/** Only this request's destination preserves its original focus permission. */
+function detailsDestination(into: Node, target: string): boolean {
+  return into instanceof Element && into.closest(target) !== null;
 }
 
 /** Puts the focus on the first control of the sidebar's row `selector` names, once the sidebar
  *  has drawn it, and brings the row into view: a sidebar row holds its value in a control, so
  *  the row itself takes no focus. */
-function reachControlInSidebar(selector: string): void {
+function reachControlInSidebar(
+  selector: string,
+  landing: AbortController,
+  landed: () => void
+): void {
   onceInDetails(selector, (found) => {
+    landing.abort();
     placeInView(found, { block: "nearest" });
     firstUsableIn(found)?.focus({ preventScroll: true });
-  });
+    landed();
+  }, DRAWING_FRAMES, landing);
 }
 
 /**

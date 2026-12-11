@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, type Ref, useEffect, useRef } from "react";
+import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 
 import { issueQuery } from "../../api/queries";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import {
   focusBorder,
   pageFailedText,
@@ -96,7 +96,7 @@ function useFocusOnOpen() {
  * The focus of an editor of the sidebar that the reader closes. Save route or Save parent, Enter
  * in the editor's field, Cancel and Escape each take the form away with the focus inside it, and
  * the close draws the control that opened the editor again in its place: that control takes the
- * focus (`useFocusHandOff`), so a keyboard reader goes on from the row they were in rather than
+ * focus (`useFormFocusHandOff`), so a keyboard reader goes on from the row they were in rather than
  * from the page's body. Only a close the reader made hands it on: a close made elsewhere - the
  * issue closing under them, a read answering - leaves the focus where it fell, which is the
  * page's body, and the sidebar's own rule then answers for it
@@ -111,7 +111,16 @@ function useSavedEditorHandOff(onEditingChange: (editing: boolean) => void): {
 } {
   const opener = useRef<HTMLButtonElement>(null);
   const byReader = useRef(false);
-  const formRef = useFocusHandOff(() => opener.current, byReader);
+  // The opener is read once the close is drawn, which is when it is on the page again.
+  const formLeft = useFormFocusHandOff(() => (byReader.current ? opener.current : null));
+  // Each editor starts with no reader close noted. The stable ref runs once per mounted form.
+  const formRef = useCallback(
+    (form: HTMLFormElement | null) => {
+      if (form !== null) byReader.current = false;
+      return formLeft(form);
+    },
+    [formLeft]
+  );
   const onSaved = () => {
     byReader.current = true;
     onEditingChange(false);

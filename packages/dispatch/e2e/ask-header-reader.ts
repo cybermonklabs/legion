@@ -1,12 +1,12 @@
 // The one reader of an ask header's geometry, which every row of `ask-header-sweep.e2e.ts` and
 // `ask-header-at-width.e2e.ts` reads its headers through.
-// `readHeader` reads, in the page, what a header draws at the width it has; a sweep is that
-// reading at every width from `NARROWEST` up - or from the width its host draws it, where a row
-// holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
-// it; a switch-width row is that reading at the widths a layout switches at alone; and a
-// host-width row is one reading at the width its host draws the header at. Each reading fails
-// on the seven checks `ask-header-sweep.e2e.ts`'s head names. What each place draws (`Drawn`)
-// and what each row holds it to stay beside the rows, in those two files and in
+// `readHeader` reads, in the page and in one call for all of a row's widths, what a header
+// draws at each; a sweep is that reading at every width from `NARROWEST` up - or from the width
+// its host draws it, where a row holds that host's widths alone - `STEP` px at a time, the way a
+// host of that width would draw it; a switch-width row is that reading at the widths a layout
+// switches at alone; and a host-width row is one reading at its host's width. Each reading fails
+// on shared geometry, ordered byline groups, and the question/mark guard where requested.
+// Every named field must be drawn; `ask-header-rows.ts` names the shared frame and byline parts.
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
@@ -35,6 +35,9 @@ export type Lines = readonly (readonly [from: number, least: number, most: numbe
 export interface Drawn {
   /** Each field the header draws there, by name, as a selector inside the header. */
   readonly fields: Readonly<Record<string, string>>;
+  /** A card's kind text where the question must fill the row below the header and the bullet
+   *  must stay centred on the kind. Read at the same settled widths as the other guards. */
+  readonly kindAboveQuestion?: string;
   /** The lines the row draws, where the place's layout decides them; a record's sentence wraps
    *  as text does, so it gives none. */
   readonly lines?: Lines;
@@ -65,6 +68,8 @@ export interface FieldReading {
   readonly lines: readonly number[];
   /** The span of everything the field draws, or null where it draws nothing. */
   readonly span: Rect | null;
+  /** The field's visible text lines, excluding the portions a clamp clips away. */
+  readonly textLines: number;
   /** How wide the field's text is, whole. */
   readonly whole: number;
 }
@@ -72,7 +77,9 @@ export interface FieldReading {
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
  *  and `ask-header-at-width.e2e.ts` is made on. */
 export interface Reading {
-  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names. */
+  /** The natural whole byline run, including the widest inert badge, or null for another header. */
+  readonly byline: { readonly available: number; readonly natural: number } | null;
+  /** Each failure of the shared geometry and ordered-group checks. */
   readonly failures: readonly string[];
   /** Each field of `Drawn.fields` the header draws, by name. */
   readonly fields: Readonly<Record<string, FieldReading>>;
@@ -97,6 +104,44 @@ export function drawnField(reading: Reading, name: string): FieldReading & { rea
   return { ...field, span: field.span };
 }
 
+/** Require ordered, uncut byline groups without inventing a maximum line count. */
+function cardGroupFailures(reading: Reading): string[] {
+  const failures: string[] = [];
+  const check = (holds: boolean, message: string) => {
+    if (!holds) failures.push(message);
+  };
+  const named = drawnField(reading, "asker group");
+  const asked = drawnField(reading, "asked word");
+  const time = drawnField(reading, "time");
+  const tail = drawnField(reading, "time and badge");
+  if (reading.byline === null) throw new Error("the byline has no natural whole-run measurement");
+  check(firstLine(named) === 0, "the asker does not start the byline");
+  for (const [name, field] of [["asker", named], ["time", time]] as const) {
+    check(field.drawn >= field.whole - 0.5, `the ${name} is not drawn whole`);
+  }
+  check(
+    firstLine(asked) >= lastLine(named) &&
+      (firstLine(asked) > lastLine(named) || asked.span.left >= named.span.right - 1),
+    "asked precedes or overlaps the asker/session group"
+  );
+  check(
+    firstLine(time) >= lastLine(asked) &&
+      (firstLine(time) > lastLine(asked) || time.span.left >= asked.span.right - 1),
+    "the time precedes or overlaps asked"
+  );
+  check(time.textLines === 1, "the age splits inside itself");
+  check(
+    time.span.top >= tail.span.top - 1 && time.span.bottom <= tail.span.bottom + 1,
+    "the age leaves its time/badge group"
+  );
+  return failures;
+}
+
+/** A narrow card retains every byline group, in the same order as a wide card. */
+export function expectNarrowCard(reading: Reading, what: string): void {
+  expect.soft(cardGroupFailures(reading), `${what}: the narrow byline's groups`).toEqual([]);
+}
+
 /** The first and the last line of its row a field stands on. */
 export function firstLine(field: FieldReading): number {
   return Math.min(...field.lines);
@@ -113,15 +158,18 @@ type ReadWidths =
   | { readonly at: readonly number[] };
 
 /**
- * The one reader of a header's geometry, run in the page: `measure` reads what the header draws
- * at the width it has, and the sweep is `measure` at each of `widths`, with the header's own
- * `style` put back afterwards. With no `widths` it is one reading at the width the header's host
- * draws it.
+ * The one reader of a header's geometry, run in the page, in one call for all of a row's widths:
+ * it sizes the box a sweep sizes to each of `widths` in turn, and `measure` reads what the header
+ * draws there; with no widths it reads the header once, at the width its host draws it. A card
+ * (`card`), whose lines its `ResizeObserver` chooses (`useCardLineFit`), is read two rendering
+ * frames after it is sized, and given two frames more once its own style is back, so its layout
+ * follows before the row goes on. Every other place is laid out by CSS alone, which the
+ * reading's first layout read brings up to date, so it is read with no frame between.
  */
-function readHeader(
+async function readHeader(
   node: Element,
-  { drawn, widths }: { drawn: Drawn; widths: ReadWidths | null }
-): Reading[] {
+  { card, drawn, widths }: { card: boolean; drawn: Drawn; widths: readonly number[] | null }
+): Promise<Reading[]> {
   const root = node as HTMLElement;
   /** The box a sweep sizes: the header, or the ancestor whose width its layout reads
    *  (`Drawn.sized`). */
@@ -350,19 +398,24 @@ function readHeader(
   const extent = (field: Element) => {
     let drawnWidth = 0;
     let whole = 0;
+    const textLines: Box[] = [];
     for (const { parent, text } of shownTexts(field)) {
       const range = document.createRange();
       range.selectNodeContents(text);
       for (const rect of range.getClientRects()) {
         whole += rect.width;
         const kept = clippedBox(rect, parent);
-        if (drawnAtAll(kept)) drawnWidth += kept.right - kept.left;
+        if (drawnAtAll(kept)) {
+          drawnWidth += kept.right - kept.left;
+          if (!textLines.some((line) => sameLine(line, kept))) textLines.push(kept);
+        }
       }
     }
-    if (whole > 0) return { drawn: drawnWidth, whole };
+    if (whole > 0) return { drawn: drawnWidth, textLines: textLines.length, whole };
     const box = clippedBox(field.getBoundingClientRect(), field.parentElement);
     return {
       drawn: drawnAtAll(box) ? box.right - box.left : 0,
+      textLines: 0,
       whole: Number.POSITIVE_INFINITY,
     };
   };
@@ -370,12 +423,6 @@ function readHeader(
   // One reading of the header: at `width` where one is given, else at the width its host
   // draws it.
   const measure = (width: number | null): Reading => {
-    if (width !== null) {
-      sizedBox.style.width = `${width}px`;
-      sizedBox.style.maxWidth = "none";
-      sizedBox.style.minWidth = "0px";
-      sizedBox.style.flex = "none";
-    }
     const failures: string[] = [];
     const fail = (message: string) => {
       failures.push(message);
@@ -416,11 +463,8 @@ function readHeader(
           part.element.closest("[data-copy-ref]") === null &&
           part.rects.length > 0
       );
-      // The header's control holds the row's first line, the line of its first part: the kind
-      // and who asked. A label on a line under them takes the control there, and that fails.
-      // Only a place that counts its lines (`Drawn.lines`) is held to it: the card's frame head
-      // is a wrapping line of controls, and where it wraps its "⋯" rightly takes the next line.
-      const first = inRow[0];
+      // Use the geometric first line, not DOM order, for a header whose groups wrap.
+      const first = [...inRow].sort((a, b) => spanOf(a.rects).top - spanOf(b.rects).top)[0];
       const controlPart = all.find((part) => part.element === control);
       if (
         drawn.lines !== undefined &&
@@ -462,9 +506,8 @@ function readHeader(
           fail("the row's parts stand on more than one line, where its place draws 1");
         }
       }
-      // The words of the row's first line stand on one baseline: every text run the line
-      // draws - the kind, who asked, the time, the label and the marks between them - within
-      // the slack of the first run's, whatever the height of the boxes beside them. A run's
+      // The row's text runs sharing a line with its first measured run stand on that run's
+      // baseline, within the slack, whatever the height of the boxes beside them. A run's
       // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
       // the font the page draws it in. The letters of a mark are no words of the line: the
       // card's avatar is a 20 px tile with the author's initials centred in it, and the kind's
@@ -553,6 +596,86 @@ function readHeader(
       }
     }
 
+    let byline: Reading["byline"] = null;
+    if (card) {
+      const words = root.querySelector<HTMLElement>("[data-byline-words]");
+      const run = root.querySelector<HTMLElement>("[data-byline-line]");
+      if (words === null || run === null) {
+        fail("the byline draws no words column or whole run");
+      } else {
+        const natural = run.cloneNode(true) as HTMLElement;
+        natural.setAttribute("aria-hidden", "true");
+        natural.inert = true;
+        Object.assign(natural.style, {
+          position: "absolute",
+          left: "0",
+          top: "0",
+          visibility: "hidden",
+          width: "max-content",
+          minWidth: "0",
+          maxWidth: "none",
+          flexWrap: "nowrap",
+        });
+        for (const element of natural.querySelectorAll("[id]")) element.removeAttribute("id");
+        for (const element of natural.children) {
+          if (!(element instanceof HTMLElement)) continue;
+          Object.assign(element.style, {
+            flex: "none",
+            width: "max-content",
+            minWidth: "max-content",
+            maxWidth: "none",
+            whiteSpace: "nowrap",
+          });
+        }
+        try {
+          words.append(natural);
+          byline = {
+            available: words.getBoundingClientRect().width,
+            natural: natural.getBoundingClientRect().width,
+          };
+        } finally {
+          natural.remove();
+        }
+        const bands: Box[] = [];
+        const rects = all
+          .flatMap((part) =>
+            part.element.closest("[data-ask-avatar]") === null ? part.rects : []
+          )
+          .sort((a, b) => a.top - b.top);
+        for (const rect of rects) {
+          const band = bands.find((band) => sameLine(rect, band));
+          if (band === undefined) bands.push({ ...rect });
+          else {
+            band.left = Math.min(band.left, rect.left);
+            band.right = Math.max(band.right, rect.right);
+            band.bottom = Math.max(band.bottom, rect.bottom);
+          }
+        }
+        lines.splice(0, lines.length, ...bands);
+        if (byline.natural <= byline.available + SLACK && lines.length !== 1) {
+          fail(
+            `a naturally fitting byline wraps: whole run ${byline.natural.toFixed(1)} px, room ${byline.available.toFixed(1)} px`
+          );
+        }
+        const start = words.getBoundingClientRect().left;
+        const avatar = root.querySelector("[data-ask-avatar]");
+        if (avatar !== null && Math.abs(start - head.left - 28) > SLACK) {
+          fail("the byline words do not use the avatar's 28 px indent");
+        }
+        for (const band of bands.slice(1)) {
+          if (Math.abs(band.left - start) > SLACK) fail("a wrapped byline line leaves the text indent");
+        }
+        const time = root.querySelector("time");
+        const badge = root.querySelector("[data-ask-rewrite]");
+        if (
+          time !== null &&
+          badge !== null &&
+          !sameLine(time.getBoundingClientRect(), badge.getBoundingClientRect())
+        ) {
+          fail("the rewrite badge leaves the time's line");
+        }
+      }
+    }
     const fields: Record<string, FieldReading> = {};
     for (const [name, selector] of Object.entries(drawn.fields)) {
       const field = root.querySelector(selector);
@@ -564,7 +687,7 @@ function readHeader(
         fail(`the ${name} is hidden`);
         continue;
       }
-      const { drawn: kept, whole } = extent(field);
+      const { drawn: kept, textLines, whole } = extent(field);
       if (kept <= 0 || kept < Math.min(whole, LEAST_TEXT)) {
         fail(`the ${name} is cut to ${Math.round(kept)} px`);
       }
@@ -577,11 +700,37 @@ function readHeader(
             ? []
             : lines.flatMap((line, index) => (sameLine(span, line) ? [index] : [])),
         span,
+        textLines,
         whole,
       };
     }
 
+    if (drawn.kindAboveQuestion !== undefined) {
+      const body = root.closest("[data-ask-body]");
+      const words = body?.querySelector("[data-ask-question]");
+      const mark = root.querySelector("[data-ask-avatar]");
+      const named = root.querySelector("[data-ask-asker-name]");
+      if (body == null || words == null || mark === null || named === null) {
+        fail("the card draws no body, question, avatar or asker");
+      } else {
+        const column = body.getBoundingClientRect();
+        const question = words.getBoundingClientRect();
+        const byline = root.getBoundingClientRect();
+        if (Math.abs(question.width - column.width) > 1) {
+          fail(`the words take ${Math.round(question.width)} px of the ${Math.round(column.width)} px body`);
+        }
+        if (byline.bottom - question.top > 0.5) {
+          fail(`the byline's foot stands ${(byline.bottom - question.top).toFixed(1)} px under the words' top`);
+        }
+        const avatar = mark.getBoundingClientRect();
+        const first = drawnIn(named).sort((a, b) => a.top - b.top)[0];
+        const name = first ?? named.getBoundingClientRect();
+        const off = (avatar.top + avatar.bottom - name.top - name.bottom) / 2;
+        if (Math.abs(off) > 1) fail(`the avatar's centre stands ${off.toFixed(1)} px from the asker's`);
+      }
+    }
     return {
+      byline,
       failures,
       fields,
       head,
@@ -591,32 +740,94 @@ function readHeader(
     };
   };
 
-  if (widths === null) return [measure(null)];
+  // Two native frames span the card's `ResizeObserver` and its synchronous render.
+  // `nextFrames` (`frames.ts`) follows page-clock callbacks when installed, which need not
+  // span browser rendering. Playwright 1.64.1 keeps its bound native rAF in
+  // `__pwClock.builtins.requestAnimationFrame`.
+  // `evaluate` sends this function alone, so the native-frame wait stays inside it.
+  let frame = requestAnimationFrame;
+  if (card) {
+    const clock = Reflect.get(window, "__pwClock") as
+      | { builtins?: { requestAnimationFrame?: typeof requestAnimationFrame } }
+      | undefined;
+    const nativeFrame = clock?.builtins?.requestAnimationFrame;
+    if (
+      (clock !== undefined || Reflect.get(Date, "isFake") === true) &&
+      typeof nativeFrame !== "function"
+    ) {
+      throw new Error(
+        "readHeader: installed page clock lacks a bound native requestAnimationFrame"
+      );
+    }
+    frame = nativeFrame ?? requestAnimationFrame.bind(window);
+  }
+  const twoFrames = (): Promise<void> => {
+    const frames = Promise.withResolvers<void>();
+    frame(() => frame(() => frames.resolve()));
+    return frames.promise;
+  };
+
+  if (widths === null) {
+    if (card) await twoFrames();
+    return [measure(null)];
+  }
+  // The sized box's own inline style, which the sweep puts back however it ends.
+  const style = sizedBox.getAttribute("style");
+  const readings: Reading[] = [];
+  try {
+    for (const width of widths) {
+      sizedBox.style.width = `${width}px`;
+      sizedBox.style.maxWidth = "none";
+      sizedBox.style.minWidth = "0px";
+      sizedBox.style.flex = "none";
+      if (card) await twoFrames();
+      readings.push(measure(width));
+    }
+    return readings;
+  } finally {
+    if (style === null) sizedBox.removeAttribute("style");
+    else sizedBox.setAttribute("style", style);
+    if (card) await twoFrames();
+  }
+}
+
+/** Reads `header` at each of a row's widths in one page call (`readHeader`), and holds a card's
+ *  readings to its ordered groups (`cardGroupFailures`). */
+async function readHeaders(
+  header: Locator,
+  drawn: Drawn,
+  widths: ReadWidths | null
+): Promise<Reading[]> {
   const swept: number[] = [];
-  if ("at" in widths) {
+  if (widths !== null && "at" in widths) {
     swept.push(...widths.at);
-  } else {
-    const own = sizedBox.getBoundingClientRect().width;
+  } else if (widths !== null) {
+    // The host's current width bounds this sweep; every requested width is measured separately.
+    const own = await hostWidth(header, drawn);
     for (let width = widths.from; width < Math.max(widths.widest, own); width += widths.step) {
       swept.push(width);
     }
     swept.push(Math.max(widths.widest, Math.round(own)));
   }
-  // Run in the page by `evaluate`: the sized box's own style, kept so the sweep can put it back.
-  const style = sizedBox.getAttribute("style");
-  try {
-    return swept.map((width) => measure(width));
-  } finally {
-    if (style === null) sizedBox.removeAttribute("style");
-    else sizedBox.setAttribute("style", style);
-  }
+  const card = drawn.row === "[data-ask-byline]";
+  // With no widths the header is read once, at its host's width, and its style is left alone.
+  const readings = await header.evaluate(readHeader, {
+    card,
+    drawn,
+    widths: widths === null ? null : swept,
+  });
+  if (!card) return readings;
+  return readings.map((reading) => ({
+    ...reading,
+    failures: [...reading.failures, ...cardGroupFailures(reading)],
+  }));
 }
 
 /** Reads `header` at the width its host draws it: the one reading of a host-width row. */
 export async function readAtHostWidth(header: Locator, drawn: Drawn): Promise<Reading> {
-  // With no widths `readHeader` returns the one reading at the host's width, so this is never
+  // With no widths `readHeaders` returns the one reading at the host's width, so this is never
   // undefined and the check below only narrows the type.
-  const [reading] = await header.evaluate(readHeader, { drawn, widths: null });
+  const [reading] = await readHeaders(header, drawn, null);
   if (reading === undefined) throw new Error("the header was read at no width");
   return reading;
 }
@@ -682,10 +893,7 @@ export async function holds(
   from = NARROWEST
 ): Promise<void> {
   await expect(header).toBeVisible();
-  const readings = await header.evaluate(readHeader, {
-    drawn,
-    widths: { from, step: STEP, widest: WIDEST },
-  });
+  const readings = await readHeaders(header, drawn, { from, step: STEP, widest: WIDEST });
   // The fewest widths that is: every `STEP` from `from` while under `WIDEST`, and `WIDEST`
   // itself. A header its host draws wider is read at more.
   readAtEach(readings, Math.max(Math.ceil((WIDEST - from) / STEP), 0) + 1, what);
@@ -713,7 +921,7 @@ export async function holdsAt(
   what: string
 ): Promise<readonly Reading[]> {
   await expect(header).toBeVisible();
-  const readings = await header.evaluate(readHeader, { drawn, widths: { at: widths } });
+  const readings = await readHeaders(header, drawn, { at: widths });
   readAtEach(readings, widths.length, what);
   expect.soft(byWidth(failuresOf(readings)), what).toEqual([]);
   return readings;

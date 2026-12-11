@@ -1,6 +1,7 @@
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
+import { type MarginSection, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
@@ -27,6 +28,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { issueSidebar } from "./issue-page";
+import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 
@@ -62,6 +64,28 @@ export function detailsRow(page: Page, label: string): Locator {
     `[data-sidebar-row="${label}"], [data-sidebar-group="${label}"]`
   );
 }
+
+/** Moves the focus to the parent's link in Details, as a reader does while a write of theirs is
+ *  out, clears the parent in Dispatch, and waits until the page has read the issue again through
+ *  its live feed: the link goes, and the focus falls with it to the page's body. */
+export async function liveUpdateTakesTheParentLink(
+  page: Page,
+  key: string,
+  parent: string
+): Promise<void> {
+  const parentLink = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
+    exact: true,
+    name: parent,
+  });
+  await parentLink.evaluate((link) => (link as HTMLElement).focus({ preventScroll: true }));
+  await expect(parentLink, "the parent's link in Details took no focus").toBeFocused();
+  await patchIssue(key, { parent: null });
+  await expect(parentLink, "a cleared parent still draws the parent's link").toHaveCount(0);
+  await expect
+    .poll(() => onBody(page), "the parent's link went and the focus did not fall to the body")
+    .toBe(true);
+}
+
 
 /** The reader's pins, under the sections. */
 export function pinsList(page: Page): Locator {

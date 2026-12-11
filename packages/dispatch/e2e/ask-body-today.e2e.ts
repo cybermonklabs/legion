@@ -3,11 +3,10 @@
  *  it is, render the approval of a stored document version, and read back the answers, Keeps
  *  and anchored Changes the reader sends. The inventory reads the same records on both builds. */
 
-// DOM contract (INFRA-5702): data-ask-body and data-decision-card mark the shared roots.
+// DOM contract: data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
-// data-ask-answer. Only real options carry data-ask-option. The body's type, author and time
-// stand on a first line of their own above the question (INFRA-6757), except that the document
-// frame draws the question and type, and the line holds the author and time at its right end.
+// data-ask-answer. Only real options carry data-ask-option. The shared frame head holds the
+// kind and state; the byline holds the asker, time and rewrite badge above the question.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -26,6 +25,8 @@ import {
   mintAgentToken,
 } from "./api";
 import { pressMenuItem } from "./ask-card";
+import { expectNarrowCard, readAtHostWidth } from "./ask-header-reader";
+import { CARD_BYLINE } from "./ask-header-rows";
 import {
   ASK_TODAY,
   type AskTodayDecision,
@@ -42,6 +43,7 @@ import { documentEditor } from "./editor";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
+import { nextFrames } from "./frames";
 import {
   backToList,
   inboxPane,
@@ -292,50 +294,51 @@ interface Box {
 async function readFirstLine(
   words: Locator,
   parts: readonly Locator[]
-): Promise<{ first: { bottom: number; right: number; top: number }; parts: Box[]; words: Box }> {
+): Promise<{
+  first: { bottom: number; right: number; top: number };
+  narrow: boolean;
+  parts: Box[];
+  words: Box;
+}> {
+  await nextFrames(words.page());
   const nodes = await Promise.all([words, ...parts].map((part) => part.elementHandle()));
   return words.evaluate((_, elements) => {
     const [wordsNode, ...partNodes] = elements;
     const range = document.createRange();
     range.selectNodeContents(wordsNode);
     const line = range.getClientRects()[0] ?? wordsNode.getBoundingClientRect();
+    const body = wordsNode.closest("[data-ask-body]");
+    if (body === null) throw new Error("the words stand in no ask body");
+    const style = getComputedStyle(body);
+    const content =
+      body.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
     const box = (node: Element): Box => {
       const rect = node.getBoundingClientRect();
       return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
     };
     return {
       first: { bottom: line.bottom, right: line.right, top: line.top },
+      narrow: content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
       parts: partNodes.map(box),
       words: box(wordsNode),
     };
   }, nodes);
 }
 
-/** An open ask's first line, the card's source line: the asker and the time, in that order, on a
- *  line of its own above the words, from the words' left edge, at every width of the body. The
- *  kind stands in the card's head now, beside the urgency (the design's Part 2, 9.2 rows 1 and
- *  4), so the line holds who asked and when alone. The asker and the time share one line, except
- *  where the caller allows a long name to give up its width and the body is narrower than 32rem,
- *  since a name never breaks inside itself. `author` is the asker's name, or the asker's own
- *  element where its words are not known ahead. */
-async function expectRow(
-  body: Locator,
-  question: string,
-  author: string | Locator,
-  { timeMayMoveUnderName = false }: { timeMayMoveUnderName?: boolean } = {}
-): Promise<void> {
+/** The shared byline precedes the full-width question and orders asker/session before time. */
+async function expectRow(body: Locator, question: string, author: string | Locator): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const asker =
     typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
-  // The line that holds the asker: its left edge is where the line starts.
-  const line = time.locator("xpath=ancestor::*[self::p or self::div][1]");
-  for (const part of [words, asker, time, line]) await expect(part).toBeVisible();
-  // One read of one layout: the visibility waits above say each part is drawn, not that the rows
-  // above the ask will not move before a later read.
-  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [line, asker, time]);
-  const [lineBox, authorBox, timeBox] = boxes;
-  // The line's foot first: beside the words, as the base drew it, it stands below their top.
+  const line = body.locator("[data-ask-byline]").first();
+  const named = line.locator("[data-ask-asker-name]");
+  for (const part of [words, asker, time, line, named]) await expect(part).toBeVisible();
+  const { first, parts: boxes, words: wordsBox } =
+    await readFirstLine(words, [line, asker, time, named]);
+  const [lineBox, authorBox, timeBox, namedBox] = boxes;
   for (const box of boxes) {
     expect(
       box.y + box.height,
@@ -348,24 +351,15 @@ async function expectRow(
   ).toBeLessThanOrEqual(1);
   const sameLine =
     timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height;
-  const inOrder = sameLine
-    ? timeBox.x >= authorBox.x + authorBox.width - 1
-    : timeBox.y >= authorBox.y + authorBox.height - 1;
-  expect(inOrder, "the first line runs out of order").toBe(true);
-  if (timeMayMoveUnderName) {
-    // The body's own box decides, as its container rule does (`@container/ask-body`): the
-    // content box of the root, against 32rem of the root's type.
-    const narrowBody = await body.evaluate((node) => {
-      const style = getComputedStyle(node);
-      const content =
-        node.clientWidth -
-        Number.parseFloat(style.paddingLeft) -
-        Number.parseFloat(style.paddingRight);
-      return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-    });
-    if (narrowBody) return;
-  }
-  expect(sameLine, "the time opens a line of its own").toBe(true);
+  expect(
+    sameLine
+      ? timeBox.x >= namedBox.x + namedBox.width - 1
+      : timeBox.y >= namedBox.y + namedBox.height - 1,
+    "the time precedes or overlaps the asker/session group"
+  ).toBe(true);
+  const reading = await readAtHostWidth(line, CARD_BYLINE);
+  expect(reading.failures, "the shared byline keeps its fit-based layout").toEqual([]);
+  expectNarrowCard(reading, "the shared byline above the question");
 }
 
 /** The words fill their actual column, with no obsolete inline hand-on control. */
@@ -462,6 +456,9 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         ...(surface.changing ? [] : [button(body, "More actions")]),
       ]);
 
+      // The Inbox Reply row's open ask draws its thread inside its body, under the question and
+      // above the options and the answer box, which stand where the default order, Oldest first,
+      // puts a reply box: at the thread's end.
       if (surface.multiple) {
         // The card's thread stands in its one body, under the question and its options, with
         // the box the reader answers in beside its newest reply (dispatch://INFRA-6758 c-fixes
@@ -522,7 +519,7 @@ interface LineSurface {
 /** The asker's own element on an open ask's first line: the part the time shares a line with,
  *  before it (`AskBody.tsx`'s `firstLine`). */
 function askerBesideTheTime(body: Locator): Locator {
-  return body.locator("time").first().locator("xpath=../*[1]");
+  return body.locator("[data-ask-byline] [data-ask-asker-name]").first();
 }
 
 const LINE_SURFACES: readonly LineSurface[] = [
@@ -661,10 +658,11 @@ test("the first line stands above the question on every surface @phone", async (
       const body = shown.card.locator(BODY);
       await expect(body).toHaveCount(1);
       if (shown.asker === undefined) {
-        // carol's ask names her, the person her session acted for, beside the time.
+        // The session's name and its "(for carol)" attribution are separate in live controls.
+        // Measure only the marked name; the provenance still names the person it acted for.
         const asker = askerBesideTheTime(body);
-        await expect(asker).toContainText(/carol/i);
-        await expectRow(body, shown.question, asker, { timeMayMoveUnderName: true });
+        await expect(body.locator("[data-ask-byline] [data-ask-asker-name]")).toContainText("(for carol)");
+        await expectRow(body, shown.question, asker);
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
