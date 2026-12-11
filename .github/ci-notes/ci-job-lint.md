@@ -32,9 +32,7 @@ command, queued after the restore: the Go name lists case runs go through
 `.github/scripts/go_build_tags.py`, which can fetch a toolchain into the module cache the restore
 extracts into.
 One Bazel server runs one command at a time, and a second command waits for the first, so a
-bound that started before such a wait would count it: the test inventory ran past its 2 minutes
-once, after 284.7 seconds in its entry, while separate entries for the Gazelle diff and the
-inventory cases held the server.
+bound that started before such a wait would count it.
 So the first command holds `$RUNNER_TEMP/bazel-server.lock` (`flock`) while it runs, and the second
 takes that lock before its first Bazel command; each check's bound (2 minutes for the test
 inventory, 4 for the Gazelle diff, 10 for the inventory cases) is a `timeout` from that check's own
