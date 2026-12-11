@@ -26,13 +26,12 @@ import (
 // declared its mapper yet, so the walk read nothing.
 const emptyMapperRegistry = "the registry holds no mapper declaration: the GitHub mappers are not yet declared one per file (declareMapper), so this walk read nothing"
 
-// recordedGithubPayloads is the directory of the recorded GitHub payloads, each scrubbed: one file
-// for each event and action, <event>-<action>.json, and <event>.json for an event whose body has no
-// action, each beside a note, <file>.source.md, that names where it was recorded and the scrub that
-// cleaned it (packages/envoy/scripts/scrub-github-fixture).
+// recordedGithubPayloads holds one scrubbed payload per event and action, <event>-<action>.json,
+// or <event>.json for a body with no action. Its provenance is in <file>.source.md or the file's
+// own SOURCES.md entry, with the scrub command (packages/envoy/scripts/scrub-github-fixture).
 var recordedGithubPayloads = filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded")
 
-// githubScrub is the command whose run each recorded payload's note names.
+// githubScrub is the command whose run each recorded payload's provenance names.
 const githubScrub = "scrub-github-fixture"
 
 // githubGoldenDeliveries and githubGoldens are the two directories TestGithubEnvelopeGoldens reads
@@ -108,24 +107,88 @@ func declaredActions(t *testing.T, d mapperDecl) []string {
 }
 
 // recordedPayloadProblem says what is missing of the recorded payload of event and action: the
-// payload itself, its note, or the note's record of the scrub. It is empty where nothing is.
+// payload itself, its provenance, or the provenance's record of the scrub.
 func recordedPayloadProblem(event, action string) string {
 	return payloadProblemAt(recordedGithubPayloads, event, action)
 }
 
 func payloadProblemAt(directory, event, action string) string {
-	payload := filepath.Join(directory, recordedPayloadName(event, action))
+	name := recordedPayloadName(event, action)
+	payload := filepath.Join(directory, name)
 	if _, err := os.Stat(payload); err != nil {
 		return fmt.Sprintf("no payload is recorded at %s (%v)", payload, err)
 	}
 	note, err := os.ReadFile(payload + ".source.md")
+	if os.IsNotExist(err) {
+		// The scrub applies to the aggregate, but provenance must name this exact file.
+		note, err = os.ReadFile(filepath.Join(directory, "SOURCES.md"))
+		if err == nil && !sourcesEntryNamesProvenance(string(note), name) {
+			return fmt.Sprintf("SOURCES.md has no provenance entry for the recorded payload %s", payload)
+		}
+	}
 	if err != nil {
 		return fmt.Sprintf("the recorded payload %s has no note of where it was recorded and how it was scrubbed (%v)", payload, err)
 	}
 	if !strings.Contains(string(note), githubScrub) {
-		return fmt.Sprintf("the note of the recorded payload %s names no run of %s, so nothing says it was scrubbed", payload, githubScrub)
+		return fmt.Sprintf("the provenance of the recorded payload %s names no run of %s, so nothing says it was scrubbed", payload, githubScrub)
 	}
 	return ""
+}
+
+// sourcesEntryNamesProvenance reports whether the aggregate's "### <name>" entry, up to the next
+// heading line, holds a source and a committed hash.
+func sourcesEntryNamesProvenance(sources, name string) bool {
+	_, entry, found := strings.Cut("\n"+sources, "\n### "+name+"\n")
+	entry, _, _ = strings.Cut("\n"+entry, "\n#")
+	return found && strings.Contains(entry, "\n- Source: ") && strings.Contains(entry, "\n- Committed SHA256: ")
+}
+
+func TestPayloadProblemAtRequiresPerPayloadProvenance(t *testing.T) {
+	t.Parallel()
+	scrub := "# Sources\n\nRun " + githubScrub + ".\n\n"
+	target := "### issues-opened.json\n"
+	source := "\n- Source: https://example.invalid/issues/opened.payload.json\n"
+	hash := "- Committed SHA256: `44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a`\n"
+	entry := source + hash
+	for _, test := range []struct {
+		name, sidecar, sources string
+		wantProblem            bool
+	}{
+		{"sidecar", githubScrub, "", false},
+		{"aggregate", "", scrub + target + entry, false},
+		{"missing provenance", "", "", true},
+		{"global scrub only", "", scrub, true},
+		{"unrelated filename", "", scrub + "### issues-closed.json\n" + entry, true},
+		{"prefixed filename", "", scrub + "### other-issues-opened.json\n" + entry, true},
+		{"suffixed filename", "", scrub + "### issues-opened.json.bak\n" + entry, true},
+		{"another entry cannot supply provenance", "", scrub + target + "\n### issues-closed.json\n" + entry, true},
+		{"adjacent heading cannot supply provenance", "", scrub + target + "### issues-closed.json\n" + entry, true},
+		{"missing source", "", scrub + target + "\n" + hash, true},
+		{"missing hash", "", scrub + target + source, true},
+		{"missing scrub", "", target + entry, true},
+		{"invalid sidecar is not bypassed", "no scrub recorded", scrub + target + entry, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			if err := os.WriteFile(filepath.Join(directory, "issues-opened.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for name, contents := range map[string]string{
+				"issues-opened.json.source.md": test.sidecar,
+				"SOURCES.md":                   test.sources,
+			} {
+				if contents == "" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(directory, name), []byte(contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if problem := payloadProblemAt(directory, "issues", "opened"); (problem != "") != test.wantProblem {
+				t.Fatalf("payloadProblemAt = %q; want problem: %v", problem, test.wantProblem)
+			}
+		})
+	}
 }
 
 // goldenPairs is, for each event and action, the rows of githubEnvelopeGoldenFixtures that hold it

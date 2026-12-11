@@ -42,8 +42,8 @@ go_test(
         "webhook_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/intake/receiver:files_testdata_slack",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
     ],
     embed = [":webhook"],
     deps = [

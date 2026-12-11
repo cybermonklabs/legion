@@ -64,7 +64,7 @@ func TestTypedRecordedBodiesThroughSignedHandlers(t *testing.T) {
 	}
 	for _, name := range []string{"event_callback", "url_verification"} {
 		t.Run("slack/"+name, func(t *testing.T) {
-			raw, err := os.ReadFile(filepath.Join("..", "intake", "receiver", "testdata", "slack", name+".json"))
+			raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "slack", name+".json"))
 			if err != nil {
 				t.Fatal(err)
 			}

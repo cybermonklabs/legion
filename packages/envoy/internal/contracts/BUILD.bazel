@@ -134,8 +134,8 @@ go_test(
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
-        "//packages/envoy/internal/intake/receiver:files_testdata_slack",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
     ],
     embed = [":contracts"],
     deps = [

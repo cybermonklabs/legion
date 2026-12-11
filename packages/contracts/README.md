@@ -64,8 +64,12 @@ Change the source and regenerate; never edit these by hand.
 
 ## Webhook fixtures
 
-Envoy's `scripts/fixtures/github/recorded/` holds scrubbed upstream examples and their source notes.
-Its `actions/<event>.json` files retain the known actions from the pinned upstream schema directories,
+Envoy's `scripts/fixtures/github/recorded/` holds scrubbed upstream examples and real App captures.
+`SOURCES.md` records the provenance of each payload it lists; every other example and capture has
+its own `<file>.source.md` note.
+The coverage check requires each payload's own provenance and the scrub command it records.
+Envoy's `scripts/fixtures/github/actions/<event>.json` files retain the known actions from the
+pinned upstream schema directories,
 so deleting a payload and its golden cannot remove an action from the coverage inventory.
 Runtime wildcard mappers still accept actions GitHub adds later.
 
@@ -77,7 +81,9 @@ and the actual CI observation output.
 The top-level goldens retain the daemon's single-envelope replay contract, with deterministic
 consumer scenarios built from the recorded examples.
 Slack goldens under `fixtures/slack-envelopes/` replay the authoritative Events API examples in
-Envoy's `internal/intake/receiver/testdata/slack/`.
+Envoy's `scripts/fixtures/slack/`.
+`SOURCES.md` records `event_callback.json`; `url_verification.json.source.md` records
+`url_verification.json`.
 
 
 ## GitHub Topic Hierarchy

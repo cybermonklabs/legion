@@ -112,7 +112,7 @@ func TestEverySlackMapperDecodesATypedEvent(t *testing.T) {
 	}
 }
 func slackFixture(name string) string {
-	return filepath.Join("..", "intake", "receiver", "testdata", "slack", name+".json")
+	return filepath.Join("..", "..", "scripts", "fixtures", "slack", name+".json")
 }
 func TestSlackEnvelopeGoldens(t *testing.T) {
 	// Not parallel: -update rewrites the shared Slack goldens.
