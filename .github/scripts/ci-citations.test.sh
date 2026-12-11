@@ -42,6 +42,11 @@
 #   not, which is the stated limit of that rule;
 # - a file outside .github is not read, and ordinary text that names no path passes;
 # - a scan that finds no token fails rather than passing;
+# - a Bun target's copy with git_index (bazel/bun/runner.sh --git-index) is read as the checkout:
+#   the check exits and prints the same there, each link the checkout tracks is a link in the copy
+#   with its text and its index entry, no file of a linked directory is tracked there, and the copy
+#   holds a cited file's bytes on disk, not the bytes git added; the runner refuses --checkout
+#   with --git-index and leaves the checkout's index and files as they were;
 # - and this repository's own .github passes.
 #
 # This file is under .github, so the real scan reads it as text. Every token, line number and
@@ -728,6 +733,84 @@ track "$root"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says it found no token" "$(contains "$out" '^found no citation token in the [0-9]* text files under .github/')"
+
+# copy_check <root> <name> <option>...: the check run as a Bun target with git_index runs it, by
+# bazel/bun/runner.sh with <root> as the checkout. Its declared runfiles are links into <root>, as
+# Bazel writes them: each file but those of .git, a linked directory's files under the link's path
+# too, as Bazel's glob reads them, and .bazelrc, the runfile the runner finds the checkout by. It
+# runs with no environment of the harness's but PATH, so no Git setting of the caller reaches the
+# runner. It sets copy_out, copy_status and copy, the tree the runner copied.
+runner="$repo/bazel/bun/runner.sh"
+copy_check() {
+  local root=$1 srcdir="$work/$2-runfiles" tmp="$work/$2-test-tmp" path
+  shift 2
+  mkdir -p "$srcdir/_main" "$tmp" "$tmp-home"
+  while IFS= read -r -d '' path; do
+    path=${path#"$root"/}
+    mkdir -p "$srcdir/_main/$(dirname "$path")"
+    ln -s "$root/$path" "$srcdir/_main/$path"
+  done < <(find -L "$root" -path "$root/.git" -prune -o -type f -print0)
+  ln -s "$(command -v bun)" "$srcdir/bun"
+  set +e
+  copy_out=$(env -i PATH="$PATH" HOME="$tmp-home" GIT_CONFIG_NOSYSTEM=1 TEST_SRCDIR="$srcdir" TEST_TMPDIR="$tmp" \
+    bash "$runner" bun - . "$@" -- python3 .github/scripts/ci_citations.py 2>&1)
+  copy_status=$?
+  set -e
+  copy="$tmp/ws"
+}
+
+# tree_state <root>: each link of <root>'s worktree with its text, and each file with its hash.
+tree_state() {
+  (cd "$1" && find . -path ./.git -prune -o -type l -printf '%p -> %l\n' -o -type f -exec sha256sum {} + | sort)
+}
+
+# The fixture tracks a link to a directory and a link to a file under .github, each leading to a
+# text outside it that cites a name no file holds: the check reads no link as a text of .github.
+# The file the note cites changes after it is added, so a copy that held git's bytes for it would
+# refuse the name only the change holds. The check is a tracked link, as in every fixture, and so is
+# the module it imports, so a copy that writes links as files still runs the check to its verdict.
+echo "case: a Bun target's git_index copy is read as the checkout, its links links and its files the bytes on disk"
+root=$(fixture copied)
+run="packages/app/run.sh"
+ln -s "$script_dir/go_build_tags.py" "$root/.github/scripts/go_build_tags.py"
+mkdir -p "$root/docs/linked"
+printf '%s\n' "$(tok "$run" no_such_name)" > "$root/docs/linked/bad.md"
+printf '%s\n' "$(tok "$run" no_such_name)" > "$root/docs/linked-file.md"
+ln -s ../docs/linked "$root/.github/linked-dir"
+ln -s ../docs/linked-file.md "$root/.github/linked-file.md"
+notes "$root" <<EOF
+$(tok "$run" held_after_hash) and $(tok "$run" unstaged_name).
+EOF
+printf 'build --symlink_prefix=/\n' > "$root/.bazelrc"
+track "$root"
+printf 'unstaged_name=1\n' >> "$root/$run"
+links=(.github/linked-dir .github/linked-file.md .github/scripts/ci_citations.py .github/scripts/go_build_tags.py)
+index_before=$(git -C "$root" ls-files -s)
+run_check "$root"
+check "the checkout passes, holding both tokens" "$(contains "$out" '^2 citation tokens in 1 of')"
+copy_check "$root" copied --git-index
+check "the copy's check exits as the checkout's does" "$(is "$copy_status" "$status")"
+check "and prints what it prints" "$(is "$copy_out" "$out")"
+same_links=true
+for link in "${links[@]}"; do
+  if [ ! -L "$copy/$link" ] || [ "$(readlink "$copy/$link")" != "$(readlink "$root/$link")" ]; then
+    same_links=false
+  fi
+done
+check "each link the checkout tracks is a link in the copy, with the checkout's text" "$same_links"
+check "the copy's index holds each link as the checkout's index does" \
+  "$(is "$(git -C "$copy" ls-files -s -- "${links[@]}")" "$(git -C "$root" ls-files -s -- "${links[@]}")")"
+check "and tracks the checkout's names, none of a linked directory's files among them" \
+  "$(is "$(git -C "$copy" ls-files)" "$(git -C "$root" ls-files)")"
+check "the checkout's index is as it was" "$(is "$(git -C "$root" ls-files -s)" "$index_before")"
+
+echo "case: the runner refuses --checkout with --git-index, before it reads or writes the checkout's repository"
+index_hash=$(sha256sum < "$root/.git/index")
+state_before=$(tree_state "$root")
+copy_check "$root" conflicting --checkout --git-index
+check "refuses" "$(is "$copy_status" 2)"
+check "and leaves the checkout's index" "$(is "$(sha256sum < "$root/.git/index")" "$index_hash")"
+check "and its files as they were" "$(is "$(tree_state "$root")" "$state_before")"
 
 echo "case: this repository's own .github holds every token and no citation of another shape"
 run_check "$repo"

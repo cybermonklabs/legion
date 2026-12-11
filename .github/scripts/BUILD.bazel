@@ -1,3 +1,4 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh that a job runs, each
@@ -243,6 +244,23 @@ harness_test(
         "test-lib.sh",
         "workflow_paths.py",
     ],
+)
+
+# Job lint: "Check each image stage copies every file its Bun builds read"
+# (check-image-build-inputs.sh, from the root). It walks every file of the tree, not git's list, for
+# the Dockerfiles and their .dockerignore files, and runs each build a stage's step runs with the
+# pinned Bun and the frozen install: so its copy holds the whole tree (//:tree) beside the runner's
+# install, as the job's checkout holds both after its bun install. It reads no git state, and its
+# builds write into scratch directories alone.
+bun_script_test(
+    name = "check_image_build_inputs",
+    command = [
+        "bash",
+        ".github/scripts/check-image-build-inputs.sh",
+    ],
+    data = ["//:tree"],
+    directory = ".",
+    tags = ["quality"],
 )
 
 # Job test: the CI image check. Its last case runs the package mode over this repository's own
@@ -1008,6 +1026,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1042,6 +1061,68 @@ harness_test(
         "test-lib.sh",
     ],
     tags = ["no-sandbox"],
+)
+
+# Job lint: "Check every Go release archive's third-party notices can be written and the
+# cross-built commands compile" (go-release-notices.sh, writing the notices into a directory of the
+# test's own). The host go builds and links legion, and compiles the agent-secrets client and the
+# envoy-infra commands, for every target of the three lists, and go-third-party-notices.sh installs
+# go-licenses, which reads the module cache: so it runs in the checkout and fetches what the cache
+# lacks. Its data are the scripts it runs (//scripts:all_files holds the notices script), the three
+# lists, //:go_work and the tree of each module go.work uses, which holds every Go file, embed and
+# LICENSE or NOTICE file of every target's platform, not one configuration's closure. Those
+# cross-builds take minutes, so its timeout is long.
+harness_test(
+    name = "go_release_notices",
+    timeout = "long",
+    src = "go-release-notices.sh",
+    args = ["$${TEST_TMPDIR}/notices"],
+    checkout = True,
+    data = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/agent-secrets-client-targets.json",
+        "//:.github/envoy-infra-targets.json",
+        "//:.github/go-release-targets.json",
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//scripts:all_files",
+        "//tools:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
+)
+
+# Job lint: "Check the legion release's version paths cover every package the binary links"
+# (check-legion-release-paths.sh). It reads release.yaml's LEGION_VERSION_ARGS with PyYAML, asks
+# release-push.sh for the targets and the paths and release-build-legion.sh for the host go's
+# go list of each target, which fetches the modules the cache lacks, and lists the covered and the
+# tracked files with git ls-files: so it runs in the checkout. A file it requires is one go list
+# names for some target, or a module or workspace file, so //:go_work and the tree of each module
+# go.work uses hold every one of them, for every target's platform.
+harness_test(
+    name = "check_legion_release_paths",
+    src = "check-legion-release-paths.sh",
+    checkout = True,
+    data = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "//:.github/go-release-targets.json",
+        "//:.github/workflows/release.yaml",
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
 )
 
 # Job test: the router outputs' label terms. It evaluates ci.yaml's outputs, running the
@@ -1086,6 +1167,29 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# Job lint: "Check every citation under .github is a token whose file holds its name"
+# (`python3 .github/scripts/ci_citations.py`, from the root), the whole-tree scan that
+# ci_citations_test's last case also runs. It lists git's tracked files and reads every text file
+# under .github and each file a token cites anywhere in the tree, so its copy holds the whole tree
+# (//:tree) with an index of the copied files the checkout tracks (git_index). Its TypeScript
+# scanner runs on the pinned Bun and imports the frozen install's typescript. Its Go scanner runs on
+# the host go and keeps a GOCACHE the run inherits (go_build_tags.go_environment), which CI may
+# forward from outside the sandbox's writable directories, so the target is tagged no-sandbox.
+bun_script_test(
+    name = "ci_citations",
+    command = [
+        "python3",
+        ".github/scripts/ci_citations.py",
+    ],
+    data = ["//:tree"],
+    directory = ".",
+    git_index = True,
+    tags = [
+        "no-sandbox",
+        "quality",
     ],
 )
 

@@ -449,6 +449,7 @@ exports_files(
     ["airlock-lean-axioms.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
