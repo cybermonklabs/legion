@@ -5,6 +5,7 @@ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scro
 export function keepAnswerPlace(
   scroller: HTMLElement,
   content: HTMLElement,
+  card: HTMLElement,
   header: HTMLElement,
   turn: HTMLElement,
   thread: HTMLElement,
@@ -63,7 +64,7 @@ export function keepAnswerPlace(
   const sizes = new ResizeObserver(check);
   sizes.observe(thread);
   for (const element of turn.children) sizes.observe(element);
-  const changes = new MutationObserver((records) => {
+  const applyChanges = (records: MutationRecord[]) => {
     for (const record of records) {
       if (record.target !== turn) continue;
       for (const node of record.removedNodes) {
@@ -74,16 +75,33 @@ export function keepAnswerPlace(
       }
     }
     check();
-  });
+  };
+  const changes = new MutationObserver(applyChanges);
   const options = { attributes: true, childList: true, characterData: true, subtree: true };
   changes.observe(thread, options);
   changes.observe(turn, options);
+  // Changes elsewhere in the card belong to the reader. Refresh after thread/turn corrections,
+  // and ignore the answer form: typing there changes nothing above it.
+  const baseline = new MutationObserver((records) => {
+    if (
+      records.some(
+        ({ target }) => !form.contains(target) && !thread.contains(target) && !turn.contains(target)
+      )
+    ) {
+      // Observers can be queued in mutation order, so drain a pending reply before rebasing.
+      const pending = changes.takeRecords();
+      if (pending.length !== 0) applyChanges(pending);
+      take();
+    }
+  });
+  baseline.observe(card, options);
   scroller.addEventListener("scroll", take, { passive: true });
   const releaseScroll = watchTheReadersScroll((scrolled) => {
     if (scrolled) take();
     else check();
   });
   return () => {
+    baseline.disconnect();
     changes.disconnect();
     sizes.disconnect();
     thread.removeEventListener("click", readerAction, true);

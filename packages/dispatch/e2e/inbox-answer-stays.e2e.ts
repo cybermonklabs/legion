@@ -1,5 +1,5 @@
 /** @stack real a session's reply arrives while the reader is about to answer. */
-import { createAsk, createComment, createIssue, createProject } from "./api";
+import { createAsk, createComment, createIssue, createProject, editAsk } from "./api";
 import {
   badgeOf,
   keptRewrite,
@@ -310,4 +310,73 @@ test("a later reply preserves Answer after a rewrite @firefox @webkit", async ({
   const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
   console.log(`reply-after-rewrite-place answer=${before}->${after}`);
   expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
+});
+
+// SLOW(>=2s): hold stale reads while the asker changes the question, then receive a reply.
+test("a reply preserves Answer after the question-changed warning appears @firefox @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await createProject({ key: "EDIT", name: "Edit" });
+  const issue = await createIssue({ project: "EDIT", title: "Release" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+    asSession()
+  );
+  await createComment(issue.key, { ask_id: ask.id, body: "The mirror is ready." }, asSession());
+  await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
+  const pane = inboxPane(page);
+  const card = pane.locator(`[data-ask-card="${ask.id}"]`);
+  await expect(card).toBeVisible();
+  await card.getByRole("radio", { name: "Ship" }).check();
+  let holding = true;
+  const held: (() => void)[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (
+      holding &&
+      route.request().method() === "GET" &&
+      (url.pathname.startsWith("/api/v1/inbox") || url.pathname.includes(ask.id))
+    ) {
+      const release = Promise.withResolvers<void>();
+      held.push(release.resolve);
+      await release.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await editAsk(ask.id, { question: "Ship the release tonight?" }, asSession());
+    const refused = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/asks/${ask.id}/answer`
+    );
+    const answer = card.getByRole("button", { name: "Answer", exact: true });
+    await answer.click();
+    expect((await refused).status()).toBe(409);
+    holding = false;
+    for (const release of held.splice(0)) release();
+    await expect(
+      card.getByText("This question changed while you were answering", { exact: false })
+    ).toBeVisible();
+    await card.getByRole("radio", { name: "Ship" }).check();
+    await frameAndTask(page);
+    const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+    const text = "The release ledger is ready.";
+    await createComment(issue.key, { ask_id: ask.id, body: text }, asSession());
+    await expect(
+      card.locator("[data-ask-answer-thread]").getByText(text, { exact: true })
+    ).toBeVisible();
+    await frameAndTask(page);
+    const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
+    console.log(`warning-reply-place answer=${before}->${after} shift=${after - before}`);
+    expect(
+      Math.abs(after - before),
+      "the reply leaves Answer in place after the warning"
+    ).toBeLessThanOrEqual(1);
+  } finally {
+    holding = false;
+    for (const release of held.splice(0)) release();
+  }
 });

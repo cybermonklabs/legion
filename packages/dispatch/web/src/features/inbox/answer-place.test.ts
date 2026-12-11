@@ -14,6 +14,7 @@ function column(contentHeight = 1000, withTurn = true) {
   let growth = 0;
   let headerGrowth = 0;
   let formGrowth = 0;
+  let notices = 0;
   let scroll = 0;
   const scroller = document.createElement("div");
   const content = document.createElement("div");
@@ -61,7 +62,10 @@ function column(contentHeight = 1000, withTurn = true) {
   const observed = new Set<Element>();
   globalThis.ResizeObserver = class {
     constructor(callback: ResizeObserverCallback) {
-      resized = () => callback([], this as unknown as ResizeObserver);
+      resized = () => {
+        notices += 1;
+        callback([], this as unknown as ResizeObserver);
+      };
     }
     observe(element: Element) {
       observed.add(element);
@@ -73,9 +77,10 @@ function column(contentHeight = 1000, withTurn = true) {
       observed.clear();
     }
   } as typeof ResizeObserver;
-  const stop = keepAnswerPlace(scroller, content, header, turn, thread, form, spacer);
+  const stop = keepAnswerPlace(scroller, content, card, header, turn, thread, form, spacer);
   return {
     stop,
+    notices: () => notices,
     scroll: () => scroll,
     grow(amount: number) {
       growth += amount;
@@ -97,13 +102,19 @@ function column(contentHeight = 1000, withTurn = true) {
       growth += amount;
       card.setAttribute("data-reflow", "changed");
     },
+    growTogether() {
+      growth += 102;
+      card.setAttribute("data-reflow", "changed");
+      thread.append(document.createElement("div"));
+    },
     growTurnWithAttribute(amount: number) {
       growth += amount;
       turnLine.setAttribute("data-reflow", "changed");
     },
     growInsideForm(amount: number) {
       formGrowth += amount;
-      if (observed.has(card)) resized?.();
+      form.setAttribute("data-growth", String(formGrowth));
+      if (observed.has(thread)) resized?.();
     },
     nativeAnchor(amount: number, applied = amount) {
       growth += amount;
@@ -188,15 +199,36 @@ test("a question or header change does not move the reader", async () => {
     requestAnimationFrame(() => frame.resolve());
     await frame.promise;
     expect(c.scroll()).toBe(0);
+    c.grow(80);
+    expect(c.scroll()).toBe(80);
   } finally {
     c.stop();
   }
 });
 
-test("the answer box growing inside its form does not move the reader", () => {
+test("a thread change is corrected before the same batch refreshes the baseline", async () => {
+  const c = column();
+  try {
+    c.growTogether();
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    expect(c.scroll()).toBe(102);
+    c.grow(80);
+    expect(c.scroll()).toBe(182);
+  } finally {
+    c.stop();
+  }
+});
+
+test("the answer box growing inside its form does not move the reader", async () => {
   const c = column();
   try {
     c.growInsideForm(80);
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+    expect(c.notices()).toBe(1);
     expect(c.scroll()).toBe(0);
   } finally {
     c.stop();
