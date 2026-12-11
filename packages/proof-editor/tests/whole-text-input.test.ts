@@ -1827,7 +1827,7 @@ test("Escape on a multiline composition that Chromium lost while another person 
 
 // A Chromium trace of Zed\nMore composed in a code block, where the line break is a line feed of
 // the text, showed the browser holding the composition on: Escape came marked as part of it, and
-// the composition stayed, with no compositionend, as at main.
+// the composition stayed, with no compositionend.
 test("Escape that Chromium marks as part of a multiline composition it still holds in a code block is left to the browser", async () => {
   await withMarksEditor("```\nAlpha Bravo\n```", async ({ view }) => {
     const caret = before(view.state.doc, "Bravo");
@@ -1872,20 +1872,19 @@ for (const composed of [false, true]) {
   });
 }
 
-/** A composition of Zed before Bravo, then Zeds once Chromium has started it again, through
+/** A composition of Zed before Bravo, then `words` once Chromium has started it again, through
  *  ProseMirror's own listeners: the plugin records it as one composition that started again. */
-function zedStartedAgain(view: EditorView, caret: number): void {
+function zedStartedAgain(view: EditorView, caret: number, words = "Zeds"): void {
   composeOnThePage(view, "compositionstart");
   composeOnThePage(view, "compositionupdate", "Zed");
   readOver(view, caret, caret, "Zed");
   composeOnThePage(view, "compositionstart");
-  composeOnThePage(view, "compositionupdate", "Zeds");
-  readOver(view, caret, caret + "Zed".length, "Zeds");
+  composeOnThePage(view, "compositionupdate", words);
+  readOver(view, caret, caret + "Zed".length, words);
 }
 
-// R1 limits the Escape route to a composition that held a line break: on a composition of one line
-// that Chromium started again, Escape stays the browser's and the editor's, as at main. A build
-// whose Escape route also takes a composition started again prevents the key and takes Zeds back.
+// Escape cancels only a composition that held a line break. On a restarted composition of one
+// line, the key reaches the browser and the page without taking the composed words back.
 test("Escape on a composition of one line that Chromium started again changes nothing and reaches the page", async () => {
   await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
     const caret = insideAParagraph.caret(view.state.doc);
@@ -1911,13 +1910,34 @@ test("a key typed as a plain insert while ProseMirror still composes a compositi
     const caret = insideAParagraph.caret(view.state.doc);
     placeCaret(view, caret);
     zedStartedAgain(view, caret);
-    const { doc } = view.state;
-    expect(insertText(view, "x").defaultPrevented, "the browser's edit goes ahead").toBe(false);
+    expect(typeOnThePage(view, "x").defaultPrevented, "the browser's edit goes ahead").toBe(false);
     expect(view.composing, "ProseMirror still composes").toBe(true);
     // Gives a repair the task in which it would run.
     await endOfTask();
-    expect(view.state.doc.toJSON()).toEqual(doc.toJSON());
-    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha ZedsBravo"]]);
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha ZedsxBravo"]]);
+  });
+});
+
+test("a typed key equal to a restarted composition's last update stays beside the composed text and is no commit of it", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    zedStartedAgain(view, caret, "x");
+    const key = new window.KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      isComposing: false,
+      key: "x",
+      keyCode: 88,
+    });
+    withDomGlobals(["KeyboardEvent"], () => view.dom.dispatchEvent(key));
+    expect(typeOnThePage(view, "x").defaultPrevented, "the browser puts the typed key in").toBe(
+      false
+    );
+    expect(view.composing, "the typed key is no commit of the composition").toBe(true);
+    // Gives a repair the task in which it would run.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha xxBravo"]]);
   });
 });
 
@@ -3046,6 +3066,159 @@ for (const { grow, name, words } of CALLOUT_SHAPES) {
   }
 }
 
+// A collaborator's change arrives through the binding's whole-document replace. Undo must keep
+// that change while removing the composition and then the callout, without restoring DOM reads.
+for (const undo of ["local", "shared"] as const) {
+  for (const { grow, name, words } of CALLOUT_SHAPES) {
+    for (const [end, finish] of CALLOUT_ENDS) {
+      for (const peer of ["word", "split"] as const) {
+        test(`under ${undo} Undo, a restarted ${name} around a callout ${end} while a collaborator ${peer === "word" ? "types Peer" : "splits Bravo"} keeps the collaborator's change through each Undo and Redo`, async () => {
+          await withTwoEditors(
+            TWO_PARAGRAPHS,
+            async ({ alice, aliceHandle, bob, sync }) => {
+              composeAroundACallout(alice, aliceHandle, (caret) => grow(alice, caret), words);
+              sync();
+              if (peer === "word")
+                typeKeys(bob, before(bob.state.doc, "Charlie") + "Charlie".length, "Peer");
+              else bob.dispatch(bob.state.tr.split(before(bob.state.doc, "Bravo")));
+              sync();
+              finish(alice, words);
+              // Waits for the repair, which runs in the task the end sets.
+              await endOfTask();
+              sync();
+              const expected = aroundTheCallout(end, words).map((read) => [
+                ...read.flatMap(([block, text]) =>
+                  peer === "split" && text.endsWith("Bravo")
+                    ? [
+                        [block, text.slice(0, -"Bravo".length)],
+                        ["paragraph", "Bravo"],
+                      ]
+                    : [[block, text]]
+                ),
+                ["paragraph", peer === "word" ? "CharliePeer" : "Charlie"],
+              ]);
+              const [done, ...undone] = expected;
+              const both = (read: string[][], what: string) => {
+                for (const view of [alice, bob])
+                  expect(outline(view.state.doc), `${peer}: ${what}`).toEqual(read);
+                expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+              };
+              both(done, "the repaired document");
+              for (const [index, back] of undone.entries()) {
+                pressKey(alice, "Mod-z");
+                sync();
+                both(back, `Undo ${index + 1}`);
+              }
+              for (const [index, forward] of [...undone.slice(0, -1).reverse(), done].entries()) {
+                pressKey(alice, "Mod-Shift-z");
+                sync();
+                both(forward, `Redo ${index + 1}`);
+              }
+            },
+            { awareness: true, blockSchema: serverBlockSchema, undo }
+          );
+        });
+      }
+    }
+  }
+}
+
+// A host dispatch and the normalization it appends are one event, even when that normalization
+// removes an inherited mark from a hard break. Undo must remove the formatting, not just cleanup.
+for (const undo of ["local", "shared"] as const) {
+  for (const composing of [false, true]) {
+    test(`under ${undo} Undo, host formatting across a hard break ${composing ? "during a composition" : "without a composition"} is one event with its appended normalization`, async () => {
+      await withMarksEditor(
+        "Alpha Bravo\n\nCharlie\\\nDelta",
+        async ({ depths, press, view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          if (composing) {
+            composeOnThePage(view, "compositionstart");
+            growAt(view, caret, ["Z"]);
+          }
+          asTheHost(() => {
+            const from = before(view.state.doc, "Charlie");
+            const to = before(view.state.doc, "Delta") + "Delta".length;
+            view.dispatch(view.state.tr.addMark(from, to, view.state.schema.marks.strong.create()));
+          });
+          if (composing) {
+            composeOnThePage(view, "compositionupdate", "Zed");
+            readOver(view, caret, caret + 1, "Zed");
+            composeOnThePage(view, "compositionend", "Zed");
+            await endOfTask();
+          }
+          expect(undo === "local" ? depths().history : depths().yjs).toBe(composing ? 2 : 1);
+          const strong = () => {
+            const from = before(view.state.doc, "Charlie");
+            const to = before(view.state.doc, "Delta") + "Delta".length;
+            return marksBetween(view.state.doc, from, to).filter((read) => read.includes("strong"));
+          };
+          expect(strong()).toHaveLength(2);
+          if (composing) {
+            press("Mod-z");
+            expect(blocks(view.state.doc)).toEqual([
+              ["paragraph", "Alpha Bravo"],
+              ["paragraph", "Charlie⏎Delta"],
+            ]);
+            expect(strong(), "the composition's Undo leaves the host formatting").toHaveLength(2);
+          }
+          press("Mod-z");
+          expect(strong(), "one host Undo removes all its formatting").toEqual([]);
+          press("Mod-Shift-z");
+          expect(strong(), "one Redo restores all its formatting").toHaveLength(2);
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+// A host replacement inside a discarded read keeps its own event below a later host write.
+// The settled document must not fold both surviving writes into the last host's event.
+for (const undo of ["local", "shared"] as const) {
+  for (const cancelled of [true, false]) {
+    test(`under ${undo} Undo, a host replacement in a multiline composition ${cancelled ? "cancelled" : "committed"} stays separate from a later host word through Undo and Redo`, async () => {
+      await withMarksEditor(
+        TWO_PARAGRAPHS,
+        async (editor) => {
+          const { view } = editor;
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          growOnThePage(view, caret);
+          asTheHost(() => {
+            const at = before(view.state.doc, "Zed") + 1;
+            view.dispatch(view.state.tr.insertText("Host", at, at + 1));
+          });
+          asTheHost(() => {
+            const at = before(view.state.doc, "Charlie") + "Charlie".length;
+            view.dispatch(view.state.tr.insertText("Tail", at));
+          });
+          composeOnThePage(view, "compositionend", cancelled ? "" : "Zed\nMore");
+          await endOfTask();
+          const hosts = [
+            ["paragraph", "Alpha HostBravo"],
+            ["paragraph", "CharlieTail"],
+          ];
+          const done = cancelled
+            ? hosts
+            : [
+                ["paragraph", "Alpha HostZed⏎MoreBravo"],
+                ["paragraph", "CharlieTail"],
+              ];
+          const undone = [
+            ...(cancelled ? [] : [hosts]),
+            withCharlie("Alpha HostBravo"),
+            withCharlie("Alpha Bravo"),
+          ];
+          undoesTo(editor, undo, done, undone);
+        },
+        { undo }
+      );
+    });
+  }
+}
+
 // A composition Chromium starts again after the host's callout commits a text of one line, which
 // the repair puts in after the callout. Its end runs the input rules as the end of a composition
 // does (the patch of `@milkdown/prose`): a rule applies only where its match covers all of the
@@ -3166,6 +3339,20 @@ const PICKED_SHAPES = [
     query: "Alpha @KeyboardBravo",
   },
   {
+    before: ["Alpha @Bravo", "Alpha Bravo"],
+    compose: (view: EditorView, caret: number) => {
+      typeKeys(view, caret, "@");
+      composeOnThePage(view, "compositionstart");
+      growAt(view, caret + 1, ["**Key"]);
+      composeOnThePage(view, "compositionstart");
+      composeOnThePage(view, "compositionupdate", "**Keyboard**");
+      readOver(view, caret + 1, caret + 1 + "**Key".length, "**Keyboard**");
+    },
+    multiline: false,
+    name: "**Keyboard** after a typed @ in a restarted composition",
+    query: "Alpha @**Keyboard**Bravo",
+  },
+  {
     before: ["Alpha Bravo"],
     compose: (view: EditorView, caret: number) => {
       composeOnThePage(view, "compositionstart");
@@ -3184,6 +3371,34 @@ const PICKED_SHAPES = [
     },
     multiline: true,
     name: "Zed\\n @Keyboard set in steps",
+    query: "Alpha Zed⏎ @KeyboardBravo",
+  },
+  {
+    before: ["Alpha Bravo"],
+    compose: (view: EditorView, caret: number) => {
+      composeOnThePage(view, "compositionstart");
+      growAt(view, caret, ["Zed\n @Key"]);
+      composeOnThePage(view, "compositionupdate", "Zed\n @Keyboard");
+      editThePage(view, before(view.state.doc, "@Key") + "@Key".length, "board");
+    },
+    multiline: true,
+    name: "Zed\\n @Keyboard whose pending DOM read contains the pick",
+    pick: (view: EditorView, handle: ProofEditorHandle) => {
+      const { dispatch } = view;
+      let reading = true;
+      view.dispatch = (tr) => {
+        dispatch(tr);
+        if (!reading || !tr.docChanged) return;
+        reading = false;
+        pickKeyboard(view, handle);
+      };
+      try {
+        withDomGlobals(["getComputedStyle"], () => handle.defineSelection());
+      } finally {
+        view.dispatch = dispatch;
+      }
+      expect(reading, "the host picked inside the pending read's dispatch").toBe(false);
+    },
     query: "Alpha Zed⏎ @KeyboardBravo",
   },
 ] as const;
@@ -3219,9 +3434,10 @@ function composeAndPick(
   placeCaret(view, caret);
   shape.compose(view, caret);
   expect(view.composing, "ProseMirror composes the query").toBe(true);
-  pickKeyboard(view, handle);
+  if ("pick" in shape) shape.pick(view, handle);
+  else pickKeyboard(view, handle);
   expect(view.composing, "the pick ended ProseMirror's composition").toBe(false);
-  const picked = `${shape.query.replace("@KeyboardBravo", "@Keyboard alphaBravo")}${tail}`;
+  const picked = `${shape.query.slice(0, shape.query.lastIndexOf("@"))}@Keyboard alphaBravo${tail}`;
   expect(blocks(view.state.doc)).toEqual([
     ["paragraph", picked],
     ["paragraph", "Charlie"],

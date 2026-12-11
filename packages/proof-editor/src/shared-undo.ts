@@ -564,8 +564,7 @@ export class EditorUndoManager extends Y.UndoManager {
   private foldHeld(hold: Hold, writes?: ReadonlySet<number>): void {
     const ended = this.endHold(hold);
     if (ended === null) return;
-    const { at } = ended;
-    const own = [...ended.own];
+    const { at, own } = ended;
     const host: UndoItem[] = [];
     for (const { step, write } of ended.host) (writes?.has(write) ? own : host).push(step);
     if (own.length === 0) return;

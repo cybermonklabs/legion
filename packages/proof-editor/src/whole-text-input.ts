@@ -305,6 +305,7 @@ interface TheirChange {
 interface HostChange extends TheirChange {
   readonly write: number;
   readonly own: readonly RecordedStep[];
+  readonly selection: Selection;
 }
 
 /** A composition the plugin records, made at its `compositionstart`. */
@@ -730,7 +731,7 @@ export function writesOfTheHost<T extends object>(handle: T): T {
  * (`asTheHost`), whose appended transactions ProseMirror applies within the same dispatch, with
  * its own steps beside them (`HostChange`).
  */
-function recordedSteps(tr: Transaction): RecordedChange[] {
+function recordedSteps(tr: Transaction, before: EditorState): RecordedChange[] {
   if (isTheDocumentsOwn(tr)) return [{ after: tr.doc, before: tr.before }];
   const appendedTo: Transaction | undefined = tr.getMeta("appendedTransaction");
   const undoable =
@@ -739,7 +740,7 @@ function recordedSteps(tr: Transaction): RecordedChange[] {
   if (write === null)
     return tr.steps.map((step, index) => ({ doc: tr.docs[index], step, undoable }));
   const own = tr.steps.map((step, index) => ({ doc: tr.docs[index], step, undoable, write }));
-  return [{ after: tr.doc, before: tr.before, own, write }];
+  return [{ after: tr.doc, before: tr.before, own, selection: before.selection, write }];
 }
 
 /**
@@ -750,7 +751,7 @@ function recordedSteps(tr: Transaction): RecordedChange[] {
  */
 function resolvedSteps(
   recorded: readonly RecordedChange[],
-  taken: ReadonlySet<number> = new Set()
+  taken: ReadonlySet<number>
 ): RecordedStep[] {
   const steps: RecordedStep[] = [];
   for (const entry of recorded) {
@@ -805,15 +806,32 @@ function changesBlocks(step: Step, doc: Node): boolean {
   return blocks || !$from.parent.inlineContent || !$from.sameParent(doc.resolve(step.to));
 }
 
-/** The writes of the host's among `recorded` that the repair takes back and puts in again over
- *  the document from before the composition (`repair`): each that undo history keeps and that
- *  changes the document's blocks (`changesBlocks`), as a block the host inserts at the caret does
- *  when it splits the paragraph the composition reads into. */
-function blockWrites(recorded: readonly RecordedChange[]): Set<number> {
+/** The host writes the repair takes back and replays: undoable block changes, which split the
+ *  composition's reads, and, with shared Undo, every undoable host write when one replaced text.
+ *  A replacement's original Yjs entry would otherwise restore the composed characters it deleted
+ *  without removing the surviving copy of its own text. Replaying the host writes in order gives
+ *  each its own entry over the settled document, with no composition fragments in its inverse. */
+function replayedWrites(
+  recorded: readonly RecordedChange[],
+  rewriteReplacements: boolean
+): Set<number> {
+  const replaces =
+    rewriteReplacements &&
+    recorded.some(
+      (entry) =>
+        "own" in entry &&
+        entry.own.some(
+          ({ step, undoable }) => undoable && step instanceof ReplaceStep && step.from < step.to
+        )
+    );
   const writes = new Set<number>();
   for (const entry of recorded) {
     if (!("own" in entry)) continue;
-    if (entry.own.some(({ doc, step, undoable }) => undoable && doc && changesBlocks(step, doc)))
+    if (
+      entry.own.some(
+        ({ doc, step, undoable }) => undoable && doc && (replaces || changesBlocks(step, doc))
+      )
+    )
       writes.add(entry.write);
   }
   return writes;
@@ -1120,7 +1138,7 @@ function stepsOnto(tr: Transaction, steps: readonly Step[], change: StepMap | un
  * and that selection, mapped the same way, comes back with what the composition replaced. Does
  * nothing where a step taken back maps to nothing or no longer applies, where `placeOf` finds no
  * place for a text, or where, with no collaborator's change among the steps, taking them back does
- * not give the document from before the composition. Answers whether it repaired.
+ * not give the document from before the composition.
  *
  * Where no collaborator's change came in, one transaction takes the steps back and puts the text
  * in, and Undo takes back the composition and the repair together. After a cancelled composition
@@ -1141,7 +1159,7 @@ function stepsOnto(tr: Transaction, steps: readonly Step[], change: StepMap | un
  * from before the composition with the collaborator's change kept. A cancelled composition's
  * repair ends before that, and leaves no undo event of its own.
  *
- * A write of the host's that changed the document's blocks meanwhile (`blockWrites`), as a block
+ * A write of the host's that changed the document's blocks meanwhile (`replayedWrites`), as a block
  * the host inserts at the caret does, can split the very blocks the composition read into, which
  * no mapping of the reads over it keeps apart. Its steps are taken back with the composition's
  * reads, and put in again over the document from before the composition, oldest first, each over
@@ -1155,7 +1173,8 @@ function stepsOnto(tr: Transaction, steps: readonly Step[], change: StepMap | un
  * A text of one line, as a composition Chromium starts again after such a write commits, goes in
  * through the input rules' `handleTextInput`, which runs a rule only where its match covers all of
  * the text (the patch of `@milkdown/prose`, `docs/upstream.md`), and the rule's change joins the
- * text's undo step. No rule runs on a text that holds a line break.
+ * text's undo step. No rule runs on a text that holds a line break, or one a host write replaces:
+ * that write must find the same query in the dry run and in the dispatched insert.
  *
  * `ending`, the write of the host's that ended ProseMirror's composition (`HostEnding`), as a
  * reference pick does, is taken back with the reads too, and its undo step goes with them. After
@@ -1181,11 +1200,11 @@ function repair(
   recording: Recording,
   text: string,
   ending: HostEnding | null = null
-): boolean {
+): void {
   const { before, meta } = recording;
   const shared = recording.composition.step;
-  const blocks = blockWrites(recording.steps);
-  const taken = new Set(blocks);
+  const replay = replayedWrites(recording.steps, shared !== null && ending === null);
+  const taken = new Set(replay);
   if (ending !== null) taken.add(ending.write);
   const steps = resolvedSteps(recording.steps, taken);
   const theirMaps: number[] = [];
@@ -1195,9 +1214,9 @@ function repair(
   const theirs = theirMaps.length > 0;
   const mapping = new Mapping(steps.map(({ step }) => step.getMap()));
   const tr = view.state.tr;
-  // The steps that put the host's block writes in again, newest first, each as it applies after
-  // the step of `tr` at `at`, the one that took it back.
-  const writes: { at: number; step: Step }[] = [];
+  // The steps that put the host's writes in again, newest first, each as it applies after the
+  // step of `tr` at `at`, the one that took it back, and the host call it belongs to.
+  const writes: { at: number; step: Step; write: number }[] = [];
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     const { doc, step, write } = steps[index];
     if (doc === null) continue;
@@ -1208,23 +1227,23 @@ function repair(
       // An attribute of a node another change took out has nowhere to go back to.
       if (inverse === null && undo instanceof AttrStep) continue;
       const at = tr.steps.length;
-      if (inverse === null || !takeBack(tr, mapping, index, inverse, theirMaps)) return false;
-      if (write === undefined || !blocks.has(write)) continue;
+      if (inverse === null || !takeBack(tr, mapping, index, inverse, theirMaps)) return;
+      if (write === undefined || !replay.has(write)) continue;
       // A replace taken back puts their words back in after it, which are no part of the write.
       const end = tr.steps[at] instanceof ReplaceStep ? at + 1 : tr.steps.length;
       for (let made = at; made < end; made += 1)
-        writes.push({ at: made, step: tr.steps[made].invert(tr.docs[made]) });
+        writes.push({ at: made, step: tr.steps[made].invert(tr.docs[made]), write });
     }
   }
-  if (!theirs && !tr.doc.eq(before.doc)) return false;
-  const ruled = text !== "" && !LINE_BREAK.test(text);
+  if (!theirs && !tr.doc.eq(before.doc)) return;
+  const ruled = ending === null && text !== "" && !LINE_BREAK.test(text);
   const apart = theirs || taken.size > 0 || ruled;
   // Where the repair goes apart from the reads, `placeOf` and `revertStep` both read these ranges.
   const own = apart ? ownRanges(steps, mapping) : [];
   let place: Place | null = null;
   if (text) {
     place = placeOf(tr, before, steps.length, mapping, theirMaps, own);
-    if (place === null) return false;
+    if (place === null) return;
   }
   // Chromium's edits of such a composition can take out of the page a text node ProseMirror still
   // takes as drawn, so a repair written into it would show nowhere and the browser's own text
@@ -1240,7 +1259,7 @@ function repair(
       // the editor keeps the caret in sight on the text the reader has just composed, as a typed
       // key does.
       view.dispatch(tr.setMeta("composition", meta).scrollIntoView());
-      return true;
+      return;
     }
     // A cancelled composition with no collaborator's change: `tr` holds the document from before
     // it, and gets the selection it began with back, in the composition's undo event.
@@ -1251,7 +1270,7 @@ function repair(
     if (shared !== null) {
       // A plugin may refuse the transaction, which leaves the composition's reads as they stand.
       if (view.state.doc !== reads) shared.fold();
-      return true;
+      return;
     }
     const cancelled = view.state;
     undoNoScroll(cancelled, (undo) => {
@@ -1260,49 +1279,65 @@ function repair(
       undo.setSelection(cancelled.selection.getBookmark().resolve(undo.doc));
       view.dispatch(undo.setMeta("addToHistory", false));
     });
-    return true;
+    return;
   }
   const unreverted = view.state.doc;
   const reverted = tr.doc;
-  // The host's block writes go in again over the reverted document, oldest first: each maps over
+  // The host's writes go in again over the reverted document, oldest first: each maps over
   // the steps taken back after it and over the steps already put in again, which mirror the steps
   // that took them back, so a step inside a block an earlier one put in finds that block again.
   // A copy: `tr` appends the map of each step put in again to its own maps as well.
   const again = new Mapping(tr.mapping.maps.slice());
   const first = tr.steps.length;
+  const hostSteps: { before: Node; steps: Step[]; write: number }[] = [];
   for (let index = writes.length - 1; index >= 0; index -= 1) {
-    const { at, step } = writes[index];
-    const mapped = step.map(again.slice(at + 1));
-    if (mapped === null || tr.maybeStep(mapped).failed) return false;
+    const { at, step, write } = writes[index];
+    const remap = again.slice(at + 1);
+    const beforeWrite = tr.doc;
+    let mapped = step.map(remap);
+    if (mapped === null && step instanceof ReplaceStep) {
+      // A replacement of characters that went with the reads keeps its inserted content alone.
+      const from = remap.map(step.from, 1);
+      mapped = new ReplaceStep(from, Math.max(from, remap.map(step.to, -1)), step.slice);
+    }
+    if (mapped === null || tr.maybeStep(mapped).failed) return;
+    const last = hostSteps.at(-1);
+    if (last?.write === write) last.steps.push(mapped);
+    else hostSteps.push({ before: beforeWrite, steps: [mapped], write });
     again.appendMap(mapped.getMap(), at);
   }
-  const blockSteps = tr.steps.slice(first);
   if (place !== null) {
     const moved = tr.mapping.slice(first);
     place.from = moved.map(place.from);
     place.to = Math.max(place.from, moved.map(place.to, -1));
   }
   const replayed = tr.doc;
-  const pick = ending !== null && !blocks.has(ending.write) ? ending : null;
+  const pick = ending !== null && !replay.has(ending.write) ? ending : null;
   if (pick !== null) {
     // The pick must find its words again over the composed text before anything is dispatched.
-    if (place === null) return false;
+    if (place === null) return;
     putOver(view.state, tr, place.from, place.to, place.all, text, place.marks);
-    if (!putBackTheEnding(tr, pick, tr.selection.head)) return false;
+    if (!putBackTheEnding(tr, pick, tr.selection.head)) return;
   }
   const revert = revertStep(unreverted, reverted, own);
   if (revert !== null) {
     const back = view.state.tr;
-    if (back.maybeStep(revert).failed) return false;
+    if (back.maybeStep(revert).failed) return;
     view.dispatch(shared ? back : back.setMeta("addToHistory", false));
     // A plugin may refuse the transaction, which leaves the document as it stands, or append one
     // that changes the document, over which the selection is mapped.
-    if (view.state.doc === unreverted) return false;
+    if (view.state.doc === unreverted) return;
   }
-  const writesAgain = view.state.tr;
-  if (!stepsOnto(writesAgain, blockSteps, diffStep(reverted, view.state.doc)?.getMap()))
-    return false;
   if (shared === null) {
+    const writesAgain = view.state.tr;
+    if (
+      !stepsOnto(
+        writesAgain,
+        hostSteps.flatMap(({ steps }) => steps),
+        diffStep(reverted, view.state.doc)?.getMap()
+      )
+    )
+      return;
     if (writesAgain.docChanged) view.dispatch(writesAgain.setMeta("addToHistory", false));
     // The rebuilt history puts the host's block writes in again below as events of their own, up
     // to the document as it now stands, and drops the pick, which goes in again after the text.
@@ -1321,12 +1356,16 @@ function repair(
     // An Undo of the reads would give back each character they deleted where it stood, which can
     // be before the collaborator's words that now stand before the composed text.
     shared.fold(taken);
-    if (writesAgain.docChanged) {
-      view.dispatch(writesAgain);
+    // Each original host call keeps its place in the Undo order, including a replacement whose
+    // original entry was folded because it referred to characters of the discarded reads.
+    for (const { before, steps } of hostSteps) {
+      const write = view.state.tr;
+      if (!stepsOnto(write, steps, diffStep(before, view.state.doc)?.getMap())) return;
+      view.dispatch(write);
       separateUndoStep(view);
     }
   }
-  if (place === null) return true;
+  if (place === null) return;
   const at = place;
   const moved = diffStep(replayed, view.state.doc)?.getMap();
   if (moved) {
@@ -1348,7 +1387,6 @@ function repair(
     const picked = view.state.tr;
     if (putBackTheEnding(picked, pick, view.state.selection.head)) view.dispatch(picked);
   }
-  return true;
 }
 
 /** The end of a composition that has ended, while it waits for ProseMirror's read of the
@@ -1394,11 +1432,11 @@ export const wholeTextInputPlugin = $prose(() => {
   // that ends ProseMirror's composition, with no `compositionend`, leaves it with.
   let lastUpdate = "";
   // The composition ProseMirror composed as the outermost write of the host's in progress began
-  // (`asTheHost`), with the state then, until that write ends.
-  let hostBegan: {
-    readonly composition: Composition;
-    readonly before: Pick<EditorState, "doc" | "selection">;
-  } | null = null;
+  // (`asTheHost`), until that write ends. Its recorded changes supply the state before the write,
+  // after any DOM read the host call flushed.
+  let hostBegan: Composition | null = null;
+  // A printable key belongs to the next plain insert only, not to a lost composition's commit.
+  let typedKey: string | null = null;
   // The end of the composition that ended last, while it waits (`end`), until `finish` finishes
   // it. There is one at a time: a later end, composition or act finishes it first.
   let waiting: WaitingEnd | null = null;
@@ -1491,12 +1529,7 @@ export const wholeTextInputPlugin = $prose(() => {
    * repaired with the text of its last update, and the write goes in again over that text
    * (`repair`). Its end waits for nothing: ProseMirror composes no more, and no read of it is due.
    */
-  const endedByTheHost = (
-    view: EditorView,
-    ending: Composition,
-    before: Pick<EditorState, "doc" | "selection">,
-    write: number
-  ): void => {
+  const endedByTheHost = (view: EditorView, ending: Composition, write: number): void => {
     composition = null;
     const again = restarted === ending;
     heldLineBreak = null;
@@ -1504,8 +1537,17 @@ export const wholeTextInputPlugin = $prose(() => {
     const text = lastUpdate;
     const recording = wholeTextInputKey.getState(view.state);
     if (text !== "" && (again || LINE_BREAK.test(text)) && recording?.composition === ending) {
-      const { doc, selection, storedMarks } = view.state;
-      repair(view, recording, text, { after: { doc, selection, storedMarks }, before, write });
+      const changed = recording.steps.find(
+        (entry): entry is HostChange => "own" in entry && entry.write === write
+      );
+      if (changed !== undefined) {
+        const { doc, selection, storedMarks } = view.state;
+        repair(view, recording, text, {
+          after: { doc, selection, storedMarks },
+          before: { doc: changed.before, selection: changed.selection },
+          write,
+        });
+      }
     }
     // A repair settles both holds itself; these end the hold of a composition it did not repair,
     // with the write's undo step above the composition's.
@@ -1532,7 +1574,7 @@ export const wholeTextInputPlugin = $prose(() => {
         // handlers, with no `"composition"` meta, so the recording starts at the first change
         // after `compositionstart`, whichever transaction makes it.
         const meta: unknown = tr.getMeta("composition");
-        const steps = recordedSteps(tr);
+        const steps = recordedSteps(tr, before);
         if (recording?.composition === composition) {
           return {
             ...recording,
@@ -1557,19 +1599,15 @@ export const wholeTextInputPlugin = $prose(() => {
       // The host's writes, while ProseMirror composes, as `asTheHost` begins and ends each.
       const host = {
         begin: () => {
-          const { doc, selection } = view.state;
-          hostBegan =
-            composition !== null && view.composing
-              ? { before: { doc, selection }, composition }
-              : null;
+          hostBegan = composition !== null && view.composing ? composition : null;
         },
         end: (write: number) => {
           const began = hostBegan;
           hostBegan = null;
           if (began === null || view.isDestroyed || view.composing) return;
-          const ending = began.composition;
+          const ending = began;
           if (composition !== ending || waiting?.composition === ending) return;
-          endedByTheHost(view, ending, began.before, write);
+          endedByTheHost(view, ending, write);
         },
       };
       hostListeners.add(host);
@@ -1618,6 +1656,8 @@ export const wholeTextInputPlugin = $prose(() => {
       handleDOMEvents: {
         beforeinput(view, event) {
           const { data } = event;
+          const key = typedKey;
+          typedKey = null;
           if (event.inputType !== "insertText" || !data) return false;
           if (view.composing) {
             // Chromium loses a composition whose text holds a line break once ProseMirror draws
@@ -1629,10 +1669,11 @@ export const wholeTextInputPlugin = $prose(() => {
             // composition as at its end, and sends ProseMirror the `compositionend` the browser
             // did not. A commit of a composition started again carries the text of its last
             // update; any other plain insert, as a key typed once Chromium dropped such a
-            // composition, is no commit of it, and is left to ProseMirror as at `main`.
+            // composition, is no commit of it, and is left to ProseMirror.
             const ending = composition;
             if (
               ending === null ||
+              data === key ||
               !(LINE_BREAK.test(data) || (restarted === ending && data === lastUpdate)) ||
               wholeTextInputKey.getState(view.state)?.composition !== ending
             )
@@ -1661,6 +1702,7 @@ export const wholeTextInputPlugin = $prose(() => {
           return true;
         },
         compositionstart(view) {
+          typedKey = null;
           // Chromium starts a composition again, with no `compositionend` for the one it lost, once
           // ProseMirror draws again the blocks a growing composition split: ProseMirror still
           // composes, and the new composition goes on with the same words. The recording goes on
@@ -1678,7 +1720,7 @@ export const wholeTextInputPlugin = $prose(() => {
               write: hostWrite,
             });
             composition = {
-              history: step === null ? holdLocalCompositionStep(view.state, hostWrite) : null,
+              history: step === null ? holdLocalCompositionStep(view, hostWrite) : null,
               step,
             };
             heldLineBreak = null;
@@ -1690,6 +1732,7 @@ export const wholeTextInputPlugin = $prose(() => {
           return false;
         },
         compositionupdate(_view, event) {
+          typedKey = null;
           // An update carries the whole text the composition holds at that point.
           if (composition === null) return false;
           lastUpdate = event.data;
@@ -1697,6 +1740,7 @@ export const wholeTextInputPlugin = $prose(() => {
           return false;
         },
         compositionend(view, event) {
+          typedKey = null;
           const ending = composition;
           const held = ending !== null && heldLineBreak === ending;
           const again = ending !== null && restarted === ending;
@@ -1719,6 +1763,16 @@ export const wholeTextInputPlugin = $prose(() => {
           return false;
         },
         keydown(view, event) {
+          typedKey =
+            !event.isComposing &&
+            event.keyCode !== 229 &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            (event.key.length === 1 ||
+              (event.key.length === 2 && (event.key.codePointAt(0) ?? 0) > 0xffff))
+              ? event.key
+              : null;
           // Once the browser has lost a composition whose text holds a line break, as Chromium
           // can when ProseMirror draws the split blocks again, the input method's cancel sends no
           // update, input or `compositionend`: ProseMirror stays composing, and the composition's

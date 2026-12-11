@@ -10,6 +10,7 @@ import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 import { Mapping, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
+import { isTheDocumentsOwn } from "./progressive-build";
 
 /** A local composition's history boundaries. Host writes open separate events. At the end, those
  *  events move below the composition's reads, or remain alone after the repair reverts the reads. */
@@ -112,11 +113,12 @@ function putTheHostsBelow(
     for (const { at, step } of steps) {
       const remap = mapping.slice(at + 1);
       let mapped = step.map(remap);
-      if (mapped === null && host && step instanceof ReplaceStep && step.from === step.to) {
-        // A host insertion inside a discarded read goes where that read stood, rather than
-        // disappearing with the read. The repair preserves that insertion in the settled document.
-        const pos = remap.map(step.from, 1);
-        mapped = new ReplaceStep(pos, pos, step.slice);
+      if (mapped === null && host && step instanceof ReplaceStep) {
+        // A host replacement inside a discarded read keeps what it put in where that read stood.
+        // Its replaced characters belonged to the read and have already gone with it.
+        const from = remap.map(step.from, 1);
+        const to = Math.max(from, remap.map(step.to, -1));
+        mapped = new ReplaceStep(from, to, step.slice);
       }
       if (mapped !== null && !tr.maybeStep(mapped).failed) mapping.appendMap(mapped.getMap(), at);
     }
@@ -181,11 +183,13 @@ function publishHistory(view: EditorView, rebuilt: EditorState, open = false): v
 /** Tracks history while a composition is open or its end waits for the last DOM read. The
  *  predicate is evaluated inside each dispatch, including a host call's nested DOM reads. */
 export function holdLocalCompositionStep(
-  beforeComposition: EditorState,
+  view: EditorView,
   hostWrite: () => number | null
 ): LocalCompositionStep {
+  const beforeComposition = view.state;
   const events: (number | null)[] = [];
   let latest = beforeComposition;
+  let remapped = false;
   let joined = false;
   let hostLast = false;
   let finished = false;
@@ -193,11 +197,43 @@ export function holdLocalCompositionStep(
   let kept = true;
   return {
     separate(tr) {
-      if (tr.getMeta("appendedTransaction") !== undefined || !addsToHistory(tr)) return;
+      // An appended transaction is filtered before ProseMirror stamps appendedTransaction on it.
+      // The live view still holds the root's starting document throughout that dispatch.
+      if (finished || tr.before !== view.state.doc || !addsToHistory(tr)) return;
       if (hostWrite() !== null || hostLast) closeHistory(tr);
     },
     count(transactions, before, after) {
-      latest = after;
+      if (finished) return;
+      if (!remapped && transactions.some(isTheDocumentsOwn)) {
+        // A collaborator's whole-document replacement maps the held events away. On a scratch
+        // state, retain their history through only the changed range. Hooks have already run on
+        // the live transactions; replay them once without running filters or appends again.
+        latest = before.reconfigure({
+          plugins: before.plugins.filter(
+            (plugin) =>
+              plugin.spec.filterTransaction === undefined &&
+              plugin.spec.appendTransaction === undefined
+          ),
+        });
+        remapped = true;
+      }
+      if (remapped) {
+        for (const tr of transactions) {
+          if (!isTheDocumentsOwn(tr)) {
+            latest = latest.apply(tr);
+            continue;
+          }
+          const change = diffStep(latest.doc, tr.doc);
+          const remote = latest.tr;
+          if (change !== null) remote.step(change);
+          latest = latest.apply(
+            remote
+              .setSelection(tr.selection.getBookmark().resolve(remote.doc))
+              .setStoredMarks(tr.storedMarks)
+              .setMeta("addToHistory", false)
+          );
+        }
+      } else latest = after;
       if (transactions.some(isHistoryTransaction)) {
         kept = false;
         return;
