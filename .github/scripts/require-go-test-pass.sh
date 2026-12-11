@@ -10,8 +10,7 @@
 # and only those files are read. It fails with an ::error:: when that index is missing or names no
 # result, and when TEST's own terminal events (pass, skip, fail; a subtest's are the subtest's)
 # across those files are anything but pass alone: a skip, a fail, a pass beside either, or none.
-# A jq that fails on the index or on an events file fails it too. It runs under bash -e alone, the
-# shell the steps' inline body ran under, so it holds no rule that body did not.
+# A jq that fails on the index or on an events file fails it too.
 set -e
 
 index="$RUNNER_TEMP/go-test-events/bazel/$LEG/executed.jsonl"

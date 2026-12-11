@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # ci-caches.yaml's envoy-infra fill, step "Build what envoy-infra-build and envoy-infra-go build",
-# run from packages/envoy/infra: the step's body, moved here unchanged. `set -e` is the shell
-# GitHub ran it in.
+# run from packages/envoy/infra.
 set -e
 
 flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ci-caches.yaml's envoy-test fill, step "Build agent-secrets as cmd/cipher's tests build it", run from
-# packages/envoy: the step's body, moved here unchanged. `set -e` is the shell GitHub ran it in.
+# packages/envoy.
 set -e
 
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
