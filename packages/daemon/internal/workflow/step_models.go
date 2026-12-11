@@ -62,7 +62,18 @@ var _ intake.Reader = (*Engine)(nil)
 // pull request. A fact that names no issue reads nothing. The issue and its agents are read in one
 // read-only transaction on pool. That transaction ends before the totals are read, so a read that
 // waits holds no connection. Without Config.ReadTotals nothing is read.
+//
+// A change of what Dispatch computes for an issue's checks (intake.DispatchResultChanged) reads
+// nothing, not even its issue's agents. Its handler (resultChanged) starts and ends no step: it
+// asks for a read of the checks, opens one more look of a production check, or tells the
+// controller of a fail. Only a step's start and its end use a read (keepStartTotals, writeCounts).
+// The read of the checks it asks for applies later as a fact of its own (intake.CloseChecksRead),
+// which reads the totals as every other fact does. So an agent that answers no read does not hold
+// such a change for the read's bound, nor the facts the Dispatch consumer delivers behind it.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	if _, ok := fact.(intake.DispatchResultChanged); ok {
+		return withAppliedFact(ctx, fact, nil)
+	}
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {
 		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {

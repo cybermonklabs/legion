@@ -14,8 +14,10 @@ body: |-
     that cycle across a synchronous pass. First recording beneath a live tree preserves queued-root
     adoption even when its Dispatch ancestry is unchanged. Unlabelled todo controller notices are
     held durably until a paying pass judges the free slot, keeping the first event's issue and
-    original 30-second due time. Before rolling back, stop the project's daemon and release its
-    held todo rows with the SQL in
+    original 30-second due time. A Dispatch result notification no longer reads its issue's agents'
+    totals before it applies, so a shim that does not answer no longer holds the Dispatch consumer
+    5 s per result; the read of the checks that the notification asks for still reads them.
+    Before rolling back, stop the project's daemon and release its held todo rows with the SQL in
     docs/rollbacks/sections/rolling-back-the-release-that-holds-a-todo-wake-until-admission-judges-it.md.
 time: 2026-12-10T05:09:20.677035681Z
 custom:

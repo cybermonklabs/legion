@@ -741,6 +741,7 @@ go_test(
         "repository_rename_test.go",
         "restart_spelling_test.go",
         "restore_normalize_test.go",
+        "result_totals_test.go",
         "resume_at_send_test.go",
         "resume_rule_test.go",
         "retained_event_test.go",
