@@ -21,7 +21,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}()
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
-	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
+	// every NATS client of the server connects in the background (serverBus), so a bus
 	// that is down or refuses the credential at boot leaves the process serving everything that
 	// does not need the bus, and connected once the bus answers; only a configuration error (an
 	// unusable seed or proxy setting, a server that is not this machine's) ends the boot here.

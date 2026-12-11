@@ -66,8 +66,8 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // blank as 1: any other value ends the command with exit 1, naming the setting and the value,
 // before it connects to NATS. Run it with the server's value: a bucket it raises above that value
 // stays there, since no open and no keeper lowers copies, and one it creates below it stays below
-// until the server's keeper raises it (dispatchStreamOptions). The command runs no keeper of its
-// own: it connects through bus.Connect, which starts none.
+// until the server opens it or its keeper raises it (dispatchStreamOptions). The command runs no
+// keeper of its own: it connects through bus.Connect, which starts none.
 //
 // A raise of the bucket that the NATS grant refuses, a grant without
 // $JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery, ends at once, and the error the command
