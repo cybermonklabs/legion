@@ -39,6 +39,7 @@ func sampledFactWait(t *testing.T, reg *metrics.Registry) float64 {
 }
 
 func TestSamplerReportsBlockedLockBeforeRelease(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	st, err := store.Open(ctx, testdb.Database(t, "sampler_lock"))

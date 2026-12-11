@@ -2767,7 +2767,7 @@ const DaemonAPIFirstFloor = 293
 // controller's boot check, which requires `project` from `/healthz`, against a daemon before this
 // contract, which answers that route with no such key. `api.State` gains `lowestPluginContract`, the
 // lowest contract among the claims whose locator names a pod and that record a contract
-// (`recordsContract`). Every claim view gains `updateState`, which is `none`, `open`, `asked` or
+// (`Claim.RecordsContract`). Every claim view gains `updateState`, which is `none`, `open`, `asked` or
 // `answered`, and `wake`. An earlier head of this change also wrote two more claim view fields,
 // `updateReaskedForPushCheck` and `unpromptedTurnTakesAnswerBack`, and a fifth update state,
 // `push-check-reask`. main's #3982 removed the push-check re-ask and the take-back that they

@@ -4222,6 +4222,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
 				StartAt: startAt}
 		}
+		// StartedBy can send a held task before returning, so record the request first.
+		if r.supervisor.stepClock != nil {
+			r.supervisor.stepClock.Started(row.ID, r.now())
+		}
 		// The claim remembers the newest start run against it, so a stop written before this one
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for

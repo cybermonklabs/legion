@@ -43,7 +43,65 @@ func TestSamplerKeepsTheLastValueWhenAReadFails(t *testing.T) {
 	}
 }
 
+type typedSeriesError string
+
+func (e typedSeriesError) Error() string             { return string(e) }
+func (e typedSeriesError) SeriesFailureKind() string { return string(e) }
+
+func TestSamplerRateLimitsByReadAndFailureKind(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	s := &seriesSampler{log: slog.New(slog.NewTextHandler(&logs, nil))}
+	s.add("first", 0, func(context.Context) error {
+		return errors.Join(typedSeriesError("info"), typedSeriesError("oldest"), typedSeriesError("info"))
+	})
+	s.add("second", 0, func(context.Context) error { return typedSeriesError("info") })
+	now := time.Now()
+	s.tick(context.Background(), now)
+	if count := strings.Count(logs.String(), "level=WARN"); count != 3 {
+		t.Fatalf("first tick logged %d warnings, want three: %s", count, logs.String())
+	}
+	s.tick(context.Background(), now.Add(time.Second))
+	if count := strings.Count(logs.String(), "level=WARN"); count != 3 {
+		t.Fatalf("repeated failures logged %d warnings, want three: %s", count, logs.String())
+	}
+}
+
+type wrappedSeriesError struct {
+	kind string
+	err  error
+}
+
+func (e wrappedSeriesError) Error() string             { return e.err.Error() }
+func (e wrappedSeriesError) Unwrap() error             { return e.err }
+func (e wrappedSeriesError) SeriesFailureKind() string { return e.kind }
+
+func TestSamplerDistinguishesTimeoutFromOtherErrors(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"consumer info", "other"} {
+		t.Run(kind, func(t *testing.T) {
+			var logs bytes.Buffer
+			s := &seriesSampler{log: slog.New(slog.NewTextHandler(&logs, nil))}
+			underlying := errors.New("refused")
+			read := &seriesRead{name: "intake"}
+			first := error(underlying)
+			second := error(context.DeadlineExceeded)
+			if kind != "other" {
+				first = wrappedSeriesError{kind: kind, err: first}
+				second = wrappedSeriesError{kind: kind, err: second}
+			}
+			s.warnRead(read, first, time.Now())
+			s.warnRead(read, second, time.Now())
+			s.warnRead(read, second, time.Now())
+			if count := strings.Count(logs.String(), "level=WARN"); count != 2 {
+				t.Fatalf("got %d warnings, want one refusal and one timeout: %s", count, logs.String())
+			}
+		})
+	}
+}
+
 func TestLockWaitSamplerRunsOnEveryTick(t *testing.T) {
+	t.Parallel()
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
 	s := &seriesSampler{}
 	s.addLockWaits(reg)

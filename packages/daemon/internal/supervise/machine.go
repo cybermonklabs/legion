@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1956,6 +1957,7 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+	onTurnStart    func(int64, time.Time)
 
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
@@ -1982,6 +1984,8 @@ type Machine struct {
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
 	// memory alone (letGo): settle writes it, with the claim, before the next decision.
 	unsaved bool
+	// pendingCounts wait for a claim write that is owed or has an unsaved delivery.
+	pendingCounts claimTransitionCounts
 	// owedWrite is the claim write a decision made and the store did not take, nil for none: the
 	// mark that the stored row is behind what memory holds, and that the write is to be made
 	// again at the head of the claim's next decision (claimWriteFailed, repair). It is a mark of
@@ -2711,6 +2715,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
+	m.pendingCounts = claimTransitionCounts{}
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.askFirst, m.unansweredAsks = false, 0
@@ -3995,6 +4000,9 @@ func (m *Machine) logTurn(line, delivery string) {
 // or idle again arms it afresh (armRestoredResult). A compaction is no turn, and leaves it as it is.
 func (m *Machine) startTurn(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
+	if m.onTurnStart != nil {
+		m.onTurnStart(m.claim.LastStartRow, m.claim.LastTurnStart)
+	}
 	m.turnsDelivery = delivery
 	m.logTurn(turnStartedLine, delivery)
 	m.restoredDoubt.due = time.Time{}
@@ -4007,6 +4015,12 @@ func (m *Machine) startTurn(delivery string) {
 // was never read — holds no identity here, and its end line names no delivery rather than the
 // claim's pending task, which is the safe answer for a turn nobody can say the task of.
 func (m *Machine) endTurn() {
+	now := m.deps.Clock.Now()
+	if start, open := m.claim.OpenTurn(); open && !now.Before(start) {
+		m.metrics().Turn(metrics.Role(m.claim.Role), metrics.TurnEnded, now.Sub(start))
+	} else {
+		m.metrics().TurnWithoutDuration(metrics.Role(m.claim.Role), metrics.TurnEnded)
+	}
 	m.logTurn(turnEndedLine, m.turnsDelivery)
 	m.turnsDelivery = ""
 }
@@ -6225,6 +6239,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // decision, so the start the gate grants next names a retirement as what ended its wait
 // (endPodPark, podRetirement).
 func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+	wasRetired := m.claim.State == StateRetired
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -6246,12 +6261,19 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	// another run's, which the start that brings it back marks afresh with a newer row.
 	m.claim.MessageMarkAt = time.Time{}
 	m.claim.endSignOffMark()
+	var writeErr error
+	var landed bool
 	if drops {
-		if err := m.retirePending(ctx); err != nil {
-			return err
-		}
-	} else if err := m.persist(ctx); err != nil {
-		return err
+		landed, writeErr = m.retirePending(ctx)
+	} else {
+		writeErr = m.persist(ctx)
+		landed = writeErr == nil
+	}
+	if !wasRetired {
+		m.countClaimTransition(writeErr, landed, transitionRetired)
+	}
+	if writeErr != nil {
+		return writeErr
 	}
 	// Every drop of a delivery answers the question a restart armed for it; a retired claim is
 	// answered nothing there (answerAskFirstAfterDrop).

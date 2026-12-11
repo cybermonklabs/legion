@@ -138,13 +138,17 @@ func TestAStartOverALapsedOwedRowTakesItFromItsLane(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue).Scan(&lapsed); err != nil {
 			t.Fatalf("read the lapsed row: %v", err)
 		}
-		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement the change again.")))
+		startID, startErr := records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement the change again."))
+		must(t, startErr)
 		var id int64
 		var token string
 		var until *time.Time
 		if err := tx.QueryRow(ctx, `select id, lease_token, lease_until from outbox
 			where issue = $1 and kind = 'supervise'`, issue).Scan(&id, &token, &until); err != nil {
 			t.Fatalf("read the start the issue owes: %v", err)
+		}
+		if startID != id {
+			t.Fatalf("EnqueueStart returned %d, want the new row %d", startID, id)
 		}
 		if id == lapsed {
 			t.Fatalf("the later task is on row %d, the very row the lapsed lane holds: that lane can renew its lease, deliver the earlier task and delete the later one", id)

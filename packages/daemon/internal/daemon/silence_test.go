@@ -788,9 +788,9 @@ func (s refusingStartStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.O
 	return s.Store.Enqueue(ctx, tx, row)
 }
 
-func (s refusingStartStore) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+func (s refusingStartStore) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
 	if row.Kind == record.OutboxKindSupervise {
-		return refusedStart
+		return 0, refusedStart
 	}
 	return s.Store.EnqueueStart(ctx, tx, row)
 }

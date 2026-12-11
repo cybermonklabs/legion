@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -45,6 +46,7 @@ type Registry struct {
 	installationLimit int
 	pool              *poolCollector
 	pods              *podCollector
+	stepClock         atomic.Pointer[stepClockCell]
 }
 
 type contextKey struct{}

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -396,6 +397,7 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 	if w.place == nil {
 		return
 	}
+	m.metrics().Wake(metrics.WakePaced)
 	if logged := m.parkedWake.wake; logged != nil && logged != w {
 		m.dropLoggedWake(logged, m.decisionCause())
 	}
@@ -822,6 +824,7 @@ const messageLate = 45 * time.Minute
 // work later than that. A wake that runs is no longer one whose drop is owed, so the record of the
 // logged join goes (Machine.parkedWake).
 func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, w *wake) {
+	m.metrics().Wake(metrics.WakeRan)
 	late := !let.At.IsZero() && m.claim.MessageMarked() && let.At.Sub(m.claim.MessageMarkAt) > messageLate
 	level := slog.LevelInfo
 	if late {

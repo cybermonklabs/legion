@@ -422,7 +422,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 				if enqueue {
 					start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Phase: issue.Phase,
 						Task: "Run the " + string(role) + ".", Generation: issue.Generation}, clock)
-					if err := runner.records.EnqueueStart(ctx, tx, start); err != nil {
+					if _, err := runner.records.EnqueueStart(ctx, tx, start); err != nil {
 						return err
 					}
 				}

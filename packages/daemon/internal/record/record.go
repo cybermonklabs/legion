@@ -4927,8 +4927,8 @@ type Store interface {
 	// is what a claim's record of the rows it has taken a task from rests on. A row a lane holds
 	// now is not touched, including one it takes while the call waits on its row lock, and the
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
-	// other.
-	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
+	// other. It returns the new row's id, or zero where a project-scoped store ignores the row.
+	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
 	// them, oldest first by creation time and then id — the waiting line's own ordering key for

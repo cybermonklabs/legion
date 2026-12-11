@@ -150,7 +150,7 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "No contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "statedContract", "contract <= 0"),
-		comparedIn("internal/api/shaping.go", "recordsContract", "c.PluginContract != 0"),
+		comparedIn("internal/supervise/claim_series.go", "Claim.RecordsContract", "c.PluginContract != 0"),
 		comparedIn("internal/runtime/sandbox/probe.go", "Runtime.ProbeImage", "p.Contract < 1"),
 	}},
 	// readDeclaredContract is the one equality of a manifest with the gate's contract, which the

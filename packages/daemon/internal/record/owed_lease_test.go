@@ -62,7 +62,8 @@ func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testin
 			t.Fatalf("the starts owed = %#v, want the one whose lease has lapsed: no lane holds it, so its issue waits in the line", owed)
 		}
 
-		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement the change again.")))
+		_, startErr := records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement the change again."))
+		must(t, startErr)
 		var tasks []string
 		if err := tx.QueryRow(ctx, `select array_agg(payload->>'task' order by created_at, id) from outbox
 			where issue = $1 and kind = 'supervise'`, issue).Scan(&tasks); err != nil {
@@ -109,7 +110,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 			done <- err
 			return
 		}
-		if err := records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement the change again.")); err != nil {
+		if _, err := records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement the change again.")); err != nil {
 			_ = tx.Rollback(ctx)
 			done <- err
 			return
@@ -167,11 +168,13 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, younger))
 
 		// The first start takes the older row and leaves an id above the younger's.
-		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it again.")))
+		_, firstErr := records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it again."))
+		must(t, firstErr)
 
 		// The second must take that row, the oldest row the issue owes, and not the younger one
 		// standing below it in id.
-		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it once more.")))
+		_, secondErr := records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it once more."))
+		must(t, secondErr)
 
 		owed, err := records.OwedStarts(ctx, tx, "LEGION")
 		if err != nil {
@@ -225,7 +228,8 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, records.PutIssue(ctx, tx, issueFixture(tc.issue)))
 				must(t, records.Enqueue(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change.", tc.owedGeneration, tc.owed)))
-				must(t, records.EnqueueStart(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change again.", generation, tc.start)))
+				_, startErr := records.EnqueueStart(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change again.", generation, tc.start))
+				must(t, startErr)
 
 				rows, err := tx.Query(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise' order by id`, tc.issue)
 				if err != nil {
@@ -283,7 +287,8 @@ func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
 				if waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION"); err != nil || len(waiting[podWaitIssue]) != 1 || waiting[podWaitIssue][0].Role != "checker" {
 					t.Fatalf("the starts of %s that wait for their pod before the write = %+v, %v; want [checker]", podWaitIssue, waiting[podWaitIssue], err)
 				}
-				must(t, records.EnqueueStart(ctx, tx, podWaitStart(t, tc.next, "Do the next step.", at)))
+				_, startErr := records.EnqueueStart(ctx, tx, podWaitStart(t, tc.next, "Do the next step.", at))
+				must(t, startErr)
 				var id int64
 				var role, lastError string
 				if err := tx.QueryRow(ctx, `select id, payload->>'role', coalesce(last_error, '') from outbox

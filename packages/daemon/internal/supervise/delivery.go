@@ -907,7 +907,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			m.log.Info("supervise: the pending task was taken by a turn, so the newer task takes its place",
 				"taken", pending.ID, "delivery", id, "phase", string(request.Phase), "generation", request.Generation)
 			m.untellInFlight()
-			if err := m.retirePending(ctx); err != nil {
+			if _, err := m.retirePending(ctx); err != nil {
 				return err
 			}
 		}
@@ -1285,7 +1285,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue)
 		}
-		if err := m.retirePending(ctx); err != nil {
+		if _, err := m.retirePending(ctx); err != nil {
 			return err
 		}
 		if err := m.answerAskFirstAfterDrop(ctx); err != nil {
@@ -1641,7 +1641,8 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 	if task == "" {
 		m.log.Info("supervise: nothing this held task named is this tree's to tell now; it is retired rather than sent",
 			"delivery", p.ID, "issue", m.claim.Issue, "run", p.Generation)
-		return false, m.retirePending(ctx)
+		_, err := m.retirePending(ctx)
+		return false, err
 	}
 	was := p.ID
 	id := renderedID(was, news, p.News)
@@ -1906,7 +1907,7 @@ func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
 // (supersedes). The answer comes after the retirement because it asks only of a claim holding
 // nothing, so the newer task queued next is never taken for the running turn's.
 func (m *Machine) dropPending(ctx context.Context) error {
-	if err := m.retirePending(ctx); err != nil {
+	if _, err := m.retirePending(ctx); err != nil {
 		return err
 	}
 	return m.answerAskFirstAfterDrop(ctx)
@@ -1978,7 +1979,7 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 		"delivery", d.ID, "issue", m.claim.Issue, "phase", p, "entry", d.Entry, "confirmed", !d.ConfirmedAt.IsZero(),
 		"outstanding", m.outstanding)
 	m.untellInFlight()
-	if err := m.retirePending(ctx); err != nil {
+	if _, err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
 	m.disarm(TimerTurn)
@@ -2060,7 +2061,7 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 // retro no longer holds when a newer task arrives, and RetireLookTask for the task of a look the
 // workflow ended.
 func (m *Machine) retireEndedTask(ctx context.Context) (retired bool, err error) {
-	if err := m.retirePending(ctx); err != nil {
+	if _, err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
 	m.disarm(TimerTurn)
@@ -2255,11 +2256,14 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // first claim write that lands, and the retirement keeps the store's fenced answers
 // (ErrNoSuchDelivery, ErrOtherDelivery) whole. A stop that fails again stops the retirement here,
 // with nothing retired, for the next decision's repair and settle to make in that same order.
-func (m *Machine) retirePending(ctx context.Context) error {
+// The boolean says whether a write of the current claim landed, even if the delivery did not.
+func (m *Machine) retirePending(ctx context.Context) (bool, error) {
+	landed := false
 	if len(m.owedStops()) > 0 {
 		if err := m.putClaimAndPending(ctx); err != nil {
-			return m.claimWriteFailed("PauseStopped", err)
+			return false, m.claimWriteFailed("PauseStopped", err)
 		}
+		landed = true
 	}
 	p := m.claim.Pending
 	// The ladder's wait is this task's, so it ends with it (providererror.go), and so does the
@@ -2286,11 +2290,11 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	// that makes it (awaitingRecord).
 	if errors.Is(err, ErrOtherDelivery) {
 		m.unsaved = true
-		return err
+		return landed, err
 	}
 	if err != nil && !errors.Is(err, ErrNoSuchDelivery) && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
 		m.recorded(ctx, err)
-		return err
+		return landed, err
 	}
 	// The prompts the retired task waited on a result for go with it (Machine.outstanding): their
 	// results answer a task the claim no longer holds, and the fence drops them, so a newer task
@@ -2305,16 +2309,16 @@ func (m *Machine) retirePending(ctx context.Context) error {
 			"delivery", p.ID, "error", err)
 		m.oweWrite("RetireDelivery", err)
 		m.recorded(ctx, err)
-		return nil
+		return landed, nil
 	case err != nil:
 		// Owed: the retirement stands in memory and on the mark, for the repair to make.
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.retire = p.ID
 		m.recorded(ctx, err)
-		return err
+		return landed, err
 	}
 	m.retirementLanded(ctx, retired.State)
-	return nil
+	return true, nil
 }
 
 // retirementLanded is a retirement that landed (Store.RetireDelivery), whose claim write left the
@@ -2946,7 +2950,8 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	return m.retirePending(ctx)
+	_, err := m.retirePending(ctx)
+	return err
 }
 
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which

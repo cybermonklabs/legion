@@ -63,6 +63,23 @@ func metricScopeOfFailure(failure record.IntakeFailure, project string) metrics.
 	return scope
 }
 
+type lagSampleError struct {
+	consumer string
+	read     lagReadFailure
+	err      error
+}
+
+func (e *lagSampleError) Error() string {
+	return fmt.Sprintf("%s: %s: %v", e.consumer, e.SeriesFailureKind(), e.err)
+}
+func (e *lagSampleError) Unwrap() error { return e.err }
+func (e *lagSampleError) SeriesFailureKind() string {
+	if e.read == lagOldestFailed {
+		return "oldest waiting message"
+	}
+	return "consumer info"
+}
+
 // SampleLag keeps each reading that NATS answered and reports failed reads.
 func (c *Consumers) SampleLag(ctx context.Context) error {
 	reg := metrics.From(ctx)
@@ -70,11 +87,7 @@ func (c *Consumers) SampleLag(ctx context.Context) error {
 	for _, lag := range c.Lag(ctx) {
 		consumer := metricConsumer(lag.Name, c.spec.Project)
 		if lag.readErr != nil {
-			read := "consumer info"
-			if lag.failedRead == lagOldestFailed {
-				read = "oldest waiting message"
-			}
-			failures = append(failures, fmt.Errorf("%s: %s: %w", lag.Name, read, lag.readErr))
+			failures = append(failures, &lagSampleError{consumer: lag.Name, read: lag.failedRead, err: lag.readErr})
 		}
 		if consumer == "" || lag.failedRead == lagInfoFailed {
 			continue

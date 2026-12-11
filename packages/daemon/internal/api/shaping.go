@@ -1085,7 +1085,7 @@ const quietTimeContract = 111
 // shapedAnswersContract is the daemon contract dispatch://INFRA-2694 landed under (version.go's
 // 193), and the contract that added three keys of its own: `lowestPluginContract` on the state,
 // the lowest contract among the claims whose locator names a pod and that record a contract
-// (recordsContract), and each claim view's `updateState` and `wake`. A plugin before it reads
+// (Claim.RecordsContract), and each claim view's `updateState` and `wake`. A plugin before it reads
 // the state with a schema that names none of the three and refuses the whole body for one of
 // them, so a caller below this contract is served the state without them
 // (withoutLowestPluginContract, withoutClaimRoundReport).
@@ -1784,21 +1784,9 @@ func issueCarriesBackwardMoves(issue Issue) bool {
 	return false
 }
 
-// recordsContract is whether c holds a process in a pod and records the contract that process's
-// plugin speaks. It is the one test both readings of the claims make, so a caller's pod and the
-// fleet count the same claims (podContracts, lowestPluginContract).
-//
-// A claim with no locator, and one whose locator names no pod, holds no such process:
-// suspending, failing or retiring a claim ends what the machine had with its process, and the
-// claim gives up its locator with it (supervise's letGo), so such a claim calls nothing and no
-// shape is owed to it. A claim recording no contract reports nothing either.
-func recordsContract(c supervise.Claim) bool {
-	return c.Locator != nil && c.Locator.Sandbox != nil && c.PluginContract != 0
-}
-
 // podContracts is the lowest and the highest plugin contract recorded by the claims that run in
 // pod and read the body this reading shapes, and the claim the lowest was read from. All three
-// are zero where the pod holds no such claim: a claim of another pod, a claim recordsContract
+// are zero where the pod holds no such claim: a claim of another pod, a claim RecordsContract
 // answers false for, and a claim recording shapedAnswersContract or more are in no pod's
 // reckoning.
 //
@@ -1818,7 +1806,7 @@ func recordsContract(c supervise.Claim) bool {
 // keys the pod's newest counted process requires (contractsFor says why the two halves differ).
 func podContracts(claims []supervise.Claim, pod string) (lowest, highest int, recorded claim.Token) {
 	for _, c := range claims {
-		if !recordsContract(c) || c.Locator.Sandbox.PodUID != pod || c.PluginContract >= shapedAnswersContract {
+		if !c.RecordsContract() || c.Locator.Sandbox.PodUID != pod || c.PluginContract >= shapedAnswersContract {
 			continue
 		}
 		if lowest == 0 || c.PluginContract < lowest {
@@ -1832,12 +1820,12 @@ func podContracts(claims []supervise.Claim, pod string) (lowest, highest int, re
 }
 
 // lowestPluginContract is the lowest contract the claims that hold a process record, over every
-// pod of the project rather than one caller's: the claims recordsContract answers true for, with
+// pod of the project rather than one caller's: the claims Claim.RecordsContract answers true for, with
 // the pod left out of the question podContracts asks. Nil where no such claim exists.
 func lowestPluginContract(claims []supervise.Claim) *int {
 	lowest := 0
 	for _, c := range claims {
-		if !recordsContract(c) {
+		if !c.RecordsContract() {
 			continue
 		}
 		if lowest == 0 || c.PluginContract < lowest {

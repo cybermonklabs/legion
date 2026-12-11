@@ -426,7 +426,9 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 	})
 	m.relaunch.until = until
 	m.awaitRecord(after)
-	return m.persist(ctx)
+	err := m.persist(ctx)
+	m.countClaimTransition(err, err == nil, transitionHeldWake)
+	return err
 }
 
 // waitsOutLaunchFailures is whether the claim's launch is held for its failed launches

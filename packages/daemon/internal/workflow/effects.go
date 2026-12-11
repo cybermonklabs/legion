@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -653,12 +654,22 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if begun.Readmission == nil {
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
+	wasWaiting := s.walk.Wait == record.StepWaitAgent
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {
 		return err
 	}
 	if waits {
-		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
+		if err := e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun); err != nil {
+			return err
+		}
+		if !wasWaiting && begun.StepWaitFrom != "" && begun.StepWaitFrom != phase.Admitted {
+			if clock := metrics.From(ctx).StepClock(); clock != nil {
+				issue, generation, task, from := s.issue.Key, s.issue.Generation, s.walk.Task, string(begun.StepWaitFrom)
+				store.OnCommit(ctx, func() { clock.Waited(issue, generation, task, from, time.Now()) })
+			}
+		}
+		return nil
 	}
 	at, err := e.standingPart(ctx, tx, s, nil)
 	if err != nil {
@@ -671,6 +682,10 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	marks.roundNamed, marks.readmission = true, begun.Readmission
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
+	}
+	if begun.StepWaitFrom != phase.Admitted {
+		marks.completedPhase = begun.StepWaitFrom
+		marks.waitedStart = wasWaiting
 	}
 	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
@@ -1140,6 +1155,9 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
+	// completedPhase is the preceding step whose committed start this row follows.
+	completedPhase phase.Phase
+	waitedStart    bool
 	// resend says the start hands the role the work of the entry its phases row already names
 	// rather than a new entry, so the claim's given entry does not decline the task
 	// (record.SuperviseRequest.ResendEntry). The held phase's retry sets it (restart), because
@@ -1281,7 +1299,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}
 	start := startRequest(s, role, worker, task, entry, marks)
 	start.StartAt = startAtOf(s)
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan, marks.completedPhase, marks.waitedStart)
 }
 
 // readmissionKey is the context key of the re-admission withReadmission names.
@@ -1480,7 +1498,7 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 	if recorded == nil {
 		return fmt.Errorf("start a phase worker on %s: issue is not recorded", issue)
 	}
-	return startOrOwe(ctx, tx, store, record.MainRule, *recorded, payload, at, newsOfTheIssue, nil)
+	return startOrOwe(ctx, tx, store, record.MainRule, *recorded, payload, at, newsOfTheIssue, nil, "", false)
 }
 
 // endSlotBinding clears the stored approval and the copy a later start in this fact would read.
@@ -1504,7 +1522,7 @@ func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Is
 // Config.SlotRule), so an engine under a rule that keeps a slot in another phase writes the start
 // of that phase waiting for one, and the daemon's own for the exported StartOrOwe its tests call.
 func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue record.Issue, payload record.SuperviseRequest,
-	at time.Time, move movement, stored *record.StoredPlan,
+	at time.Time, move movement, stored *record.StoredPlan, completed phase.Phase, waited bool,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
 		return fmt.Errorf("the start of a phase worker on %s requires a task and a phase", issue.Key)
@@ -1550,7 +1568,30 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 			return err
 		}
 	}
-	return store.EnqueueStart(ctx, tx, row)
+	var id int64
+	if completed != "" && move == newsOfTheIssue {
+		observeStepStart(ctx, issue.Key, issue.Generation, payload.PlanTask, completed, waited, &id)
+	}
+	id, err = store.EnqueueStart(ctx, tx, row)
+	return err
+}
+
+func observeStepStart(ctx context.Context, issue string, generation uint64, task string, completed phase.Phase, waited bool, rowID *int64) {
+	clock := metrics.From(ctx).StepClock()
+	if clock == nil {
+		return
+	}
+	store.OnCommit(ctx, func() {
+		if *rowID <= 0 {
+			return
+		}
+		now := time.Now()
+		if waited {
+			clock.HandedOn(issue, generation, task, *rowID, now)
+		} else {
+			clock.Ended(*rowID, string(completed), now)
+		}
+	})
 }
 
 // enter raises the phase entry this start hands role on issue, writes the task of that entry and

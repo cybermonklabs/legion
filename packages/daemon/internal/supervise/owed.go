@@ -408,6 +408,8 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 // refused write held on the mark (owedClaimWrite.after), is done here too, first, since their
 // record is now written (act).
 func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
+	m.emitClaimTransitions(m.pendingCounts)
+	m.pendingCounts = claimTransitionCounts{}
 	if m.owedWrite == nil {
 		return
 	}

@@ -27,6 +27,7 @@ import (
 )
 
 func TestDaemonSamplesPendingIntake(t *testing.T) {
+	t.Parallel()
 	_, address := testnats.StartInProcess(t)
 	js := workflowJetStream(t, address)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
@@ -115,6 +116,7 @@ func (s samplerStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream
 }
 
 func TestSamplerWarnsWhenOnlyOldestReadFails(t *testing.T) {
+	t.Parallel()
 	_, address := testnats.StartInProcess(t)
 	js := workflowJetStream(t, address)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
@@ -183,5 +185,12 @@ func TestSamplerWarnsWhenOnlyOldestReadFails(t *testing.T) {
 	afterInfo := scrape()
 	if !strings.Contains(afterInfo, "\n"+`legion_intake_pending{consumer="github",project="TEST"} 2`+"\n") || !strings.Contains(afterInfo, "\n"+oldest+"\n") {
 		t.Fatal("info failure changed the last sampled values")
+	}
+	if !strings.Contains(logs.String(), errInfoRefused.Error()) || strings.Count(logs.String(), "level=WARN") != 2 {
+		t.Fatalf("different read failures should each log once: %s", logs.String())
+	}
+	sampler.tick(ctx, time.Now())
+	if strings.Count(logs.String(), "level=WARN") != 2 {
+		t.Fatalf("repeated failure was not rate-limited: %s", logs.String())
 	}
 }
