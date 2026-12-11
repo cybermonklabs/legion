@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -490,12 +492,11 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 }
 
 // Shutdown lets the queue's compaction in flight finish and commit before it returns, takes no note
-// once it has begun, and returns only once the queue's worker has. That it waits is read from where
-// it waits: Shutdown reaches its join on the queue's worker (compactionQueue.beforeAwaitStopped)
-// while the compaction is still inside its fold. The selects reject a missing join call and a
-// Shutdown result already available just after the hook. They do not prove the join stays blocked
-// after that read. The worker and row checks after release also reject an unfinished compaction;
-// none of these reads proves Shutdown could not return between them.
+// once it has begun, and returns only once the queue's worker has. While the compaction is held
+// inside its fold, Shutdown has not returned and its goroutine is parked at a select below
+// compactionQueue.awaitStopped. The trace identifies that goroutine and wait frame, not the
+// select's cases. Nothing of the queue reports that wait, so the test reads it from the
+// goroutine's trace (goroutinetest).
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -507,16 +508,18 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
 	untouched := storedRows(t, database, later)
 	held, release := holdCompactionFold(t, persist, compacting)
-	joining := make(chan struct{})
-	// Once: the test's cleanup shuts the service down again.
-	service.compactions.beforeAwaitStopped = sync.OnceFunc(func() { close(joining) })
 
 	if _, err := persist.Load(context.Background(), compacting); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
 	<-held
 	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(context.Background()) }()
+	ids := make(chan uint64, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		shutdown <- service.Shutdown(context.Background())
+	}()
+	shutdownID := testwait.Receive(t, "Shutdown's goroutine to start", ids)
 	waitFor(t, 10*time.Second, "Shutdown to stop the queue's intake", func() bool {
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
@@ -528,18 +531,25 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	if queueHolds(service, later) {
 		t.Fatal("the queue took a note after Shutdown began")
 	}
-	select {
-	case err := <-shutdown:
-		t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
-	case <-joining:
-	case <-testwait.Context(t).Done():
-		t.Fatal("Shutdown had not begun to wait for the queue's worker, with its compaction inside its fold, by the test's deadline")
-	}
-	select {
-	case err := <-shutdown:
-		t.Fatalf("Shutdown returned (%v) as it began to wait for the queue's worker, while the queue's compaction was inside its fold", err)
-	default:
-	}
+	// Shutdown's own goroutine, read by its id, so that another test's Shutdown parked in the same
+	// wait never reads as this one's.
+	own := fmt.Sprintf("goroutine %d ", shutdownID)
+	testwait.Until(t, "Shutdown to wait for the queue's worker while the queue's compaction was inside its fold", func() (string, bool) {
+		select {
+		case err := <-shutdown:
+			t.Fatalf("Shutdown returned (%v) while the queue's compaction was inside its fold", err)
+		default:
+		}
+		var trace string
+		for _, each := range goroutinetest.Traces() {
+			if strings.HasPrefix(each, own) {
+				trace = each
+				break
+			}
+		}
+		header, frames, _ := strings.Cut(trace, "\n")
+		return trace, strings.Contains(header, " [select") && strings.Contains(frames, "(*compactionQueue).awaitStopped(")
+	})
 
 	release()
 	if err := testwait.Receive(t, "Shutdown to return once the queue's compaction was released", shutdown); err != nil {

@@ -675,10 +675,12 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 // the read side of its lock alone (sync.RWMutex, awareness/awareness.go:135) returns from them
 // only while no writer is queued - Go's RWMutex holds a further read lock behind a waiting
 // writer - and never from the wait, since that queued writer is what a room's record would
-// deadlock against. Either hang leaves the write itself unfinished, which is the one wait here,
-// for the write's return through the shared wait (testwait.Receive): the observer waits without
-// one of its own, since a wait of the observer's would end on the write's goroutine after the
-// subtest it belongs to had already failed and ended.
+// deadlock against. Either hang leaves the write itself unfinished, and the write's return is the
+// one bounded wait here (testwait.Receive). The observer's wait for the write it queued has no
+// bound of its own, since the observer runs inside the write: the wait for the write's return
+// bounds it too. A bound of the observer's, on the write's goroutine, would be ReceiveInHelper's,
+// MainGiveUpAt, which is no later than the subtest's (GiveUpAt): ending there, it would let the
+// write return, and the hang would fail the subtest only if the observer reported it itself.
 func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 	t.Parallel()
 	const cursor = `{"user":{"name":"alice"}}`
@@ -765,9 +767,9 @@ func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 	}
 }
 
-// awaitInHook waits inside the service's hook named hook for ch to yield. A hook runs on the
-// goroutine of the room's own change, not the test's, so a wait that gives up reports it with
-// t.Error and lets the hook return, rather than ending the test from there.
+// awaitInHook waits inside the service's hook named hook for ch to yield. A hook may run off the
+// test goroutine, so a wait that gives up reports it with t.Error and lets the hook return, rather
+// than ending the test from there.
 func awaitInHook(t *testing.T, hook, what string, ch <-chan struct{}) {
 	t.Helper()
 	if _, err := testwait.ReceiveInHelper(hook, what, ch); err != nil {
