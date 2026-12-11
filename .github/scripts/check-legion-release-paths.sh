@@ -58,8 +58,9 @@
 # would read the same as one that found nothing missing.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.sh
-# CI runs it in ci.yaml's lint job, which holds no credential, after setup-go and the go-notices
-# restore, which it must not run before, when the changes job's go_notices output is true.
+# CI runs it in ci.yaml's lint job, which holds no release credential (only the cache role's OIDC
+# grant), after setup-go and the go-notices restore, which it must not run before, when the
+# changes job's go_notices output is true.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
