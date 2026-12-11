@@ -1,7 +1,6 @@
 package mergebot_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestNewerJudgementStopsAnotherPodsStaleRechecks(t *testing.T) {
@@ -92,7 +92,7 @@ func TestPendingJudgementsDropTheOldestAtTheBound(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	now := &clock{now: botPassAt}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: failGroupRecords{BotStore: s}, GitHub: newFakeReads(t), Now: now.Now, Log: slog.New(slog.NewTextHandler(&logs, nil))}
 	input := botInput(nil, 4)
 	for n := range 100 {

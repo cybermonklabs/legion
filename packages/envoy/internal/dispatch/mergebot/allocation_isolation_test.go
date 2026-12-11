@@ -1,7 +1,6 @@
 package mergebot_test
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"strings"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestModeOffWindowPassAllocatesNoBotJudgement(t *testing.T) {
@@ -38,7 +38,7 @@ func TestModeOffWindowPassAllocatesNoBotJudgement(t *testing.T) {
 func TestFailedBotAllocationStillPostsTheWindowVerdict(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModePrint)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	w.h.Evaluator.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	forward := w.h.Evaluator.OnEvaluation
 	called := 0
