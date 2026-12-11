@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "writingcheck",
+    srcs = [
+        "actor.go",
+        "bundle.go",
+        "checker.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/writingcheck/candidates",
+        "//packages/envoy/internal/dispatch/writingcheck/prose",
+        "//packages/envoy/internal/dispatch/writingcheck/reader",
+        "//packages/envoy/internal/dispatch/writingcheck/rules",
+    ],
+)
+
+go_test(
+    name = "writingcheck_test",
+    srcs = [
+        "actor_test.go",
+        "bundle_test.go",
+        "checker_test.go",
+    ],
+    embed = [":writingcheck"],
+    deps = [
+        "//packages/envoy/internal/dispatch/writingcheck/candidates",
+        "//packages/envoy/internal/dispatch/writingcheck/reader",
+        "//packages/envoy/internal/dispatch/writingcheck/rules",
+    ],
+)

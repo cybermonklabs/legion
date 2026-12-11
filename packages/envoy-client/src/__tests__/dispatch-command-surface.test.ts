@@ -765,9 +765,8 @@ describe("the Dispatch command surface", () => {
   });
 
   test("the commands the written rules refuse are every command that writes an ask, a new issue, a comment or a message", async () => {
-    expect(dispatchToolSpecs.map((spec) => spec.name).sort()).toEqual(
-      Object.keys(dispatchCommands).sort()
-    );
+    const commands: string[] = dispatchToolSpecs.map((spec) => spec.name).sort();
+    expect(commands).toEqual(Object.keys(dispatchCommands).sort());
     const proseCommands = new Map<string, readonly RecordedRequest[]>();
     for (const spec of dispatchToolSpecs) {
       const run = await runCommand(spec.name, "valid", { ...spec.example });
@@ -780,10 +779,12 @@ describe("the Dispatch command surface", () => {
     const exemptions: Readonly<Partial<Record<string, string>>> = {
       dispatch_edit_ask: "Rewords an existing ask rather than opening a new ask.",
       dispatch_edit_comment: "Replaces an existing comment body rather than posting a new comment.",
-      dispatch_edit_message: "Replaces an existing issue message rather than posting a new message.",
+      dispatch_edit_message:
+        "Replaces an existing issue message rather than posting a new message.",
       dispatch_request_approval:
         "Uses the document-version approval workflow, which composes its own ask from a summary.",
-      dispatch_send_to_agent: "Delivers to an agent session rather than posting a note for a person.",
+      dispatch_send_to_agent:
+        "Delivers to an agent session rather than posting a note for a person.",
       dispatch_suggest:
         "Stores a quoted document replacement as a suggestion rather than a free-form comment.",
     };

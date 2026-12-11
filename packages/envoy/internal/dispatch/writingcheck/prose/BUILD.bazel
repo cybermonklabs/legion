@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "prose",
+    srcs = ["prose.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "@com_github_jdkato_prose_v3//segment",
+    ],
+)
+
+go_test(
+    name = "prose_test",
+    srcs = ["prose_test.go"],
+    embed = [":prose"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+)

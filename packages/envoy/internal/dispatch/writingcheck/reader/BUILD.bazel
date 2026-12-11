@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "reader",
+    srcs = ["reader.go"],
+    embedsrcs = ["prompt.md"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/dispatch/writingcheck/candidates",
+    ],
+)
+
+go_test(
+    name = "reader_test",
+    srcs = ["reader_test.go"],
+    embed = [":reader"],
+    deps = [
+        "//packages/envoy/internal/dispatch/writingcheck/candidates",
+        "//packages/envoy/internal/dispatch/writingcheck/prose",
+    ],
+)
