@@ -657,11 +657,11 @@
   },
   "GET /api/v1/issues/{key}": {
     "cold": {
-      "statements": 19,
+      "statements": 21,
       "round_trips": 6
     },
     "warm": {
-      "statements": 19,
+      "statements": 21,
       "round_trips": 3
     }
   },
@@ -687,11 +687,11 @@
   },
   "GET /api/v1/issues/{key} trees": {
     "cold": {
-      "statements": 19,
+      "statements": 21,
       "round_trips": 6
     },
     "warm": {
-      "statements": 19,
+      "statements": 21,
       "round_trips": 3
     }
   },
