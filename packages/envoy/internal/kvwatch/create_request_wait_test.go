@@ -48,7 +48,7 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		// The create waits until its context ends and then answers that end, as nats.go's
 		// request does when the server sends no answer.
 		sent := make(chan struct{})
-		unanswered := scripted(kv, func(ctx context.Context, _ jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		unanswered := scripted(kv, func(ctx context.Context, _ jetstream.KeyValue, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 			close(sent)
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -91,9 +91,9 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		// The create hands over the context it runs in, the one nats.go ends the watcher's
 		// subscription with (bus.KeyValue.WatchKeys).
 		lives := make(chan context.Context, 1)
-		installed := scripted(kv, func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		installed := scripted(kv, func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 			lives <- ctx
-			return kv.WatchAll(ctx)
+			return kv.WatchAll(ctx, opts...)
 		})
 		logger, records := jsonLogger(t)
 		into := newSeen()
@@ -405,8 +405,8 @@ func (w *lateWatcher) Stop() error {
 // returns it only once the create's context has ended: a create the server answered whose answer
 // reached the bus only after its wait passed.
 func heldUntilItsContextEnds(built chan<- *lateWatcher) watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}

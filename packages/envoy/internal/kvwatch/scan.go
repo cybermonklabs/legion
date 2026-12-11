@@ -29,6 +29,16 @@ const ScanIdleTimeout = 10 * time.Second
 type KeyScan struct {
 	Puts    int
 	Markers int
+	// Prefix is the highest revision ScanExistingRecords' watch delivered, markers included,
+	// or zero when it delivered none. It is the scan's peer's prefix, not a leader stream read's
+	// LastSeq and not proof that the scan applied every record through that LastSeq.
+	Prefix uint64
+	// Certified says the first delivery of a ScanExistingRecords watch given ScanCertified was
+	// certified (bus.Bracket.Certify), and Certificate is what certifies it: every record of the
+	// stream at or below its LastSeq, as of its Sent. A scan with no such certificate leaves both
+	// zero, and proves nothing past what it delivered.
+	Certified   bool
+	Certificate bus.Certificate
 }
 
 // count adds entry to the scan and reports whether it is a live key. A delete, a purge and a
@@ -56,6 +66,9 @@ type ScanOption func(*scanOptions)
 type scanOptions struct {
 	// metaOnly has the watch deliver no values (ScanMetaOnly).
 	metaOnly bool
+	// certify has ScanExistingRecords certify its first delivery (ScanCertified).
+	certify   bool
+	reference bus.StreamState
 }
 
 // ScanMetaOnly has the scan's watch deliver each entry without its value (jetstream.MetaOnly), the
@@ -64,6 +77,35 @@ type scanOptions struct {
 // key the scan reads from the stream's leader is still read whole.
 func ScanMetaOnly() ScanOption {
 	return func(opts *scanOptions) { opts.metaOnly = true }
+}
+
+// ScanCertified has ScanExistingRecords certify its watch's first delivery, as a watcher's whole
+// read is certified (certify.go): a read of the stream, the watch's create under a trace of its own
+// (bus.TraceSnapshot) and a read of the stream once the create has answered bracket each attempt
+// (bus.Bracket.Certify), up to maxCertifyCreates creates within the caller's ctx. Candidates stay
+// unread until selection; a usable fallback survives later create or metadata failures and is
+// scanned uncertified on exhaustion. A create before the selected scan's first delivery ends takes
+// the certificate away (KeyScan.Certified). The role copy's check takes it (internal/store); no
+// other scan does.
+func ScanCertified(reference bus.StreamState) ScanOption {
+	return func(opts *scanOptions) { opts.certify, opts.reference = true, reference }
+}
+
+// scanOptionsOf is what opts set.
+func scanOptionsOf(opts []ScanOption) scanOptions {
+	var options scanOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	return options
+}
+
+// scanWatchOptions converts the decoded scan options to nats.go's watch options.
+func scanWatchOptions(options scanOptions) []jetstream.WatchOpt {
+	if !options.metaOnly {
+		return nil
+	}
+	return []jetstream.WatchOpt{jetstream.MetaOnly()}
 }
 
 // ScanExistingKeys hands visitLive each live key kv holds under the key pattern keys
@@ -174,7 +216,99 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 		cancel()
 		return KeyScan{}, err
 	}
-	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
+	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil, false)
+}
+
+// ScanExistingRecords hands visit every record one watch of kv's keys matching keys delivers in its
+// first delivery, delete and purge markers included, each with its key, revision, operation and the
+// time the server stored it (Entry.Created): what one watch of the bucket says of each key's last
+// record, the markers a live-key scan counts and never hands on among them. It is not a key scan:
+// it takes no list and makes no leader read. Its consumer can read a peer behind the stream's
+// leader, and a key written again while the watch runs can arrive after its nil entry.
+// Neither the nil nor a leader stream-state check proves which records the watch applied.
+// KeyScan.Prefix reports the highest revision this watch delivered. The role collector caps its
+// floor at Prefix+1; the role copy's check bounds its comparison by the scan's own evidence.
+// Its idle bound, its refusal of a watch that ends before its nil entry, ctx's end and its watcher's
+// retirement (and ScanStops) are those of ScanExistingKeys's first delivery (scanFirstDelivery),
+// with the idle bound on idleClock, as ScanExistingKeysOn's: the registry's timer clock, which a
+// test moves (internal/store). A nil idleClock is the real clock. A caller that needs no value
+// passes ScanMetaOnly: the role copy's check compares revisions alone (internal/store). One that
+// needs the scan proved through a stream read's LastSeq passes ScanCertified, and reads
+// KeyScan.Certified and KeyScan.Certificate.
+func ScanExistingRecords(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visit func(Entry) error, opts ...ScanOption) (KeyScan, error) {
+	if idleClock == nil {
+		idleClock = clock.Real()
+	}
+	options := scanOptionsOf(opts)
+	watchOpts := scanWatchOptions(options)
+	if !options.certify {
+		watchCtx, cancel := context.WithCancel(ctx)
+		watcher, err := kv.WatchKeys(watchCtx, keys, watchOpts...)
+		if err != nil {
+			cancel()
+			return KeyScan{}, err
+		}
+		return scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visit, nil, true)
+	}
+	// The scan's reads of the stream are its own, as a key scan's listing reads are: they feed no
+	// copy, and only decide what the scan may say of its delivery.
+	read := func(ctx context.Context) (bus.StreamState, error) { return kv.ReadStreamState(ctx) }
+	chosen, err := certifiedScanWatch(ctx, kv, keys, watchOpts, what, idleClock, log, read, options.reference)
+	if err != nil {
+		return KeyScan{}, err
+	}
+	scan, err := scanFirstDelivery(ctx, chosen.sub.watcher, chosen.sub.cancel, what, idle, idleClock, log, visit, nil, true)
+	if err != nil || !chosen.certified() {
+		return scan, err
+	}
+	// The trace's claim decides the certificate: a create of the scan's watch sent before its nil
+	// took it away, and one sent after is no part of the delivery the scan returns.
+	if chosen.trace.Hold() {
+		scan.Certified, scan.Certificate = true, chosen.certificate
+	}
+	chosen.trace.Settle(true)
+	return scan, nil
+}
+
+// certifiedScanWatch creates the watch a certified scan reads (ScanCertified), within ctx, which
+// the reads and creates below share: it reads the stream (read), creates the watch under a trace
+// of its own, and reads the stream again, and the reads around the create certify it or not
+// (certification.bracket). A watch that is not certified is tried again as a watcher's whole read
+// is (certification.again), each watch it does not keep retired (retireScan); with none certified
+// a retained usable watch is returned uncertified. With no usable watch the real failure ends the scan.
+func certifiedScanWatch(ctx context.Context, kv bus.KeyValue, keys string, watchOpts []jetstream.WatchOpt, what string, idleClock clock.Clock, log *slog.Logger, read func(context.Context) (bus.StreamState, error), reference bus.StreamState) (attempt, error) {
+	c := certification{
+		budget:  ctx,
+		cluster: kv.ConnectedCluster(),
+		setup:   reference,
+		read:    read,
+		create: func() (attempt, error) {
+			watchCtx, cancel := context.WithCancel(ctx)
+			watcher, trace, err := tracedWatch(watchCtx, ctx, kv, keys, watchOpts...)
+			if err != nil {
+				cancel()
+				return attempt{}, err
+			}
+			return attemptOf(watcher, cancel, trace), nil
+		},
+		retire: func(a attempt) {
+			retireScan(ctx, a.sub.watcher, a.sub.watcher.Updates(), a.sub.cancel, what, idleClock, log)
+		},
+	}
+	first, err := c.create()
+	if err != nil {
+		return attempt{}, err
+	}
+	c.bracket(&first)
+	if first.certified() {
+		return first, nil
+	}
+	kept, _ := c.again(first)
+	if !kept.trace.Alive() {
+		c.retire(kept)
+		return attempt{}, fmt.Errorf("%s: the subscription ended during certification", what)
+	}
+	return kept, nil
 }
 
 // drainScan is both scans (ScanExistingKeys, ScanFilteredKeys) over patterns: the stream's state;
@@ -215,14 +349,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		settled = make(map[string]bool)
 	}
 
-	var options scanOptions
-	for _, opt := range opts {
-		opt(&options)
-	}
-	var watchOpts []jetstream.WatchOpt
-	if options.metaOnly {
-		watchOpts = append(watchOpts, jetstream.MetaOnly())
-	}
+	watchOpts := scanWatchOptions(scanOptionsOf(opts))
 	watchCtx, cancel := context.WithCancel(ctx)
 	var watcher jetstream.KeyWatcher
 	if filtered {
@@ -237,7 +364,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 
 	scan, err := scanFirstDelivery(ctx, watcher, cancel, what, idle, idleClock, log, visitLive, func(live Entry) {
 		settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
-	})
+	}, false)
 	if err != nil {
 		return KeyScan{}, err
 	}
@@ -262,9 +389,11 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 }
 
 // scanFirstDelivery reads a watch through its nil entry, distinguishing an early close, ctx
-// ending and the idle bound. beforeCount, if set, sees every entry, including markers. The idle
-// bound's timer runs on idleClock: ScanExistingKeysOn's through drainScan, and the real clock for
-// ScanFilteredKeys and ScanWritesSince. A nil idleClock is the real clock.
+// ending and the idle bound. beforeCount, if set, sees every entry, including markers. visit sees
+// each live entry, and each marker too where markers is set (ScanExistingRecords). The idle
+// bound's timer runs on idleClock: ScanExistingKeysOn's through drainScan, ScanExistingRecords'
+// own, and the real clock for ScanFilteredKeys and ScanWritesSince. A nil idleClock is the real
+// clock.
 //
 // The caller creates the watch in a context derived from ctx and hands its cancel to this loop.
 // Retirement owns the stop, that cancel and the bounded drain (drainAfterStop), so no return waits
@@ -273,7 +402,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 // drain's tail. An early close needs only the cancel, and registers nothing. The loop does not
 // log a failed stop after the caller's ctx ends because nats.go unsubscribes the watch when ctx
 // ends.
-func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
+func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel context.CancelFunc, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visit func(Entry) error, beforeCount func(Entry), markers bool) (KeyScan, error) {
 	if idleClock == nil {
 		idleClock = clock.Real()
 	}
@@ -284,23 +413,7 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 			cancel()
 			return
 		}
-		stops := scanStopsOf(ctx)
-		stops.add()
-		go func() {
-			stopped := make(chan struct{})
-			go func() {
-				defer close(stopped)
-				defer stops.done()
-				defer cancel()
-				// Only the caller's end suppresses a stop warning, not retirement's own cancel.
-				if err := watcher.Stop(); err != nil && ctx.Err() == nil {
-					log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
-				}
-			}()
-			drainAfterStop(updates, stopped, func(d time.Duration, f func()) Timer {
-				return idleClock.AfterFunc(d, f)
-			}, nil)
-		}()
+		retireScan(ctx, watcher, updates, cancel, what, idleClock, log)
 	}()
 	timer := idleClock.NewTimer(idle)
 	defer timer.Stop()
@@ -320,10 +433,13 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 			if beforeCount != nil {
 				beforeCount(live)
 			}
-			if !scan.count(live) {
+			if markers {
+				scan.Prefix = max(scan.Prefix, live.Revision)
+			}
+			if !scan.count(live) && !markers {
 				continue
 			}
-			if err := visitLive(live); err != nil {
+			if err := visit(live); err != nil {
 				return KeyScan{}, err
 			}
 		case <-timer.C():
@@ -334,6 +450,31 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 	}
 }
 
+// retireScan retires a scan's watcher, whose updates the caller took (updates), once the scan is
+// done with it or never read it (certifiedScanWatch): its stop runs on a goroutine of its own and
+// is registered with the ScanStops ctx carries, released once the stop has returned and cancel has
+// run; meanwhile and for bus.AbandonedWatcherDrain after, on idleClock, its updates are read and
+// dropped (drainAfterStop). Only the caller's end suppresses a failed stop's WARN, since nats.go
+// unsubscribes the watch when ctx ends.
+func retireScan(ctx context.Context, watcher jetstream.KeyWatcher, updates <-chan jetstream.KeyValueEntry, cancel context.CancelFunc, what string, idleClock clock.Clock, log *slog.Logger) {
+	stops := scanStopsOf(ctx)
+	stops.add()
+	go func() {
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			defer stops.done()
+			defer cancel()
+			if err := watcher.Stop(); err != nil && ctx.Err() == nil {
+				log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
+			}
+		}()
+		drainAfterStop(updates, stopped, func(d time.Duration, f func()) Timer {
+			return idleClock.AfterFunc(d, f)
+		}, nil)
+	}()
+}
+
 // ErrScanTimedOut is the error a scan that delivered no entry within its idle bound carries
-// (ScanExistingKeys, ScanWritesSince).
+// (ScanExistingKeys, ScanWritesSince, ScanExistingRecords).
 var ErrScanTimedOut = errors.New("the scan timed out")

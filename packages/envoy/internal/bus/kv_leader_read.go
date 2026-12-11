@@ -14,8 +14,11 @@
 // whether a CI record's change is declined and the revision its retry writes at,
 // and whether a settlement's claim still holds before it is published (internal/cistore's
 // Store.casState and Store.ClaimStillHeld, each passing context.Background, so RequestTimeout
-// alone bounds it), and which session holds a Legion controller's notice lane, which decides a
-// session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders);
+// alone bounds it), which session holds a Legion controller's notice lane, which decides a
+// session's consumer filter (store's roleClaimFromLeader, under Registry.ReadLaneHolders), and
+// whether a release of a role claim deletes it, marks it handed back or leaves it standing (store's
+// roleClaimFromLeader again, under Registry.releaseRoleClaim and writeRoleClaim's read after a
+// lost write);
 // KeyValue.NewestFromLeader and KeyValue.ReadFromLeader, whose callers decide a delete or the
 // revision a write is fenced on, and who holds a role, for the session relay's judgement of a role
 // message and the kept lane's handover (store.Registry.RoleClaimFromLeader); and
@@ -78,14 +81,17 @@
 // putInterestAt) are judged on a copy too, but the bucket decides each: the delete, or the write,
 // is a compare-and-swap at the revision the judgement read, which the bucket refuses once another
 // write has landed since, and the chunks it leaves unnamed are deleted only once it has landed.
-// The interest marker collector's purge is decided from the stream itself, its own scan of the
-// bucket and two reads of the stream's state, not from a store's cache (store's
-// interestMarkerCollector).
+// Marker collectors decide purges from their own scans, not a store's cache. A scan's consumer
+// can read a peer behind the leader. The role floor is therefore capped at one above the highest
+// revision its scan delivered; subject purges stop at the scanned marker's revision. Each purge
+// also has a fresh leader stream-state check, which checks identity and sequence monotonicity
+// but does not certify the scan's contents (store's markerCollector).
 
 package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -455,4 +461,63 @@ func (kv KeyValue) entryOf(key string, message *nats.RawStreamMsg) leaderEntry {
 		op:       kvOperation(message.Header),
 		header:   message.Header,
 	}
+}
+
+// NextFromLeader asks the bucket stream's leader for the first message at or after seq whose
+// subject matches the key pattern keys, and answers its sequence, or found false when the stream
+// holds none at or after seq: one stream message get by next subject ($JS.API.STREAM.MSG.GET
+// with next_by_subj, nats-server jetstream_api.go), which the leader alone answers, never a direct
+// get a copy behind the leader can answer. nats.go's legacy GetMsg sends next_by_subj only as a
+// direct get and the jetstream handle's GetMsg sends a direct get for an AllowDirect stream, which
+// every bucket of this module is, so the request is made on kv's connection here. A filtered
+// watcher settles with it a probe's range its own delivery cannot reach (kvwatch's filtered
+// probe). Its bound is ctx, or RequestTimeout where ctx carries no deadline (WithBucketReadTimeout's
+// bound where the owning client set one); a refusal of the get is named after the read's wait, as
+// every read from the leader names it; a stream that is gone is nats.ErrStreamNotFound.
+func (kv KeyValue) NextFromLeader(ctx context.Context, keys string, seq uint64) (next uint64, found bool, err error) {
+	if err := kv.check(keys, getOverhead(kv.Bucket())); err != nil {
+		return 0, false, err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
+		defer cancel()
+	}
+	subject := jsAPI("STREAM.MSG.GET", "KV_"+kv.Bucket())
+	request, err := json.Marshal(struct {
+		Seq     uint64 `json:"seq"`
+		NextFor string `json:"next_by_subj"`
+	}{Seq: seq, NextFor: "$KV." + kv.Bucket() + "." + keys})
+	if err != nil {
+		return 0, false, err
+	}
+	reply, err := refusedAfter(kv.owner, func() []string { return []string{subject} }, func() (*nats.Msg, error) {
+		return kv.Conn().RequestWithContext(ctx, subject, request)
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from revision %d from its stream's leader: %w", keys, kv.Bucket(), seq, Reconnecting(err))
+	}
+	var answer struct {
+		Error *struct {
+			ErrorCode int    `json:"err_code"`
+			Text      string `json:"description"`
+		} `json:"error"`
+		Message *struct {
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: %w", keys, kv.Bucket(), err)
+	}
+	switch {
+	case answer.Error != nil && answer.Error.ErrorCode == int(nats.JSErrCodeMessageNotFound):
+		return 0, false, nil
+	case answer.Error != nil && answer.Error.ErrorCode == int(nats.JSErrCodeStreamNotFound):
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: %w", keys, kv.Bucket(), nats.ErrStreamNotFound)
+	case answer.Error != nil:
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: %s (%d)", keys, kv.Bucket(), answer.Error.Text, answer.Error.ErrorCode)
+	case answer.Message == nil:
+		return 0, false, fmt.Errorf("read the next %s of KV bucket %s from its stream's leader: an answer with no message", keys, kv.Bucket())
+	}
+	return answer.Message.Sequence, true, nil
 }

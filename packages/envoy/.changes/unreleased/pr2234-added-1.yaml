@@ -29,10 +29,10 @@ body: |-
   else and answers 503 on the registry routes, logging one ERROR naming the `legion_agents` bucket,
   and retries the open in the background (1 s doubling to 1 min, and at once after each NATS
   reconnect) until it opens, so a grant applied later serves the routes without a restart. The
-  registry logs that one ERROR however often it retries, but the missing grant has the server
-  refuse each retried open's publish to `$JS.API.STREAM.INFO.KV_legion_agents`, which the
-  connection logs as one `envoy nats async error` at ERROR per open, and the refused open then
-  waits out its 10 s JetStream timeout: six such lines in the first two minutes, and about one
-  every 70 s only once the backoff has reached its 1 min cap (plus the open's own 10 s). Each
-  NATS reconnect wakes the retry at once and sets its backoff back to 1 s, so that burst starts
-  over on every reconnect until the grant reaches the listener.
+  registry logs that one ERROR however often it retries, and the missing grant has the server
+  refuse each retried open's publish to `$JS.API.STREAM.INFO.KV_legion_agents`, after which the
+  refused open waits out its 10 s JetStream timeout. The connection logs a subject's first refused
+  publish as an `envoy nats async error` at ERROR and each repeat at DEBUG until it connects again,
+  so the retries add one such ERROR line per connection. Each NATS reconnect wakes the retry at
+  once, sets its backoff back to 1 s and starts that count over, so each reconnect logs one more
+  such ERROR until the grant reaches the listener.

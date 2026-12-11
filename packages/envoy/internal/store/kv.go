@@ -177,12 +177,21 @@ type Registry struct {
 	// its marks and its read epoch (kvwatch.Copy, newRoleHolderCopy), so a claim write this registry
 	// made through a handle on a bucket since recreated cannot land in the new bucket's view and
 	// fence out its lower revisions. It guards roleRepair too, what the watcher's whole reads of the
-	// bucket repaired in that copy (roleCache, RoleClaimRepair), which each read's hooks write
+	// bucket repaired in that copy and when the copy was last shown complete (roleCache,
+	// RoleClaimRepair), which each read's hooks and each check of the copy (checkRoleCopy) write
 	// beside the copy they repair.
 	roleWatcher *kvwatch.Watcher
 	holdersMu   sync.RWMutex
 	roleHolders kvwatch.Copy[string]
 	roleRepair  roleClaimRepair
+	// roleChecks carries the one check of the role copy a resumed read's completion asks for
+	// (roleReadCompleted) to the check loop (StartRoleCopyCheck); nil, as in a Registry this
+	// package's tests build as a literal, asks for none. checkInterval is the loop's interval,
+	// roleCopyCheckInterval unless a test set another (WithRoleCopyCheckInterval), and roleCheck
+	// the check's test seams (roleCheckSeams).
+	roleChecks    chan struct{}
+	checkInterval time.Duration
+	roleCheck     roleCheckSeams
 	// renewalFailures is this registry's record of the role claim renewals that failed, by role
 	// and holder session (RenewalFailedWithin), under a mutex of its own (role_renewal.go).
 	renewalFailures renewalFailures
@@ -207,6 +216,7 @@ type openOpts struct {
 	timers         clock.Clock
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
+	interestWatch  []kvwatch.Option
 	legacySubjects LegacySubjectCounter
 	// reaperCounters are WithReaperCounters', none unless the listener passes them.
 	reaperCounters ReaperCounters
@@ -216,6 +226,10 @@ type openOpts struct {
 	// roleScan is the role claim scan's test seams (roleScanSeams), all off unless this package's
 	// tests set them.
 	roleScan roleScanSeams
+	// roleCheck is the role copy check's test seams (roleCheckSeams), all off unless this
+	// package's tests set them, and checkInterval its interval (WithRoleCopyCheckInterval).
+	roleCheck     roleCheckSeams
+	checkInterval time.Duration
 	// requestWait is the JetStream MaxWait of the registry's handles, registryRequestWait unless a
 	// test sets it (WithRequestWait).
 	requestWait time.Duration
@@ -249,24 +263,26 @@ func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
 }
 
-// WithTimerClock sets the clock the registry's own timers run on: a claim's tries
-// (claimTriesContext) read the time left to their caller's deadline on it and arm their own deadline
-// on it, since it is to be the clock that armed the caller's deadline. It is a test seam: the
-// listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
+// WithTimerClock sets the clock the registry's own timers run on: the role reaper's interval,
+// each role marker purge's request bound, and a claim's tries (claimTriesContext). A purge's
+// RequestWithContext ends at that bound or the reaper's context ending, whichever comes first.
+// The tries read their caller's remaining deadline and arm their own on it, so both use one
+// clock. It is a test seam:
+// the listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
 // budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
 // the registry the same fake, so a claim those routes make ends its tries only where the test moves
 // that fake.
 //
 // It also runs the tick of each pass of StartReaper, StartRoleClaimReaper and
 // StartInterestMarkerCollector, the idle bound (kvwatch.ScanIdleTimeout) of the collector's scan
-// of the interest bucket and of the role claim listing's scan of the role bucket (roleClaimsUntil,
-// which the deregistration's fallback, ReleaseRefusedRoleClaims' fallback and the role claim
-// reaper's pass run), and the window a claim's rollback or topic merge runs in when its caller's
-// context has no deadline (claimCleanupWindow). A delete's history reconciliation (reconcileDeleted)
-// also runs its bus.RequestTimeout bound on it. A test moves its fake past a loop's tick once the
-// loop has armed it, so it waits out no interval, and a bound it does not move past never ends under
-// the test's load. WithClock is the time the registry records and judges windows by; a test that
-// wants both on one fake passes that fake's Now to WithClock too.
+// of the interest bucket, of the role claim listing's scan of the role bucket (roleClaimsUntil,
+// which the deregistration's fallback and ReleaseRefusedRoleClaims' fallback run) and of the role
+// claim reaper's scan (roleRecordsUntil), and the window a claim's rollback or topic merge runs in
+// when its caller's context has no deadline (claimCleanupWindow). A delete's history reconciliation
+// (reconcileDeleted) also runs its bus.RequestTimeout bound on it. A test moves its fake past a
+// loop's tick once the loop has armed it, so it waits out no interval, and a bound it does not
+// move past never ends under the test's load. WithClock is the time the registry records and
+// judges windows by; a test that wants both on one fake passes that fake's Now to WithClock too.
 func WithTimerClock(c clock.Clock) OpenOption {
 	return func(o *openOpts) { o.timers = c }
 }
@@ -298,11 +314,26 @@ func WithBucketWrap(wrap func(nats.KeyValue) nats.KeyValue) OpenOption {
 }
 
 // WithRoleClaimWatch adds options to the role claim watcher's own, after them, so a test sets the
-// watcher's AfterFunc (kvwatch.WithAfterFunc), its clock (kvwatch.WithNow) or the interval of its
-// scheduled read (kvwatch.WithScheduledRead) and fires the scheduled read itself rather than wait
-// a minute for it, without reaching into the registry. The listener passes none.
+// watcher's AfterFunc (kvwatch.WithAfterFunc), its clock (kvwatch.WithNow), its handles
+// (kvwatch.WithHandleWrapper) or its missed-change bound (kvwatch.WithMissedChangeRead), and fires
+// the watcher's long waits itself rather than wait for them, without reaching into the registry.
+// The listener passes none.
 func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
 	return func(o *openOpts) { o.roleWatch = append(o.roleWatch, options...) }
+}
+
+// WithRoleCopyCheckInterval sets how often the role copy's check runs (StartRoleCopyCheck), in
+// place of roleCopyCheckInterval, 65 s. It is a test seam: a test that shows the bound the
+// interval keeps runs a longer one as its control. A d of zero or less keeps the default. The
+// listener passes none.
+func WithRoleCopyCheckInterval(d time.Duration) OpenOption {
+	return func(o *openOpts) { o.checkInterval = d }
+}
+
+// WithInterestWatch adds constructor options to the interest watcher, after its defaults.
+// Tests use it to observe the real adapter or control the watcher's clock.
+func WithInterestWatch(options ...kvwatch.Option) OpenOption {
+	return func(o *openOpts) { o.interestWatch = append(o.interestWatch, options...) }
 }
 
 // registryRequestWait is the wait every JetStream request the registry makes through the handles
@@ -391,12 +422,17 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		openedAt:              opts.now(),
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
+		roleChecks:            make(chan struct{}, 1),
+		checkInterval:         opts.checkInterval,
+		roleCheck:             opts.roleCheck,
 		reaperCounters:        opts.reaperCounters,
 	}
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	r.roleHolders = newRoleHolderCopy(r)
-	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
+	watchOptions := append([]kvwatch.Option{kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait),
+		kvwatch.WithResumeAge(interestMarkerPurgeAge)}, opts.interestWatch...)
+	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, watchOptions...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	// No eager load: the watchers populate the caches asynchronously. A synchronous load of N
 	// individual kv.Get() calls blocks indefinitely when the KV stream leader is on a remote node.
@@ -405,14 +441,27 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	return r, nil
 }
 
+// roleMarkerPurgeAge is the youngest a role claim's delete marker may be when a listener purges it,
+// 100 seconds: ten request timeouts, the age the role bucket's watchers resume within
+// (kvwatch.WithResumeAge), so a resumed read of the role claims ends before any marker it still
+// needs is purged.
+const roleMarkerPurgeAge = 10 * bus.RequestTimeout
+
 // newRoleWatcher returns the watcher that feeds the holder view from kv. A read whose scan timed
 // out is read again by the watcher itself, so a view RolesHeldBy refuses becomes servable without
-// waiting for a Rewatch, and the bucket is read whole again roleClaimRepairInterval after each read
-// that completed, which repairs a copy that drifted from the bucket in either direction (roleCache
-// counts what each such read repaired). options follow the watcher's own, so one of them replaces
-// the scheduled read's interval (WithRoleClaimWatch).
+// waiting for a Rewatch. No interval reads the bucket whole regardless, and no whole read runs
+// while the copy is caught up with its bucket: the copy's check (checkRoleCopy) compares it with
+// the bucket's metadata and asks for a whole read only on a difference, and the watcher's one
+// timer that reads whole, the missed change (kvwatch.WithMissedChangeRead), fires only once the
+// copy, still following, has stayed behind a probe past roleMissedChangeBound; roleCache counts
+// what each whole read repaired. Each completed resumed read asks for a check at once
+// (roleReadCompleted). The watcher measures on the registry's clock (kvwatch.WithNow), so its
+// reads' sends, its probes and the report's age are of one clock. A Rewatch resumes within the
+// role markers' purge age (roleMarkerPurgeAge). options follow the watcher's own, so one of them
+// replaces any of these (WithRoleClaimWatch).
 func (r *Registry) newRoleWatcher(kv bus.KeyValue, options ...kvwatch.Option) *kvwatch.Watcher {
-	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithScheduledRead(roleClaimRepairInterval), kvwatch.WithRequestWait(r.requestWait)}, options...)
+	options = append([]kvwatch.Option{kvwatch.WithLogger(r.log), kvwatch.WithRequestWait(r.requestWait), kvwatch.WithResumeAge(roleMarkerPurgeAge),
+		kvwatch.WithNow(r.now), kvwatch.WithMissedChangeRead(roleMissedChangeBound), kvwatch.WithCompleted(r.roleReadCompleted)}, options...)
 	return kvwatch.New("role claims", kv, roleCache{r}, options...)
 }
 

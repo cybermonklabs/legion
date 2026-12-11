@@ -2,6 +2,7 @@ package bustest
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,8 +60,12 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 // connected at once returns. It does not connect in the background (bus.WithConnectInBackground):
 // that client counts its first connection as a connection event its reconnect hooks run for, and
 // keeps retrying a refused credential for as long as its connection lives.
+//
+// uri is one server URL or a comma-separated list of cluster seeds. Each start gets every seed
+// as a separate URL for bus.Connect to validate.
 func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client {
 	t.Helper()
+	urls := strings.Split(uri, ",")
 	type start struct {
 		client *bus.Client
 		err    error
@@ -85,7 +90,7 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 		if dialling == nil {
 			dialling = make(chan start, 1)
 			go func(ended chan<- start) {
-				connected, err := bus.Connect([]string{uri}, options...)
+				connected, err := bus.Connect(urls, options...)
 				ended <- start{client: connected, err: err}
 			}(dialling)
 		}

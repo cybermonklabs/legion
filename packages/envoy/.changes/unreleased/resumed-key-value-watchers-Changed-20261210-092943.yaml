@@ -1,0 +1,45 @@
+kind: Changed
+body: |-
+  A listener's key-value watchers resume after a short NATS reconnect instead of reading each
+  bucket whole again. After a reconnect or a self-health rebuild, the interest, role claim, session
+  and known-session watchers, the CI store and Dispatch's CI verify watch read only what changed
+  after the revision their copy is complete through. They do so only when the bucket's stream
+  shows that nothing they need is gone, and otherwise read the bucket whole as before. A start
+  still reads every bucket in full. Watchers without a known marker purge age keep reading in full
+  after every outage. A restore of a watched stream from a snapshot needs every watching process
+  stopped before the restore and replaced after it (`packages/envoy/infra/README.md`, "Restoring a
+  snapshot of a watched stream").
+
+  The listener no longer reads every role claim from NATS each minute. It compares its copy with
+  the role bucket's metadata every 65 seconds and at once after a resumed read, and reads the
+  bucket whole only where the two differ or the copy stays 30 seconds behind. `/healthz`'s
+  `role_claim_repair` and its metrics keep their names and their 2-minute bound, and report when
+  the copy was last shown complete, by a certified whole read or certified equal comparison.
+  Until one has shown it complete, a copy that uncertified whole reads filled reports no time, no
+  age and no timestamp sample, still reports what the last whole read put back and took out, and
+  answers `degraded`; the listener's first comparison then runs at once rather than 65 seconds
+  later.
+
+  Each resumable snapshot has its own initial-create certificate, with leader placement and
+  authoritative stream metadata bracketing it. An ordered reset cannot transfer that certificate.
+  Certification attempts share a ten-second budget and twelve-create cap; exhaustion retains a
+  usable uncertified view rather than restarting its scan. An uncertified full read invalidates
+  the current view's anchor before changing the cache, keeping historical continuity time alone
+  until a certified full read completes. Ordinary following self-heal keeps a completed anchor,
+  and replay below it cannot resurrect a key whose delete marker was purged.
+
+  Each listener's role claim reaper now purges the role bucket's delete markers once they are 100
+  seconds old by the stream's server time, so `envoy_roles` no longer grows with every release.
+  The NATS auth service adds `$JS.API.STREAM.PURGE.KV_envoy_roles` to its answer for `listener`
+  and `webhook-listener` entries only, and no rendered grant changes. A listener whose grant lacks
+  the purge purges nothing and logs the refusal once. Every Envoy NATS connection now logs the
+  server's refusal of a publish at ERROR once for each subject until it connects again, and each
+  repeat at DEBUG: a retry the grant refuses, such as a listener's open of a bucket it may not read
+  or its marker purge, no longer writes an ERROR line on every attempt.
+
+  A role release now reads its claim from the role bucket stream's leader. A replica that had not
+  applied the newest write could answer a release, which then left the claim standing for the
+  process that gave the role up.
+time: 2026-12-10T09:29:43Z
+custom:
+  Issue: resumed-key-value-watchers

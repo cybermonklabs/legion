@@ -34,7 +34,7 @@ func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T
 // handle on a connection no client owns watches as watch does, under ctx.
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
 	if kv.owner == nil {
-		return watch(ctx)
+		return kv.watchWithin(ctx, watch)
 	}
 	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
 	held := func() (jetstream.KeyWatcher, error) { return kv.watchWithin(ctx, watch) }

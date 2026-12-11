@@ -35,6 +35,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -88,13 +90,18 @@ const (
 // late on purpose (testwait.Pause). It is how these cases read what a request cost the bucket:
 // the delay is what turns the old sweep's cost into the route's 503, and the counts say exactly
 // which keys the request touched, so a sweep that read another session's claim is a failure here
-// rather than a slow route.
+// rather than a slow route. A release reads its claim from the bucket stream's leader
+// (store.Registry.releaseRoleClaim, which reads through a handle that answers that read itself):
+// the handle answers it through leader, the handle it replaces, and counts and delays it as a Get,
+// since it is the one read of the key the release makes.
 //
 // The counters are the only state a call writes and they are guarded, because the calls run on
 // the goroutines bus.BoundedOn makes while the test reads the counts on its own, which -race would
 // otherwise report.
 type sweepRouteRoleKV struct {
 	natsgo.KeyValue
+
+	leader func(ctx context.Context, key string) (natsgo.KeyValueEntry, error)
 
 	mu          sync.Mutex
 	gets        map[string]int
@@ -104,12 +111,22 @@ type sweepRouteRoleKV struct {
 }
 
 func (kv *sweepRouteRoleKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	kv.countGet(key)
+	return kv.KeyValue.Get(key)
+}
+
+func (kv *sweepRouteRoleKV) GetFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	kv.countGet(key)
+	return kv.leader(ctx, key)
+}
+
+// countGet counts one read of key and pays the handle's delay for it.
+func (kv *sweepRouteRoleKV) countGet(key string) {
 	kv.mu.Lock()
 	kv.gets[key]++
 	kv.getTotal++
 	kv.mu.Unlock()
 	testwait.Pause(sweepRouteCallDelay)
-	return kv.KeyValue.Get(key)
 }
 
 func (kv *sweepRouteRoleKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
@@ -139,13 +156,20 @@ func (kv *sweepRouteRoleKV) callsOn(key string) (gets, deletes int) {
 // of one case and puts the bucket's own handle back when that case ends, so the case that follows
 // counts only its own request's calls. The swap is role_kv_reach_test.go's, the way this package
 // already reaches the registry's role handle; the seeding below runs through the handle taken
-// here, before the counting one is installed, so no fixture write is counted as a request's.
+// here, before the counting one is installed, so no fixture write is counted as a request's. The
+// leader reads the counting handle answers go to the bucket stream's leader through the handle it
+// replaces, which keeps the bucket's jetstream handle for every scan.
 func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRoleKV {
 	t.Helper()
-	base := registryRoleKV(t, registry)
-	handle := &sweepRouteRoleKV{KeyValue: base, gets: map[string]int{}, deletes: map[string]int{}}
-	setRegistryRoleKV(t, registry, handle)
-	t.Cleanup(func() { setRegistryRoleKV(t, registry, base) })
+	handle := &sweepRouteRoleKV{gets: map[string]int{}, deletes: map[string]int{}}
+	var base bus.KeyValue
+	swapRegistryRoleHandle(t, registry, func(old bus.KeyValue) bus.KeyValue {
+		base = old
+		handle.KeyValue = old.Legacy()
+		handle.leader = old.GetFromLeader
+		return bus.NewKeyValue(handle, old.WatchHandle(), old.Streams())
+	})
+	t.Cleanup(func() { swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base }) })
 	return handle
 }
 

@@ -57,8 +57,14 @@ func (s *seen) BeginRead(read kvwatch.Read) {
 func (s *seen) CompleteRead(read kvwatch.Read) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.keys.CompleteRead()
+	s.keys.CompleteRead(read)
 	s.completed = append(s.completed, read)
+}
+
+func (s *seen) CleanupFences(w *kvwatch.Watcher) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys.CleanupFences(w)
 }
 
 // hold puts key in the copy as if an earlier read had left it there, before any read begins.
@@ -152,8 +158,9 @@ type scriptedKV struct {
 }
 
 // watchStep is one watch of a scriptedKV, on the bucket's jetstream handle kv, in ctx, the
-// context the watcher's subscription lives in.
-type watchStep func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error)
+// context the watcher's subscription lives in, with the options the watcher asked for: a resumed
+// read's start revision among them, which a step forwards to the watch it makes.
+type watchStep func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error)
 
 // scripted is kv whose watches go as steps say.
 func scripted(kv bus.KeyValue, steps ...watchStep) *scriptedKV {
@@ -171,7 +178,7 @@ func (k *scriptedKV) Watch(ctx context.Context, keys string, opts ...jetstream.W
 	if step == nil {
 		return k.KeyValue.Watch(ctx, keys, opts...)
 	}
-	return step(ctx, k.KeyValue)
+	return step(ctx, k.KeyValue, opts...)
 }
 
 func (k *scriptedKV) watches() int {
@@ -187,8 +194,8 @@ func (k *scriptedKV) handle() bus.KeyValue { return bus.NewKeyValue(k.legacy, k,
 // rest of the scan and its nil, as a scan that stalls, so only the watcher's idle wait ends it. What
 // the bucket delivers after the scan is forwarded, as a live watcher's updates are.
 func stallsAfter(after int) watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -213,14 +220,16 @@ func stallsAfter(after int) watchStep {
 
 // fails is a watch whose create is refused with err.
 func fails(err error) watchStep {
-	return func(context.Context, jetstream.KeyValue) (jetstream.KeyWatcher, error) { return nil, err }
+	return func(context.Context, jetstream.KeyValue, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		return nil, err
+	}
 }
 
 // endsEarly is a watch whose subscription ends after `after` entries, before its scan's nil, as an
 // ordered consumer nats.go could not recreate ends it.
 func endsEarly(after int) watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -264,8 +273,8 @@ func (h *heldEnd) let() { h.once.Do(func() { close(h.release) }) }
 
 // step is the watch that holds its end on h.
 func (h *heldEnd) step() watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -339,8 +348,8 @@ func returned(t *testing.T, what string, id uint64) {
 // reader wraps a watch step to record the first goroutine to call Updates: the consumer of an
 // installed watcher.
 func reader(step watchStep, reading chan<- uint64) watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := step(ctx, kv)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := step(ctx, kv, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -350,9 +359,9 @@ func reader(step watchStep, reading chan<- uint64) watchStep {
 
 // subscribing records the goroutine that calls WatchAll, before it subscribes.
 func subscribing(ids chan<- uint64) watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 		ids <- goroutinetest.ID()
-		return kv.WatchAll(ctx)
+		return kv.WatchAll(ctx, opts...)
 	}
 }
 
@@ -393,8 +402,8 @@ func holdsAfter(t *testing.T, n int) (*heldUpdates, watchStep) {
 	t.Helper()
 	h := &heldUpdates{release: make(chan struct{}), sentinelQueued: make(chan struct{}), sentinelTaken: make(chan struct{})}
 	lifetime := testwait.Context(t)
-	return h, func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return h, func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -465,8 +474,8 @@ func (h *heldUpdates) queued() int { return int(h.count.Load()) }
 func (h *heldUpdates) open() { close(h.release) }
 
 // watchAll opens a real watch for a scripted step that only observes its reader.
-func watchAll(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-	return kv.WatchAll(ctx)
+func watchAll(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	return kv.WatchAll(ctx, opts...)
 }
 
 // bucket opens the test bucket on a connection of its own, a bus client's (clientBucket), for a
@@ -976,9 +985,8 @@ func TestARewatchOntoARecreatedBucketKeepsTheCopyUntilTheReadCompletes(t *testin
 	if last := reads[len(reads)-1]; len(reads) != 2 || !last.Recreated || last.Epoch != 1 || w.Epoch() != 1 {
 		t.Fatalf("reads begun %+v, Epoch %d; want a second read, recreated, of epoch 1", reads, w.Epoch())
 	}
-	recreateLine := "test cache bucket was recreated; its cache is re-read from the new bucket and kept until the read completes"
-	if line := record(t, records(), recreateLine); line["level"] != "INFO" || line["bucket"] != testBucketName {
-		t.Fatalf("the recreate line = %v, want INFO naming bucket %s", line, testBucketName)
+	if lines := causing(records(), kvwatch.RecreatedCause); len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["bucket"] != testBucketName {
+		t.Fatalf("the lines naming a recreated bucket = %v, want one INFO naming bucket %s", lines, testBucketName)
 	}
 
 	end.let()
@@ -1278,7 +1286,7 @@ func TestAFailedRewatchLeavesAFollowingWatcherServing(t *testing.T) {
 }
 
 // A read whose scan delivers nothing for the idle timeout removes nothing, and the watcher reads
-// the bucket again itself after rereadDelay: the watcher still runs, so nothing else -- no terminal
+// the bucket again itself after RereadDelay: the watcher still runs, so nothing else -- no terminal
 // error, no self-health rebuild -- would start that read. A re-read whose setup fails is armed
 // again; a newer read or a Stop makes the armed one read nothing.
 func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {

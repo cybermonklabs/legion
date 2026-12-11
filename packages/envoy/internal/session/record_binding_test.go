@@ -36,14 +36,22 @@ func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionReg
 }
 
 // awaitApplied waits until the registry's copy has taken the record stored for key at revision,
-// whether it kept it or evicted it: the copy's fence holds the revision of every record it applied.
+// whether it kept it or evicted it: its fence holds that revision, or it holds no entry for key and
+// its watcher is complete through that revision in the handle's revision space. The fence alone
+// does not show it, since the copy forgets the fence of a key it holds no entry for once it is
+// complete through the record that removed the entry (kvwatch.Copy.CleanupFences).
 func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64) {
 	t.Helper()
 	waitFor(t, 5*time.Second, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		_, epoch := r.watcher.Handle()
-		return r.cache.FenceFor(epoch, key) >= revision
+		if r.cache.FenceFor(epoch, key) >= revision {
+			return true
+		}
+		_, held := r.cache.Get(key)
+		point := r.watcher.ReadPoint()
+		return !held && point.Epoch == epoch && point.Through >= revision
 	})
 }
 

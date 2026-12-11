@@ -90,10 +90,11 @@ const knownBucketServeWait = 10 * time.Second
 // waits over and makes an attempt at once (Rewatch). A listener started before its hub's grant
 // carries this bucket picks the bucket up within the cap of the grant arriving, with no restart.
 // Past the cap a denied listener asks 12 times an hour, for as long as it runs: each is one
-// dropped request and one permissions violation in the server's log, and in the listener's own
-// the `envoy nats async error` ERROR its connection writes for that violation
-// (internal/bus/connect.go) and no line of the store's, since the store logs only the first
-// failure (OpenKnownSessions) and a success after it (awaitOpened, attemptRepair).
+// dropped request and one permissions violation in the server's log. In the listener's own, its
+// connection writes the first violation of each connection as an `envoy nats async error` ERROR
+// and each later one at DEBUG (internal/bus/connect.go, publishRefusalLines), and the store writes
+// no line, since it logs only the first failure (OpenKnownSessions) and a success after it
+// (awaitOpened, attemptRepair).
 const (
 	knownBucketRetryFirst = time.Second
 	knownBucketRetryMax   = 5 * time.Minute
@@ -163,9 +164,9 @@ type knownSessionsOpts struct {
 	// serveWait is the wait of every bucket call after the open (openKnownBucket),
 	// knownBucketServeWait unless a test sets it (WithKnownSessionServeWait).
 	serveWait time.Duration
-	// watch is what a test adds to the options the store's watcher is built with
-	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
-	// scan idle timeout. No deployment sets it.
+	// watch holds the options WithKnownSessionWatch adds after the watcher's defaults.
+	// Tests use them to observe the row and chunk adapter or control the watcher's clock
+	// and scan idle timeout.
 	watch []kvwatch.Option
 	// touches are the sessions whose records the sweep touches (WithKnownSessionTouches), none
 	// unless the listener passes them.
@@ -182,6 +183,12 @@ type knownSessionsOpts struct {
 // (bus.ListenerBuckets).
 func WithKnownSessionReplicas(n int) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.replicas = n }
+}
+
+// WithKnownSessionWatch adds constructor options after the known-session watcher's defaults.
+// Tests use it to observe its real row and chunk adapter or control its clock.
+func WithKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.watch = append(o.watch, options...) }
 }
 
 // WithKnownSessionLogger sets the logger the store and its cache watcher write through. The
@@ -580,7 +587,7 @@ func (s *KnownSessions) startWatch(kv bus.KeyValue) {
 		return
 	default:
 	}
-	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log)}, s.watchOptions...)
+	options := append([]kvwatch.Option{kvwatch.WithLogger(s.log), kvwatch.WithResumeAge(kvchunk.MarkerGrace)}, s.watchOptions...)
 	s.watcher = kvwatch.New("known session store", kv, knownCache{s}, options...)
 	s.watcher.Start()
 }
@@ -639,9 +646,9 @@ const (
 // The only lines it writes are the repairs (awaitOpened, attemptRepair), and none for an attempt
 // that failed: the first failure is logged where it happened (OpenKnownSessions, and the
 // listener's reconnect hook), and a line per attempt would be one every five minutes for the life
-// of a listener whose grant never arrives. The connection still logs each attempt the server
-// refuses, as one `envoy nats async error` at ERROR for the permissions violation
-// (internal/bus/connect.go); this loop writes nothing beside it.
+// of a listener whose grant never arrives. The connection logs the first attempt the server
+// refuses on each connection as one `envoy nats async error` at ERROR, and each later one at DEBUG
+// (internal/bus/connect.go, publishRefusalLines); this loop writes nothing beside it.
 func (s *KnownSessions) repairUntilStopped() {
 	clk := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real())
 	for wait := s.retryFirst; ; {

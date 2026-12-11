@@ -24,8 +24,10 @@ func bucketConfig(kind string) (*nats.KeyValueConfig, error) {
 		return &nats.KeyValueConfig{Bucket: bus.SessionBucket, TTL: session.BucketMaxAge, Replicas: 1, Storage: nats.FileStorage}, nil
 	case "interests":
 		return &nats.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: nats.FileStorage}, nil
+	case "known":
+		return &nats.KeyValueConfig{Bucket: bus.KnownSessionBucket, TTL: session.KnownSessionRetention, Replicas: 1, Storage: nats.FileStorage}, nil
 	}
-	return nil, fmt.Errorf("bucket %q: want sessions or interests", kind)
+	return nil, fmt.Errorf("bucket %q: want sessions, interests or known", kind)
 }
 
 func connect(url string) (*nats.Conn, nats.JetStreamContext, error) {
@@ -122,6 +124,9 @@ func put(js nats.JetStreamContext, kind string, sets []recordSet, role string, m
 			if kind == "interests" {
 				record = interestRecord(set, index, now, role)
 			}
+			if kind == "known" {
+				record = knownRecord(set, index, now)
+			}
 			value, err := json.Marshal(record)
 			if err != nil {
 				return 0, err
@@ -161,11 +166,12 @@ func kinds(spec string) ([]string, error) {
 func runSeed(args []string) error {
 	flags := flag.NewFlagSet("seed", flag.ContinueOnError)
 	url := flags.String("nats", "", "NATS URL")
-	buckets := flags.String("buckets", "sessions,interests", "buckets to write: sessions, interests or both, comma-separated")
+	buckets := flags.String("buckets", "sessions,interests", "buckets to write: sessions, interests or known, comma-separated")
 	spec := flags.String("sets", "", "record sets, name=count[:variant],...")
 	role := flags.String("role", "", "role the first session of each set holds")
 	create := flags.Bool("create", false, "create a missing bucket with the listener's config")
 	ttl := flags.Duration("ttl", 0, "with -create, the session bucket's MaxAge in place of the listener's "+session.BucketMaxAge.String())
+	replicas := flags.Int("replicas", 1, "with -create, the bucket's replica count")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -187,6 +193,7 @@ func runSeed(args []string) error {
 	defer conn.Close()
 	for _, kind := range list {
 		config, _ := bucketConfig(kind)
+		config.Replicas = *replicas
 		if kind == "sessions" && *ttl > 0 {
 			config.TTL = *ttl
 		}

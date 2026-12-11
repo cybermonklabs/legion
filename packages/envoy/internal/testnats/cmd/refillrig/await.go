@@ -21,6 +21,7 @@ type logLine struct {
 	msg     string
 	outcome string
 	entries int
+	name    string
 	offset  int64
 }
 
@@ -31,6 +32,7 @@ func parseLogLine(line []byte) (logLine, bool) {
 			Msg     string `json:"msg"`
 			Outcome string `json:"outcome"`
 			Entries int    `json:"entries"`
+			Name    string `json:"name"`
 		}
 		if json.Unmarshal(line, &record) != nil {
 			return logLine{}, false
@@ -39,7 +41,7 @@ func parseLogLine(line []byte) (logLine, bool) {
 		if err != nil {
 			return logLine{}, false
 		}
-		return logLine{at: at.UnixNano(), msg: record.Msg, outcome: record.Outcome, entries: record.Entries}, true
+		return logLine{at: at.UnixNano(), msg: record.Msg, outcome: record.Outcome, entries: record.Entries, name: record.Name}, true
 	}
 	const layout = "2006/01/02 15:04:05"
 	if len(line) < len(layout)+1 {
@@ -49,7 +51,12 @@ func parseLogLine(line []byte) (logLine, bool) {
 	if err != nil {
 		return logLine{}, false
 	}
-	return logLine{at: at.UnixNano(), msg: strings.TrimSpace(string(line[len(layout):]))}, true
+	msg := strings.TrimSpace(string(line[len(layout):]))
+	var name string
+	if match := loggedName.FindStringSubmatch(msg); len(match) == 2 {
+		name = match[1]
+	}
+	return logLine{at: at.UnixNano(), msg: msg, name: name}, true
 }
 
 // readLog reads the log lines from offset on, each with the offset just past it.
@@ -114,6 +121,7 @@ func runAwait(args []string) error {
 	offset := flags.Int64("offset", 0, "byte offset to read from")
 	var match matches
 	flags.Var(&match, "match", "text the line's message contains, optionally followed by @<outcome attribute>; repeatable, any one matches")
+	client := flags.String("client", "", "match only lines whose NATS connection name belongs to this listener instance")
 	after := flags.Int64("after-ns", 0, "skip lines logged at or before this Unix time in nanoseconds")
 	timeout := flags.Duration("timeout", time.Minute, "how long to wait")
 	signalName := flags.String("signal", "", "signal to send pid when the line appears: STOP, CONT, KILL or TERM")
@@ -159,7 +167,7 @@ func runAwait(args []string) error {
 			pending = pending[end+1:]
 			position += int64(len(raw))
 			line, ok := parseLogLine(bytes.TrimSpace(raw))
-			if !ok || !match.any(line) || line.at <= *after {
+			if !ok || !match.any(line) || (*client != "" && !matchesListenerConnection(line.name, *client)) || line.at <= *after {
 				continue
 			}
 			var signalled int64
@@ -183,6 +191,9 @@ func runAwait(args []string) error {
 		}
 		if n == 0 {
 			if time.Now().After(deadline) {
+				if *client != "" {
+					return fmt.Errorf("no line naming %s for client %s in %s within %s", match.String(), *client, *path, *timeout)
+				}
 				return fmt.Errorf("no line naming %s in %s within %s", match.String(), *path, *timeout)
 			}
 			time.Sleep(2 * time.Millisecond)

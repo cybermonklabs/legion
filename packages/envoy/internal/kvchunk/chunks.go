@@ -11,8 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// Fenced is how many chunk keys the copy's revision fence holds (kvwatch.Copy.FenceLen): one for
-// each chunk the copy holds, since a chunk's delete leaves none (Delivered).
+// Fenced counts live chunks and absent keys awaiting ordered proof and setup-exit cleanup.
 func (c *Chunks) Fenced() int { return c.copy.FenceLen() }
 
 // chunk is one chunk in a copy: its bytes, and when the copy took it on the store's clock.
@@ -55,21 +54,19 @@ func (c *Chunks) decode(entry kvwatch.Entry) (chunk, bool, error) {
 // BeginRead starts a read of the bucket (kvwatch.Copy.BeginRead). Every chunk stays.
 func (c *Chunks) BeginRead(read kvwatch.Read) { c.copy.BeginRead(read) }
 
-// Delivered takes one record of a chunk's key the read delivered (kvwatch.Copy.Delivered). A
-// chunk's delete, purge or removal for its age also drops its key from the fence
-// (kvwatch.Copy.Forget): a chunk key is never written again, so no later record of it needs
-// fencing, and a fence that kept it would grow by every chunk each rewrite replaced until a
-// completed read of the bucket, which a watcher makes only on a reconnect.
+// Delivered takes a real chunk record. A deleted chunk's fence waits for ordered proof and the
+// last setup's exit, exactly as the owning cache's row fences do.
 func (c *Chunks) Delivered(entry kvwatch.Entry) error {
-	err := c.copy.Delivered(entry)
-	if entry.Op != kvwatch.OpPut {
-		c.copy.Forget(entry.Key)
-	}
-	return err
+	return c.copy.Delivered(entry)
 }
 
-// CompleteRead removes every chunk the read found no evidence of (kvwatch.Copy.CompleteRead).
-func (c *Chunks) CompleteRead() { c.copy.CompleteRead() }
+// CompleteRead removes every chunk a whole read found no evidence of, and a resumed read none
+// (kvwatch.Copy.CompleteRead).
+func (c *Chunks) CompleteRead(read kvwatch.Read) { c.copy.CompleteRead(read) }
+
+// CleanupFences forgets deleted chunk keys after ordered proof reaches them and no live setup
+// or full-read marks require their fences.
+func (c *Chunks) CleanupFences(w *kvwatch.Watcher) { c.copy.CleanupFences(w) }
 
 // Join is the record value, a value under a record's key that the watcher delivered, stores, with
 // its layout: value itself for a record stored whole, and for a manifest the chunks it names,

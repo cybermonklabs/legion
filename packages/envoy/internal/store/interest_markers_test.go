@@ -54,8 +54,8 @@ func ownJSONLogs(t *testing.T) (func() []map[string]any, *slog.Logger) {
 // markers a test seeds, seconds old, are collected at once. A row on the purge age sets one.
 // Its scan's idle bound is the production one, on the registry's timer clock: openRegistry's
 // is a fake nothing moves, so a scan there ends at the bucket's end.
-func collectorOf(registry *Registry) *interestMarkerCollector {
-	return &interestMarkerCollector{registry: registry, log: registry.logger()}
+func collectorOf(registry *Registry) *markerCollector {
+	return &markerCollector{bucket: registry.interests, log: registry.logger(), clock: registry.timerClock()}
 }
 
 // jsonRecord returns the one record whose msg is msg, failing when there is none or more than one.
@@ -967,7 +967,7 @@ type refusedPass struct {
 // registry's handles, on the registry's own connection, and the JetStream context made here takes
 // only the purge, nats.go's PurgeStream under the test's wait (testnats.MaxWait), so no deadline
 // of the bus's is armed on it.
-func (g grantedServer) refusedPurge(t *testing.T, collector *interestMarkerCollector) refusedPass {
+func (g grantedServer) refusedPurge(t *testing.T, collector *markerCollector) refusedPass {
 	t.Helper()
 	// reports carries the error the handler reported, or nil once the pass returned first, which
 	// only a purge the server did not refuse lets it do.

@@ -67,14 +67,6 @@ func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry sessi
 	return sessions.LastSeen(sessionID)
 }
 
-// roleSetResponse is POST /v1/roles/set's answer to a claim that landed: the claimant's interest
-// record, and a warning when the claim named its role in the old form, its name alone, which names
-// the new form, the project first (store.Registry.ClaimedRole).
-type roleSetResponse struct {
-	store.Interest
-	Warnings []string `json:"warnings,omitempty"`
-}
-
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond
 
 // hasCapability reports whether capabilities includes value. The Dispatch
@@ -322,16 +314,17 @@ const notSentPrefix = contracts.MessageNotSentPrefix
 
 // grantGuardPrefix opens the error of the answer POST /v1/roles/set gives a soft claim the grant
 // guard refused (roleGrantGuarded): a role held under the claimant's own session id whose renewal
-// is older than the live window, while the role claim copy's last whole read is past its repair
-// bound or none has completed, or while this listener's own renewal of that claim failed inside
-// the window (roleOwnSessionVerdict). The error after it names which of the two refused. One
-// string, so it matches in a test and in a deployed log filter. It is deliberately not
-// busUnansweredPrefix: every read the guard rests on answered, so "the message bus did not
-// answer" would send an operator looking for an outage instead of at the repair's age or at the
-// renewal that failed. It rides the 409 that names the claimant's own session id as the holder
-// (writeGrantGuardRefusal), which the claimant waits out as it waits out a standing claim of
-// another process: the guard stops refusing once a whole read completes inside the bound and the
-// record of the failure is cleared or older than the live window.
+// is older than the live window, while the role claim copy was last shown complete longer ago than
+// its repair bound or no certified showing exists, or while this listener's own renewal of that
+// claim failed inside the window (roleOwnSessionVerdict). The error after it names which of the
+// two refused. One string, so it matches in a test and in a deployed log filter. It is
+// deliberately not busUnansweredPrefix: every read the guard rests on answered, so "the message
+// bus did not answer" would send an operator looking for an outage instead of at the repair's age
+// or at the renewal that failed. It rides the 409 that names the claimant's own session id as the
+// holder (writeGrantGuardRefusal), which the claimant waits out as it waits out a standing claim
+// of another process: the guard stops refusing once a certified whole read or a check that finds
+// the copy equal shows the copy complete inside the bound and the record of the failure is
+// cleared or older than the live window.
 const grantGuardPrefix = "envoy: the role grant guard refused the claim because this listener cannot vouch that its holder stopped renewing it"
 
 // writeBusUnavailable answers a send, a publish, a role lookup or a session or interest read the
@@ -2574,8 +2567,8 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // reads the same whether its holder stopped registering or this listener failed to renew it. So
 // the claim is refused, naming the state and with nothing claimed, in three states. While the
 // role claim view cannot be served (store.Registry.RoleViewErr) it is the bus-unavailable 503
-// with Retry-After: 1 (writeBusUnavailable). While the copy's last whole read of the role bucket
-// is past its repair bound or none has completed (store.RoleClaimRepairReport.Err), and while
+// with Retry-After: 1 (writeBusUnavailable). While the copy was last shown complete longer ago
+// than its repair bound or no certified showing exists (store.RoleClaimRepairReport.Err), and while
 // this listener's own renewal of that role's claim for its holder failed inside the live window
 // (store.Registry.RenewalFailedWithin, which says how long that record stands), it is the grant
 // guard's own answer (writeGrantGuardRefusal), since the bus answered: the 409 a second process
@@ -2664,57 +2657,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		var body struct {
-			SessionID string `json:"session_id"`
-			Role      string `json:"role"`
-			// A soft claim takes the role only when it is unheld, when its
-			// holder is no longer live, or when its holder is the claimant's
-			// declared predecessor and that predecessor's own client instance
-			// allows it (PreviousSessionID); any other live holder answers 409
-			// with its id. This is how a resumed or forked session recovers its
-			// own role without ever taking one from a peer. Default false:
-			// last-claim-wins.
-			Soft bool `json:"soft"`
-			// The session id this claimant is continuing or replacing (a /fork, /branch, or
-			// /handoff mints a new id in the same process; a Legion claim's fresh session
-			// replaces the session its claim abandoned). On a soft claim it is also the
-			// predecessor the role may be taken from, and naming it is not enough to take the
-			// role: a soft claim naming a predecessor takes the role only when that predecessor
-			// has no live registry entry, when its live entry carries this claimant's own client
-			// instance id (the same conversation continuing inside its own Oh My Pi Envoy
-			// extension instance or Claude Code channel-server process), or when the claimant's
-			// entry or the predecessor's carries no client instance id at all, which is a client
-			// predating the field and whose takeover is logged. A predecessor still live in
-			// another client instance keeps the role, and the claim answers 409 naming it. On a
-			// claim of either kind that lands, the session it names hands its unread messages
-			// to the claimant (publishHandover): its direct messages and the role messages of
-			// each of its roles, copied for as long as it is not live, when this claim's
-			// credential and both sessions' last registrations name one principal
-			// (handoverRefusal), and otherwise none of them, with a warning saying so.
-			PreviousSessionID string `json:"previous_session_id"`
-			// The revision GET /v1/roles/<role> reported as claim_revision when this
-			// claimant read the role. The claim lands only while the role bucket still
-			// holds that very revision, and 0 names a role with no claim record at all,
-			// so a claim with if_claim_revision: 0 lands only while none exists. Any
-			// other revision in the bucket, a record where this names none, or none
-			// where this names one is 409, and so is a claim that lost the race to a
-			// claim landing between this claimant's read and its write; no claim record
-			// is written. Omitted (null), the claim is weighed by the soft and
-			// last-claim-wins rules alone, and a soft claim is then written against
-			// the revision of the record the route decided on, which it reads again
-			// and decides again once where that record moved in between.
-			IfClaimRevision *uint64 `json:"if_claim_revision"`
-			// The client instance of the process making this claim: the id its plugin
-			// minted at its own start, the same one its registration carries
-			// (subscribeHandler's client_instance_id). The claim records it as the
-			// process that holds the role, and it is what tells a second process that
-			// resumed this session id from the one that holds the claim: a claim under
-			// a session id another process holds the role under is granted only where
-			// this names that very process, and otherwise only once nobody has renewed
-			// that claim inside the live window. A client that states none is weighed
-			// by the renewal alone, since an absent instance matches no claim.
-			ClientInstanceID string `json:"client_instance_id"`
-		}
+		var body listenerwire.RoleSetRequest
 		if !decodeAPIBody(w, r, &body) {
 			return
 		}
@@ -3150,7 +3093,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverErr.Error(), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
-			answer := roleSetResponse{Interest: item}
+			answer := listenerwire.RoleSetResponse{Interest: item.Wire()}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
 			}

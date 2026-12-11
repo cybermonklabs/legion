@@ -689,9 +689,8 @@ type scannedRoleClaim struct {
 // scan, which returns while its retirement stops and drains its watcher on a goroutine of its own
 // (kvwatch.scanFirstDelivery, through drainScan). No claim is processed after the scan returns.
 // Retirement still discards updates while Stop runs and through the bounded tail after it.
-// A caller that must outlast that stop owns it through ctx (kvwatch.ScanStops), as the role claim
-// reaper's pass does (ReapRoleClaims). The request fallbacks, which answer under bus.Bounded, own
-// none and do not wait for it.
+// A caller that must outlast that stop owns it through ctx (kvwatch.ScanStops). Its callers, the
+// request fallbacks, answer under bus.Bounded and do not wait for the stop.
 //
 // The claims are collected into a map keyed by the stored key, the higher revision winning, and
 // only then sorted into a slice. The map is what makes a key delivered twice one claim: an ordered
@@ -722,6 +721,68 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		return nil, err
 	}
 	return slices.SortedFunc(maps.Values(claims), func(a, b scannedRoleClaim) int { return strings.Compare(a.Role, b.Role) }), nil
+}
+
+// roleMarker is a key whose newest scanned record removes it. Stored time belongs to the
+// server, as does the timestamp the collector ages it against; no listener-clock age is used.
+type roleMarker struct {
+	key      string
+	revision uint64
+	created  time.Time
+}
+
+// roleRecords is the reaper's completed newest-per-key snapshot. Claims include live records
+// this build cannot decode: those revisions still protect live data from a floor purge.
+// Keeping this private leaves the public RoleClaimSweep comparable.
+type roleRecords struct {
+	claims  []scannedRoleClaim
+	markers []roleMarker
+	// prefix is the highest revision this scan's own consumer delivered.
+	prefix uint64
+}
+
+// roleRecordsUntil is the reaper's one all-record scan. Deregistration and renewal list with
+// roleClaimsUntil, which skips markers. A marker or put delivered again replaces an older record
+// of either operation, and nothing read here is installed in the role copy. The watch's context
+// outlasts ctx so only the scan's explicit Stop deletes its consumer; the visit ends a cancelled
+// caller's scan at its next record, as roleClaimsUntil does.
+func (r *Registry) roleRecordsUntil(ctx context.Context, kv bus.KeyValue) (roleRecords, error) {
+	type record struct {
+		claim  scannedRoleClaim
+		marker roleMarker
+		op     kvwatch.Op
+	}
+	records := map[string]record{}
+	scan, err := kvwatch.ScanExistingRecords(context.WithoutCancel(ctx), kv, jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if previous, ok := records[entry.Key]; ok && previous.marker.revision >= entry.Revision {
+			return nil
+		}
+		scanned := record{marker: roleMarker{key: entry.Key, revision: entry.Revision, created: entry.Created}, op: entry.Op}
+		if entry.Op == kvwatch.OpPut {
+			claim, decodeErr := DecodeRoleClaim(entry.Value)
+			claim.Revision = entry.Revision
+			scanned.claim = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
+		}
+		records[entry.Key] = scanned
+		return nil
+	})
+	if err != nil {
+		return roleRecords{}, err
+	}
+	result := roleRecords{prefix: scan.Prefix}
+	for _, scanned := range records {
+		if scanned.op == kvwatch.OpPut {
+			result.claims = append(result.claims, scanned.claim)
+		} else {
+			result.markers = append(result.markers, scanned.marker)
+		}
+	}
+	slices.SortFunc(result.claims, func(a, b scannedRoleClaim) int { return strings.Compare(a.Role, b.Role) })
+	slices.SortFunc(result.markers, func(a, b roleMarker) int { return strings.Compare(a.key, b.key) })
+	return result, nil
 }
 
 // ErrMalformedRoleClaim is a role claim record the bucket holds and this build cannot read: one
@@ -784,7 +845,8 @@ func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 // roleCache is the registry as the role claim cache its watcher feeds (kvwatch.Cache). The hooks
 // are its own type's, not the registry's methods, so nothing but the watcher calls them. Beside the
 // copy they count what each whole read of the bucket repaired in it (roleClaimRepair), which
-// RoleClaimRepair reports.
+// RoleClaimRepair reports, and keep what the copy's check needs of each record (noteRecord,
+// removed).
 type roleCache struct{ r *Registry }
 
 // BeginRead starts a read of the role claim bucket (kvwatch.Copy.BeginRead). Every holder stays.
@@ -801,20 +863,31 @@ func (c roleCache) BeginRead(read kvwatch.Read) {
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a claim it could
 // not read, which gave its role to nobody, as the interest watcher logs a value it cannot decode.
 // What the record did to the role's entry is handed to the repair while a read that repairs is
-// under way (roleClaimRepair.delivered); a record delivered while the copy follows its bucket
-// costs no look at the entry beside its own write.
-func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+// under way (roleClaimRepair.delivered), and while a check compares the copy, an entry it removed
+// is handed to the check with the revision the copy held it at (roleClaimRepair.removed); a
+// record delivered while the copy follows its bucket with no check comparing costs no look at the
+// entry beside its own write. Every record that reaches the copy tells the repair whether the copy
+// refused it (roleClaimRepair.noteRecord), which the check reads a missing claim by.
+func (c roleCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	r := c.r
 	r.holdersMu.Lock()
+	repair := &r.roleRepair
 	var malformed error
-	if r.roleRepair.repairing {
+	if repair.repairing || repair.removals != nil {
 		before, held := r.roleHolders.Get(entry.Key)
+		heldAt := r.roleHolders.FenceFor(read.Epoch, entry.Key)
 		malformed = r.roleHolders.Delivered(entry)
 		after, holds := r.roleHolders.Get(entry.Key)
-		r.roleRepair.delivered(entry.Key, before, held, after, holds)
+		if repair.repairing {
+			repair.delivered(entry.Key, before, held, after, holds)
+		}
+		if held && !holds {
+			repair.removed(entry.Key, heldAt)
+		}
 	} else {
 		malformed = r.roleHolders.Delivered(entry)
 	}
+	repair.noteRecord(entry.Key, entry.Revision, malformed != nil)
 	r.holdersMu.Unlock()
 	if malformed != nil {
 		r.logger().Warn("role claim watcher found a claim it cannot read; it names no holder",
@@ -825,18 +898,27 @@ func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 }
 
-// CompleteRead removes every holder and fence entry the read found no evidence of: the bucket no
-// longer holds that role's claim. The repair runs that sweep (roleClaimRepair.sweep), so a read
+// CompleteRead removes every holder and fence entry a whole read found no evidence of: the bucket
+// no longer holds that role's claim. The repair runs that sweep (roleClaimRepair.sweep), so a read
 // that repairs counts each holder the sweep removes as taken out (roleClaimRepair.swept), and no
-// removal outside the sweep is counted so. Every completed read, whether it repaired or filled the
-// copy, is recorded as the last on the registry's clock, with what it repaired
-// (roleClaimRepair.complete); a read that repaired anything logs it at INFO, with the counts and
-// the first roleClaimRepairLoggedRoles of the roles it repaired.
+// removal outside the sweep is counted so; a resumed read sweeps nothing and repairs nothing. The
+// sweep and the refusals the read collected stand however its completion goes, since the read
+// delivered every record of the stream it read (roleClaimRepair.finish). A whole read that still
+// holds the right to complete, whether it repaired or filled the copy, is recorded as completed
+// with what it repaired, and only a certified one (kvwatch.Read.Certified) also shows the copy
+// complete at its stream read's send: an uncertified whole read counts and sweeps but moves no
+// freshness (roleClaimRepair.complete). The watcher checks that right and the record is made in
+// one step under its lock (kvwatch.Watcher.PublishCompletion), so a read an invalidation, a
+// disconnect or a new read overtook while this call waited for holdersMu records nothing and moves
+// no freshness. A resumed read leaves the report unchanged. A read that repaired anything logs it
+// at INFO, with the counts and the first roleClaimRepairLoggedRoles of the roles it repaired.
 func (c roleCache) CompleteRead(read kvwatch.Read) {
 	r := c.r
 	r.holdersMu.Lock()
-	r.roleRepair.sweep(&r.roleHolders)
-	found := r.roleRepair.complete(read, r.now())
+	r.roleRepair.sweep(&r.roleHolders, read)
+	r.roleRepair.finish()
+	var found roleClaimRepairCounts
+	r.roleWatcher.PublishCompletion(read, func() { found = r.roleRepair.complete(read) })
 	r.holdersMu.Unlock()
 	if found.putBack > 0 || found.tookOut > 0 {
 		r.logger().Info(fmt.Sprintf("role claim repair put back %d claims and took out %d", found.putBack, found.tookOut),
@@ -848,30 +930,64 @@ func (c roleCache) CompleteRead(read kvwatch.Read) {
 	}
 }
 
+// CleanupFences forgets the fence of each role whose claim the bucket deleted that the copy is now
+// complete through (kvwatch.Copy.CleanupFences).
+func (c roleCache) CleanupFences(w *kvwatch.Watcher) {
+	r := c.r
+	r.holdersMu.Lock()
+	defer r.holdersMu.Unlock()
+	r.roleHolders.CleanupFences(w)
+}
+
+// FenceLen reads the real holder fence for cross-package adapter lifecycle tests.
+func (c roleCache) FenceLen() int {
+	c.r.holdersMu.RLock()
+	defer c.r.holdersMu.RUnlock()
+	return c.r.roleHolders.FenceLen()
+}
+
 // setOwnRoleHolder records a claim write this registry made through a handle of epoch
 // (kvwatch.Copy.Put): a write through a handle on a bucket since recreated is dropped rather than
 // fencing out the new bucket's lower revisions, and so is one the fence finds older than the
-// holder the copy already took.
+// holder the copy already took. A write the copy took is a later record of the role, which
+// replaces a refusal of an older one (roleClaimRepair.noteRecord).
 func (r *Registry) setOwnRoleHolder(role, holder string, revision, epoch uint64) {
 	if r.roleWatcher == nil {
 		return
 	}
 	r.holdersMu.Lock()
 	defer r.holdersMu.Unlock()
-	r.roleHolders.Put(r.roleWatcher, epoch, role, holder, revision)
+	if r.roleHolders.Put(r.roleWatcher, epoch, role, holder, revision) == kvwatch.Applied {
+		r.roleRepair.noteRecord(role, revision, false)
+	}
 }
 
 // forgetRoleHolder records that the claim of role at revision was deleted through a handle of
 // epoch. A delete does not return its marker's revision, so the view is fenced one past the
 // revision deleted, as deleteInterest fences the interest cache: a claim written since is later
-// still, and applies.
+// still, and applies. A delete the copy took removes the entry it held, which a check comparing
+// the copy reads with the revision the copy held it at (roleClaimRepair.removed), and is a later
+// record of the role, which replaces a refusal of an older one.
 func (r *Registry) forgetRoleHolder(role string, revision, epoch uint64) {
 	if r.roleWatcher == nil {
 		return
 	}
 	r.holdersMu.Lock()
 	defer r.holdersMu.Unlock()
-	r.roleHolders.Evict(r.roleWatcher, epoch, role, revision+1)
+	repair := &r.roleRepair
+	var held bool
+	var heldAt uint64
+	if repair.removals != nil {
+		_, held = r.roleHolders.Get(role)
+		heldAt = r.roleHolders.FenceFor(epoch, role)
+	}
+	if r.roleHolders.Evict(r.roleWatcher, epoch, role, revision+1) != kvwatch.Applied {
+		return
+	}
+	if held {
+		repair.removed(role, heldAt)
+	}
+	repair.noteRecord(role, revision+1, false)
 }
 
 // roleViewEpoch is the epoch a claim write through the role handle carries, and 0 when no watcher
@@ -951,6 +1067,12 @@ const (
 // error of a call that failed. The claim is the caller's own when nothing was re-read, and the
 // re-read's record otherwise, so a caller that must weigh the record it left reads it here
 // rather than reading the bucket again.
+//
+// The re-read is made from the role bucket stream's leader (roleClaimFromLeader). A write that
+// lost its condition proves the bucket holds a record newer than the one read, and a direct get
+// may be answered by a copy that has not applied it (bus.KeyValue.Get): that copy hands back the
+// revision the write just lost on, or no record at all, which a release reads as a role already
+// free and a hand-back's mark as a claim already gone.
 func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleClaimWrite) (roleClaimWriteOutcome, RoleClaim, error) {
 	for attempt := 1; ; attempt++ {
 		if claim.Revision == 0 || !w.writes(claim) {
@@ -972,7 +1094,7 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		case attempt == w.attempts:
 			return roleClaimWriteRaced, claim, nil
 		}
-		if claim, err = r.RoleClaim(ctx, w.role); err != nil {
+		if claim, err = r.roleClaimFromLeader(ctx, w.role); err != nil {
 			return roleClaimWriteFailed, claim, err
 		}
 	}

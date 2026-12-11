@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "following.go",
         "kvwatchtest.go",
+        "results.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest",
     visibility = ["//packages/envoy:__subpackages__"],

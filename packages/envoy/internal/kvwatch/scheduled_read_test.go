@@ -109,8 +109,8 @@ func (h *heldScan) let() { h.once.Do(func() { close(h.release) }) }
 
 // step is the watch that holds its scan on h.
 func (h *heldScan) step() watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -150,8 +150,8 @@ func (h *heldCreate) let() { h.once.Do(func() { close(h.release) }) }
 
 // step is the watch that holds its create on h.
 func (h *heldCreate) step() watchStep {
-	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
-		watcher, err := kv.WatchAll(ctx)
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
 		close(h.created)
 		<-h.release
 		return watcher, err
@@ -393,8 +393,11 @@ func TestARepairMidScanKeepsAKeyWrittenAfterTheScanPassedIt(t *testing.T) {
 	wait(t, held.reached, "the scheduled read to deliver every record")
 	// The write reaches the copy alone, as a write-through's result does: the bucket is not
 	// written, so no record the watcher delivers after the read can put the key back, and only the
-	// read's marks can keep it through the sweep.
-	if outcome := into.put(w, "written-mid-scan", 1); outcome != kvwatch.Applied {
+	// read's marks can keep it through the sweep. Its revision is the one the bucket's next write
+	// takes, 3, above the 2 the copy is complete through, as a write's result is: a result at or
+	// below that, for a key the copy holds no fence for, is refused as one whose fence the copy
+	// forgot (kvwatch.Copy.Put).
+	if outcome := into.put(w, "written-mid-scan", 3); outcome != kvwatch.Applied {
 		t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 	}
 	held.let()

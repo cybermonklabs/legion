@@ -789,6 +789,68 @@ type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
 }
 
+// RoleSetRequest is the body of POST /v1/roles/set: SessionID's claim of Role.
+type RoleSetRequest struct {
+	SessionID string `json:"session_id"`
+	Role      string `json:"role"`
+	// A soft claim takes the role only when it is unheld, when its
+	// holder is no longer live, or when its holder is the claimant's
+	// declared predecessor and that predecessor's own client instance
+	// allows it (PreviousSessionID); any other live holder answers 409
+	// with its id. This is how a resumed or forked session recovers its
+	// own role without ever taking one from a peer. Default false:
+	// last-claim-wins.
+	Soft bool `json:"soft"`
+	// The session id this claimant is continuing or replacing (a /fork, /branch, or
+	// /handoff mints a new id in the same process; a Legion claim's fresh session
+	// replaces the session its claim abandoned). On a soft claim it is also the
+	// predecessor the role may be taken from, and naming it is not enough to take the
+	// role: a soft claim naming a predecessor takes the role only when that predecessor
+	// has no live registry entry, when its live entry carries this claimant's own client
+	// instance id (the same conversation continuing inside its own Oh My Pi Envoy
+	// extension instance or Claude Code channel-server process), or when the claimant's
+	// entry or the predecessor's carries no client instance id at all, which is a client
+	// predating the field and whose takeover is logged. A predecessor still live in
+	// another client instance keeps the role, and the claim answers 409 naming it. On a
+	// claim of either kind that lands, the session it names hands its unread messages
+	// to the claimant (the listener's publishHandover): its direct messages and the role
+	// messages of each of its roles, copied for as long as it is not live, when this
+	// claim's credential and both sessions' last registrations name one principal
+	// (the listener's handoverRefusal), and otherwise none of them, with a warning saying so.
+	PreviousSessionID string `json:"previous_session_id"`
+	// The revision GET /v1/roles/<role> reported as claim_revision when this
+	// claimant read the role. The claim lands only while the role bucket still
+	// holds that very revision, and 0 names a role with no claim record at all,
+	// so a claim with if_claim_revision: 0 lands only while none exists. Any
+	// other revision in the bucket, a record where this names none, or none
+	// where this names one is 409, and so is a claim that lost the race to a
+	// claim landing between this claimant's read and its write; no claim record
+	// is written. Omitted (null), the claim is weighed by the soft and
+	// last-claim-wins rules alone, and a soft claim is then written against
+	// the revision of the record the route decided on, which it reads again
+	// and decides again once where that record moved in between.
+	IfClaimRevision *uint64 `json:"if_claim_revision"`
+	// The client instance of the process making this claim: the id its plugin
+	// minted at its own start, the same one its registration carries
+	// (SubscribeRequest's client_instance_id). The claim records it as the
+	// process that holds the role, and it is what tells a second process that
+	// resumed this session id from the one that holds the claim: a claim under
+	// a session id another process holds the role under is granted only where
+	// this names that very process, and otherwise only once nobody has renewed
+	// that claim inside the live window. A client that states none is weighed
+	// by the renewal alone, since an absent instance matches no claim.
+	ClientInstanceID string `json:"client_instance_id"`
+}
+
+// RoleSetResponse is POST /v1/roles/set's answer to a claim that landed: the claimant's interest
+// record, and its warnings: one when the claim named its role in the old form, its name alone,
+// which names the new form, the project first (the listener's store.Registry.ClaimedRole), and one
+// when the session the claim replaces hands over none of its unread messages, which says why.
+type RoleSetResponse struct {
+	Interest
+	Warnings []string `json:"warnings,omitempty"`
+}
+
 // RoleHolder is GET /v1/roles/<role>'s answer for a role whose holder is live: the role, its
 // holder and the holder's state, live on this answer, named exactly as the 404 of a lapsed holder
 // (RoleRefusal) and a publish answer name them, the holder's title, directory, machine, host and
@@ -1086,8 +1148,8 @@ type Health struct {
 	OIDC *bool `json:"oidc"`
 	// Reason names why a fresh start's selection state is not_ready.
 	Reason string `json:"reason,omitempty"`
-	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
-	// degraded one that keeps its fields.
+	// RoleClaimRepair is when the role claim copy was last shown complete and what its last whole
+	// read repaired, on the healthy answer and every degraded one that keeps its fields.
 	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
 	// SessionCache is the session cache's state, on the healthy answer and every degraded one that
 	// keeps its fields.
@@ -1119,19 +1181,25 @@ type SessionCache struct {
 	SessionWatchError string `json:"session_watch_error"`
 }
 
-// RoleClaimRepair is the role_claim_repair field of a GET /healthz answer: the role claim
-// watcher's last whole read of the role bucket that completed, which repairs the copy every claim
-// view answers from, beside the bound its age is held to. The two fields that name that read are
-// null until one has completed, so a reader never takes the zero time for a read; the counts are 0
-// then, as they are for the first read of an epoch, which fills the copy rather than repairing it.
+// RoleClaimRepair is the role_claim_repair field of a GET /healthz answer: when the copy every
+// claim view answers from was last shown complete - by the role claim watcher's last certified
+// whole read of the role bucket that completed, or by a later check that found the copy equal to
+// the bucket - beside the bound its age is held to, and what the last whole read repaired. The two
+// fields that name that time are null until such a read or check has shown the copy complete,
+// which a whole read that completed uncertified has not, so a reader never takes the zero time for
+// one. The counts are the last completed whole read's, certified or not, and are 0 before the
+// first, as they are for the first read of an epoch, which fills the copy rather than repairing it.
 type RoleClaimRepair struct {
-	// CompletedAt is when the read completed, RFC 3339 in UTC.
+	// CompletedAt is when the copy was last shown complete, the send of the stream read of the
+	// certified whole read or check that showed it, RFC 3339 in UTC.
 	CompletedAt *string `json:"completed_at"`
-	// AgeSeconds is how long before the answer the read completed, on the listener's clock.
+	// AgeSeconds is how long before the answer the copy was last shown complete, on the
+	// listener's clock, null while CompletedAt is.
 	AgeSeconds *float64 `json:"age_seconds"`
 	// BoundSeconds is the age past which the answer is degraded.
 	BoundSeconds float64 `json:"bound_seconds"`
-	// PutBack and TookOut are the claims the read put back into the copy and took out of it.
+	// PutBack and TookOut are the claims the last whole read put back into the copy and took out
+	// of it.
 	PutBack int `json:"put_back"`
 	TookOut int `json:"took_out"`
 }

@@ -780,9 +780,11 @@ func sharedServerClient(t *testing.T, options ...ConnectOption) *Client {
 // serverClient is a client (Connect) of the server at uri, named after the row and closed when it
 // ends, with options, whose JetStream requests wait to the test's give-up (answered) unless options
 // set a wait of their own.
+// uri is one server URL or a comma-separated list of cluster seeds.
 func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
+	urls := strings.Split(uri, ",")
+	client, err := Connect(urls, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

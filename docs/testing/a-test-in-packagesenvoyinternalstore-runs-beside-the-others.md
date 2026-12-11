@@ -22,7 +22,7 @@ A timer of this module's own code that a test depends on runs on a clock the tes
 - Every `Open` of the package's tests goes through `openOnScanClock`, which hands the role claim scan (`scanRoleClaims`) a `clocktest.Fake` and moves it past each connection poll until `Open` returns, so no test waits out `roleClaimScanPoll`.
   The scan's own tests (`role_claim_scan_test.go`) and `TestOpenFailsWhenTheRoleRevisionScanStalls` (`kv_test.go`) are the exceptions: they hand it a fake through `withRoleScanSeams` and move it themselves, past the scan's deadline, its idle bound and its polls as each case needs, once the scan has armed each.
 
-- The reapers (`StartReaper`, `StartRoleClaimReaper`) and the interest marker collector tick on the registry's timer clock (`WithTimerClock`, `Registry.timers` on a registry built without `Open`), and the collector's scan and the role claim listing's scan (`roleClaimsUntil`, which the deregistration's fallback, `ReleaseRefusedRoleClaims`' fallback and the role claim reaper's pass run) run their idle bounds on it.
+- The reapers (`StartReaper`, `StartRoleClaimReaper`) and the interest marker collector tick on the registry's timer clock (`WithTimerClock`, `Registry.timers` on a registry built without `Open`), and the collector's scan, the role claim listing's scan (`roleClaimsUntil`, which the deregistration's fallback and `ReleaseRefusedRoleClaims`' fallback run) and the role claim reaper's scan (`roleRecordsUntil`) run their idle bounds on it.
   Each tick after a pass is armed only once that pass returned, so a test that sees the next tick armed on its fake knows the pass is done.
 
 - A claim whose caller's context has no deadline runs its rollback or its topic merge in `claimCleanupWindow` on the same timer clock.

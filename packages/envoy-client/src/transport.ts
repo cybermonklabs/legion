@@ -97,7 +97,7 @@ const StringListWireSchema = z
   .transform((list) => list ?? []);
 
 /**
- * A granted role claim's answer (`roleSetResponse` in the listener): the claimant's interest row,
+ * A granted role claim's answer (`listenerwire.RoleSetResponse` in Go): the claimant's interest row,
  * and `warnings`, each a sentence the listener says about the claim that its caller must log and,
  * where an agent asked for the claim, tell the agent. A role named in the old form gets one that
  * names the new form to claim; a claim that names the session it replaces (`previous_session_id`)

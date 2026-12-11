@@ -397,9 +397,10 @@ func endListenerKVWatchers(ctx context.Context, caches []listenerCache) {
 
 // hookListenerKVWatchers ties every cache's KV watcher to the client's connection. KV watchers are
 // not bus subscriptions, so a disconnect tells each cache that its copy stopped following its
-// bucket (nats.go keeps a watcher's subscription open through an outage, so nothing else would),
-// every recovered connection rewatches them, which reads each bucket again, and the drain ends
-// them before the connection's own.
+// bucket (nats.go keeps a watcher's subscription open through an outage, so nothing else would).
+// Every recovered connection rewatches them: each resumes when its continuity check passes and
+// reads the whole bucket otherwise. Only a completed whole read removes entries it found no
+// evidence of. The drain ends the watchers before the connection's own.
 func hookListenerKVWatchers(client *bus.Client, caches []listenerCache) {
 	client.AddDisconnectHook(func() {
 		for _, c := range caches {
@@ -808,23 +809,27 @@ type healthAnswer struct {
 // timing out.
 //
 // The answer reports the role claim copy's freshness too, under "role_claim_repair"
-// (listenerwire.RoleClaimRepair): when the role claim watcher's last whole read of the role bucket
-// completed, as RFC 3339 in UTC, and how long ago on the registry's clock, both null until a read
-// has completed; the bound that age is held to, store.RoleClaimRepairBound, in seconds; and how many
-// claims that read put back into the copy and took out of it (store.Registry.RoleClaimRepair). The
-// healthy answer carries it, and so does every degraded answer that keeps the healthy body's
-// fields, so a reader and an alert see how stale the copy is in either. A copy whose last whole
-// read is older than the bound (store.RoleClaimRepairReport.Err) is 200 "degraded" with the
-// error "role claim repair unavailable: …", keeping every other field. It is judged after the role
-// claim view and only while the view answers: a view that cannot answer refuses every read of the
-// copy whatever its last read's age, and is reported as itself. Degraded and never unhealthy,
+// (listenerwire.RoleClaimRepair): when the copy was last shown complete - by a certified whole read
+// of the role bucket that completed, or by a check that found the copy equal to the bucket - as RFC
+// 3339 in UTC, and how long ago on the registry's clock, both null until such a read or check has
+// shown it complete, which no uncertified whole read does; the bound that age is held to,
+// store.RoleClaimRepairBound, in seconds; and how many claims the last whole read, certified or
+// not, put back into the copy and took out of it (store.Registry.RoleClaimRepair). The healthy
+// answer carries it, and so does every degraded answer that keeps the healthy body's fields, so a
+// reader and an alert see how stale the copy is in either. A copy last shown complete longer ago
+// than the bound, or never shown complete since a whole read filled it
+// (store.RoleClaimRepairReport.Err), is 200 "degraded" with the error "role claim repair
+// unavailable: …", keeping every other field. It is judged after the role claim view and only
+// while the view answers: a view that cannot answer refuses every read of the copy whatever its
+// last showing's age, and is reported as itself. Degraded and never unhealthy,
 // whatever the age: the dispatch-listener's readiness probe runs curl -fsS against /healthz and
 // would take that pod out of service in about ten seconds on a 503, and every listener runs this
-// one binary. A late repair is the scheduled read's to repair, while the grant guard
-// (roleOwnSessionVerdict) refuses to give a role away from its holder meanwhile, and GET
-// /v1/sessions keeps answering the copy, which it refuses only when the view cannot be served. The
-// answers dependencyHealth gives carry only status and error, and the extra fields
-// dependencyHealthWith names, as before: they report a fault below the copy, not its freshness.
+// one binary. A late repair is the role copy's check's to repair (store.Registry.StartRoleCopyCheck),
+// while the grant guard (roleOwnSessionVerdict) refuses to give a role away from its holder
+// meanwhile, and GET /v1/sessions keeps answering the copy, which it refuses only when the view
+// cannot be served. The answers dependencyHealth gives carry only status and error, and the extra
+// fields dependencyHealthWith names, as before: they report a fault below the copy, not its
+// freshness.
 //
 // Every answer, starting, healthy, degraded and unhealthy alike, also carries the fields issuers
 // sets (issuerHealthFields: the identity token issuers' "oidc" and "google"); nil sets neither,
@@ -949,17 +954,20 @@ func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
 }
 
 // roleClaimRepairHealthOf is report as /healthz's "role_claim_repair" field answers it
-// (listenerwire.RoleClaimRepair): the role claim watcher's last whole read of the role bucket that
-// completed (store.Registry.RoleClaimRepair), its age to the millisecond on the registry's clock,
-// the age store.RoleClaimRepairReport.Err judges, beside the bound that age is held to,
-// store.RoleClaimRepairBound.
+// (listenerwire.RoleClaimRepair): when the role claim copy was last shown complete, by a certified
+// whole read of the role bucket or a check that found it equal (store.Registry.RoleClaimRepair),
+// its age to the millisecond on the registry's clock, the age store.RoleClaimRepairReport.Err
+// judges, beside the bound that age is held to, store.RoleClaimRepairBound, and what the last whole
+// read put back and took out. The time and the age are null while nothing has shown the copy
+// complete, uncertified whole reads that completed included, and the counts are the last whole
+// read's all the same.
 func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) *listenerwire.RoleClaimRepair {
 	health := &listenerwire.RoleClaimRepair{
 		BoundSeconds: store.RoleClaimRepairBound.Seconds(),
 		PutBack:      report.PutBack,
 		TookOut:      report.TookOut,
 	}
-	if report.Completed > 0 {
+	if !report.CompletedAt.IsZero() {
 		completedAt := report.CompletedAt.UTC().Format(time.RFC3339Nano)
 		age := report.Age.Round(time.Millisecond).Seconds()
 		health.CompletedAt, health.AgeSeconds = &completedAt, &age
@@ -1268,13 +1276,16 @@ func listenerBuildDuration(name, value string, fallback time.Duration) time.Dura
 // Beside them it registers the three gauges of the role claim copy's repair, which report what
 // /healthz's "role_claim_repair" reports (store.Registry.RoleClaimRepair), so an alert reads the
 // copy's freshness without a person: envoy_role_claim_repair_completed_timestamp_seconds, the Unix
-// time the role claim watcher's last whole read of the role bucket completed, whose age past
-// store.RoleClaimRepairBound is the late repair /healthz reports degraded, and
-// envoy_role_claim_repair_put_back and envoy_role_claim_repair_took_out, what that read put back
-// into the copy and took out of it. Each writes no sample before /v1 opens or before the first
-// read completes: a time of zero would read as a repair late by decades, and a count of zero as a
-// read that found the copy right. After that each always has one, the copy's view serving or not,
-// since a stale timestamp is what the alert is for.
+// time the copy was last shown complete, by a certified whole read of the role bucket or a check
+// that found it equal, whose age past store.RoleClaimRepairBound is the late repair /healthz
+// reports degraded, and envoy_role_claim_repair_put_back and envoy_role_claim_repair_took_out,
+// what the last whole read put back into the copy and took out of it. Each writes no sample before
+// /v1 opens or before the first whole read completes: a count of zero would read as a read that
+// found the copy right. The timestamp also writes none until a certified whole read or a check has
+// shown the copy complete, which a whole read that completed uncertified has not: a time of zero
+// would read as a repair late by decades, while the counts of that read are known and written.
+// After that each always has one, the copy's view serving or not, since a stale timestamp is what
+// the alert is for.
 func registerListGauges(met *metrics.Registry, served *atomic.Pointer[listenerDeps]) {
 	met.NewOptionalGaugeFunc("envoy_active_sessions", "Number of active sessions", func() (int64, bool) {
 		d := served.Load()
@@ -1299,7 +1310,7 @@ func registerListGauges(met *metrics.Registry, served *atomic.Pointer[listenerDe
 	}
 	interestGauge("envoy_active_interests", "Number of active interest subscriptions", false)
 	interestGauge("envoy_stopped_interests", "Number of stopped interest subscriptions", true)
-	roleClaimRepairGauge := func(name, help string, value func(store.RoleClaimRepairReport) int64) {
+	roleClaimRepairGauge := func(name, help string, value func(store.RoleClaimRepairReport) (int64, bool)) {
 		met.NewOptionalGaugeFunc(name, help, func() (int64, bool) {
 			d := served.Load()
 			if d == nil {
@@ -1309,18 +1320,20 @@ func registerListGauges(met *metrics.Registry, served *atomic.Pointer[listenerDe
 			if report.Completed == 0 {
 				return 0, false
 			}
-			return value(report), true
+			return value(report)
 		})
 	}
 	roleClaimRepairGauge("envoy_role_claim_repair_completed_timestamp_seconds",
-		"Unix time the last whole read of the role claims completed, which repairs the listener's copy of them",
-		func(report store.RoleClaimRepairReport) int64 { return report.CompletedAt.Unix() })
+		"Unix time the listener's copy of the role claims was last shown complete, by a certified whole read or a check that found it equal",
+		func(report store.RoleClaimRepairReport) (int64, bool) {
+			return report.CompletedAt.Unix(), !report.CompletedAt.IsZero()
+		})
 	roleClaimRepairGauge("envoy_role_claim_repair_put_back",
 		"Role claims the last whole read of the role claims put back into the listener's copy",
-		func(report store.RoleClaimRepairReport) int64 { return int64(report.PutBack) })
+		func(report store.RoleClaimRepairReport) (int64, bool) { return int64(report.PutBack), true })
 	roleClaimRepairGauge("envoy_role_claim_repair_took_out",
 		"Role claims the last whole read of the role claims took out of the listener's copy",
-		func(report store.RoleClaimRepairReport) int64 { return int64(report.TookOut) })
+		func(report store.RoleClaimRepairReport) (int64, bool) { return int64(report.TookOut), true })
 }
 
 // inactiveThresholdFor is the threshold the server removes an idle session consumer after, as
@@ -1765,6 +1778,17 @@ func main() {
 	}
 	cacheReadyCancel()
 
+	// Check the role copy from its warm-up onward: session warm-ups and a rolling deploy's
+	// durable bind can outlast the freshness bound's margin. This loop only compares and asks
+	// for reads; every start failure and the ordered shutdown end it before NATS is drained.
+	roleCheckCtx, roleCheckCancel := context.WithCancel(context.Background())
+	roleCheckDone := registry.StartRoleCopyCheck(roleCheckCtx, clock.Real())
+	stopRoleCheck := func() {
+		roleCheckCancel()
+		<-roleCheckDone
+	}
+	defer stopRoleCheck()
+
 	// A departed session's last heartbeat is kept for the registry's own session.LastSeenMemory
 	// (2 hours), which this listener does not shorten: it is the one value, declared once, and it
 	// outlasts both the gone horizon, so a caller told a session is gone can still be told when
@@ -1789,6 +1813,7 @@ func main() {
 	// roleHolderWindows).
 	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	// The two reaper loops below run on periods of their own: what the session reaper decides is
@@ -1797,10 +1822,12 @@ func main() {
 	// why).
 	sessionReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_REAP_INTERVAL", defaultSessionReapInterval)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	roleClaimReapInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_ROLE_CLAIM_REAP_INTERVAL", defaultRoleClaimReapInterval)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	// The session consumer sweep's period, the bound on how long a session that ended without
@@ -1810,6 +1837,7 @@ func main() {
 	// a session.
 	sessionConsumerSweepInterval, err := envconf.PositiveDuration(logger.Slog(), os.LookupEnv, "ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL", defaultSessionConsumerSweepInterval)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 	sessions, err := session.OpenSessionRegistry(
@@ -1823,6 +1851,7 @@ func main() {
 		session.WithSessionRequestWait(storeRequestWait()),
 	)
 	if err != nil {
+		stopRoleCheck()
 		log.Fatal(err)
 	}
 
@@ -1918,8 +1947,9 @@ func main() {
 	knownCacheReadyCancel()
 
 	// KV watchers are not bus subscriptions: tie them to the connection, so a disconnect stops each
-	// copy following its bucket, every recovered connection reads each bucket again, and the drain
-	// ends them before the connection's own.
+	// copy following its bucket. Every recovered connection resumes each watcher when its
+	// continuity check passes and reads the whole bucket otherwise. Only a completed whole read
+	// removes entries it found no evidence of. The drain ends the watchers before the connection's own.
 	caches := listenerCaches(registry, sessions, ciStore)
 	hookListenerKVWatchers(client, caches)
 	client.AddReconnectHook(legionAgents.reconnect)
@@ -2057,6 +2087,7 @@ func main() {
 	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
+		stopRoleCheck()
 		client.Conn.Close()
 		os.Exit(1)
 	}
@@ -2078,7 +2109,10 @@ func main() {
 	// consumer the listener's own delete had not reached, and with it the only record of where
 	// that session's delivery stopped (inactiveThresholdFor, bus.ConnectSessionConsumers).
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
-	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, os.Exit)
+	delivery, _ := openSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start, os.LookupEnv, func(code int) {
+		stopRoleCheck()
+		os.Exit(code)
+	})
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
@@ -2088,10 +2122,12 @@ func main() {
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
+		stopRoleCheck()
 		os.Exit(1)
 	}
 	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
+		stopRoleCheck()
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
@@ -2103,6 +2139,7 @@ func main() {
 	relays, err := startSessionRelays(delivery, deliveryConfig)
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
+		stopRoleCheck()
 		delivery.close()
 		client.Conn.Close()
 		os.Exit(1)
@@ -2116,6 +2153,7 @@ func main() {
 		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
+			stopRoleCheck()
 			relays.stop(context.Background())
 			delivery.close()
 			client.Conn.Close()
@@ -2206,8 +2244,8 @@ func main() {
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
 	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline)
-	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
-	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
+	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and the
+	// role copy's check has started. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
 		switch {
 		case durableRefused(err):
@@ -2227,7 +2265,7 @@ func main() {
 				slog.Int64("waited_ms", bind.waited.Milliseconds()),
 			)
 		}
-		shutdownListener(logger, parts, listenerLoops{})
+		shutdownListener(logger, parts, listenerLoops{stop: roleCheckCancel, kvLoopsDone: []<-chan struct{}{roleCheckDone}})
 	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
@@ -2266,8 +2304,14 @@ func main() {
 	// to settle the bucket's maximum age sooner is not asking for that (the two defaults say
 	// why). Each pass is judged against this listener's own live window, not counted, so the
 	// period moves when a gone holder's role is freed and nothing else.
+	//
+	// The role copy's check starts after its warm-up, ahead of the durable bind. Its own context
+	// is cancelled with these loops, and the shutdown waits for its attempt as for a reaper pass.
+	// Each comparison reads metadata and asks for a whole read only where the copy differs;
+	// the role claim watcher's missed-change read covers a copy behind its bucket past its bound.
 	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
 	kvLoopsDone := []<-chan struct{}{
+		roleCheckDone,
 		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, sessionLastHeartbeat(sessions), 5*time.Minute, store.InterestReapGrace),
 		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
 		// The session reaper is the one loop that deletes a session's record, and the one place
@@ -2444,6 +2488,7 @@ func main() {
 			monitorCancel()
 			summaryCancel()
 			kvLoopsCancel()
+			roleCheckCancel()
 		},
 		monitorDone: monitorDone,
 		kvLoopsDone: kvLoopsDone,
@@ -2531,10 +2576,10 @@ func sweepPhaseSeed(sweep string) string {
 	return host + " " + sweep
 }
 
-// listenerLoops are the background loops main starts once the durable binds: stop ends them,
-// monitorDone is closed once the self-health monitor has returned, and each of kvLoopsDone once
-// one of the loops that list a KV bucket (the reapers and the interest marker collector) has. A
-// start that ends before the bind has started none, and passes the zero value.
+// listenerLoops are the listener's background loops: stop ends them, monitorDone is closed once
+// the self-health monitor has returned, and each of kvLoopsDone once a loop that lists a KV bucket
+// has. The role copy check starts after its cache's warm-up; the other loops start once the durable
+// binds. A start that ends during the bind passes the check's cancel and done channel alone.
 type listenerLoops struct {
 	stop        func()
 	monitorDone <-chan struct{}

@@ -133,14 +133,17 @@ type Progress struct {
 // test fires it through the watcher's timer seam. A bound of 0 or less arms no timer and answers
 // at the first reading.
 //
-// What it proves: on CaughtUp, the copy is on the same stream incarnation the read answered for
-// and either that stream held no messages (Msgs == 0, so no manifest can name a chunk) or the
-// current read reached LastSeq: it completed at a Read.LastSeq at or past it (which covers a tail
-// message since purged or expired whose revision no scan delivers), or the current watcher, since
-// its watch installed, handed Cache.Apply a record at or past it. Only that read's own progress
-// counts, since every install starts applied again at 0. A watcher delivers in stream order, so
-// once that read has completed too (Following, which the caller checks), every record the bucket
-// stored up through LastSeq is in the copy, or a later record of its key.
+// What it proves: on CaughtUp, the copy is on the same stream incarnation the read answered for,
+// in the revision space and proof generation the barrier began in, and either that stream held no
+// messages (Msgs == 0, so no manifest can name a chunk) or the current read reached LastSeq: it
+// completed with the copy complete through a revision at or past it (the read's prefix, the
+// highest revision its own consumer delivered, or the LastSeq of a read certified, completeRead),
+// or the current watcher, since its watch installed, handed Cache.Apply a record at or
+// past it. Only that read's own progress counts, since every whole read's install starts applied
+// again at 0, and a resumed read's at the revision it resumes after. A watcher delivers in stream
+// order, so once that read has completed too (Following, which the caller checks), every record the
+// bucket stored up through LastSeq is in the copy, or a later record of its key. A read of a stream
+// whose last records were purged (a purged tail) reaches LastSeq only with a later record.
 //
 // The one window left is a record stored after the current read's own stream read, past its
 // Read.LastSeq, that reached the copy before the current watcher delivered it: one a write site
@@ -152,13 +155,20 @@ type Progress struct {
 // What it does not prove: it does not prove the copy still follows its bucket (the caller checks
 // Following before and after), nor that no record landed after the stream read, nor that the copy
 // has no lag once WaitCaughtUp returns. It reports behind (CaughtUp false, nil error) when the
-// stream read names a stream other than the one the watcher reads (as confirmStream compares),
-// when a new epoch installs during the wait, or when bound passes before applied reaches LastSeq;
-// a read installed in the same epoch during the wait starts applied again, and the wait goes on
-// for that read's progress. It returns the stream read's error when that read fails, and
+// stream read names a stream other than the one the watcher reads (its creation time or Raft
+// group, as confirmStream compares), when it finds the stream back at a lower sequence than the
+// point taken before it, which takes the rollback transition (rollBackLocked) and so arms the
+// copy's repair, when a new epoch installs, an invalidation, a disconnect (Disconnected) or a Stop
+// comes after the point was taken, its answer included, or when bound passes before applied
+// reaches LastSeq; a read installed in the same epoch and proof generation with no disconnect
+// between starts applied again, and the wait goes on for that read's progress. A disconnect and a
+// Stop wake the wait (wakeApplied). It returns the stream read's error when that read fails, and
 // ctx.Err() when ctx ends the wait.
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
-	state, err := w.KV().ReadStreamState(ctx)
+	w.mu.RLock()
+	kv, point := w.kv, w.pointLocked()
+	w.mu.RUnlock()
+	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
 		return Progress{}, err
 	}
@@ -171,11 +181,23 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		passed = fired
 	}
 	w.mu.Lock()
-	epoch := w.epoch
+	if !w.pointHoldsLocked(point) {
+		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
+		w.mu.Unlock()
+		return progress, nil
+	}
+	if w.wentBackLocked(point, state) {
+		w.rollBackLocked(true)
+		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
+		w.mu.Unlock()
+		w.logWentBack(state, point.reference)
+		return progress, nil
+	}
 	for {
 		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
 		switch {
-		case w.epoch != epoch || w.stream.IsZero() || !state.Created.Equal(w.stream):
+		case w.stopped || w.disconnects != point.disconnects || w.epoch != point.Epoch ||
+			w.proofGeneration != point.ProofGeneration || w.stream.IsZero() || !w.sameStreamLocked(state):
 			w.mu.Unlock()
 			return progress, nil
 		case state.Msgs == 0 || progress.Applied >= state.LastSeq:
@@ -224,20 +246,57 @@ func (w *Watcher) advanceApplied(epoch, seq uint64) {
 // and keeps the watcher's subscription open through the outage, so the watcher does not end and
 // nothing else would say its copy stopped following the bucket: the listener calls this from the
 // bus's disconnect hook (bus.Client.AddDisconnectHook). The copy stops following, its stale episode
-// begins unless one is under way, a read under way completes nothing, and the scheduled read is
-// disarmed. The reconnect hook's Rewatch then reads the bucket again, and that read's completion
-// follows it once more and arms the next scheduled read.
+// begins unless one is under way, a read under way completes nothing, no record the current read
+// hands on from then moves the revision the copy is complete through (advanceThroughLocked), a
+// barrier under way proves nothing (WaitCaughtUp, which it wakes), and the scheduled read is
+// disarmed, as are the answered probes the copy had not applied and the missed change they timed
+// (clearCandidatesLocked): what the stream holds is the reconnect's to read. The reconnect hook's
+// Rewatch then reads the bucket again from where the copy stood as the connection went down, and
+// that read's completion follows it once more and arms the next scheduled read. nats.go hands the
+// disconnect to its callback goroutine and redials without waiting for it, so the current read's
+// consume can find the reconnect first (readLife) and take this same step itself (lifeEnded). The
+// report that follows takes it again over a copy already stopped: only a read a Rewatch began
+// between the two completes nothing more, and the reconnect hook's Rewatch, which comes after the
+// report, reads again.
 func (w *Watcher) Disconnected() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.stopped {
 		return
 	}
+	w.disconnectedLocked()
+}
+
+// disconnectedLocked is what a disconnect does to the copy (Disconnected), under mu.
+func (w *Watcher) disconnectedLocked() {
 	w.disconnects++
 	w.stopFollowing()
+	w.wakeApplied()
 	// The reconnect hook's Rewatch reads the bucket once the connection is back, and a scheduled
 	// read fired during the outage would only fail, and be armed again, until it is.
 	w.clearScheduledArm()
+	w.clearCandidatesLocked()
+}
+
+// lifeEnded is the disconnect generation's consume found: the first record, or the scan's nil, it
+// took in hand after the read's connection reconnected (readLife). The copy is then what a reported
+// disconnect leaves (disconnectedLocked): not following, a barrier under way woken with no proof,
+// the scheduled read and the answered probes disarmed, and, unless a re-read is already due, in
+// need of a read (NeedsRead) that a Rewatch makes. A watcher no disconnect hook reaches, as a
+// Dispatch process's CI verify watch, learns of the outage only so, and has its copy repaired
+// rather than left following while nothing proves it complete; one the listener's hook reaches
+// learns of it before the hook's own report. It does nothing once generation is no longer the
+// current one, since a watch has replaced the read it found ended, nor after a stop, nor once a
+// disconnect was reported since the read's watch began: that report ended the read already, and
+// counting another would take the right to complete from the read of a Rewatch that began after
+// it.
+func (w *Watcher) lifeEnded(generation uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped || generation != w.generation || w.disconnects != w.readDisconnects {
+		return
+	}
+	w.disconnectedLocked()
 }
 
 // NeedsRead reports whether the copy does not follow its bucket and no read is under way to make
