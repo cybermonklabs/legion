@@ -22,8 +22,7 @@ const keptStoredMarksKey = new PluginKey<Kept | null>("keptStoredMarks");
  * the character typed at its end, would take the rest of the line: typing
  * `**Status quo is not an excuse.** Reject historical mistakes.` would store the whole sentence
  * bold, and a person who then turned bold off after the space would leave a bold run ending in a
- * space, which the markdown can only write `&#32;**&#82;eject` (dispatch://INFRA-1387, INFRA-4345
- * R6).
+ * space, which the markdown can only write `&#32;**&#82;eject`.
  *
  * This plugin remembers the marks a person's own transaction stored, with where its cursor stood,
  * and stores them again after any transaction a plugin appends to it drops them, while the cursor

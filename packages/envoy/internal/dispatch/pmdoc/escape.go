@@ -144,7 +144,8 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		return context.ats
 	case '\r':
 		// A raw carriage return is a line ending to the readers that normalize line endings
-		// (LineFeeds) and to the browser editor; its reference reads back as the character.
+		// (LineFeeds) and to the browser editor, and a lone one to every reader of stored text
+		// (parseMarkdown); its reference reads back as the character.
 		return true
 	case ' ', '\t':
 		// The parser trims whitespace that begins a line of a textblock's text, ends one before a
@@ -166,8 +167,8 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 
 // escaped is how an escaped character is written: `&` as the `&amp;` reference; whitespace, which
 // takes no backslash, as the numeric reference the parser decodes back to it, which it neither
-// trims nor reads as the indentation that opens indented code; and anything else behind a
-// backslash.
+// trims nor reads as the indentation that opens indented code, nor, for a carriage return, as a
+// line ending; and anything else behind a backslash.
 func escaped(char rune) string {
 	switch char {
 	case '&':
@@ -177,6 +178,15 @@ func escaped(char rune) string {
 	default:
 		return "\\" + string(char)
 	}
+}
+
+// loneCRAt reports whether value holds a carriage return at index that no line feed follows: a
+// lone one, which every reader of stored text reads as a line ending (parseMarkdown). The writer
+// writes every carriage return it holds in text, a title or an alt text as its character reference
+// (needsInlineEscape), and a lone one in code, raw HTML or front matter, where no reference is
+// read, as a line feed (literalLineFeeds).
+func loneCRAt(value string, index int) bool {
+	return value[index] == '\r' && (index+1 == len(value) || value[index+1] != '\n')
 }
 
 // textEscape is how the text writer spells an escaped character: a tilde as its numeric reference,
@@ -454,8 +464,24 @@ func quotedBy(line, quote string) bool {
 	return true
 }
 
+// blockKinds is the kind of every block of markdown, and of every task checkbox, in document
+// order, as goldmark's tree holds them, or nil where the reader refuses markdown or it holds no
+// block. It reads each lone carriage return as a line feed, as every reader of stored text does
+// (loneCRsAsLineFeeds); where that reading answers nil, it reads markdown again with them as
+// goldmark reads them, as the document's parse does (parseMarkdown), so a line it read before lone
+// carriage returns ended lines is read as it was then.
 func blockKinds(markdown string) []ast.NodeKind {
 	source := []byte(markdown)
+	if !loneCRsAsLineFeeds(source) {
+		return sourceBlockKinds(source)
+	}
+	if kinds := sourceBlockKinds(source); kinds != nil {
+		return kinds
+	}
+	return sourceBlockKinds([]byte(markdown))
+}
+
+func sourceBlockKinds(source []byte) []ast.NodeKind {
 	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
 	if err != nil {
 		return nil
@@ -830,7 +856,7 @@ func imageAlt(alt string, context inlineContext) string {
 		return written
 	}
 	var out strings.Builder
-	for index := 0; index < len(alt); index++ {
+	for index := range len(alt) {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
