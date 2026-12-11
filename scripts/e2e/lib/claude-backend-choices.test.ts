@@ -702,13 +702,7 @@ start_daemon`;
       ];
       const runs = airlockRuns(join(r.run, "records", "airlock"));
       expect(runs).toHaveLength(1);
-      expect(runs[0]?.argv.slice(0, 5)).toEqual([
-        "GITHUB_WRITE",
-        "--target",
-        smoke,
-        "--ttl",
-        "1h",
-      ]);
+      expect(runs[0]?.argv.slice(0, 5)).toEqual(["GITHUB_WRITE", "--target", smoke, "--ttl", "1h"]);
       expect(runs[0]?.argv[5]).toBe("--reason");
       expect(runs[0]?.argv.slice(7)).toEqual(["--", "bun", ...proof]);
       expect(records(r, "bun")).toEqual([proof.join(" ")]);
