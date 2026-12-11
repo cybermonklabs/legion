@@ -235,7 +235,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
 			}
 			if len(read.eventsThrough) > 0 {
-				requireEventsReadThrough(t, keys, plan, read.name+" at a cut", read.eventsThrough...)
+				requireEventsReadThrough(t, keys, plan, read.name+" at a cut", false, read.eventsThrough...)
 			}
 			for relation, column := range read.keyedBy {
 				requireReadKeyedBy(t, keys, plan, read.name+" at a cut", relation, column)
@@ -379,7 +379,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			plan := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement, nil, read.arguments...)
 			report("with events_artifact_created_at", plan)
 			keys.RequireIndexKeyed(t, plan, "events_artifact_created_at", subject, explaintest.CondRequired)
-			requireEventsReadThrough(t, keys, plan, subject, "events_artifact_created_at")
+			requireEventsReadThrough(t, keys, plan, subject, true, "events_artifact_created_at")
 			probes, _ := kindEventReads(t, plan)
 			if probes == 0 {
 				t.Errorf("%s runs no probe of events_artifact_created_at:\n%s", subject, plan)
@@ -681,20 +681,21 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 						t.Fatalf("Bind(%q): %v", read.statement, err)
 					}
 					plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.indexes...)
+					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, false, read.indexes...)
 				})
 			}
 		})
 	}
 }
 
-// requireEventsReadThrough holds every executed scan of events in plan to one of indexes, keyed
-// by its first key column (requireScansKeyed, throughIndexes), and fails t naming subject, the
-// read under test, where an index of indexes is one that no executed scan of the plan reads.
-func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
+// requireEventsReadThrough holds every scan of events in plan to one of indexes, keyed by its
+// first key column (requireScansKeyed, throughIndexes), and requires a read through each index.
+// When executedOnly is true, plan must be analyzed: only scans with loops > 0 are checked and
+// count toward those required reads. Otherwise every planned scan is checked.
+func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, executedOnly bool, indexes ...string) {
 	t.Helper()
 	want := strings.Join(indexes, " or ") + " keyed by its first key column"
-	read := requireScansKeyed(t, plan, subject, "events", want, throughIndexes(t, keys, indexes...))
+	read := requireScansKeyed(t, plan, subject, "events", want, executedOnly, throughIndexes(t, keys, indexes...))
 	for _, index := range indexes {
 		if !slices.ContainsFunc(read, func(scan explaintest.Node) bool { return scan.Index == index }) {
 			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
@@ -708,17 +709,19 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 // subject, the read under test, where the plan reads relation through no such index.
 func requireReadKeyedBy(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject, relation, column string) {
 	t.Helper()
-	if len(requireScansKeyed(t, plan, subject, relation, "an index keyed by "+column, keyedByColumn(t, keys, column))) == 0 {
+	if len(requireScansKeyed(t, plan, subject, relation, "an index keyed by "+column, false, keyedByColumn(t, keys, column))) == 0 {
 		t.Errorf("%s reads %s through no index keyed by %s:\n%s", subject, relation, column, plan)
 	}
 }
 
-// requireScansKeyed is the one walk of plan's executed reads of relation: each index scan of
-// relation, and each Bitmap Index Scan that builds the bitmap of a bitmap heap scan of relation,
-// must pass keyed, and each such bitmap heap scan must build its bitmap from at least one scan.
-// Any other executed read of relation, through an index keyed rejects or through none, fails t
-// naming subject, the read under test, and want. It answers the executed scans that passed keyed.
-func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, want string, keyed func(explaintest.Node) bool) []explaintest.Node {
+// requireScansKeyed is the one walk of plan's reads of relation: each index scan of relation, and
+// each Bitmap Index Scan that builds the bitmap of a bitmap heap scan of relation, must pass keyed,
+// and each such bitmap heap scan must build its bitmap from at least one scan. Any other read of
+// relation, through an index keyed rejects or through none, fails t naming subject, the read under
+// test, and want, the reads keyed takes. It answers the scans that passed keyed. With executedOnly,
+// plan must be analyzed: only nodes with loops > 0 are checked or returned, and each executed
+// bitmap heap scan must have at least one executed Bitmap Index Scan.
+func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, want string, executedOnly bool, keyed func(explaintest.Node) bool) []explaintest.Node {
 	t.Helper()
 	var read []explaintest.Node
 	pass := func(scan explaintest.Node) bool {
@@ -729,7 +732,7 @@ func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, wa
 		return true
 	}
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Loops <= 0 || node.Relation != relation || node.Type == "Bitmap Heap Scan" {
+		if node.Relation != relation || node.Type == "Bitmap Heap Scan" || (executedOnly && node.Loops <= 0) {
 			continue
 		}
 		if !pass(node) {
@@ -737,19 +740,21 @@ func requireScansKeyed(t *testing.T, plan json.RawMessage, subject, relation, wa
 		}
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
-		if scan.Scan.Loops <= 0 {
+		if executedOnly && scan.Scan.Loops <= 0 {
 			continue
 		}
-		if !slices.ContainsFunc(scan.BitmapIndexScans, func(bitmap explaintest.Node) bool { return bitmap.Loops > 0 }) {
-			t.Errorf("%s reads %s by %s through no executed Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
-		}
+		probes := 0
 		for _, bitmap := range scan.BitmapIndexScans {
-			if bitmap.Loops <= 0 {
+			if executedOnly && bitmap.Loops <= 0 {
 				continue
 			}
+			probes++
 			if !pass(bitmap) {
 				t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by %s:\n%s", subject, relation, bitmap, bitmap.IndexCond, want, plan)
 			}
+		}
+		if probes == 0 {
+			t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
 		}
 	}
 	return read
@@ -1057,10 +1062,10 @@ func seedKindEvidence(t *testing.T, w world) {
 	w.convertToDocument(long, verification, "verification.md", model.ArtifactRoleVerification, 2, when(t, "2026-11-01T03:00:00Z"))
 }
 
-// planWithoutSequentialScans is the analyzed plan PostgreSQL makes for statement in a transaction
-// of its own with sequential scans off. The seed is far smaller than production's event log, and
-// a table this small is read fastest whole however a statement is written; with sequential scans
-// off, the plan shows which index the statement's shape lets the planner read and its actual loops.
+// planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its
+// own with sequential scans off. The seed is far smaller than production's event log, and a
+// table this small is read fastest whole however a statement is written; with sequential scans
+// off, the plan shows which index the statement's shape lets the planner read.
 func planWithoutSequentialScans(t *testing.T, w world, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -1073,7 +1078,7 @@ func planWithoutSequentialScans(t *testing.T, w world, statement string, argumen
 		t.Fatalf("disable sequential scans: %v", err)
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %q: %v", statement, err)
 	}
 	return explaintest.OnePlan(t, raw)
