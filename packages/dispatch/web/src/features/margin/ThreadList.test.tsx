@@ -9,7 +9,6 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { Comment } from "../../api/types";
-import { editorAttributes } from "../doc/editor-attributes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginProvider, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -59,6 +58,11 @@ function thread(id: string, resolved = false): Thread {
     root: { comment: root, kind: "comment" },
   };
 }
+
+/** The editor box the placements below are measured from (`PlacementMap.root`). Where a row
+ *  stubs no box, its top and the anchored region's are both 0, so a card stands at its report. */
+const EDITOR = document.createElement("div");
+
 function listProps(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
   const open = thread("open");
   return {
@@ -73,7 +77,7 @@ function listProps(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
     isClosed: false,
     owner: { key: "CORE-1", kind: "issue" },
     blockPlacements: new Map(),
-    markPlacements: new Map([["open-mark", { pos: 5, top: 180 }]]),
+    markPlacements: Object.assign(new Map([["open-mark", { pos: 5, top: 180 }]]), { root: EDITOR }),
     onAction: () => {},
     onEdit: async () => undefined,
     onRetryAction: () => {},
@@ -124,11 +128,14 @@ test("a placement update moves card boxes without rendering their bodies", () =>
     };
   });
   const placements = (shift: number) =>
-    new Map(
-      threads.map(({ key }, index) => [
-        `${key}-mark`,
-        { pos: 600 * index + shift, top: 2400 * index + shift },
-      ])
+    Object.assign(
+      new Map(
+        threads.map(({ key }, index) => [
+          `${key}-mark`,
+          { pos: 600 * index + shift, top: 2400 * index + shift },
+        ])
+      ),
+      { root: EDITOR }
     );
   const props = listProps({ expandedThreadKey: undefined, threads });
   let margin: ReturnType<typeof useMargin> | undefined;
@@ -185,25 +192,29 @@ test("an anchored thread aligns to its mark and marks the hovered card", () => {
   }
 });
 
-test("a thread whose mark a fold hides stands at the hidden block without reading the mark's box", () => {
-  const hidden = document.createElement("div");
+test("a thread whose mark a fold hides stands at the fold's place its map reports, reading no box inside the fold", () => {
+  const editor = document.createElement("div");
+  const hidden = editor.appendChild(document.createElement("div"));
   hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
   hidden.setAttribute("hidden", "until-found");
   const mark = hidden.appendChild(document.createElement("span"));
   mark.setAttribute("data-id", "open-mark");
-  document.body.append(hidden);
-  const hiddenBox = spyOn(hidden, "getBoundingClientRect").mockReturnValue({ top: 260 } as DOMRect);
-  const markBox = spyOn(mark, "getBoundingClientRect").mockReturnValue({ top: 710 } as DOMRect);
-  const view = renderList();
+  document.body.append(editor);
+  const hiddenBox = spyOn(hidden, "getBoundingClientRect");
+  const markBox = spyOn(mark, "getBoundingClientRect");
+  // The editor reports a mark a fold hides at the fold's place (`readPlacements`).
+  const view = renderList({
+    markPlacements: Object.assign(new Map([["open-mark", { pos: 5, top: 260 }]]), { root: editor }),
+  });
   try {
     expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("260px");
-    expect(hiddenBox).toHaveBeenCalled();
+    expect(hiddenBox).not.toHaveBeenCalled();
     expect(markBox).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     markBox.mockRestore();
     hiddenBox.mockRestore();
-    hidden.remove();
+    editor.remove();
   }
 });
 
@@ -259,7 +270,9 @@ test("an anchored card keeps its identity when its mark placement arrives after 
             isClosed={false}
             owner={{ key: "CORE-1", kind: "issue" }}
             blockPlacements={new Map()}
-            markPlacements={new Map([["open-mark", { pos: 5, top: 180 }]])}
+            markPlacements={Object.assign(new Map([["open-mark", { pos: 5, top: 180 }]]), {
+              root: EDITOR,
+            })}
             onAction={() => {}}
             onEdit={async () => undefined}
             onRetryAction={() => {}}
@@ -292,7 +305,7 @@ test("an orphaned block anchor stays aligned to its block", () => {
     anchor: { ...orphan.anchor, block_id: "block-1", orphaned: true },
   };
   const view = renderList({
-    blockPlacements: new Map([["block-1", { pos: 5, top: 240 }]]),
+    blockPlacements: Object.assign(new Map([["block-1", { pos: 5, top: 240 }]]), { root: EDITOR }),
     markPlacements: new Map(),
     threads: [{ ...orphan, anchor: root.anchor, root: { comment: root, kind: "comment" } }],
   });
@@ -343,10 +356,13 @@ test("a saving card is busy but every card's actions stay clickable", async () =
   const actions: [string, string][] = [];
   const view = renderList({
     expandedThreadKey: first.key,
-    markPlacements: new Map([
-      ["first-mark", { pos: 5, top: 100 }],
-      ["second-mark", { pos: 12, top: 180 }],
-    ]),
+    markPlacements: Object.assign(
+      new Map([
+        ["first-mark", { pos: 5, top: 100 }],
+        ["second-mark", { pos: 12, top: 180 }],
+      ]),
+      { root: EDITOR }
+    ),
     onAction: (id, action) => {
       actions.push([id, action]);
     },
@@ -431,23 +447,12 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
   }
 });
 
-test("equal placement reports follow editor and region moves, and replaced or missing marks", () => {
+test("equal placement reports follow editor and region moves, and a changed report moves the card", () => {
   const editor = document.createElement("div");
-  for (const [name, value] of Object.entries(editorAttributes)) {
-    editor.setAttribute(name, value);
-  }
-  let mark = document.createElement("span");
-  mark.setAttribute("data-id", "open-mark");
-  editor.append(mark);
-  document.body.append(editor);
   let editorTop = 40;
   let regionTop = 100;
-  let offset = 180;
   let reportedTop = 180;
-  let pos = 5;
-  // The mark's viewport top is its offset inside the editor plus the editor's top.
   const viewportTop = (element: Element): number => {
-    if (element === mark) return editorTop + offset;
     if (element === editor) return editorTop;
     if (element.getAttribute("aria-label") === "Anchored comments") return regionTop;
     return 0;
@@ -457,8 +462,14 @@ test("equal placement reports follow editor and region moves, and replaced or mi
   ): DOMRect {
     return new DOMRect(0, viewportTop(this), 200, 0);
   });
+  // The card wants the report's top, local to the editor's box, plus the editor's top, less the
+  // region's.
   const report = () =>
-    list({ markPlacements: new Map([["open-mark", { pos, top: reportedTop }]]) });
+    list({
+      markPlacements: Object.assign(new Map([["open-mark", { pos: 5, top: reportedTop }]]), {
+        root: editor,
+      }),
+    });
   const view = render(report());
   try {
     const card = screen.getByTestId("margin-comment-open");
@@ -473,35 +484,13 @@ test("equal placement reports follow editor and region moves, and replaced or mi
     view.rerender(report());
     expect(card.parentElement?.style.top).toBe("140px");
 
-    offset = 230;
     reportedTop = 230;
-    pos += 1;
     view.rerender(report());
     expect(card.parentElement?.style.top).toBe("190px");
-
-    // A replacement must use the new live element even before its new report arrives.
-    mark.remove();
-    mark = document.createElement("span");
-    mark.setAttribute("data-id", "open-mark");
-    editor.append(mark);
-    offset = 350;
-    view.rerender(report());
-    expect(card.parentElement?.style.top).toBe("310px");
     expect(screen.getByTestId("margin-comment-open")).toBe(card);
-
-    // With no drawn mark the card falls back to the report's own top, not an editor offset.
-    mark.remove();
-    view.rerender(report());
-    expect(card.parentElement?.style.top).toBe("230px");
-
-    editor.append(mark);
-    offset = 410;
-    view.rerender(report());
-    expect(card.parentElement?.style.top).toBe("370px");
   } finally {
     view.unmount();
     rect.mockRestore();
-    editor.remove();
   }
 });
 

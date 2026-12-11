@@ -1470,7 +1470,11 @@ test("mark placements are published to the margin after document changes", async
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    handle.readPlacements = () => ({ blocks: new Map(), marks: markPlacements, layout: {} });
+    handle.readPlacements = () => ({
+      blocks: new Map(),
+      marks: Object.assign(new Map(markPlacements), { root }),
+      layout: {},
+    });
     return handle;
   };
   const { connections, editors, margin, sync, view } = renderProofDocument({ fake });
@@ -1498,18 +1502,23 @@ test.each(["pending", "placement"] as const)(
   async (source) => {
     const fake = fakeDocumentRuntime({ text: "The live document" });
     const layout = {};
-    const blocks = new Map(
-      Array.from({ length: 10_000 }, (_, i) => [`b${i}`, { pos: i * 6, top: i * 20 }])
-    );
     let presses = 0;
     let reads = 0;
     let commits = 0;
     const createEditor = fake.runtime.createEditor;
     fake.runtime.createEditor = async (root, options) => {
       const handle = await createEditor(root, options);
+      const blocks = Object.assign(
+        new Map(Array.from({ length: 10_000 }, (_, i) => [`b${i}`, { pos: i * 6, top: i * 20 }])),
+        { root }
+      );
       handle.readPlacements = () => {
         reads++;
-        return { blocks, layout, marks: new Map([["comment", { pos: 40 + presses, top: 120 }]]) };
+        return {
+          blocks,
+          layout,
+          marks: Object.assign(new Map([["comment", { pos: 40 + presses, top: 120 }]]), { root }),
+        };
       };
       return handle;
     };

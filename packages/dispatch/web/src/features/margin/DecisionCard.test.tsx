@@ -30,13 +30,12 @@ import type {
   ReferenceTargets,
 } from "../../api/types";
 import type { StatementWords } from "../decision-card/adapters";
-import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
-import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
+import type { DecisionMarginItem, MarkPlacement, PlacementMap } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -506,7 +505,9 @@ test("the decisions' region follows its card's height when the card resizes, wit
   const view = render(
     <MemoryRouter>
       <DecisionList
-        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
+        blockPlacements={Object.assign(new Map([["p-plan", { pos: 5, top: 120 }]]), {
+          root: document.createElement("div"),
+        })}
         decisions={[decision]}
         hoveredItemId={undefined}
         isClosed={false}
@@ -552,12 +553,16 @@ test("moving decision cards alongside 10,000 blocks does not render their bodies
       },
     };
   });
+  const editor = document.createElement("div");
   const placements = (shift: number) =>
-    new Map(
-      Array.from({ length: 10_000 }, (_, i) => [
-        `p-${i}`,
-        { pos: 6 * i + shift, top: 24 * i + shift },
-      ])
+    Object.assign(
+      new Map(
+        Array.from({ length: 10_000 }, (_, i) => [
+          `p-${i}`,
+          { pos: 6 * i + shift, top: 24 * i + shift },
+        ])
+      ),
+      { root: editor }
     );
   const draw = (shift: number) => (
     <MemoryRouter>
@@ -634,20 +639,9 @@ test("issue metadata does not commit an empty margin decisions list", async () =
 
 test("new decision data and card order keep live wanted positions with equal placements", () => {
   const editor = document.createElement("div");
-  for (const [name, value] of Object.entries(editorAttributes)) {
-    editor.setAttribute(name, value);
-  }
-  const firstBlock = document.createElement("p");
-  firstBlock.setAttribute("data-block-id", "p-plan");
-  const secondBlock = document.createElement("p");
-  secondBlock.setAttribute("data-block-id", "p-test");
-  editor.append(firstBlock, secondBlock);
-  document.body.append(editor);
   let editorTop = 90;
-  // Each block's viewport top is its offset inside the editor plus the editor's top.
+  // Each report is measured from the editor's box, whose viewport top moves with `editorTop`.
   const viewportTop = (element: Element): number => {
-    if (element === firstBlock) return editorTop + 100;
-    if (element === secondBlock) return editorTop + 300;
     if (element === editor) return editorTop;
     if (element.getAttribute("aria-label") === "Decisions") return 50;
     return 0;
@@ -666,12 +660,13 @@ test("new decision data and card order keep live wanted positions with equal pla
   const draw = (decisions: readonly DecisionMarginItem[]) => (
     <MemoryRouter>
       <DecisionList
-        blockPlacements={
+        blockPlacements={Object.assign(
           new Map([
             ["p-plan", { pos: 5, top: 100 }],
             ["p-test", { pos: 9, top: 300 }],
-          ])
-        }
+          ]),
+          { root: editor }
+        )}
         decisions={decisions}
         hoveredItemId={undefined}
         isClosed={false}
@@ -707,177 +702,28 @@ test("new decision data and card order keep live wanted positions with equal pla
   } finally {
     view.unmount();
     rect.mockRestore();
-    editor.remove();
   }
 });
 
-// A decision card stands beside the first element of the page that holds its block's id, which
-// the list looks up again on every commit, so under an equal report the card follows whichever
-// element is first now. An element of the block drawn before the one the card stood beside
-// takes the card, though that one stays in the page: in a new editor drawn first, in the same
-// editor, or outside any editor.
-test("a decision card follows its block's first element when the element is replaced, removed or put back, the card names another block, or an element of the block is drawn before it in a new editor, its own editor or outside an editor", () => {
-  // Each element's viewport top; the region's is 50, so a card beside a drawn block wants the
-  // block's viewport top less 50.
-  const tops = new Map<Element, number>();
-  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ): DOMRect {
-    const top = this.getAttribute("aria-label") === "Decisions" ? 50 : (tops.get(this) ?? 0);
-    return new DOMRect(0, top, 200, 0);
-  });
-  const block = (id: string, top: number): HTMLElement => {
-    const element = document.createElement("p");
-    element.setAttribute("data-block-id", id);
-    tops.set(element, top);
-    return element;
-  };
-  const editorAt = (top: number, ...blocks: HTMLElement[]): HTMLElement => {
-    const editor = document.createElement("div");
-    for (const [name, value] of Object.entries(editorAttributes)) {
-      editor.setAttribute(name, value);
-    }
-    editor.append(...blocks);
-    tops.set(editor, top);
-    return editor;
-  };
-  const planned = block("p-plan", 190);
-  const oldEditor = editorAt(90, planned, block("p-test", 390));
-  const newEditor = editorAt(400, block("p-test", 460));
-  const outside = block("p-test", 130);
-  document.body.append(oldEditor);
-  const beside = item({});
-  const draw = (decision: DecisionMarginItem) => (
-    <MemoryRouter>
-      <DecisionList
-        blockPlacements={
-          new Map([
-            ["p-plan", { pos: 5, top: 100 }],
-            ["p-test", { pos: 9, top: 300 }],
-          ])
-        }
-        decisions={[decision]}
-        hoveredItemId={undefined}
-        isClosed={false}
-        issueKey="CORE-1"
-        onSelect={() => {}}
-        selectedItemId={undefined}
-      />
-    </MemoryRouter>
-  );
-  const view = render(draw(beside));
-  try {
-    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
-    expect(card.parentElement?.style.top).toBe("140px");
-
-    // An element that replaces the block's places the card under an equal report.
-    const replacement = block("p-plan", 250);
-    planned.replaceWith(replacement);
-    view.rerender(draw(beside));
-    expect(card.parentElement?.style.top).toBe("200px");
-
-    // With no element holding the block, the card wants the report's own top.
-    replacement.remove();
-    view.rerender(draw(beside));
-    expect(card.parentElement?.style.top).toBe("100px");
-
-    // The block's old element, put back, is measured where it now stands.
-    tops.set(planned, 220);
-    oldEditor.prepend(planned);
-    view.rerender(draw(beside));
-    expect(card.parentElement?.style.top).toBe("170px");
-
-    // A card that names another block under the same key is placed by that block's element,
-    // though the element it was placed by stays in the page.
-    const besideTest = { ...beside, blockId: "p-test" };
-    view.rerender(draw(besideTest));
-    expect(card.parentElement?.style.top).toBe("340px");
-
-    // A new editor drawn above the old one holds the block's first element, though the old
-    // editor and its element stay in the page.
-    document.body.prepend(newEditor);
-    view.rerender(draw(besideTest));
-    expect(card.parentElement?.style.top).toBe("410px");
-
-    // An element of the block drawn before the card's own inside that editor is the block's
-    // first, though the element the card stood beside stays in the page.
-    newEditor.prepend(block("p-test", 430));
-    view.rerender(draw(besideTest));
-    expect(card.parentElement?.style.top).toBe("380px");
-
-    // A copy of the block drawn before that editor, outside any editor, is then the block's
-    // first, though the element the card stood beside still stands in the editor.
-    document.body.prepend(outside);
-    view.rerender(draw(besideTest));
-    expect(card.parentElement?.style.top).toBe("80px");
-  } finally {
-    view.unmount();
-    rect.mockRestore();
-    oldEditor.remove();
-    newEditor.remove();
-    outside.remove();
-  }
-});
-
-test("a decision whose block a fold hides stands at the hidden block without reading its own box", () => {
-  const hidden = document.createElement("div");
-  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
-  hidden.setAttribute("hidden", "until-found");
-  const block = hidden.appendChild(document.createElement("p"));
-  block.setAttribute("data-block-id", "p-plan");
-  document.body.append(hidden);
-  const hiddenBox = spyOn(hidden, "getBoundingClientRect").mockReturnValue({ top: 260 } as DOMRect);
-  const blockBox = spyOn(block, "getBoundingClientRect").mockReturnValue({ top: 710 } as DOMRect);
-  const view = render(
-    <MemoryRouter>
-      <DecisionList
-        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
-        decisions={[item({})]}
-        hoveredItemId={undefined}
-        isClosed={false}
-        issueKey="CORE-1"
-        onSelect={() => {}}
-        selectedItemId={undefined}
-      />
-    </MemoryRouter>
-  );
-  try {
-    const wrapper = screen.getByRole("region", { name: "Decisions" }).firstElementChild;
-    if (!(wrapper instanceof HTMLElement)) throw new Error("the card has no wrapper");
-    expect(wrapper.style.top).toBe("260px");
-    expect(hiddenBox).toHaveBeenCalled();
-    expect(blockBox).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    blockBox.mockRestore();
-    hiddenBox.mockRestore();
-    hidden.remove();
-  }
-});
-
-// A fold that closes over a decision's block inside a document editor places the card at the
-// fold's hidden ancestor of the block, and one that opens places it at the block again, under an
-// equal report in the same editor. The stack keeps an anchor's offset inside its editor until the
-// element that places the card changes, so the fold must change that element for the card's new
-// place to be read; and while the fold is closed the block's own box is not read, since a read
-// inside a fold lays out what the fold hides.
-test("a decision whose block a fold inside its editor hides stands at the hidden ancestor without reading the block's box, and at the block again once the fold opens", () => {
+// A fold that closes over a decision's block inside a document editor moves the block's report to
+// the fold's place, the top of the outermost block the fold hides, and one that opens moves it
+// back (`readPlacements`). The card follows each report under the same editor box, and the margin
+// reads no box inside the editor, since a read inside a fold lays out what the fold hides.
+test("a decision whose block a fold inside its editor hides stands at the fold's place its map reports without reading a box inside the editor, and at the block again once the fold opens", () => {
   const editor = document.createElement("div");
-  for (const [name, value] of Object.entries(editorAttributes)) {
-    editor.setAttribute(name, value);
-  }
   const container = editor.appendChild(document.createElement("div"));
   const block = container.appendChild(document.createElement("p"));
   block.setAttribute("data-block-id", "p-plan");
   document.body.append(editor);
-  // Each element's viewport top; the region's is 50, so a card wants its anchor's viewport top
-  // less 50: 180 beside the block, 110 beside the container a closed fold hides.
+  // Each element's viewport top. The editor reports the block at its offset inside the editor,
+  // 140, and at the container's, 70, while a closed fold hides it; the region's top is 50, so a
+  // card wants 180 beside the block and 110 at the fold.
   const tops = new Map<Element, number>([
     [editor, 90],
     [container, 160],
     [block, 230],
   ]);
-  // Each element whose box was read since the row last emptied the set.
+  // Each element whose box was read.
   const read = new Set<Element>();
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -887,10 +733,13 @@ test("a decision whose block a fold inside its editor hides stands at the hidden
     return new DOMRect(0, top, 200, 0);
   });
   const decision = item({});
+  let reported = 140;
   const draw = () => (
     <MemoryRouter>
       <DecisionList
-        blockPlacements={new Map([["p-plan", { pos: 5, top: 120 }]])}
+        blockPlacements={Object.assign(new Map([["p-plan", { pos: 5, top: reported }]]), {
+          root: editor,
+        })}
         decisions={[decision]}
         hoveredItemId={undefined}
         isClosed={false}
@@ -905,22 +754,23 @@ test("a decision whose block a fold inside its editor hides stands at the hidden
     const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
     expect(card.parentElement?.style.top).toBe("180px");
 
-    // The fold closes over the container; the next commit's pass places the card by it.
+    // The fold closes over the container, and the editor reports the block at the fold's place.
     container.setAttribute(OUTLINE_HIDDEN_ATTR, "");
     container.setAttribute("hidden", "until-found");
-    read.clear();
+    reported = 70;
     view.rerender(draw());
     expect(card.parentElement?.style.top).toBe("110px");
-    expect({ block: read.has(block), container: read.has(container) }).toEqual({
-      block: false,
-      container: true,
-    });
 
-    // The fold opens; the next commit's pass places the card by the block again.
+    // The fold opens, and the editor reports the block where it is drawn again.
     container.removeAttribute(OUTLINE_HIDDEN_ATTR);
     container.removeAttribute("hidden");
+    reported = 140;
     view.rerender(draw());
     expect(card.parentElement?.style.top).toBe("180px");
+    expect({ block: read.has(block), container: read.has(container) }).toEqual({
+      block: false,
+      container: false,
+    });
   } finally {
     view.unmount();
     rect.mockRestore();
@@ -948,11 +798,15 @@ const SHAPED = [
 /** A refusal of a read, as Dispatch answers one it cannot serve now. */
 const REFUSED = new ApiError(503, { code: "UNAVAILABLE", error: "the read is refused" });
 
-/** Where the spec's blocks stand in the document, which the cards below are placed by. */
-const PLACED: ReadonlyMap<string, MarkPlacement> = new Map([
-  ["p-plan", { pos: 5, top: 120 }],
-  ["p-test", { pos: 9, top: 400 }],
-]);
+/** Where the spec's blocks stand in the document, measured from the editor's box
+ *  (`PlacementMap.root`), which the cards below are placed by. */
+const PLACED: PlacementMap = Object.assign(
+  new Map([
+    ["p-plan", { pos: 5, top: 120 }],
+    ["p-test", { pos: 9, top: 400 }],
+  ]),
+  { root: document.createElement("div") }
+);
 
 /** A tie to a statement by its address alone, as the bare decisions read has it, so the words of
  *  the statement come from the read of the statements' names alone. */

@@ -17,7 +17,6 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
@@ -173,15 +172,6 @@ export const DecisionCard = memo(function DecisionCard({
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
 
-/** A decision's block, or null where it is not drawn. Its card is placed by that block, or,
- *  where folds hide it, by the block's outermost ancestor-or-self that a fold hides (`foldAnchor`,
- *  in `useCardStack`), so that no box read lays out what a fold hides. */
-function decisionElementFor(item: DecisionMarginItem): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(item.blockId)}"]`
-  );
-}
-
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
  * document, below the card before it where two would overlap, as the anchored comments are
@@ -214,16 +204,12 @@ export function DecisionList({
 }): ReactNode {
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
-  // A card wants its block's height in the document; one whose block a fold hides wants its
-  // fold's place, and one whose block has no placement yet stacks below the card before it.
+  // A card wants its block's height in the document, as the editor reports it: the fold's place
+  // for one whose block a fold hides (`readPlacements`). One whose block has no placement yet
+  // stacks below the card before it.
   const placementOf = (item: DecisionMarginItem) =>
     reportedPlacement(blockPlacements, item.blockId);
-  const { cardRef, height, region, topOf } = useCardStack(
-    decisions,
-    decisionKey,
-    placementOf,
-    decisionElementFor
-  );
+  const { cardRef, height, region, topOf } = useCardStack(decisions, decisionKey, placementOf);
   const select = useRef(onSelect);
   useLayoutEffect(() => {
     select.current = onSelect;

@@ -2,7 +2,6 @@ import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { type ReportedPlacement, reportedPlacement, useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -67,24 +66,6 @@ function placementFor(
   return reportedPlacement(markPlacements, thread.anchor.mark_id);
 }
 
-/** A thread's mark, or its block for one whose mark is gone, or null where it has none or it is
- *  not drawn. Its card is placed by that element, or, where folds hide it, by the element's
- *  outermost ancestor-or-self that a fold hides (`foldAnchor`, in `useCardStack`), so that no box
- *  read lays out what a fold hides. */
-function anchorElementFor(thread: Thread): HTMLElement | null {
-  if (thread.anchor === null) {
-    return null;
-  }
-  if (thread.anchor.orphaned) {
-    return typeof thread.anchor.block_id === "string"
-      ? document.querySelector<HTMLElement>(
-          `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(thread.anchor.block_id)}"]`
-        )
-      : null;
-  }
-  return document.querySelector<HTMLElement>(`[data-id="${CSS.escape(thread.anchor.mark_id)}"]`);
-}
-
 /** A thread's key in the anchored region's stack (`useCardStack`). */
 const threadKey = (thread: Thread): string => thread.key;
 
@@ -131,15 +112,11 @@ export function ThreadList({
     [threads]
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
-  // gone; one whose mark or block a fold hides wants its fold's place, and one whose placement
-  // has not been measured yet stacks below the card before it.
+  // gone, as the editor reports it: the fold's place for one whose mark or block a fold hides
+  // (`readPlacements`). One whose placement has not been measured yet stacks below the card
+  // before it.
   const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
-  const { cardRef, height, region, topOf } = useCardStack(
-    anchored,
-    threadKey,
-    placementOf,
-    anchorElementFor
-  );
+  const { cardRef, height, region, topOf } = useCardStack(anchored, threadKey, placementOf);
   // Placement can change which item a handler should act on, not what a card draws.
   // Keep the card's callbacks stable while dispatching to the list's committed handlers.
   const actions = useRef({ onAction, onEdit, onRetryAction, onSelect, onToggle });

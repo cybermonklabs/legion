@@ -1,8 +1,6 @@
-import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { EDITOR_SELECTOR } from "../doc/editor-attributes";
 import type { MarkPlacement, PlacementMap } from "./useMarginItems";
 
 /** The room between two cards one region of the margin stacks, in pixels. */
@@ -45,25 +43,19 @@ export interface CardStack {
  *  was read from names (`PlacementMap.root`), which a live editor's published map does. */
 export interface ReportedPlacement {
   readonly placement: MarkPlacement;
-  readonly root: HTMLElement | undefined;
+  readonly root: HTMLElement;
 }
 
-/** What `placements` reports for `id`, with the box the report is measured from. */
+/** What `placements` reports for `id`, with the box the report is measured from, and nothing from
+ *  a map that names no box, such as the empty one the margin holds before a document reports. */
 export function reportedPlacement(
   placements: PlacementMap,
   id: string
 ): ReportedPlacement | undefined {
+  const { root } = placements;
+  if (root === undefined) return undefined;
   const placement = placements.get(id);
-  return placement === undefined ? undefined : { placement, root: placements.root };
-}
-
-/** A drawn anchor's offset inside its editor, independent of the editor and margin origins. */
-interface MeasuredAnchor {
-  element: Element;
-  editor: HTMLElement;
-  offset: number;
-  pos: number;
-  top: number;
+  return placement === undefined ? undefined : { placement, root };
 }
 
 /**
@@ -73,22 +65,11 @@ interface MeasuredAnchor {
  * before it.
  *
  * A placement pass runs after every commit, and while the region is drawn it reads the region's
- * current origin. A report that names the box it was measured from (`ReportedPlacement.root`: a
- * live editor publishes each placement from its snapshot, local to its own box) wants its `top`
- * plus that box's current top. The pass reads each such box once and reads no anchor, so moving
- * the editor or the region still moves the card and no card costs a read of its own.
- *
- * A report that names no box is placed by the element `elementOf` gives it, or, where folds hide
- * that element, by the element's outermost ancestor-or-self that a fold hides (`foldAnchor`),
- * so that no box read lays out what a fold hides. One whose anchor is not drawn wants the
- * report's own `top`. An anchor drawn inside a document editor, the element that places its
- * card, is read again only when that element, its editor or its reported `pos`/`top` changes;
- * a fold that closes or opens over a strict ancestor of the card's element changes the element
- * that places it, and one that closes or opens over the element itself moves its reported
- * `top`, so its box is read again in either case. Otherwise the pass keeps its offset inside
- * the editor and adds the editor's current top, so moving the editor or the region still moves
- * the card. The offset is kept so that a remote character reads at most one block box for each
- * card (R3).
+ * current origin. Each report names the box it was measured from (`ReportedPlacement.root`: a
+ * live editor publishes each placement from its snapshot, local to its own box), and its card
+ * wants the report's `top` plus that box's current top. The pass reads each such box once and
+ * reads no anchor, so moving the editor or the region still moves the card and no card costs a
+ * read of its own.
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
@@ -102,14 +83,12 @@ interface MeasuredAnchor {
 export function useCardStack<Card>(
   cards: readonly Card[],
   keyOf: (card: Card) => string,
-  placementOf: (card: Card) => ReportedPlacement | undefined,
-  elementOf: (card: Card) => HTMLElement | null
+  placementOf: (card: Card) => ReportedPlacement | undefined
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const heights = useRef(new Map<string, number>());
   const wanted = useRef(new Map<string, number | undefined>());
-  const anchors = useRef(new Map<string, MeasuredAnchor>());
   const observer = useRef<ResizeObserver | null>(null);
   const refs = useRef(new Map<string, (element: HTMLDivElement | null) => void>());
   const [tops, setTops] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -133,12 +112,10 @@ export function useCardStack<Card>(
   }, []);
   useLayoutEffect(() => {
     const next = new Map<string, number | undefined>();
-    const nextAnchors = new Map<string, MeasuredAnchor>();
     let changed = false;
     if (region.current !== null) {
       const origin = regionOrigin(region.current);
-      // The top of each box a report is measured from, or a drawn anchor stands in: one read
-      // of each a pass.
+      // The top of each box a report is measured from: one read of each a pass.
       const boxTops = new Map<HTMLElement, number>();
       const boxTop = (box: HTMLElement): number => {
         let top = boxTops.get(box);
@@ -148,41 +125,15 @@ export function useCardStack<Card>(
         }
         return top;
       };
-      const wantOf = (card: Card, key: string): number | undefined => {
-        const reported = placementOf(card);
-        if (reported === undefined) return undefined;
-        const { placement, root } = reported;
-        if (root !== undefined) return placement.top + boxTop(root) - origin;
-        const drawn = elementOf(card);
-        if (drawn === null) return placement.top;
-        const element = foldAnchor(drawn);
-        const editor = element.closest<HTMLElement>(EDITOR_SELECTOR);
-        if (editor === null) return element.getBoundingClientRect().top - origin;
-        const editorTop = boxTop(editor);
-        let anchor = anchors.current.get(key);
-        if (
-          anchor === undefined ||
-          anchor.element !== element ||
-          anchor.editor !== editor ||
-          anchor.pos !== placement.pos ||
-          anchor.top !== placement.top
-        ) {
-          anchor = {
-            element,
-            editor,
-            offset: element.getBoundingClientRect().top - editorTop,
-            pos: placement.pos,
-            top: placement.top,
-          };
-        }
-        nextAnchors.set(key, anchor);
-        return anchor.offset + editorTop - origin;
-      };
       const keys = wanted.current.keys();
       changed = wanted.current.size !== cards.length;
       for (const card of cards) {
         const key = keyOf(card);
-        const want = wantOf(card, key);
+        const reported = placementOf(card);
+        const want =
+          reported === undefined
+            ? undefined
+            : reported.placement.top + boxTop(reported.root) - origin;
         next.set(key, want);
         if (keys.next().value !== key || wanted.current.get(key) !== want) changed = true;
         const box = boxes.current.get(key);
@@ -193,7 +144,6 @@ export function useCardStack<Card>(
       }
     }
     wanted.current = next;
-    anchors.current = nextAnchors;
     if (changed) stack();
     for (const key of refs.current.keys()) {
       if (!wanted.current.has(key)) refs.current.delete(key);
