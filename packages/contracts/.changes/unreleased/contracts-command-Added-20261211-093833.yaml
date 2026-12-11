@@ -8,6 +8,10 @@ body: |-
   9007199254740991.
   The copy inventory keeps seven structural matches for the shared-case fixture-input wrapper,
   whose body is a Thing payload rather than a Dispatch message, comment or wording string.
+  The fixture-text storage helper of the R44 row 10a comparison test moved unchanged from
+  `packages/pi-legion/src/sameoutput` to `packages/pi-legion/src/comparisondata`, so each
+  declaration under that `sameoutput` directory is an old copy its `rows.json` names or the
+  comparison test.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

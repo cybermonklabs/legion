@@ -2,8 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import fc from "fast-check";
+import {
+  type FixtureText,
+  joinFixtureParts,
+  storeFixtureText,
+} from "../comparisondata/fixture-text";
 import { CREDENTIAL_RULES, cleanDetail } from "./clean-detail";
-import { type FixtureText, joinFixtureParts, storeFixtureText } from "./fixture-text";
 
 /**
  * R44, row 10a of `rows.json`: the plugin's old cleaner (`clean-detail.ts`) beside its replacement,
