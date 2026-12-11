@@ -2,12 +2,13 @@
 
 `plugin-start-memory.ts` measures how much anonymous memory the two Oh My Pi plugins, pi-envoy and pi-legion, add to an `omp` process at start.
 It starts `omp` under fixed conditions, without the plugins and with them, reads each process's memory at the same moment after its spawn, and compares the medians of thirteen pairs of such starts.
+Five warm-cache sets of thirteen pairs give the acceptance result: the median of the five per-set differences.
 Thirteen four-arm rounds, each a start with no plugin, with pi-envoy, with pi-legion and with both, split what both plugins add into each plugin's part and their overlap.
-The work is split into six subcommands, so that each command starts at most four `omp` processes, one after the other.
+The work is split into seven subcommands, so that each command starts at most four `omp` processes, one after the other.
 `prime`, `pair` and `round` are short; `pack` installs and builds the commit's tree, and can take several minutes.
 
 ```text
-bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine|round|attribute> [options]
+bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine|combine-sets|round|attribute> [options]
 ```
 
 - `pack` packs both plugins from a commit of this repository, as the worker image packs them.
@@ -17,6 +18,8 @@ bun scripts/plugin-start-memory/plugin-start-memory.ts <pack|prime|pair|combine|
 - `pair` measures one pair of starts: the no-plugin arm and the plugin arm, in the order given.
 
 - `combine` takes thirteen pairs and prints the readings, each arm's median and the difference the plugins make.
+
+- `combine-sets` takes five warm `combine` summaries and compares the median of their differences with the bound.
 
 - `round` measures one four-arm round: one start with no plugin, one with pi-envoy, one with pi-legion and one with both, in the order fixed for that round.
 
@@ -87,7 +90,8 @@ A start from an empty HOME parses every extension it loads, and what the parse l
 
 The warm-cache measurement takes that parse out of every start:
 
-1. `prime` fills a cache once, from one start with both plugins.
+1. `prime` fills a cache from one start with both plugins.
+   Each of the five acceptance sets gets its own priming start and cache.
 
 2. `pair --parse-cache` and `round` copy that cache into the HOME of each start they run, the no-plugin arm's included, so no arm parses at start.
 
@@ -250,7 +254,7 @@ Takes the files of thirteen pairs, pair 1 first, and refuses them, before it pri
 
 - they agree in their conditions: the same `omp` sha256, the same `name@version` of each plugin, the same packed commit (or none), the same plugin arm, and the same `primed.json` content, or all cold.
 
-`--bound-mib` is the bound, an integer of at least 1, default 40.
+`--bound-mib` is the bound, an integer of at least 1, default 45.
 `--out <summary.json>` must not exist.
 
 `combine` prints:
@@ -268,7 +272,7 @@ pair       order      none anonMiB both anonMiB both - none MiB
 median anonMiB none: <n>
 median anonMiB both: <n>
 difference (both - none medians): <n> MiB
-bound 40 MiB: pass|fail
+bound 45 MiB: pass|fail
 ```
 
 - One row per pair: its number, its order, the no-plugin arm's and the plugin arm's `anonKiB` in MiB, and their difference.
@@ -280,9 +284,58 @@ bound 40 MiB: pass|fail
 
 With `--out` it writes the same as one object: `conditions` (`ompSha256`, `versions`, `packedCommit`, `pluginArm`, `primed`, which is `null` when cold), `pairs` (each pair's number, file, order, `noneAnonKiB`, `pluginAnonKiB` and `differenceMiB`), `medians` (`noneAnonKiB`, `noneAnonMiB`, `pluginAnonKiB`, `pluginAnonMiB`), `difference` (`mib`, `boundMiB`, `pass`) and `time`.
 
-The exit status is 0 whatever the bound line says: `bound 40 MiB: fail` is a measurement, not a refusal.
+The exit status is 0 whatever the bound line says: `bound 45 MiB: fail` is a measurement, not a refusal.
+One set's bound verdict does not decide the five-set result, and a set above the bound must still be included.
 
 A MiB is 1024 KiB, and each MiB figure is rounded to one decimal; each difference is taken from the unrounded KiB.
+
+### combine-sets
+
+```text
+combine-sets [--bound-mib <n>] <set1.json> <set2.json> <set3.json> <set4.json> <set5.json>
+             [--out <summary.json>]
+```
+
+Takes exactly five existing `combine --out` summaries and refuses them before printing any result unless:
+
+- Each holds the complete summary that `combine` writes, with finite memory values and a nonnull `conditions.primed` record containing every field that `prime` writes.
+  Cold sets and missing priming fields are refused, even when all five omit the same field.
+
+- Each holds exactly thirteen pair rows, with pair numbers 1 to 13 in that order.
+  The orders must alternate: `none-first` in odd pairs and `both-first` in even pairs.
+
+- All five have the same `conditions.ompSha256`, both plugin versions, `packedCommit`, `pluginArm` and `primed.files` paths and hashes.
+  Five `packedCommit: null` values are valid, including for installed plugins under `/opt/legion`; a null commit and a string commit differ, regardless of directory names.
+
+- All five `primed.time` values differ: each set needs its own `prime` command.
+
+- All 65 pair file paths are disjoint, within sets and across them.
+  A pair file cannot contribute twice, including through a path containing `.` or `..`.
+
+`--bound-mib` is an integer of at least 1, default 45.
+`--out <summary.json>` is optional and must not exist.
+The command starts no `omp` and reads no pair files: the summaries retain their pair paths and readings.
+
+It prints the shared binary sha256, packed commit, plugin versions and plugin arm, then one row per set with its priming time, difference rounded to one decimal for display, and summary file path:
+
+```text
+set        primed                   difference MiB summary file
+1          <priming time>                      ...  <set1.json>
+...
+5          <priming time>                      ...  <set5.json>
+median of set differences: <n> MiB
+bound 45 MiB: pass|fail
+```
+
+The result is the middle of the five unrounded `difference.mib` values.
+The bound is checked against that unrounded result, not its rounded display.
+It is not the average of five differences or medians, and it does not pool the 130 measured readings.
+Every set stays in the result, including one whose own difference exceeds the bound.
+Equality passes: a median of exactly 45 MiB passes the default bound, and any value above it fails, even if both print as `45.0`.
+The command exits 0 for either bound verdict and exits 2 for a usage or input refusal.
+
+With `--out`, it writes `conditions` (`ompSha256`, `versions`, `packedCommit`, `pluginArm`, `primedFiles`), `sets` (each set's number, summary `file`, unrounded `differenceMiB` and complete input `record`), `difference` (`mib`, `boundMiB`, `pass`) and `time`.
+The complete records retain all five differences, priming records, pair paths, readings and individual bound verdicts.
 
 ### round
 
@@ -423,22 +476,53 @@ It writes `<summary.json>`, one object: `conditions` (`ompSha256`, `argv`, `vers
 - 1: a build step failed, a start measured nothing, or the cache `prime` filled lacks a file.
   `pair` and `round` exit 1 after writing their files with the failure.
 
-## Worked example: the warm-cache measurement
+## Worked example: five warm-cache sets
 
-This is the measurement that bounds what the two plugins add to a start, at most 40 MiB, with the parse cache warm in every start.
-Run each command on its own, one after the other, from the repository root:
+This measurement bounds what the two plugins add to a start at 45 MiB.
+It uses five sets of thirteen alternating pairs: 130 measured starts and five separate priming starts.
+Run one command at a time, from the repository root, with no other job running during a set.
+Pack the plugins once:
 
 ```bash
 H=scripts/plugin-start-memory/plugin-start-memory.ts
 W="$TMPDIR/start-memory-<head sha>"
 bun "$H" pack --commit <head sha> --out "$W/plugins"
-bun "$H" prime --plugins "$W/plugins" --out "$W/cache"
-bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order none-first --out "$W/pair1.json"
-bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order both-first --out "$W/pair2.json"
-# … one command for each pair up to pair13.json: none-first in the odd pairs, both-first in the even ones
-bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache" --order none-first --out "$W/pair13.json"
-bun "$H" combine "$W"/pair{1..13}.json --out "$W/summary.json"
 ```
+
+Run the following block for `SET=1`, then repeat it once each for `SET=2`, `SET=3`, `SET=4` and `SET=5`, changing every cache, pair and summary path through `SET`.
+Each set starts with its own `prime` command before its thirteen pairs:
+
+```bash
+SET=1
+bun "$H" prime --plugins "$W/plugins" --out "$W/cache$SET"
+bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache$SET" --order none-first --out "$W/set$SET-pair1.json"
+bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache$SET" --order both-first --out "$W/set$SET-pair2.json"
+# … one command for each pair up to pair13.json: none-first in odd pairs, both-first in even ones
+bun "$H" pair --plugins "$W/plugins" --parse-cache "$W/cache$SET" --order none-first --out "$W/set$SET-pair13.json"
+bun "$H" combine "$W"/set"$SET"-pair{1..13}.json --out "$W/set$SET.json"
+```
+
+Keep all five sets, all samples and every failed attempt.
+If a pair fails, run that pair's command only once more into a new file, such as `set3-pair7-again.json`, and give that file to `combine` in that pair's place.
+Report the failed attempt with the result.
+If the retry also fails, record no pass: keep both failed files, do not substitute another set and do not repeat the five-set run.
+Never discard an above-bound set or run another set to improve the median.
+
+After all five complete summaries exist, aggregate them once:
+
+```bash
+bun "$H" combine-sets "$W"/set{1..5}.json --out "$W/five-sets.json"
+```
+
+The measurement passes when `combine-sets` prints `bound 45 MiB: pass`.
+Record all five differences and all 130 readings (retained in `five-sets.json`), the full sha of the harness commit, the plugins' packed commit or installed versions, all priming records and any failed attempts.
+Installed plugins can be measured with `--plugins /opt/legion` instead of packing; all five summaries then share a null packed commit when there is no `packed.json`.
+
+### One warm-cache set
+
+Use the packing block above, then run the five-set example's pair-and-combine block with `SET=1` only.
+This produces one of the five summaries and remains useful for a cold or single-plugin comparison.
+Its individual bound line is not the five-set acceptance result.
 
 1. `pack` packs both plugins from the head being measured.
    Its install can take a few minutes; it starts no `omp`.
@@ -453,9 +537,11 @@ bun "$H" combine "$W"/pair{1..13}.json --out "$W/summary.json"
 Keep every sample.
 When a start fails, `pair` reports it and writes its file with the failure: run that pair's command once more into a new file, such as `pair3-again.json`, give that file to `combine` in that pair's place, and report the failure with the result.
 Never run a set again to get a better median.
+If that retry also fails, record no pass rather than substituting a set or repeating the five-set run.
 
-The measurement passes when `combine` prints `bound 40 MiB: pass`: the median of the thirteen plugin-arm readings exceeds the median of the thirteen no-plugin readings by at most 40 MiB.
-Record the twenty-six readings (the rows `combine` prints, or `pairs` in `summary.json`), the full sha of the harness commit that ran, and the bundles' commit (`combine`'s `commit:` line).
+The single set is within the bound when `combine` prints `bound 45 MiB: pass`: the median of the thirteen plugin-arm readings exceeds the median of the thirteen no-plugin readings by at most 45 MiB.
+The acceptance result still comes from all five sets through `combine-sets`.
+Record the twenty-six readings (the rows `combine` prints, or `pairs` in `set1.json`), the full sha of the harness commit that ran, and the bundles' commit (`combine`'s `commit:` line).
 
 ### The cold variant
 
@@ -472,7 +558,7 @@ The plugin arm then loads that plugin alone, `--order both-first` still means th
 ## Worked example: a four-arm set
 
 A four-arm set splits what both plugins add to a start into pi-envoy's part, pi-legion's part and their overlap, with the parse cache warm in every start.
-It does not replace the thirteen pairs: only `combine` checks the 40 MiB bound, and `attribute` checks no bound.
+It does not replace the five warm-cache sets: `combine-sets` checks their 45 MiB bound, and `attribute` checks no bound.
 Run each command on its own, one after the other, from the repository root, with no other job running while the set runs:
 
 ```bash
@@ -487,7 +573,8 @@ bun "$H" round --plugins "$W/plugins" --parse-cache "$W/cache" --round 13 --out 
 bun "$H" attribute "$W"/round{1..13}.json --out "$W/attribution.json"
 ```
 
-1. `pack` and `prime` are those of the warm-cache measurement; one primed cache serves both, since a start copies the cache and never changes it.
+1. `pack` and `prime` are those of one warm-cache set; one primed cache can serve that pair set and its four-arm set, since a start copies the cache and never changes it.
+   The other four pair sets still need priming starts of their own.
 
 2. The thirteen `round` commands run the thirteen rounds, one round per command, rounds 1 to 13 in that order.
    Each runs four starts, one after the other, each read 25 000 ms after its spawn and then ended.

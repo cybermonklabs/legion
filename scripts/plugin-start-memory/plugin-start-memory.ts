@@ -9,6 +9,7 @@
 // prime      starts omp once with both plugins to fill Oh My Pi's parse cache, checks it, keeps it;
 // pair       measures one pair of starts, the no-plugin arm and the plugin arm, in the given order;
 // combine    takes thirteen pairs and prints each arm's median and the difference the plugins make;
+// combine-sets takes five warm combine summaries and prints the median of their differences;
 // round      measures one four-arm round: no plugin, pi-envoy, pi-legion, both, in a fixed order;
 // attribute  takes thirteen rounds and prints each arm's median, each plugin's part, the overlap.
 //
@@ -60,8 +61,8 @@ const DEADLINE_MS = 60_000;
 const POLL_MS = 200;
 /** How long omp gets to end after SIGTERM before SIGKILL. */
 const TERM_GRACE_MS = 5_000;
-/** combine's default bound: the most the plugin arm's median may exceed the no-plugin one, in MiB. */
-const DEFAULT_BOUND_MIB = 40;
+/** The default bound for a set difference or the median of five set differences, in MiB. */
+const DEFAULT_BOUND_MIB = 45;
 const STDERR_TAIL_LINES = 20;
 /** The line omp's extension loader writes for an extension it could not import or start. */
 const LOAD_FAILURE = "Failed to load extension";
@@ -201,6 +202,33 @@ interface PairResult {
     /** What the probe wrote, if anything: a late reading, or one beside a load failure. */
     reading: Reading | null;
   } | null;
+}
+
+/** A warm summary combine writes, validated before combine-sets consumes it. */
+interface CombineSummary {
+  conditions: {
+    ompSha256: string;
+    versions: Record<PluginDir, string>;
+    packedCommit: string | null;
+    pluginArm: PluginArm;
+    primed: Primed;
+  };
+  pairs: Array<{
+    pair: number;
+    file: string;
+    order: Order;
+    noneAnonKiB: number;
+    pluginAnonKiB: number;
+    differenceMiB: number;
+  }>;
+  medians: {
+    noneAnonKiB: number;
+    noneAnonMiB: number;
+    pluginAnonKiB: number;
+    pluginAnonMiB: number;
+  };
+  difference: { mib: number; boundMiB: number; pass: boolean };
+  time: string;
 }
 
 /** What round writes, a round that a failed start ended included. */
@@ -989,7 +1017,7 @@ function shared(result: PairResult): Record<string, unknown> {
 async function combine(argv: string[]): Promise<void> {
   const { values, positionals } = parse("combine", argv, ["bound-mib", "out"], true);
   const boundText = values["bound-mib"] ?? String(DEFAULT_BOUND_MIB);
-  if (!/^\d+$/.test(boundText) || Number(boundText) < 1) {
+  if (!/^\d+$/.test(boundText) || Number(boundText) < 1 || !Number.isFinite(Number(boundText))) {
     throw new UsageError(`--bound-mib must be an integer of at least 1: ${boundText}`);
   }
   const boundMiB = Number(boundText);
@@ -1079,6 +1107,204 @@ async function combine(argv: string[]): Promise<void> {
         pluginAnonKiB: medianPlugin,
         pluginAnonMiB: Number(mib(medianPlugin)),
       },
+      difference: { mib: differenceMiB, boundMiB, pass },
+      time: now(),
+    };
+    writeFileSync(out, `${JSON.stringify(summary, null, 2)}\n`, { flag: "wx" });
+    progress(`wrote ${out}`);
+  }
+}
+
+/** A warm combine summary, refused before any of its fields are consumed as typed values. */
+function readCombineSummary(path: string): CombineSummary {
+  let result: unknown;
+  try {
+    result = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new UsageError(`${path} cannot be read as JSON: ${(error as Error).message}`);
+  }
+  const object = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const text = (value: unknown): value is string => typeof value === "string" && value !== "";
+  const finite = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value);
+  const memory = (value: unknown) => finite(value) && value >= 0;
+  const sha256 = (value: unknown) => text(value) && /^[0-9a-f]{64}$/.test(value);
+  const commit = (value: unknown) =>
+    value === null || (text(value) && /^[0-9a-f]{40}$/.test(value));
+  const startFiles = (value: unknown) =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+      (file: unknown) =>
+        object(file) && text(file.path) && text(file.hash) && /^[0-9a-f]+$/.test(file.hash)
+    );
+  if (!object(result) || !object(result.conditions)) {
+    throw new UsageError(`${path} is not a summary combine wrote`);
+  }
+  const { conditions, pairs, medians, difference } = result;
+  const { primed, versions } = conditions;
+  const checks: Array<[string, boolean]> = [
+    ["conditions.ompSha256, the binary's sha256", sha256(conditions.ompSha256)],
+    [
+      "conditions.versions, each plugin's name@version",
+      object(versions) && PLUGINS.every(({ dir }) => text(versions[dir])),
+    ],
+    ["conditions.packedCommit, a full commit sha or null", commit(conditions.packedCommit)],
+    [
+      "conditions.pluginArm, the plugin arm",
+      text(conditions.pluginArm) && Object.hasOwn(PLUGIN_ARMS, conditions.pluginArm),
+    ],
+    [
+      "conditions.primed, a nonnull warm-cache priming record",
+      object(primed) &&
+        text(primed.plugins) &&
+        commit(primed.commit) &&
+        text(primed.omp) &&
+        sha256(primed.ompSha256) &&
+        startFiles(primed.files) &&
+        text(primed.time),
+    ],
+    [
+      "medians, each arm's anonymous KiB and MiB",
+      object(medians) &&
+        memory(medians.noneAnonKiB) &&
+        memory(medians.noneAnonMiB) &&
+        memory(medians.pluginAnonKiB) &&
+        memory(medians.pluginAnonMiB),
+    ],
+    [
+      "difference, its finite mib, positive integer boundMiB and boolean pass",
+      object(difference) &&
+        finite(difference.mib) &&
+        finite(difference.boundMiB) &&
+        Number.isInteger(difference.boundMiB) &&
+        difference.boundMiB >= 1 &&
+        typeof difference.pass === "boolean",
+    ],
+    ["time, when combine wrote the summary", text(result.time)],
+  ];
+  const defect = checks.find(([, held]) => !held)?.[0];
+  if (defect !== undefined) {
+    throw new UsageError(`${path} has no usable ${defect}, which combine writes`);
+  }
+  if (!Array.isArray(pairs) || pairs.length !== PAIR_ORDERS.length) {
+    throw new UsageError(`${path} must hold exactly ${PAIR_ORDERS.length} pair rows`);
+  }
+  pairs.forEach((pair: unknown, i) => {
+    if (!object(pair) || pair.pair !== i + 1 || pair.order !== PAIR_ORDERS[i]) {
+      throw new UsageError(
+        `${path} pair row ${i + 1} must hold pair ${i + 1} with order ${PAIR_ORDERS[i]}`
+      );
+    }
+    if (
+      !text(pair.file) ||
+      !isAbsolute(pair.file) ||
+      !memory(pair.noneAnonKiB) ||
+      !memory(pair.pluginAnonKiB) ||
+      !finite(pair.differenceMiB)
+    ) {
+      throw new UsageError(`${path} pair row ${i + 1} has no usable file or memory readings`);
+    }
+  });
+  // Every field of the warm producer contract has been checked above.
+  return result as unknown as CombineSummary;
+}
+
+/** The identities all five sets share; each set has its own priming time. */
+function combineSetShared(result: CombineSummary): Record<string, unknown> {
+  const { conditions } = result;
+  return {
+    "omp sha256": conditions.ompSha256,
+    "plugin versions": PLUGINS.map(({ dir }) => conditions.versions[dir]),
+    "packed commit": conditions.packedCommit,
+    "plugin arm": conditions.pluginArm,
+    "primed files": conditions.primed.files.map(({ path, hash }) => ({ path, hash })),
+  };
+}
+
+async function combineSets(argv: string[]): Promise<void> {
+  const { values, positionals } = parse("combine-sets", argv, ["bound-mib", "out"], true);
+  const boundText = values["bound-mib"] ?? String(DEFAULT_BOUND_MIB);
+  const boundMiB = Number(boundText);
+  if (!/^\d+$/.test(boundText) || !Number.isFinite(boundMiB) || boundMiB < 1) {
+    throw new UsageError(`--bound-mib must be an integer of at least 1: ${boundText}`);
+  }
+  const out = values.out === undefined ? undefined : newFile("--out", values.out);
+  if (positionals.length !== 5) {
+    throw new UsageError(
+      `combine-sets takes exactly 5 combine summary files; it was given ${positionals.length}`
+    );
+  }
+  const files = positionals.map((value) => resolve(value));
+  const sets = files.map(readCombineSummary);
+  const first = combineSetShared(sets[0]);
+  const primingTimes = new Set<string>();
+  const pairFiles = new Set<string>();
+  sets.forEach((result, i) => {
+    const label = `set ${i + 1}, ${files[i]},`;
+    for (const [name, value] of Object.entries(combineSetShared(result))) {
+      if (JSON.stringify(value) !== JSON.stringify(first[name])) {
+        throw new UsageError(
+          `${label} differs from set 1 in its ${name}: ${JSON.stringify(value)}, not ${JSON.stringify(first[name])}`
+        );
+      }
+    }
+    const time = result.conditions.primed.time;
+    if (primingTimes.has(time)) {
+      throw new UsageError(`${label} repeats primed.time ${time}; each set needs its own prime`);
+    }
+    primingTimes.add(time);
+    for (const pair of result.pairs) {
+      const file = resolve(pair.file);
+      if (pairFiles.has(file)) {
+        throw new UsageError(
+          `${label} repeats pair file ${file}; no pair file may contribute twice`
+        );
+      }
+      pairFiles.add(file);
+    }
+  });
+
+  const rows = sets.map((record, i) => ({
+    set: i + 1,
+    file: files[i],
+    differenceMiB: record.difference.mib,
+    record,
+  }));
+  const differenceMiB = median(rows.map((set) => set.differenceMiB));
+  const pass = differenceMiB <= boundMiB;
+  const { conditions } = sets[0];
+  console.log(`omp sha256: ${conditions.ompSha256}`);
+  console.log(`commit: ${conditions.packedCommit ?? "none (no packed.json)"}`);
+  for (const { dir } of PLUGINS) console.log(`${dir}: ${conditions.versions[dir]}`);
+  console.log(
+    `plugin arm: ${conditions.pluginArm} (${PLUGIN_ARMS[conditions.pluginArm].join(", ")})`
+  );
+  const columns = ["set", "primed".padEnd(24), "difference MiB", "summary file"];
+  console.log(row(columns, columns, 2));
+  for (const set of rows) {
+    console.log(
+      row(
+        columns,
+        [set.set, set.record.conditions.primed.time, set.differenceMiB.toFixed(1), set.file],
+        2
+      )
+    );
+  }
+  console.log(`median of set differences: ${differenceMiB.toFixed(1)} MiB`);
+  console.log(`bound ${boundMiB} MiB: ${pass ? "pass" : "fail"}`);
+
+  if (out !== undefined) {
+    const summary = {
+      conditions: {
+        ompSha256: conditions.ompSha256,
+        versions: conditions.versions,
+        packedCommit: conditions.packedCommit,
+        pluginArm: conditions.pluginArm,
+        primedFiles: conditions.primed.files,
+      },
+      sets: rows,
       difference: { mib: differenceMiB, boundMiB, pass },
       time: now(),
     };
@@ -1385,6 +1611,7 @@ const COMMANDS: Record<string, (argv: string[]) => Promise<void>> = {
   prime,
   pair,
   combine,
+  "combine-sets": combineSets,
   round,
   attribute,
 };

@@ -109,6 +109,8 @@ jobs:
         run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
       - name: Test the semantic line-break checker
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
+      - name: Test the plugin start memory five-set aggregator
+        run: .github/scripts/bun_test_run.py scripts-plugin-start-memory-combine-sets bun test scripts/plugin-start-memory/combine-sets.test.ts
       - name: Test the Bun pin check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-version.test.sh .github/scripts/check-bun-version.test.sh
       - name: Test the Playwright version check

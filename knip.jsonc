@@ -15,9 +15,9 @@
   "workspaces": {
     ".": {
       "entry": [
-        // bun test runs each: scripts/*.test.ts, scripts/approval-eval and scripts/dispatch in
-        // .github/workflows/ci-job-test.yaml, scripts/e2e/lib in package.json's test:e2e-lib and
-        // .github/workflows/ci-job-lint.yaml, scripts/conflicts in
+        // bun test runs each: scripts/*.test.ts, scripts/approval-eval, scripts/dispatch and
+        // scripts/plugin-start-memory in .github/workflows/ci-job-test.yaml, scripts/e2e/lib in
+        // package.json's test:e2e-lib and .github/workflows/ci-job-lint.yaml, scripts/conflicts in
         // .github/workflows/ci-job-conflicts-script.yaml, scripts/sessions in
         // .github/workflows/ci-job-sessions-script.yaml.
         "scripts/**/*.test.ts",
