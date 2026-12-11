@@ -162,9 +162,9 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	if !found || before.Session == "" {
 		t.Fatal("tester has no session after its first message")
 	}
-	storedBefore, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, tester)
-	if err != nil || !found || storedBefore.SessionAgent != "step:2:p" {
-		t.Fatalf("tester agent before its phase = %q, found %t, error %v; want step:2:p", storedBefore.SessionAgent, found, err)
+	storedBefore, found := firstMessageRecordedClaim(t, r, tester)
+	if !found || storedBefore.SessionAgent != "step:2:p" {
+		t.Fatalf("tester agent before its phase = %q, found %t; want step:2:p", storedBefore.SessionAgent, found)
 	}
 	waitFirstMessageStartSettled(t, r, issue, tester)
 	r.await("testing work in the same tester session", 3*time.Minute, func() bool {
@@ -179,9 +179,9 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	if !found || after.Session != before.Session || r.rt.current(tester).pid != pid {
 		t.Fatalf("tester changed session or process: before %s/%d, after %+v", before.Session, pid, after)
 	}
-	storedAfter, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, tester)
-	if err != nil || !found || storedAfter.SessionAgent != storedBefore.SessionAgent {
-		t.Fatalf("tester agent after its phase = %q, found %t, error %v; want %q", storedAfter.SessionAgent, found, err, storedBefore.SessionAgent)
+	storedAfter, found := firstMessageRecordedClaim(t, r, tester)
+	if !found || storedAfter.SessionAgent != storedBefore.SessionAgent {
+		t.Fatalf("tester agent after its phase = %q, found %t; want %q", storedAfter.SessionAgent, found, storedBefore.SessionAgent)
 	}
 	assertOneFirstMessageProcess(t, r, tester)
 }

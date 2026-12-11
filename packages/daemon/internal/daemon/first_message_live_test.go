@@ -20,6 +20,7 @@ import (
 	testplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -116,8 +117,8 @@ func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token)
 
 func assertNoFirstMessageClaim(t *testing.T, r *rig, token claim.Token) {
 	t.Helper()
-	if _, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token); err != nil || found {
-		t.Fatalf("claim %s before a message: found=%t error=%v, want absent", token, found, err)
+	if _, found := firstMessageRecordedClaim(t, r, token); found {
+		t.Fatalf("claim %s before a message: found, want absent", token)
 	}
 	holder, _, err := r.roleHolder(token)
 	if err != nil || holder != "" {
@@ -130,9 +131,18 @@ func assertNoFirstMessageClaim(t *testing.T, r *rig, token claim.Token) {
 
 func assertFirstMessageClaimVisible(t *testing.T, r *rig, token claim.Token) {
 	t.Helper()
-	if _, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token); err != nil || !found {
-		t.Fatalf("control: seeded claim %s: found=%t error=%v, want present", token, found, err)
+	if _, found := firstMessageRecordedClaim(t, r, token); !found {
+		t.Fatalf("control: seeded claim %s not found, want present", token)
 	}
+}
+
+func firstMessageRecordedClaim(t *testing.T, r *rig, token claim.Token) (supervise.Claim, bool) {
+	t.Helper()
+	c, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token)
+	if err != nil {
+		t.Fatalf("read claim %s: %v", token, err)
+	}
+	return c, found
 }
 
 func firstMessageAwaitBlockedStart(t *testing.T, r *rig, token claim.Token) {
