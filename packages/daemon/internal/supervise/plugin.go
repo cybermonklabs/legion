@@ -436,11 +436,10 @@ func refreshStalePlugin(m *Machine, ctx context.Context, ev Event) error {
 // contract is this daemon's: a registration landed inside the wait — the process reconnected and
 // registered current, or a relaunch of another path got there first — so there is nothing left
 // to replace. The claim has started a turn: the worker is working, and a relaunch now is exactly
-// the cut turn the whole lane is built to avoid (holdStaleRelaunch, dispatch://INFRA-2712 R2).
+// the cut turn the whole lane is built to avoid (holdStaleRelaunch).
 // Or the process has reported work of its own running since the wake parked, or the store cannot
-// read its report (holdsReplacement): the replacement would end that work. Each writes its line —
-// the first two the line the lane has always written here, the third the hold's own — and the next
-// stale-plugin pass, the turn-end retry or the report that the work has ended raises the
+// read its report (holdsReplacement): the replacement would end that work. Each writes a line, and
+// the next stale-plugin pass, the turn-end retry or the report that the work has ended raises the
 // replacement again. A claim that records no process is overturned by its contract alone: the
 // launch its wake holds lets no process go (the hold's first step, claimHold), as the retry of a
 // launch whose write failed after its let-go does.
@@ -704,11 +703,6 @@ func claimHold(c Claim) (hold RefreshHold, decided bool) {
 	return HoldNone, false
 }
 
-// reportHold is the steps of the replacement hold that read the claim's report, the rule's last
-// (ReplacementHold), for a claim the steps that read the claim alone leave to it (claimHold): a
-// read that failed holds; and the report is read against the claim's last turn's start
-// (claim.ReadSessionWork): no report, or one read before that start, holds as unreported, one that
-// names running work holds as background, and one that names none lets the replacement through.
 func reportHold(c Claim, report ActivityReport, readErr error) RefreshHold {
 	if readErr != nil {
 		return HoldReadFailed

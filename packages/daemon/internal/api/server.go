@@ -305,8 +305,10 @@ type Options struct {
 	// 500 and changes nothing else.
 	ReleaseRecords ReleaseRecordStore
 	// ClaimActivity records what a claim's session reports it is doing (store.Store), which the
-	// claim route `POST /legion/v1/claims/activity` writes. Nil answers that route 500 and
-	// changes nothing else.
+	// claim route `POST /legion/v1/claims/activity` writes for a claim the stale-caller rule does
+	// not mark (supervise.StaleRefusesCalls); the claim's machine writes a marked claim's report
+	// (supervise.RequestActivity). Nil answers an unmarked claim's report 500 and changes nothing
+	// else.
 	ClaimActivity ClaimActivityStore
 	// GateRegistrationRead is told of each register_gate call once every Dispatch read it makes
 	// is made and before its fact is applied: the issue it registers, on the route's own context

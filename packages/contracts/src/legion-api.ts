@@ -2459,11 +2459,13 @@ export type LegionSessionActivityBody = z.output<typeof LegionSessionActivity>;
 
 /** `claim.ActivityRequest`, the body of `POST /legion/v1/claims/activity`: a live role's session
  * reporting what it is doing, after each of its turns and whenever the report's content changes,
- * so the daemon can decide whether the session's pod may be released. It is authenticated by the
- * registration's secret, as `claims/ready` is, and names no generation: it decides nothing about
- * the claim, and a relaunch mints a secret of its own, so the secret is the fence. A claim with
- * no report after its last turn is never released, which is what makes a host that cannot report
- * safe. */
+ * so the daemon can decide whether the session's pod may be released and, for a claim whose
+ * plugin speaks another contract than the daemon's, whether its automatic refresh may replace the
+ * process. It is authenticated by the registration's secret, as `claims/ready` is, and names no
+ * generation: a relaunch mints a secret of its own, so the secret fences the report to its launch,
+ * and the daemon also refuses such a stale claim's report from a session the claim does not
+ * record. A claim with no report after its last turn is never released, which is what makes a host
+ * that cannot report safe. */
 export const LegionActivityRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,

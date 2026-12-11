@@ -9,7 +9,7 @@ import (
 )
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
-// whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
+// whenever the report's content changes, so the idle rule can decide whether the
 // session's pod may be released. The report is written onto the claim's row alone
 // (store.Store.PutClaimActivity), where a machine's own write never carries it and a launch's
 // write clears it, and where a report older than the one recorded is dropped rather than written.
