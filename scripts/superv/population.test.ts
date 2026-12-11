@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { populationFromRows, projectsFromRows } from './population';
+import { populationFromRows, projectsFromRows, configuredProjects } from './population';
 import { openStore } from './store';
 
 const projects = [{key:'ACME',host:'worker-one',repo:'example/app'},{key:'DEMO',host:'worker-two',repo:'example/app'}];
@@ -62,4 +62,10 @@ test('turn rows retain gated-start evidence', () => {
   db.run("INSERT INTO turns(issue,session,input_role,gated_start) VALUES('ACME-1','session','user',1)");
   expect(db.query<{input_role:string;gated_start:number},[]>("SELECT input_role,gated_start FROM turns").get()).toEqual({input_role:'user',gated_start:1});
   db.close();
+});
+
+test('does not silently omit a discovered host with no project configuration', () => {
+  const observed=[{host:'worker-one',title:null,session_id:'s1'},{host:'worker-extra',title:null,session_id:'s2'}];
+  expect(() => configuredProjects(observed,projects)).toThrow('worker-extra');
+  expect(() => configuredProjects([],projects)).toThrow('no observed hosts');
 });

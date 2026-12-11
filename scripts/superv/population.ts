@@ -23,10 +23,18 @@ export function projectsFromRows(rows: readonly SessionRow[], projects: readonly
   return projects.filter(project => present.has(project.host)).map(project => project.key).sort();
 }
 
+export function configuredProjects(rows:readonly SessionRow[],projects:readonly ProjectConfig[]):string[] {
+  if (!rows.length) throw new Error('no observed hosts returned by the transcript store');
+  const known=new Set(projects.map(project => project.host));
+  const missing=[...new Set(rows.map(row => row.host).filter(host => !known.has(host)))];
+  if (missing.length) throw new Error(`missing project configuration for host(s): ${missing.join(', ')}`);
+  return projectsFromRows(rows,projects);
+}
+
 export async function projects(retry:ReadOperation = direct): Promise<string[]> {
   const config = await readConfig();
-  const hosts = config.projects.map(project => `'${project.host}'`).join(',');
-  return projectsFromRows(await retry('projects',() => sql(`SELECT DISTINCT host, NULL AS title, '' AS session_id FROM sessions_latest WHERE host IN (${hosts})`)),config.projects);
+  const rows=await retry('projects',() => sql("SELECT DISTINCT host, NULL AS title, '' AS session_id FROM sessions_latest WHERE host LIKE 'legion-%'"));
+  return configuredProjects(rows,config.projects);
 }
 
 export async function populationFromRows(rows: readonly SessionRow[], projects: readonly ProjectConfig[], readIssue: (key: string) => Promise<DispatchIssue>): Promise<IssueRef[]> {
@@ -63,11 +71,12 @@ export async function populationFromRows(rows: readonly SessionRow[], projects: 
 export async function population(since: Date, only?:readonly string[], retry:ReadOperation = direct): Promise<IssueRef[]> {
   const config = await readConfig();
   const timestamp = since.toISOString().replace('T', ' ').replace('Z', '');
-  const hosts = config.projects.map(project => `'${project.host}'`).join(',');
+  const hosts = "host LIKE 'legion-%'";
   const expression = "extract(ifNull(title,''), '· ([A-Z][A-Z0-9]*-[0-9]+)$')";
   if (only?.some(key => !/^[A-Z][A-Z0-9]*-\d+$/.test(key))) throw new Error('invalid issue key');
-  const filter = only ? `${expression} IN (${only.map(key => `'${key}'`).join(',')})` : `${expression} IN (SELECT DISTINCT ${expression} FROM sessions_latest WHERE host IN (${hosts}) AND (started_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at IS NULL) AND ${expression} != '')`;
-  const rows = await retry('population',() => sql(`SELECT host, title, session_id FROM sessions_latest WHERE host IN (${hosts}) AND ${filter}`));
+  const filter = only ? `${expression} IN (${only.map(key => `'${key}'`).join(',')})` : `${expression} IN (SELECT DISTINCT ${expression} FROM sessions_latest WHERE ${hosts} AND (started_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at >= parseDateTime64BestEffort('${timestamp}') OR ended_at IS NULL) AND ${expression} != '')`;
+  const rows = await retry('population',() => sql(`SELECT host, title, session_id FROM sessions_latest WHERE ${hosts} AND ${filter}`));
+  configuredProjects(rows,config.projects);
   const result = await populationFromRows(rows,config.projects, async key => retry('issue',async () => JSON.parse(await command(['dispatch', 'api', '--path', `/api/v1/issues/${key}`])) as DispatchIssue));
   if (only) {
     const found = new Set(result.map(issue => issue.key));
