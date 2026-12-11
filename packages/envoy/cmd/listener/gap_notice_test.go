@@ -720,8 +720,7 @@ func TestAPassThatRejectsTheAnswersEntryRetiresItsMark(t *testing.T) {
 func TestAGainThatReadAnotherHolderEndsAnEarlierAnswersPairing(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
-	holder := &bindEvidenceHolder{}
-	rig.relays.bindings = holder
+	holder := rig.relays.bindings
 	const sessionID = "ses_gap_answer_holder"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	stored := deletedSession(t, rig, sessionID)
@@ -748,8 +747,7 @@ func TestAGainThatReadAnotherHolderEndsAnEarlierAnswersPairing(t *testing.T) {
 func TestAHolderReadBeforeAnAnswerDoesNotEndItsPairingAtBind(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
-	holder := &bindEvidenceHolder{}
-	rig.relays.bindings = holder
+	holder := rig.relays.bindings
 	acquisition := holder.acquire()
 	acquisition.read(&natsgo.ConsumerInfo{PushBound: true, Config: natsgo.ConsumerConfig{DeliverSubject: "another-process"}}, time.Now(), "")
 	const sessionID = "ses_gap_answer_after_holder_read"

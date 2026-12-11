@@ -368,10 +368,12 @@ type sessionRelays struct {
 	listRefusedLogged bool
 	// bindings is the listener's holder of its binds' evidence, which every successful bind
 	// publishes into before it calls setOwned(true); nil, which judges no binding move, for a relay
-	// a test gives the binding by setOwned alone. log writes the relay log records (relay_log.go),
-	// nil for none. main sets both before the first setOwned(true), and they are read-only after.
+	// a test gives the binding by setOwned alone. startSessionRelays sets this pointer before
+	// registering session-cache callbacks, and no caller replaces it.
 	bindings *bindEvidenceHolder
-	log      *relayLog
+	// log writes the relay log records (relay_log.go), nil for none. main sets it before the first
+	// setOwned(true), and it is read-only after.
+	log *relayLog
 	// moves is each session's machine mark (relayMoveMarks), which a registration sets before its
 	// entry write, or a change of the session cache sets (onChange), and the relay's first start
 	// takes; the registrations reach it through the delivery (sessionDelivery.moves).
@@ -838,6 +840,8 @@ const relayEdgeInFlight = 16
 
 // startSessionRelays starts the relay of delivery's session consumers and makes it delivery's
 // relay (sessionDelivery.relay). It relays nothing until setOwned(true).
+// bindings is the final holder of the listener's bind evidence, nil for a test that keeps none.
+// It is set before session-cache callbacks are registered and never replaced after that.
 //
 // An edge listener's relay (cfg.edge set) takes its receipts under its own machine's receipt
 // family (natsgrant.EdgeRelayReplyPrefix) and a nuid of its own rather than under a reply inbox:
@@ -847,7 +851,7 @@ const relayEdgeInFlight = 16
 // publishes the client's receipt on the owner's subject, which the owner alone reads. Its
 // consumers hold at most relayEdgeInFlight frames in flight; it is started before /v1 opens, so
 // before any consumer is created.
-func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig) (*sessionRelays, error) {
+func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig, bindings *bindEvidenceHolder) (*sessionRelays, error) {
 	inbox := delivery.consumers.NewInbox()
 	if cfg.edge != nil {
 		inbox = natsgrant.EdgeRelayReplyPrefix(cfg.machineID) + "." + nuid.Next()
@@ -858,6 +862,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		cfg:          cfg,
 		registry:     cfg.registry,
 		sessions:     cfg.sessions,
+		bindings:     bindings,
 		machineID:    cfg.machineID,
 		logger:       cfg.logger,
 		inbox:        inbox,

@@ -350,8 +350,8 @@ func relayCauseRecords(t *testing.T) {
 	rig := newOutcomeRig(t)
 	log, lines := withRelayLog(t, rig)
 	client := rig.harness.client
-	holder := &bindEvidenceHolder{log: log}
-	rig.relays.bindings = holder
+	holder := rig.relays.bindings
+	holder.log = log
 
 	// A gain: a session registered before the binding is held, with a consumer older than the
 	// process's start, starts with the gain's bind, its judgment's inputs and its counted move.
@@ -826,8 +826,8 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	rig := newOutcomeRig(t)
 	log, lines := withRelayLog(t, rig)
 	client := rig.harness.client
-	holder := &bindEvidenceHolder{log: log}
-	rig.relays.bindings = holder
+	holder := rig.relays.bindings
+	holder.log = log
 	const sessionID = "ses_log_gain_start_held"
 	startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
@@ -916,8 +916,8 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	if rig.relays.registrations != nil || rig.deps.consumers.registrations != nil {
 		t.Fatal("disabled relay logging keeps start-cause registration tracking")
 	}
-	holder := &bindEvidenceHolder{log: log}
-	rig.relays.bindings = holder
+	holder := rig.relays.bindings
+	holder.log = log
 	holder.started(serverNow(t, rig.harness.client))
 	holder.acquire().bound("own-deliver-subject")
 	rig.relays.setOwned(true)

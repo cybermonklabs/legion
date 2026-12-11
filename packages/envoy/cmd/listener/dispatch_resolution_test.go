@@ -301,7 +301,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	// start.
 	delivery.clock = d.clock
 	config.consumerGrant.set(delivery.holdsConsumerGrant)
-	relays, err := startSessionRelays(delivery, config)
+	relays, err := startSessionRelays(delivery, config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

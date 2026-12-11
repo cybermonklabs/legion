@@ -210,7 +210,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	registerV1Routes(rig.mux, rig.deps, cfg.machineID, cfg.logger)
 	rig.away = http.NewServeMux()
 	registerV1Routes(rig.away, rig.deps, "gone-machine", cfg.logger)
-	relays, err := startSessionRelays(delivery, *cfg)
+	relays, err := startSessionRelays(delivery, *cfg, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

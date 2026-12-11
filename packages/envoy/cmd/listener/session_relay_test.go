@@ -146,11 +146,13 @@ func relayRigOver(t *testing.T, rig *sessionConsumerRig, url string, first, max 
 }
 
 // startUnownedRelayRig starts the relay manager for a rig without giving it the durable binding.
+// Its binding-evidence holder is fixed at construction; a row can publish evidence into it before
+// giving the rig the binding.
 func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edge *edgeGrant) *relayRig {
 	t.Helper()
 	config := rig.harness.config
 	config.edge = edge
-	relays, err := startSessionRelays(rig.deps.consumers, config)
+	relays, err := startSessionRelays(rig.deps.consumers, config, &bindEvidenceHolder{})
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

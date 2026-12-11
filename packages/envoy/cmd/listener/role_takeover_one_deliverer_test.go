@@ -74,7 +74,7 @@ func newDelivererRig(t *testing.T) *delivererRig {
 	// relays take their copy of it.
 	holdRouteBounds(consumers.deps)
 	holdRigDeliveryBounds(t, consumers)
-	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
+	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -804,7 +804,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	b.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(b, delivery)
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
-	relays, err := startSessionRelays(delivery, cfg)
+	relays, err := startSessionRelays(delivery, cfg, nil)
 	if err != nil {
 		b.Fatalf("start the session relays: %v", err)
 	}
