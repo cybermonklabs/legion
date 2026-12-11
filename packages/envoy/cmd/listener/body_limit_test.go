@@ -59,7 +59,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
 	registry, sessions := openRouteTestRegistries(t, client)
 	ctx := testwait.Context(t)
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(ctx, client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, handoffRegistryOptions(t)...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -153,16 +153,6 @@ func v1Request(method, target, body string) *http.Request {
 	return request
 }
 
-// marshalled is value as JSON.
-func marshalled(t *testing.T, value any) string {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode %v: %v", value, err)
-	}
-	return string(encoded)
-}
-
 // bodyLimitRow is one route that reads a request body. build returns the route's request with a
 // body of exactly size bytes that the route serves today, naming a session, role, event or
 // delivery no earlier request named, and does first whatever the request needs, such as the
@@ -229,7 +219,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	realTitle := strings.Repeat("t", 66)
 	realDir := "/" + strings.Repeat("d", 85)
 	registration := func(t *testing.T, id string, topics []string, title, dir string) string {
-		return marshalled(t, map[string]any{
+		return payloadJSON(t, map[string]any{
 			"session_id":         id,
 			"dir":                dir,
 			"title":              title,
@@ -259,7 +249,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	// The largest Legion agent entry the registry takes: a 128-byte session id and a 1,024-byte
 	// title (legionagents' maxSessionIDBytes and maxTitleBytes).
 	largestEntry := func(id string) string {
-		return marshalled(t, map[string]string{
+		return payloadJSON(t, map[string]string{
 			"session_id": id, "legion_project": "infra", "issue": "INFRA-3589", "role": "tester",
 			"role_token": "legion-infra-infra-3589-tester", "title": strings.Repeat("T", 1024),
 			"harness": "omp", "started_at": started,
@@ -286,27 +276,27 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			name: "send", path: "/v1/messages/send", limit: v1BodyLimit, record: "listener send",
 			registerSendTarget: true,
 			build: func(t *testing.T, _ *bodyLimitRig, size int) *http.Request {
-				return v1Request(http.MethodPost, "/v1/messages/send", padded(t, marshalled(t, map[string]any{
+				return v1Request(http.MethodPost, "/v1/messages/send", padded(t, payloadJSON(t, map[string]any{
 					"target_session": sendTarget, "source": "agent", "message": "a send of its size",
 				}), size))
 			},
 			real: func(t *testing.T, _ *bodyLimitRig) *http.Request {
 				body := maps.Clone(realMessage)
 				body["target_session"] = sendTarget
-				return v1Request(http.MethodPost, "/v1/messages/send", marshalled(t, body))
+				return v1Request(http.MethodPost, "/v1/messages/send", payloadJSON(t, body))
 			},
 		},
 		{
 			name: "publish", path: "/v1/messages/publish", limit: v1BodyLimit, record: "listener publish",
 			build: func(t *testing.T, _ *bodyLimitRig, size int) *http.Request {
-				return v1Request(http.MethodPost, "/v1/messages/publish", padded(t, marshalled(t, map[string]any{
+				return v1Request(http.MethodPost, "/v1/messages/publish", padded(t, payloadJSON(t, map[string]any{
 					"topic": teamTopic, "source": "agent", "message": "a publish of its size",
 				}), size))
 			},
 			real: func(t *testing.T, _ *bodyLimitRig) *http.Request {
 				body := maps.Clone(realMessage)
 				body["topic"] = teamTopic
-				return v1Request(http.MethodPost, "/v1/messages/publish", marshalled(t, body))
+				return v1Request(http.MethodPost, "/v1/messages/publish", payloadJSON(t, body))
 			},
 		},
 		{
@@ -324,14 +314,14 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
 				id := rig.next("ses_body_limit_unsubscribe")
 				subscribed(t, rig, id, registration(t, id, []string{teamTopic}, "Body limit", "/test/"+id))
-				return v1Request(http.MethodPost, "/v1/interests/unsubscribe", padded(t, marshalled(t, map[string]any{
+				return v1Request(http.MethodPost, "/v1/interests/unsubscribe", padded(t, payloadJSON(t, map[string]any{
 					"session_id": id, "topics": []string{teamTopic}, "client_instance_id": id + "-instance",
 				}), size))
 			},
 			// An unsubscribe of every topic of the largest registration.
 			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
 				subscribed(t, rig, realSubscriber, realRegistration)
-				return v1Request(http.MethodPost, "/v1/interests/unsubscribe", marshalled(t, map[string]any{
+				return v1Request(http.MethodPost, "/v1/interests/unsubscribe", payloadJSON(t, map[string]any{
 					"session_id": realSubscriber, "topics": realTopics, "client_instance_id": realSubscriber + "-instance",
 				}))
 			},
@@ -341,7 +331,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
 				id := rig.next("ses_body_limit_claimant")
 				rig.register(t, id)
-				return v1Request(http.MethodPost, "/v1/roles/set", padded(t, marshalled(t, map[string]any{
+				return v1Request(http.MethodPost, "/v1/roles/set", padded(t, payloadJSON(t, map[string]any{
 					"session_id": id, "role": rig.next("body-limit-role"),
 				}), size))
 			},
@@ -350,7 +340,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
 				id := longID(rig.next("ses_body_limit_real_claimant"))[:36]
 				rig.register(t, id)
-				return v1Request(http.MethodPost, "/v1/roles/set", marshalled(t, map[string]any{
+				return v1Request(http.MethodPost, "/v1/roles/set", payloadJSON(t, map[string]any{
 					"session_id": id, "role": fmt.Sprintf("legion-infra-infra-%d-implementer", 3589+rig.requestID), "soft": true,
 					"previous_session_id": strings.Repeat("p", 36), "client_instance_id": strings.Repeat("c", 36),
 				}))
@@ -488,7 +478,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 		t.Parallel()
 		rig := newBodyLimitRig(t)
 		rig.register(t, sendTarget)
-		small := marshalled(t, map[string]any{"target_session": sendTarget, "source": "agent", "message": "a send followed by spaces"})
+		small := payloadJSON(t, map[string]any{"target_session": sendTarget, "source": "agent", "message": "a send followed by spaces"})
 		request := v1Request(http.MethodPost, "/v1/messages/send", small+strings.Repeat(" ", v1BodyLimit))
 		// With no Content-Length the route reads the body to find its size, so the refusal is
 		// the read's past the first JSON value, not the refusal of a Content-Length past the limit.

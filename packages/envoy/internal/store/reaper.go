@@ -277,7 +277,7 @@ type RoleClaimSweep struct {
 // The one thing that moves a claim past a live holder session is the hand-back mark
 // (RoleClaim.HandedBack): a marked claim whose own renewal has lapsed is freed whatever isAlive
 // says. Nothing can move that renewal again, since no registration renews a marked claim
-// (renewRoleClaim), so the lapse is final rather than a holder briefly out of touch. The mark
+// (RenewRoleClaims), so the lapse is final rather than a holder briefly out of touch. The mark
 // is the session's own word that it gave the role up, written by a hand-back of that role's lane
 // topic that stated no process (Registry.markRoleClaimHandedBack, over a claim of that session
 // the release could not free, whether it names a process or none). Any process of the session

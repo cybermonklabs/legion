@@ -1,17 +1,24 @@
 kind: Fixed
 body: |-
-  A role claim and a claim's renewal are now stamped with the registration time the same
-  request wrote to the session's record, not with a later reading of the listener's clock.
-  `POST /v1/roles/set` stamps the claim's `claimed_at` and `renewed_at` with the `UpdatedAt` its
-  refresh of the claimant's registration wrote, and `POST /v1/interests/subscribe` stamps each
-  claim it renews with the `UpdatedAt` its session entry write stamped. A renewal never moves a
-  claim's stored `renewed_at` back, and a claim that replaces a claim of its own session keeps that
-  claim's `renewed_at` where it is later. Before, the claim's own write came a few bus round trips
-  after the registration's, so a claim stayed renewed for that long after `GET /v1/roles/<role>`
-  read its holder as lapsed. Another process that claimed the role under the holder's own session
-  id as soon as the lookup answered 404 could then be refused 409, and the role stayed with the
-  process that had stopped. Now a holder the lookup reads as lapsed is one whose claim
-  `POST /v1/roles/set` reads as no longer renewed.
+  Role claims now follow the order of their session writes, not a maximum across listener clocks.
+  Each try of `POST /v1/roles/set` refreshes registration and stamps `claimed_at` and `renewed_at`
+  with that refresh's actual `UpdatedAt`. An acknowledged grant confirms the latest registration
+  of the same nonempty process at its own revision; a later role writer wins. Success over an
+  own-process standing claim after an unanswered write instead runs a fresh read/refresh/CAS stage.
+  `POST /v1/interests/subscribe` uses its registration stamp only while claim versions captured
+  before the session write still match. Otherwise it reads the eligible claims, restamps only
+  the standing registration, and conditionally renews the whole batch, repeating with a fresh
+  stamp after a conflict for at most three fallback rounds within the existing request budget.
+  Restamping preserves other fields and never recreates a deleted registration. The successful
+  own-process stage leaves its claims at its actual session stamp, which may be numerically lower
+  on a behind or backward-stepping clock. Another process's registration, an edge-only renewal,
+  a failed or abandoned operation, or a bucket restore establishes no such completed stage.
+  Lookup is live at the exact live-window boundary W while the claim renewal check is strict;
+  the lapsed-lookup/reclaim agreement holds past W after a completed own-process stage.
+  Failed optional renewal or committed-claim confirmation records uncertainty for the grant
+  guard and warns without undoing registration or a successful claim. A refresh failure before
+  a grant commits remains a 503. Persisted JSON and deployed-client decoding are unchanged;
+  the Go API callers change together within the Envoy module, with no compatibility alias.
 time: 2026-12-10T15:08:48Z
 custom:
     Issue: role-claim-registration-stamp

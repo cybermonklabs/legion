@@ -9,13 +9,15 @@ package main
 // need not hold a write yet.
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -340,21 +342,51 @@ func TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered(t 
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	freezeRegistrationBudgets(rig.deps)
 
-	ctx := testwait.Context(t)
-	var gone bool
-	deleted := make(chan struct{})
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	hookReached := make(chan struct{})
+	hookRelease := make(chan struct{})
+	var releaseHook sync.Once
+	openHook := func() { releaseHook.Do(func() { close(hookRelease) }) }
 	var raced sync.Once
 	rig.deps.consumers.afterRegisterFilter = func() {
 		raced.Do(func() {
-			go func() {
-				defer close(deleted)
-				gone = rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
-			}()
-			awaitLockWaitOrDone(t, &rig.deps.consumers.locks, sessionID, deleted, "the consumer delete")
+			close(hookReached)
+			<-hookRelease
 		})
 	}
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
+	subDone := make(chan struct{})
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1", followed))).WithContext(ctx)
+	t.Cleanup(func() {
+		openHook()
+		cancel()
+		testwait.Receive(t, "the racing registration to finish", subDone)
+		rig.deps.consumers.afterRegisterFilter = nil
+	})
+	go func() {
+		defer close(subDone)
+		rig.mux.ServeHTTP(recorder, req)
+	}()
+	testwait.Receive(t, "the registration to reach afterRegisterFilter under the session lock", hookReached)
+
+	var gone bool
+	deleted := make(chan struct{})
+	go func() {
+		defer close(deleted)
+		gone = rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
+	}()
+	t.Cleanup(func() {
+		openHook()
+		cancel()
+		testwait.Receive(t, "the consumer delete to finish", deleted)
+	})
+	awaitLockWaitOrDone(t, &rig.deps.consumers.locks, sessionID, deleted, "the consumer delete")
+	openHook()
+	testwait.Receive(t, "the racing registration to finish", subDone)
 	rig.deps.consumers.afterRegisterFilter = nil
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("POST /v1/interests/subscribe: status %d: %s", recorder.Code, recorder.Body.String())
+	}
 	testwait.Receive(t, "the consumer delete to finish", deleted)
 	if gone {
 		t.Fatalf("the delete that raced %s's registration reported its consumer gone; the bucket's leader holds the record that registration wrote, so the consumer that delivers to it must stand",

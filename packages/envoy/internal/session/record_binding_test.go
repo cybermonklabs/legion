@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"testing"
@@ -20,18 +21,22 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // openBindingRegistry opens a registry on the test's own session bucket and waits until its copy
 // follows the bucket.
 func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute)}, options...)...)
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionRequestWait(testwait.UntilGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(r.StopWatch)
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	testwait.Until(t, "the session registry to follow its bucket", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
 	return r
 }
 
@@ -39,11 +44,12 @@ func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionReg
 // whether it kept it or evicted it: the copy's fence holds the revision of every record it applied.
 func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64) {
 	t.Helper()
-	waitFor(t, 5*time.Second, func() bool {
+	testwait.Until(t, fmt.Sprintf("the session copy's fence for %s to reach revision %d", key, revision), func() (uint64, bool) {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		_, epoch := r.watcher.Handle()
-		return r.cache.FenceFor(epoch, key) >= revision
+		observed := r.cache.FenceFor(epoch, key)
+		return observed, observed >= revision
 	})
 }
 
@@ -51,7 +57,7 @@ func awaitApplied(t *testing.T, r *SessionRegistry, key string, revision uint64)
 // from the stream's leader.
 func storedValue(t *testing.T, conn *natsgo.Conn, key string) []byte {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -152,7 +158,11 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 			if err := tc.delete(tc.victim); err != nil {
 				t.Fatalf("%s of %s over a copy of ses_priv's record: %v", tc.name, tc.victim, err)
 			}
-			kv, err := client.JS().KeyValue(bus.SessionBucket)
+			js, err := client.Conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("JetStream: %v", err)
+			}
+			kv, err := js.KeyValue(bus.SessionBucket)
 			if err != nil {
 				t.Fatalf("open %s: %v", bus.SessionBucket, err)
 			}
@@ -176,7 +186,7 @@ func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -217,8 +227,7 @@ func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.
 	// value of key, "" when it holds none.
 	unknownAfter := func(t *testing.T, sessionID, key string) string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
@@ -249,7 +258,11 @@ func TestARegistrationCarriesUnknownKeysOnlyFromARecordBoundToItsKey(t *testing.
 	}
 	t.Run("a writer's record bound to the key", func(t *testing.T) {
 		const sessionID = "ses_unknown_bound"
-		kv, err := client.JS().KeyValue(bus.SessionBucket)
+		js, err := client.Conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("JetStream: %v", err)
+		}
+		kv, err := js.KeyValue(bus.SessionBucket)
 		if err != nil {
 			t.Fatalf("open %s: %v", bus.SessionBucket, err)
 		}

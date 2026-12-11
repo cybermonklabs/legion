@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -20,11 +21,7 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheReconnect(t *testing.T
 	// Not parallel: the write must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_write_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
-	client, err := bus.Connect([]string{relay.URL()})
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.Client(t, relay.URL())
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -55,11 +52,7 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheReconnect(t
 	// Not parallel: the leader read must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()})
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.Client(t, relay.URL())
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
@@ -100,11 +93,7 @@ func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheReconnect(t 
 	// Not parallel: the refresh must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_refresh_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()})
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.Client(t, relay.URL())
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)

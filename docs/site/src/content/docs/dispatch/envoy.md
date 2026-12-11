@@ -713,6 +713,31 @@ granted again since the release read the claim, to any process, the one the rele
 included, and in any millisecond, is no claim the release read: it is left standing, as the
 hand-back's mark leaves it.
 
+A completed renewal of the holding process's claims stamps them with the actual session write
+of that renewal stage, not a later clock reading or the largest timestamp any listener wrote.
+The listener captures claim versions before registering. Matching versions let it use the
+registration's stamp without another session write. Otherwise it reads the claims again,
+restamps only the standing registration, and conditionally writes the whole eligible batch.
+A conflict repeats the batch with a fresh stamp, at most three fallback rounds inside the
+request's existing budget. Restamping keeps the standing registration's other fields and never
+recreates a deleted one.
+
+Each claim try likewise refreshes the claimant's registration before writing `claimed_at` and
+`renewed_at`. A successful claim confirms the latest registration of the same nonempty process
+at its own grant revision; it does not overwrite a later role writer. If an unanswered write
+leaves the claimant's own process holding the role, a fresh read/refresh/conditional-write stage
+reconciles that success. A failed pre-grant refresh returns 503. Failure to finish optional
+renewal or to confirm a committed claim records uncertainty for the grant guard and logs a
+warning; it neither undoes the registration nor turns a committed claim's 200 into a failure.
+
+These are write-order rules, not numerical monotonicity: a listener with a behind or
+backward-stepping clock can write a lower timestamp. A registration of another process can
+overwrite the shared session record without renewing the holder's claims. An edge-only renewal,
+a failed or abandoned operation, and a bucket restore also establish no completed own-process
+renewal. At the live-window boundary W, lookup still calls the session live, while the claim's
+renewal check is strict. A lookup past W and a reclaim therefore agree after a completed
+own-process stage, not after every unrelated registration under the same session id.
+
 Dispatch judges a role route's holder by the same two windows, and both processes carry the same
 values: give every listener of a deployment and Dispatch's server the same
 `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON`. With a horizon only the listener

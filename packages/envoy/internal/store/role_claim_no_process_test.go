@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -116,10 +116,11 @@ func assertClaimFreed(t *testing.T, reg *Registry, role string) {
 // first conditional update it sends, the write of its mark: a hand-back states no process and
 // frees nothing, so that update is its first write (racingUpdateKeyValue hooks the first update
 // alone, and wins's own writes are not hooked again).
-func raceFirstMarkWith(reg *Registry, wins func()) *racingUpdateKeyValue {
-	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy(), beforeFirstUpdate: wins}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
-	return racing
+func raceFirstMarkWith(t *testing.T, reg *Registry, wins func()) *racingUpdateKeyValue {
+	t.Helper()
+	return swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *racingUpdateKeyValue {
+		return &racingUpdateKeyValue{KeyValue: legacy, beforeFirstUpdate: wins}
+	}, nil)
 }
 
 // No release but the administrator's force frees a claim that names no process, on each of the
@@ -206,9 +207,10 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						reg, advance := claimForRelease(t, path, role, holder, "")
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
-						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", 0); err != nil {
-								t.Errorf("the holder's renewal that wins the race: %v", err)
+						racing := raceFirstMarkWith(t, reg, func() {
+							renewal, err := reg.RenewRoleClaims(context.Background(), RoleRenewalRequest{SessionID: holder, Record: Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}})
+							if err != nil || len(renewal.Renewed) != 1 || renewal.Renewed[0] != role {
+								t.Errorf("the holder's renewal that wins the race: renewed=%v err=%v", renewal.Renewed, err)
 							}
 						})
 
@@ -227,9 +229,10 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						reg, advance := claimForRelease(t, path, role, holder, "")
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
-						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
-								t.Errorf("the first heartbeat that adopts the claim: %v", err)
+						racing := raceFirstMarkWith(t, reg, func() {
+							renewal, err := reg.RenewRoleClaims(context.Background(), RoleRenewalRequest{SessionID: holder, ClientInstanceID: roleClaimInstance, Record: Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}})
+							if err != nil || len(renewal.Renewed) != 1 || renewal.Renewed[0] != role {
+								t.Errorf("the first heartbeat that adopts the claim: renewed=%v err=%v", renewal.Renewed, err)
 							}
 						})
 
@@ -265,10 +268,18 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 								reg, advance := claimForRelease(t, path, role, holder, "")
 								seeded := storedRoleClaim(t, reg, role)
 								var granted RoleClaim
-								racing := raceFirstMarkWith(reg, func() {
+								racing := raceFirstMarkWith(t, reg, func() {
 									advance(moment.later)
-									claimRoleAs(t, reg, holder, "example-host", role, instance)
-									granted = storedRoleClaim(t, reg, role)
+									if err := claimRoleAsError(reg, holder, "example-host", role, instance); err != nil {
+										t.Errorf("%v", err)
+										return
+									}
+									claim, err := readRoleClaim(reg, role)
+									if err != nil {
+										t.Errorf("%v", err)
+										return
+									}
+									granted = claim
 								})
 
 								releaseClaimOn(t, reg, path, holder, role, RoleReleaseAuthority{})
@@ -356,8 +367,8 @@ var adoptionClocks = []adoptionClock{
 	{name: "a second listener whose clock is behind", moves: true, behind: time.Hour, renewOnSecond: true},
 }
 
-// adoptionListeners opens two registries over one fresh pair of buckets, standing for two
-// listeners that serve one session's registrations: first, whose clock the claim is written on,
+// adoptionListeners exercises the explicit nil-callback registry-clock mode over two registries,
+// not the listener's positive session-write protocol: first, whose clock the claim is written on,
 // and second, whose clock is clock.behind behind it. Neither has a role claim view, so a
 // registration weighs the roles of the session's interest record. renewer is the listener the
 // registration that renews or adopts the claim goes to: second where clock.renewOnSecond, else

@@ -42,11 +42,7 @@ const (
 func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 	t.Helper()
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", recordTestMaxPayload), []string{"-js"}, true)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect to the small-payload server: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := setupPublishTestClientOn(t, url)
 	if got := client.Conn.MaxPayload(); got != recordTestMaxPayload {
 		t.Fatalf("server max payload = %d, want %d", got, recordTestMaxPayload)
 	}
@@ -69,17 +65,13 @@ func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	if err := registry.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the interest and role claim caches: %v", err)
-	}
+	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := sessions.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the session cache: %v", err)
-	}
+	waitForSessions(t, sessions)
 	return registry, sessions
 }
 
@@ -90,7 +82,7 @@ func recordSizeRegistration(t *testing.T, maxValue int32) (*listenerDeps, *clock
 	registry, sessions := openRouteTestRegistries(t, client, store.WithClock(fake.Now))
 	// Match the claim renewal rig's consumer and kept-role drain setup, on the
 	// server with the lower payload limit.
-	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard))
+	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
@@ -126,15 +118,12 @@ func wideTopics(count, tokenBytes int, role string) []string {
 // subscribe, asking for the session's own consumer, and returns the answer.
 func registerTopics(t *testing.T, subscribe http.Handler, sessionID string, topics []string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{
+	body := mustJSON(t, map[string]any{
 		"session_id":         sessionID,
 		"topics":             topics,
 		"delivery":           map[string]any{"consumer": true, "epoch": "e"},
 		"client_instance_id": holdingProcess,
 	})
-	if err != nil {
-		t.Fatalf("encode the registration: %v", err)
-	}
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodPost, "/v1/interests/subscribe", bytes.NewReader(body))
 	testwait.Returns(t, "the registration of "+sessionID+" to answer", func() {
@@ -193,8 +182,9 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode the answer to %s: %v", heartbeat, err)
 		}
-		// The renewal is stamped at the registration time the session entry's write stamped
-		// (store.Registry.RenewRoleClaims), on the session registry's clock.
+		// The renewal is stamped with the session entry's actual UpdatedAt from the completed
+		// stage (PutWithin's receipt on the fast path, or RestampWithin's fresh write on fallback),
+		// on the session registry's clock (store.Registry.RenewRoleClaims).
 		entry, err := deps.sessions.Get(sessionID)
 		if err != nil {
 			t.Fatalf("read %s's registration after %s: %v", sessionID, heartbeat, err)

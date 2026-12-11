@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // raceOnFirstWrite runs before once, just before the first write of a value through this handle,
@@ -111,8 +112,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	if _, own, err := r.StoredByWriter(context.Background(), sessionID); err != nil || own {
 		t.Fatalf("precondition: StoredByWriter(%s) over the RePublish = %t, %v; want false", sessionID, own, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s) over the record republished at %d: %v", sessionID, stored, err)
@@ -140,15 +140,24 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 	if err := r.Put(sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Title: "own", Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 4}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	var raced uint64
-	seam := &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() {
-		raced = testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, forgedSessionBody(t, sessionID))
-	}}
-	useKV(t, r, seam)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, _, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
-		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	g := newGate(t)
+	seam := &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { g.pass(func() {}) }}
+	writes := &joinedSessionWrites{KeyValue: seam}
+	useKV(t, r, writes)
+	done := make(chan struct{})
+	var refreshErr error
+	registerJoinedSessionWriteCleanup(t, "the gated claim refresh", g, cancel, writes, done)
+	go func() {
+		defer close(done)
+		_, _, _, refreshErr = r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	}()
+	testwait.Receive(t, "the claim refresh's first write", g.reached)
+	raced := testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, forgedSessionBody(t, sessionID))
+	g.open()
+	testwait.Receive(t, "the claim refresh to read again and finish", done)
+	if refreshErr != nil {
+		t.Fatalf("PutClearingGap(%s): %v", sessionID, refreshErr)
 	}
 	if raced == 0 {
 		t.Fatal("the RePublish never landed between the refresh's read and its write, so the row tests nothing")
@@ -157,7 +166,10 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 		t.Errorf("the refresh sent %d writes, want 2: the one the RePublish at %d made lose, and the one decided again from the leader's read", writes, raced)
 	}
 	requireClearedClaimRefresh(t, r, sessionID, "after the refresh raced by a RePublish")
-	after, _, _ := r.StoredByWriter(context.Background(), sessionID)
+	after, own, err := r.StoredByWriter(testwait.Context(t), sessionID)
+	if err != nil || !own {
+		t.Fatalf("read %s after the refresh: own=%t err=%v", sessionID, own, err)
+	}
 	if after.Delivery != "" || after.ConsumerStart != 0 {
 		t.Errorf("the refresh carried the first read's delivery set over the RePublish it lost to: %+v", after)
 	}

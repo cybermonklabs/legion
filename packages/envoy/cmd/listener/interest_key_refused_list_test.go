@@ -55,14 +55,11 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		topic      = "notifications.role.reviewer"
 	)
 	readableLegacy, unreadableLegacy := testnats.LegacyKeys(bus.SessionBucket, "q")
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the bus: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := setupPublishTestClient(t)
 	ctx := testwait.Context(t)
 	logs := &lockedBuffer{}
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1),
+		store.WithRequestWait(untilGiveUp(t)),
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -70,7 +67,8 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	t.Cleanup(registry.StopWatch)
 	// All four registrations are fresh at the same instant on the registry's clock.
 	fresh := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(fresh.Now))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(fresh.Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -85,9 +83,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	if _, err := registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: ordinary, MachineID: "test-machine", Role: "reviewer"}); err != nil {
 		t.Fatalf("claim reviewer for %s: %v", ordinary, err)
 	}
-	if err := registry.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the interest and role claim caches: %v", err)
-	}
+	waitForRegistry(t, registry)
 
 	// The keys this listener refuses to write go in as an earlier listener or another writer put
 	// them: the legacy ids through nats.go's own KV put, and `ses:bad`, which nats.go refuses as a
@@ -96,19 +92,13 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
-	stored := func(id string) []byte {
-		value, err := json.Marshal(session.SessionEntry{SelfSubscribed: true, MachineID: "earlier", Dir: "/test/refused", Title: "refused", UpdatedAt: fresh.Now().UnixMilli()})
-		if err != nil {
-			t.Fatalf("encode %d-byte session %.16s's entry: %v", len(id), id, err)
-		}
-		return value
-	}
+	stored := mustJSON(t, session.SessionEntry{SelfSubscribed: true, MachineID: "earlier", Dir: "/test/refused", Title: "refused", UpdatedAt: fresh.Now().UnixMilli()})
 	for _, id := range []string{readableLegacy, unreadableLegacy} {
-		if _, err := raw.Put(id, stored(id)); err != nil {
+		if _, err := raw.Put(id, stored); err != nil {
 			t.Fatalf("store the %d-byte session as an earlier listener did: %v", len(id), err)
 		}
 	}
-	if _, err := client.JS().Publish("$KV."+bus.SessionBucket+"."+invalidKey, stored(invalidKey), nats.Context(ctx)); err != nil {
+	if _, err := client.JS().Publish("$KV."+bus.SessionBucket+"."+invalidKey, stored, nats.Context(ctx)); err != nil {
 		t.Fatalf("store session %s by a direct bucket write: %v", invalidKey, err)
 	}
 	listed := []string{ordinary, readableLegacy, unreadableLegacy, invalidKey}
@@ -120,9 +110,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	}
 	// The listing answers the refilling 503 until the session copy has completed a read of its
 	// bucket, whatever the copy already holds.
-	if err := sessions.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the session cache: %v", err)
-	}
+	waitForSessions(t, sessions)
 
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
 	get := func(handler http.HandlerFunc, path string) *httptest.ResponseRecorder {

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ type lateSessionWrite struct {
 	late    func()
 	writes  atomic.Int32
 	answers chan error
+	done    chan struct{}
 }
 
 func (kv *lateSessionWrite) Put(key string, value []byte) (uint64, error) {
@@ -43,6 +45,7 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 	}
 	if kv.writes.Add(1) == 1 {
 		kv.late()
+		defer close(kv.done)
 	}
 	revision, err := write()
 	kv.answers <- err
@@ -63,16 +66,17 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	client := setupNATS(t)
 	// No expiry: a write that landed over the delete must still be in the bucket when this test
 	// reads it, however late.
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(reg.StopWatch)
 	const sessionID = "ses_late_entry"
 	raw := reg.watcher.KV().Legacy()
 	ctx, abandon := context.WithCancel(context.Background())
 	defer abandon()
 	abandoned := make(chan struct{})
-	late := &lateSessionWrite{KeyValue: raw, key: sessionID, answers: make(chan error, 2*entryWriteLosses), late: func() {
+	late := &lateSessionWrite{KeyValue: raw, key: sessionID, answers: make(chan error, 2*entryWriteLosses), done: make(chan struct{}), late: func() {
 		abandon()
 		<-abandoned
 		if _, err := raw.Put(sessionID, []byte(`{"machine_id":"another-host"}`)); err != nil {
@@ -83,9 +87,16 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 		}
 	}}
 	useKV(t, reg, late)
+	var release sync.Once
+	open := func() { release.Do(func() { close(abandoned) }) }
+	t.Cleanup(func() {
+		abandon()
+		open()
+		testwait.Receive(t, "the intercepted late session write to finish", late.done)
+	})
 
 	_, err = reg.PutWithin(ctx, sessionID, SessionEntry{MachineID: "example-host", Dir: "/late"})
-	close(abandoned)
+	open()
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("register %s answered %v, want its caller's end (context.Canceled): the row needs a write its caller abandoned before it reached the bucket", sessionID, err)
 	}

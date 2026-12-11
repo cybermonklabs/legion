@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,9 +51,9 @@ func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Clus
 // still being replicated (testnats.Cluster.RaceKeyValue).
 func raceRoles(t *testing.T, cluster *testnats.Cluster, reg *Registry) *testnats.RacedKeyValue {
 	t.Helper()
-	race := cluster.RaceKeyValue(t, reg.roleKV.Legacy(), 1)
-	reg.roleKV = bus.NewKeyValue(race, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
-	return race
+	return swapRoleBucketHandle(t, reg, func(legacy natsgo.KeyValue) *testnats.RacedKeyValue {
+		return cluster.RaceKeyValue(t, legacy, 1)
+	}, nil)
 }
 
 // Each conditional write of an interest record or a role claim that loses to a write of its key
@@ -130,9 +131,10 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		claim(t, holder, roleClaimInstance, role)
 		race := raceRoles(t, cluster, reg)
 
-		renewed, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0)
-		if err != nil || renewed {
-			t.Fatalf("renewRoleClaim = %t, %v; want the renewal dropped and no error", renewed, err)
+		renewal, err := reg.RenewRoleClaims(ctx, RoleRenewalRequest{SessionID: holder, ClientInstanceID: roleClaimInstance,
+			Record: Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}, Holds: func(candidate string) bool { return candidate == role }})
+		if err != nil || len(renewal.Renewed) != 0 {
+			t.Fatalf("RenewRoleClaims = %v, %v; want the legacy renewal dropped and no error", renewal.Renewed, err)
 		}
 		if race.Lost() != 1 {
 			t.Fatalf("%d renewals lost the race, want 1", race.Lost())

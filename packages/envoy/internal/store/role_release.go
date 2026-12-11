@@ -188,7 +188,7 @@ const roleClaimReleaseAttempts = 3
 // writeRoleClaim's, which the hand-back's mark and the renewal send their own writes through;
 // what the release states is which claims it may delete and what each outcome means to it. The
 // writer that loop is for is the holder's own renewal, which moves RenewedAt and nothing a
-// release weighs (Registry.renewRoleClaim); that is the race a client hands a role back in,
+// release weighs (Registry.RenewRoleClaims); that is the race a client hands a role back in,
 // since pi-envoy registers outside its task queue while a queued task unsubscribes the role's
 // topic, so the registration's renewal and the hand-back's delete overlap, and a lost delete
 // answered as success left the role with the process that gave it up. The administrator's force
@@ -252,7 +252,7 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 
 // markRoleClaimHandedBack writes read back with RoleClaim.HandedBack set, the mark a hand-back
 // leaves on the claim it was not authorised to free, so that no registration renews or adopts
-// it (Registry.renewRoleClaim) and the role claim reaper frees the role once its renewal has
+// it (Registry.RenewRoleClaims) and the role claim reaper frees the role once its renewal has
 // lapsed, one live window and up to one reap interval later. Its one caller is
 // releaseReadRoleClaim, over a release its caller stated to be a hand-back of this very role;
 // read is that release's own read of the record.
@@ -272,7 +272,7 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 // first heartbeat has adopted it since. Two writers leave it so: the holder's own renewal, which
 // moves RenewedAt (and, by a registration that states no process, notes that renewal,
 // RoleClaim.RenewedWithoutProcess) and nothing weighed here, and the adoption, which writes the
-// process in and carries the rest over (Registry.renewRoleClaim). The mark follows either, so a
+// process in and carries the rest over (Registry.RenewRoleClaims). The mark follows either, so a
 // hand-back whose write lost to one still has its effect. A claim that moved to another session,
 // or to a process other than the one read named, is another claim and is left alone, and so is
 // a claim granted again between this release's read and its write: a grant writes a fresh
@@ -331,7 +331,7 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 // grace, measured from this registry's own start and given only to a claim this registry
 // restored at that start. A sessionTTL of zero grants no restart grace, and neither does a
 // claim carrying the hand-back mark: the grace exists for a holder to register again after a
-// listener restart, and no registration renews a marked claim (Registry.renewRoleClaim), so
+// listener restart, and no registration renews a marked claim (Registry.RenewRoleClaims), so
 // over such a claim the grace can do nothing but hold the role past the bound the reaper's own
 // rule states - one live window after the claim's last renewal and up to one reap interval.
 // That live window is untouched here, because it is the window a holder an older client's

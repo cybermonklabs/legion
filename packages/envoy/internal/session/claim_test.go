@@ -15,7 +15,7 @@ import (
 func TestSessionRegistry_PutWritesTheLatestClaimThrough(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Minute))
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Minute), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}

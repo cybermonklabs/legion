@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -31,7 +33,7 @@ func setupNATS(t *testing.T) *bus.Client {
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
 }
 
@@ -462,8 +464,11 @@ func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(
 	if _, err := reg.watcher.KV().Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
-		return strings.Contains(logs.String(), "session registry deleting a malformed value under a conditional delete")
+	testwait.Until(t, "the malformed-delete warning", func() (string, bool) {
+		out := logs.String()
+		return out, strings.Contains(out, "level=WARN") &&
+			strings.Contains(out, "session registry deleting a malformed value under a conditional delete") &&
+			strings.Contains(out, "key="+sessionID)
 	})
 }
 
@@ -591,11 +596,7 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	cacheReady(t, reg)
 	return reg
 }
 
@@ -634,7 +635,7 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 		t.Fatalf("sanity: Ping before close: %v", err)
 	}
 
-	client.Close()
+	bustest.Close(t, client)
 
 	if err := reg.Ping(); err == nil {
 		t.Fatal("Ping after conn close should return error")
@@ -648,23 +649,19 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for initial cache: %v", err)
-	}
+	cacheReady(t, registry)
 
 	url := client.Conn.ConnectedUrl()
-	client.Close()
-	waitFor(t, 5*time.Second, func() bool { return registry.WatchErr() != nil })
+	bustest.Close(t, client)
+	testwait.Until(t, "the stopped watcher to report an error", func() (error, bool) {
+		err := registry.WatchErr()
+		return err, err != nil
+	})
 	if err := registry.Ping(); err == nil {
 		t.Fatal("stopped watcher should make the registry unhealthy")
 	}
 
-	replacement, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect replacement: %v", err)
-	}
+	replacement := testnats.Connect(t, url)
 	defer replacement.Close()
 	if err := registry.Rewatch(context.Background(), replacement); err != nil {
 		t.Fatalf("rewatch registry: %v", err)
@@ -682,16 +679,10 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatalf("open replacement session bucket: %v", err)
 	}
 	entry := SessionEntry{Port: 13381, MachineID: "replacement", Dir: "/replacement"}
-	value, err := json.Marshal(entry)
-	if err != nil {
-		t.Fatalf("marshal replacement entry: %v", err)
-	}
-	if _, err := kv.Put("ses_after_rewatch", value); err != nil {
-		t.Fatalf("put replacement entry: %v", err)
-	}
-	waitFor(t, 5*time.Second, func() bool {
+	putRaw(t, kv, "ses_after_rewatch", entry)
+	testwait.Until(t, "the rewatched session entry to arrive in the cache", func() (SessionEntry, bool) {
 		got, err := registry.Get("ses_after_rewatch")
-		return err == nil && reflect.DeepEqual(got, entry)
+		return got, err == nil && reflect.DeepEqual(got, entry)
 	})
 }
 
@@ -704,11 +695,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	cacheReady(t, reg)
 
 	const sessionID = "ses_malformed"
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
@@ -718,15 +705,16 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("put malformed value: %v", err)
 	}
-	waitForSessionEviction(t, reg, sessionID, 5*time.Second)
+	waitForSessionEviction(t, reg, sessionID)
 
 	for _, want := range []string{
 		"level=WARN",
 		"key=" + sessionID,
 		"revision=" + strconv.FormatUint(revision, 10),
 	} {
-		waitFor(t, 5*time.Second, func() bool {
-			return strings.Contains(logs.String(), want)
+		testwait.Until(t, "the malformed-value warning containing "+want, func() (string, bool) {
+			out := logs.String()
+			return out, strings.Contains(out, want)
 		})
 	}
 	t.Logf("session watcher malformed-value warning: %s", strings.TrimSpace(logs.String()))
@@ -739,33 +727,36 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	cacheReady(t, reg)
 
 	const sessionID = "ses_revision"
 	raw := reg.watcher.KV()
-	useKV(t, reg, &interleavingSessionWriteKeyValue{
-		KeyValue: raw.Legacy(),
-		afterFirstWrite: func() {
-			remote := SessionEntry{Port: 13382, MachineID: "remote-host", Dir: "/remote"}
-			buf, err := json.Marshal(remote)
-			if err != nil {
-				t.Fatalf("marshal remote entry: %v", err)
-			}
-			if _, err := raw.Put(sessionID, buf); err != nil {
-				t.Fatalf("put remote entry: %v", err)
-			}
-			waitFor(t, 5*time.Second, func() bool {
-				got, err := reg.Get(sessionID)
-				return err == nil && got.Port == remote.Port
-			})
-		},
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	g := newGate(t)
+	seam := &interleavingSessionWriteKeyValue{
+		KeyValue:        raw.Legacy(),
+		afterFirstWrite: func() { g.pass(func() {}) },
+	}
+	writes := &joinedSessionWrites{KeyValue: seam}
+	useKV(t, reg, writes)
+	done := make(chan struct{})
+	var putErr error
+	registerJoinedSessionWriteCleanup(t, "the interleaving session PutWithin", g, cancel, writes, done)
+	go func() {
+		defer close(done)
+		_, putErr = reg.PutWithin(ctx, sessionID, SessionEntry{Port: 13381, MachineID: "local-host", Dir: "/local"})
+	}()
+	testwait.Receive(t, "the first session write to land before write-through", g.reached)
+	remote := SessionEntry{Port: 13382, MachineID: "remote-host", Dir: "/remote"}
+	putRaw(t, raw.Legacy(), sessionID, remote)
+	testwait.Until(t, "the newer remote watcher entry to reach the cache", func() (SessionEntry, bool) {
+		got, err := reg.Get(sessionID)
+		return got, err == nil && got.Port == remote.Port
 	})
-	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "local-host", Dir: "/local"}); err != nil {
-		t.Fatalf("Put: %v", err)
+	g.open()
+	testwait.Receive(t, "the interleaving session PutWithin to finish", done)
+	if putErr != nil {
+		t.Fatalf("PutWithin: %v", putErr)
 	}
 
 	got, err := reg.Get(sessionID)
@@ -784,11 +775,7 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	cacheReady(t, reg)
 
 	const sessionID = "ses_delete"
 	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
@@ -823,8 +810,7 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 // the only writer there is.
 func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	r.mu.RLock()
 	previous := r.watcher
 	r.mu.RUnlock()
@@ -835,9 +821,91 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	r.watcher = rebuilt
 	r.mu.Unlock()
 	rebuilt.Start()
-	if err := r.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("wait for the rebuilt watcher: %v", err)
+	cacheReady(t, r)
+}
+
+// joinedSessionWrites seals admission before waiting for in-flight raw KV writes (and any
+// wrapped race seam hook) so bus.BoundedOn's detached worker cannot outlive test teardown.
+type joinedSessionWrites struct {
+	natsgo.KeyValue
+
+	mu     sync.Mutex
+	sealed bool
+	wg     sync.WaitGroup
+}
+
+func (kv *joinedSessionWrites) admit() bool {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	if kv.sealed {
+		return false
 	}
+	kv.wg.Add(1)
+	return true
+}
+
+func (kv *joinedSessionWrites) seal() <-chan struct{} {
+	kv.mu.Lock()
+	kv.sealed = true
+	kv.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		kv.wg.Wait()
+	}()
+	return done
+}
+
+func (kv *joinedSessionWrites) Put(key string, value []byte) (uint64, error) {
+	if !kv.admit() {
+		return 0, context.Canceled
+	}
+	defer kv.wg.Done()
+	return kv.KeyValue.Put(key, value)
+}
+
+func (kv *joinedSessionWrites) Create(key string, value []byte) (uint64, error) {
+	if !kv.admit() {
+		return 0, context.Canceled
+	}
+	defer kv.wg.Done()
+	return kv.KeyValue.Create(key, value)
+}
+
+func (kv *joinedSessionWrites) Update(key string, value []byte, last uint64) (uint64, error) {
+	if !kv.admit() {
+		return 0, context.Canceled
+	}
+	defer kv.wg.Done()
+	return kv.KeyValue.Update(key, value, last)
+}
+
+func joinCleanupChannel(t *testing.T, label string, ch <-chan struct{}) {
+	t.Helper()
+	if t.Failed() {
+		if _, ok := testwait.Within(ch, testwait.CleanupShare); !ok {
+			t.Errorf("cleanup gave up waiting for %s after %s", label, testwait.CleanupShare)
+		}
+		return
+	}
+	if _, ok := testwait.Received(t, ch); !ok {
+		t.Errorf("cleanup gave up waiting for %s", label)
+	}
+}
+
+// registerJoinedSessionWriteCleanup opens g, cancels the outer call, seals new raw KV writes,
+// and attempts both outer and inner joins without skipping the inner join if the outer fails.
+func registerJoinedSessionWriteCleanup(t *testing.T, what string, g *gate, cancel context.CancelFunc, writes *joinedSessionWrites, outerDone <-chan struct{}) {
+	t.Helper()
+	t.Cleanup(func() {
+		if g != nil {
+			g.open()
+		}
+		cancel()
+		innerDone := writes.seal()
+		joinCleanupChannel(t, what+" to finish", outerDone)
+		joinCleanupChannel(t, what+"'s raw KV write to finish", innerDone)
+	})
 }
 
 // interleavingSessionWriteKeyValue runs afterFirstWrite once the first write through it (Put, Create
@@ -939,12 +1007,13 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
 	testwait.WithinPolling(t, timeout, testwait.Poll, "observable state", condition)
 }
 
-func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string, timeout time.Duration) {
+func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string) {
 	t.Helper()
-	waitFor(t, timeout, func() bool {
+	testwait.Until(t, "session "+sessionID+" to be evicted from the cache", func() (string, bool) {
 		_, getErr := reg.Get(sessionID)
 		entries, listErr := reg.List()
-		return getErr != nil && listErr == nil && len(entries) == 0
+		return fmt.Sprintf("getErr=%v listErr=%v len=%d", getErr, listErr, len(entries)),
+			getErr != nil && listErr == nil && len(entries) == 0
 	})
 }
 

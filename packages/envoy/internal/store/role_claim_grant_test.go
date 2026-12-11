@@ -12,6 +12,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -40,23 +41,30 @@ type earlierReleaseRoleClaim struct {
 // release decoded and leaves the record it writes back.
 func writeAsTheEarlierRelease(t *testing.T, reg *Registry, role string, change func(*earlierReleaseRoleClaim)) {
 	t.Helper()
+	if err := writeEarlierClaim(reg, role, change); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeEarlierClaim(reg *Registry, role string, change func(*earlierReleaseRoleClaim)) error {
 	kv := reg.roles().Legacy()
 	entry, err := kv.Get(role)
 	if err != nil {
-		t.Fatalf("the earlier release's read of %s's claim: %v", role, err)
+		return fmt.Errorf("the earlier release's read of %s's claim: %w", role, err)
 	}
 	var claim earlierReleaseRoleClaim
 	if err := json.Unmarshal(entry.Value(), &claim); err != nil {
-		t.Fatalf("the earlier release decodes %s: %v", entry.Value(), err)
+		return fmt.Errorf("the earlier release decodes %s: %w", entry.Value(), err)
 	}
 	change(&claim)
 	data, err := json.Marshal(claim)
 	if err != nil {
-		t.Fatalf("encode the earlier release's claim %+v: %v", claim, err)
+		return fmt.Errorf("encode the earlier release's claim %+v: %w", claim, err)
 	}
 	if _, err := kv.Update(role, data, entry.Revision()); err != nil {
-		t.Fatalf("the earlier release's write of %s's claim: %v", role, err)
+		return fmt.Errorf("the earlier release's write of %s's claim: %w", role, err)
 	}
+	return nil
 }
 
 // grantClock opens a registry over fresh buckets whose clock stands at noProcessClaimed until the
@@ -208,9 +216,10 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			t.Parallel()
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
-			racing := raceFirstMarkWith(reg, func() {
-				if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", 0); err != nil {
-					t.Errorf("the holder's renewal that wins the race: %v", err)
+			racing := raceFirstMarkWith(t, reg, func() {
+				renewal, err := reg.RenewRoleClaims(context.Background(), RoleRenewalRequest{SessionID: holder, Record: Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}})
+				if err != nil || len(renewal.Renewed) != 1 || renewal.Renewed[0] != role {
+					t.Errorf("the holder's renewal that wins the race: renewed=%v err=%v", renewal.Renewed, err)
 				}
 			})
 
@@ -231,9 +240,10 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			t.Parallel()
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
-			racing := raceFirstMarkWith(reg, func() {
-				if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
-					t.Errorf("the first heartbeat that adopts the claim: %v", err)
+			racing := raceFirstMarkWith(t, reg, func() {
+				renewal, err := reg.RenewRoleClaims(context.Background(), RoleRenewalRequest{SessionID: holder, ClientInstanceID: roleClaimInstance, Record: Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}})
+				if err != nil || len(renewal.Renewed) != 1 || renewal.Renewed[0] != role {
+					t.Errorf("the first heartbeat that adopts the claim: renewed=%v err=%v", renewal.Renewed, err)
 				}
 			})
 
@@ -250,13 +260,13 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			}
 		})
 
-		for name, grant := range map[string]func(t *testing.T, reg *Registry, advance func(time.Duration)){
-			"a hand-back that races this release's grant in the same millisecond leaves the grant standing and unmarked": func(t *testing.T, reg *Registry, _ func(time.Duration)) {
-				claimRoleAs(t, reg, holder, "example-host", role, "")
+		for name, grant := range map[string]func(reg *Registry, advance func(time.Duration)) error{
+			"a hand-back that races this release's grant in the same millisecond leaves the grant standing and unmarked": func(reg *Registry, _ func(time.Duration)) error {
+				return claimRoleAsError(reg, holder, "example-host", role, "")
 			},
-			"a hand-back that races the earlier release's grant in a later millisecond leaves the grant standing and unmarked": func(t *testing.T, reg *Registry, advance func(time.Duration)) {
+			"a hand-back that races the earlier release's grant in a later millisecond leaves the grant standing and unmarked": func(reg *Registry, advance func(time.Duration)) error {
 				advance(time.Hour)
-				writeAsTheEarlierRelease(t, reg, role, func(claim *earlierReleaseRoleClaim) {
+				return writeEarlierClaim(reg, role, func(claim *earlierReleaseRoleClaim) {
 					later := noProcessClaimed.Add(time.Hour).UnixMilli()
 					*claim = earlierReleaseRoleClaim{HolderSessionID: holder, ClaimedAt: later, RenewedAt: later}
 				})
@@ -266,9 +276,17 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 				t.Parallel()
 				reg, advance, _ := storeEarlierClaim(t, "")
 				var granted RoleClaim
-				racing := raceFirstMarkWith(reg, func() {
-					grant(t, reg, advance)
-					granted = storedRoleClaim(t, reg, role)
+				racing := raceFirstMarkWith(t, reg, func() {
+					if err := grant(reg, advance); err != nil {
+						t.Errorf("%v", err)
+						return
+					}
+					claim, err := readRoleClaim(reg, role)
+					if err != nil {
+						t.Errorf("%v", err)
+						return
+					}
+					granted = claim
 				})
 
 				if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
@@ -307,10 +325,13 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 		claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
 		granted := storedRoleClaim(t, reg, role)
 		advance(beat)
-		racing := raceFirstMarkWith(reg, func() {
-			writeAsTheEarlierRelease(t, reg, role, func(claim *earlierReleaseRoleClaim) {
+		racing := raceFirstMarkWith(t, reg, func() {
+			if err := writeEarlierClaim(reg, role, func(claim *earlierReleaseRoleClaim) {
 				claim.RenewedAt = noProcessClaimed.Add(beat).UnixMilli()
-			})
+			}); err != nil {
+				t.Errorf("%v", err)
+				return
+			}
 		})
 
 		if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
@@ -331,13 +352,21 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 		reg, advance := grantClock(t, holder, role)
 		claimRoleAs(t, reg, holder, "example-host", role, roleClaimInstance)
 		var granted RoleClaim
-		racing := raceFirstMarkWith(reg, func() {
+		racing := raceFirstMarkWith(t, reg, func() {
 			advance(time.Hour)
-			writeAsTheEarlierRelease(t, reg, role, func(claim *earlierReleaseRoleClaim) {
+			if err := writeEarlierClaim(reg, role, func(claim *earlierReleaseRoleClaim) {
 				later := noProcessClaimed.Add(time.Hour).UnixMilli()
 				*claim = earlierReleaseRoleClaim{HolderSessionID: holder, ClaimedAt: later, ClientInstanceID: roleClaimInstance, RenewedAt: later}
-			})
-			granted = storedRoleClaim(t, reg, role)
+			}); err != nil {
+				t.Errorf("%v", err)
+				return
+			}
+			claim, err := readRoleClaim(reg, role)
+			if err != nil {
+				t.Errorf("%v", err)
+				return
+			}
+			granted = claim
 		})
 
 		if _, err := reg.Remove(context.Background(), holder, []string{lane}, RoleReleaseAuthority{}); err != nil {
@@ -382,10 +411,18 @@ func TestAReleaseFreesAClaimTheEarlierReleaseRenewedUnderItsDelete(t *testing.T)
 				advance(beat)
 				var renewed RoleClaim
 				racing := raceReleaseWith(t, reg, role, 1, func() {
-					writeAsTheEarlierRelease(t, reg, role, func(claim *earlierReleaseRoleClaim) {
+					if err := writeEarlierClaim(reg, role, func(claim *earlierReleaseRoleClaim) {
 						claim.RenewedAt = noProcessClaimed.Add(beat).UnixMilli()
-					})
-					renewed = storedRoleClaim(t, reg, role)
+					}); err != nil {
+						t.Errorf("%v", err)
+						return
+					}
+					claim, err := readRoleClaim(reg, role)
+					if err != nil {
+						t.Errorf("%v", err)
+						return
+					}
+					renewed = claim
 				})
 
 				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority); err != nil {
@@ -408,11 +445,19 @@ func TestAReleaseFreesAClaimTheEarlierReleaseRenewedUnderItsDelete(t *testing.T)
 				var granted RoleClaim
 				racing := raceReleaseWith(t, reg, role, 1, func() {
 					advance(time.Hour)
-					writeAsTheEarlierRelease(t, reg, role, func(claim *earlierReleaseRoleClaim) {
+					if err := writeEarlierClaim(reg, role, func(claim *earlierReleaseRoleClaim) {
 						later := noProcessClaimed.Add(time.Hour).UnixMilli()
 						*claim = earlierReleaseRoleClaim{HolderSessionID: holder, ClaimedAt: later, ClientInstanceID: roleClaimInstance, RenewedAt: later}
-					})
-					granted = storedRoleClaim(t, reg, role)
+					}); err != nil {
+						t.Errorf("%v", err)
+						return
+					}
+					claim, err := readRoleClaim(reg, role)
+					if err != nil {
+						t.Errorf("%v", err)
+						return
+					}
+					granted = claim
 				})
 
 				if _, err := reg.Remove(context.Background(), holder, []string{lane}, authority); err != nil {

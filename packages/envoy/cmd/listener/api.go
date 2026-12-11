@@ -2857,9 +2857,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// wants a registration of its own registers (POST /v1/sessions/subscribe). A leader read that
 		// did not answer is the bus-unavailable 503, so a hiccup never wipes a session's projects.
 		//
-		// registeredAt is the UpdatedAt the refresh stamped; the claim below is stamped at it
-		// (store.RoleClaimRequest.RegisteredAt says why).
-		prior, own, registeredAt, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r))
+		// This first refresh supplies prior/own for the predecessor rule. Each claim try below
+		// refreshes again after its role read; the initial stamp is not a reusable receipt.
+		prior, own, _, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r))
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
@@ -3042,10 +3042,17 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
 			item, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:         body.SessionID,
-				MachineID:         machineID,
-				ClientInstanceID:  claimantInstanceID,
-				RegisteredAt:      registeredAt,
+				SessionID:        body.SessionID,
+				MachineID:        machineID,
+				ClientInstanceID: claimantInstanceID,
+				Refresh: func(ctx context.Context) (int64, error) {
+					_, _, stamp, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r))
+					return stamp, err
+				},
+				LatestStamp: func(ctx context.Context) (int64, string, bool, error) {
+					entry, written, err := d.sessions.StoredByWriter(ctx, body.SessionID)
+					return entry.UpdatedAt, entry.ClientInstanceID, written, err
+				},
 				Role:              body.Role,
 				PreviousSessionID: previous,
 				Soft:              body.Soft,
@@ -3053,6 +3060,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				Supersedable:      supersedable,
 				BeforeTry:         tries.beforeTry,
 			})
+			var refreshErr *store.ClaimRefreshError
+			if errors.As(err, &refreshErr) {
+				writeStoreError(ctx, w, refreshErr, http.StatusServiceUnavailable)
+				return
+			}
 			// Neither wrote a claim, and both are the client's to make again: every try met a
 			// conflict until the deadline, or a try's takeover record did not store.
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
@@ -3531,10 +3543,10 @@ type registeredSession struct {
 	row      store.Interest
 	plan     store.InterestPlan
 	delivery sessionDeliveryOutcome
-	// registeredAt is the registration time (session.SessionEntry.UpdatedAt) the session entry's
-	// write stamped (session.SessionRegistry.PutWithin), which a role lookup judges the session's
-	// state by.
+	// registeredAt is PutWithin's actual stamp, passed as RoleRenewalRequest.RegisteredAt
+	// beside fences captured before that session write.
 	registeredAt int64
+	fences       store.RenewalFences
 	// dropped is the topics the edge's hold took out of that plan (edgeTopicHold.holdPlan):
 	// topics of the stored row the session may not follow there, which the row and the filter
 	// no longer hold and the answer's warnings name. It is empty on every other listener.
@@ -3839,6 +3851,7 @@ func (d *listenerDeps) registerPass(
 	if !slices.Equal(row.Topics, plan.Topics) {
 		return registered, false, nil, nil
 	}
+	registered.fences = d.registry.CaptureRenewalFences(body.SessionID, row)
 	// Whether the session was live before this registration is read before its entry is
 	// written, from this listener's cache with no bucket call, so a heartbeat pays nothing for
 	// it: only a registration that returns the session hands its roles' kept lanes over
@@ -4224,10 +4237,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			// whatever the epoch.
 			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard)
 		}
-		// The registration is this process's heartbeat, so it is where the claims it holds
-		// say they are still held: every claim naming this session and this client instance
-		// is stamped renewed at registeredSession.registeredAt (store.Registry.RenewRoleClaims),
-		// and a claim that names no process at all is adopted by the first registration of the
+		// The registration renews its process's eligible claims using its session-write stamp
+		// only while all captured claim-version fences match. Otherwise a fresh stamp-only
+		// session write follows the claim reads, and a CAS loss restarts that whole batch.
+		// A claim that names no process is adopted by the first registration of the
 		// session holding it that states a process, while no registration that states none has
 		// renewed it (store.RoleClaim.RenewedWithoutProcess).
 		// A registration stating no process renews the claims of this session that name none
@@ -4253,14 +4266,20 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// it is in the error logged below, and the renewal records it against that role and
 		// this session, where POST /v1/roles/set reads it (roleOwnSessionVerdict);
 		// store.Registry.RenewalFailedWithin says what clears that record and how long it
-		// stands. A lost compare-and-swap, a claim another session or process holds, a
-		// handed-back claim and a role with no claim record are none: the record said what
-		// stands.
+		// stands. Exhausted still-eligible CAS losses are failures too. A changed holder,
+		// process or hand-back, and a role with no claim record, are skipped.
 		//
 		// At the edge the renewal is held to the token's projects as a new claim is
 		// (edgeTopicHold.holdsRole, which holds every role off the edge): a claim of a role of
 		// none of them was released above, and one granted since is not renewed.
-		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.holdsRole)
+		renewal, err := d.registry.RenewRoleClaims(ctx, store.RoleRenewalRequest{
+			SessionID: body.SessionID, ClientInstanceID: strings.TrimSpace(body.ClientInstanceID),
+			Record: registered.row, Fences: registered.fences, RegisteredAt: registered.registeredAt,
+			Restamp: func(ctx context.Context) (int64, bool, error) {
+				return d.sessions.RestampWithin(ctx, body.SessionID)
+			},
+			Holds: hold.holdsRole,
+		})
 		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
 			slog.String("session_id", body.SessionID),
 			slog.Any("roles", renewal.Set),

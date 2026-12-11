@@ -175,6 +175,34 @@ horizon. A Legion role whose agent process exits is `gone` at once rather than a
 live window, so its successor's soft claim takes the role without waiting the window out; a soft
 claim replaces the holder, it does not release the claim.
 
+Role timestamps follow write order, not a numerical maximum across listener clocks. Before its
+session write, a registration captures the versions of the claims it may renew
+(`CaptureRenewalFences`). If the authoritative reads still match those versions in the same
+watcher epoch, renewal uses that write's actual `UpdatedAt`. Otherwise it reads every eligible
+claim, writes only the standing registration's timestamp (`RestampWithin`), then updates the
+claims at the revisions it read. A lost compare-and-swap restarts the whole batch with another
+fresh session write, for at most three fallback rounds within the registration's existing budget.
+A restamp preserves every other stored field and never recreates a missing registration.
+
+Each role-claim try refreshes the claimant's registration after reading the claim and records
+that refresh's actual stamp as `claimed_at` and `renewed_at`. After an acknowledged grant, a
+leader read of the standing registration can update only `renewed_at`, only for the same
+nonempty process, and only at that grant's revision. A later claim writer wins that comparison.
+Success over an own-process standing claim after an unanswered write instead runs the complete
+read/refresh/compare-and-swap stage. A refresh failure before a grant commits is a 503;
+confirmation or finalization failure after a successful claim keeps its 200 and records
+uncertainty for the grant guard. A registration likewise stays registered when optional renewal
+fails: the listener warns and records each still-eligible role it could not finish.
+
+After a completed own-process renewal stage, its claims carry that stage's actual session stamp,
+even when a behind or backward-stepping clock makes it lower than the previous stamp. The shared
+session record can then be changed by another process; that registration, an edge-only renewal,
+a failed or abandoned operation, and a bucket restore are not completed own-process stages.
+Lookup and claim renewal also retain different boundary rules: at exactly the live window W,
+the session lookup is live, while `ClaimRenewedWithin` is strict. The lapsed-lookup/reclaim
+implication applies past W after a completed own-process stage, not unconditionally to every
+registration of the session id.
+
 Dispatch reads `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` too and judges a role
 route's holder by them (`roles.Windows`, `cmd/dispatch`'s `roleHolderWindows`), so a deployment
 gives its listeners and its Dispatch server the same two values.

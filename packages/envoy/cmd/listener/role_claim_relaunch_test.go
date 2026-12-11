@@ -122,7 +122,7 @@ func (r *roleClaimRelaunchRig) stored() store.RoleClaim {
 // relaunched holder's own stop is held here:
 //
 //   - the relaunch's registration renews nothing, because a registration renews only the claims
-//     its own process holds (store.Registry.renewRoleClaim); the dead process's claim is left
+//     its own process holds (store.Registry.RenewRoleClaims); the dead process's claim is left
 //     exactly as it stands, renewal included;
 //   - while that renewal is inside the live window the lane's re-claim is refused the role, which
 //     is the refusal that keeps a second process that resumed a live lane's session id from

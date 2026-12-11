@@ -137,11 +137,11 @@ func (rig *repairRig) rewatchRoles(cache kvwatch.Cache) {
 	waitFor(rig.t, func() bool { return servableView(rig.reg) })
 }
 
-// register is one registration of sessionID by the process instance, as POST
-// /v1/interests/subscribe makes it (cmd/listener's subscribeHandler), at the registry clock's
-// current moment: the interest row planned and written for topics (PlanInterest, UpsertPlanned),
-// then the renewal of the session's role claims (RenewRoleClaims) over the row that write
-// returned. It returns that row.
+// register makes the interest half of a registration by instance for sessionID at the registry
+// clock's current moment:
+// PlanInterest then UpsertPlanned. Its store-only renewal explicitly uses nil-source legacy
+// mode; production session-write ordering is tested through the listener's routes.
+// It returns the interest row the write returned.
 func (rig *repairRig) register(sessionID, instance string, topics ...string) Interest {
 	rig.t.Helper()
 	ctx := context.Background()
@@ -153,7 +153,7 @@ func (rig *repairRig) register(sessionID, instance string, topics ...string) Int
 	if err != nil {
 		rig.t.Fatalf("write %s's registration: %v", sessionID, err)
 	}
-	if _, err := rig.reg.RenewRoleClaims(ctx, sessionID, instance, row, 0, nil); err != nil {
+	if _, err := rig.reg.RenewRoleClaims(ctx, RoleRenewalRequest{SessionID: sessionID, ClientInstanceID: instance, Record: row}); err != nil {
 		rig.t.Fatalf("renew %s's role claims: %v", sessionID, err)
 	}
 	return row

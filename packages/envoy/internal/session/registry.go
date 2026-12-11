@@ -960,10 +960,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 //
-// It answers updatedAt, the registration time (SessionEntry.UpdatedAt, Unix milliseconds) the
-// write that landed stamped on the entry, and 0 with an error: cmd/listener's subscribeHandler
-// renews the session's role claims at it, never moving a stored renewal back
-// (store.Registry.RenewRoleClaims says why).
+// It answers updatedAt, the actual landed write's SessionEntry.UpdatedAt in Unix milliseconds,
+// and 0 with an error. The caller passes it as store.RoleRenewalRequest.RegisteredAt beside
+// fences captured before this write; a stale receipt requires a stamp-only RestampWithin.
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) (updatedAt int64, err error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		return stampClaim(sessionID, cur, found, entry, now)
@@ -1168,7 +1167,7 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 }
 
 // rewriteStoredEntry is the change of sessionID's entry as the bucket holds it that
-// SetRepositoryGap, ClearRepositoryGap and RenewWithin share: the entry is read from the stream
+// SetRepositoryGap, ClearRepositoryGap, RenewWithin and RestampWithin share: the entry is read from the stream
 // leader (readEntryFromLeader), handed to change, and written back at the revision read when change
 // reports it changed (writeEntryAt), so a registration or another write that lands between the read
 // and the write is never overwritten: the entry is read again and change asked again, by
@@ -1247,10 +1246,10 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // roleSetHandler takes the claimant's registered client instance id from it.
 //
 // It answers updatedAt, the registration time (SessionEntry.UpdatedAt, Unix milliseconds) the
-// session's record carries once it returns: the one the pass whose write landed stamped, or, where
-// every write was lost, the one the record the last read found already carrying the change
-// carries; 0 with an error. cmd/listener's roleSetHandler stamps the claim it then writes with it
-// (store.RoleClaimRequest.RegisteredAt says why).
+// session's record carries once it returns: the landed pass's stamp, or the standing stamp where
+// every write lost and that record already carries the change; 0 with an error. The claim's
+// per-try refresh calls this after its role read and stamps the claim with that answer
+// (store.RoleClaimRequest.Refresh).
 func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string) (prior SessionEntry, own bool, updatedAt int64, err error) {
 	if machineID == "" {
 		return SessionEntry{}, false, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
@@ -1386,6 +1385,27 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 		entry.UpdatedAt = r.now().UnixMilli()
 		return true
 	})
+}
+
+var errRestampMissing = errors.New("the registration to restamp is missing")
+
+// RestampWithin changes only the standing writer's UpdatedAt, preserving all other fields and
+// unknown keys. It always writes, even at the same clock millisecond, and never creates a missing
+// registration. A lost CAS rereads the leader before stamping again. Only a landed write's stamp
+// is returned; missing, including a delete that wins a CAS, is (0, false, nil).
+func (r *SessionRegistry) RestampWithin(ctx context.Context, sessionID string) (updatedAt int64, found bool, err error) {
+	err = r.rewriteStoredEntry(ctx, sessionID, "restamp it", errRestampMissing, func(entry *SessionEntry) bool {
+		updatedAt = r.now().UnixMilli()
+		entry.UpdatedAt = updatedAt
+		return true
+	})
+	if errors.Is(err, errRestampMissing) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return updatedAt, true, nil
 }
 
 // Get returns the entry sessionID's cached record carries, or nats.ErrKeyNotFound when the cache

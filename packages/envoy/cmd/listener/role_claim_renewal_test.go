@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,9 +34,10 @@ import (
 // beside it: a case seeds the claim it is about as a record, as a build that wrote it before
 // this one left it, and reads back what the registration made of it. clock is the clock both of
 // newRoleClaimRenewalRigOn's registries run on: the session registry stamps each registration's
-// time on it, and the registration's renewal stamps the claim with that time
-// (store.Registry.RenewRoleClaims). It is nil on newRoleClaimRenewalRig's rig, whose session
-// registry stands at the moment it opened (setupSessionsTest).
+// entry (and any fallback RestampWithin) on it, and the registration's renewal stamps the claim
+// with that completed stage's session-write time (store.Registry.RenewRoleClaims). It is nil on
+// newRoleClaimRenewalRig's rig, whose session registry stands at the moment it opened
+// (setupSessionsTest).
 type roleClaimRenewalRig struct {
 	t         *testing.T
 	deps      *listenerDeps
@@ -47,10 +49,11 @@ type roleClaimRenewalRig struct {
 }
 
 // newRoleClaimRenewalRig is the rig over a registry on the wall clock and a session registry
-// standing at the moment it opened (setupSessionsTest), which stamps the registration time a
-// renewal carries: its callers seed a claim an hour before the wall clock's moment (lapsedClaim),
-// which that renewal moves forward. Callers not yet moved to newRoleClaimRenewalRigOn still use
-// this; it goes with its last caller.
+// standing at the moment it opened (setupSessionsTest), which stamps the session entry time (on
+// either the registration fast path or a RestampWithin fallback) a renewal carries: its callers
+// seed a claim an hour before the wall clock's moment (lapsedClaim), which that renewal moves
+// forward. Callers not yet moved to newRoleClaimRenewalRigOn still use this; it goes with its
+// last caller.
 func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
@@ -60,8 +63,9 @@ func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 // newRoleClaimRenewalRigOn is newRoleClaimRenewalRig with its registry and its session registry on
 // one clock of their own (rig.clock, started at the wall clock's moment; store.WithClock,
 // session.WithSessionClock), as the grant guard rig's are (newGrantGuardRig), and as the listener
-// runs both on the wall clock. A registration's renewal stamps the claim with the registration
-// time its entry's write stamped on that clock (store.Registry.RenewRoleClaims), so a case reads
+// runs both on the wall clock. A registration's renewal stamps the claim with the actual UpdatedAt
+// of the completed stage's session write on that clock — PutWithin's receipt on the warm fast path
+// or RestampWithin's fresh write on fallback (store.Registry.RenewRoleClaims) — so a case reads
 // the moment it registered at from rig.clock, and rig.clock moves only when the case moves it.
 // The registry and the session registry are opened over a connection of their own, beside the
 // listener's, as setupSessionsTest opens them, and the rig returns once the caches of both are
@@ -76,18 +80,14 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 		t.Fatalf("open the listener's registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the registry's caches: %v", err)
-	}
+	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), stores.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
 		session.WithSessionClock(clock.Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the session registry's cache: %v", err)
-	}
+	waitForSessions(t, sessions)
 	rig := roleClaimRenewalRigOver(t, setupPublishTestClient(t), registry, sessions)
 	rig.clock = clock
 	return rig
@@ -127,10 +127,7 @@ func roleClaimRenewalRigOver(t *testing.T, client *bus.Client, registry *store.R
 // has handed the role back, which is the case of its own below.
 func (r *roleClaimRenewalRig) seed(role string, claim store.RoleClaim) store.RoleClaim {
 	r.t.Helper()
-	record, err := json.Marshal(claim)
-	if err != nil {
-		r.t.Fatalf("encode %s's claim: %v", role, err)
-	}
+	record := mustJSON(r.t, claim)
 	if _, err := r.roleKV.Put(role, record); err != nil {
 		r.t.Fatalf("store %s's claim: %v", role, err)
 	}
@@ -270,15 +267,12 @@ func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testin
 	t.Parallel()
 	const role = "legion-controller"
 	topics := shapetest.Topics(role)
-	body, err := json.Marshal(map[string]any{
+	body := mustJSON(t, map[string]any{
 		"session_id":         largestShapeHolder,
 		"topics":             topics,
 		"delivery":           map[string]any{"consumer": true, "epoch": "e"},
 		"client_instance_id": holdingProcess,
 	})
-	if err != nil {
-		t.Fatalf("encode the registration: %v", err)
-	}
 	consumer, ok := bus.SessionConsumerName(largestShapeHolder)
 	if !ok {
 		t.Fatalf("%s can have no session consumer", largestShapeHolder)
@@ -374,7 +368,7 @@ func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *con
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 		w.subs = append(w.subs, sub)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the consumer create subscriptions: %v", err)
 	}
 	return w
@@ -389,7 +383,7 @@ func watchConsumerConfigs(t *testing.T, conn *natsgo.Conn, consumer string) *con
 // request answered so far is in the subscriptions' queues.
 func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 	t.Helper()
-	if err := w.conn.Flush(); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the consumer create subscriptions: %v", err)
 	}
 	ctx := testwait.Context(t)
@@ -591,10 +585,7 @@ func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testin
 	rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
 	winner := lapsedClaimAt(sessionID, secondProcess, rig.clock.Now())
 	winner.ClaimedAt, winner.RenewedAt = rig.clock.Now().UnixMilli(), rig.clock.Now().UnixMilli()
-	record, err := json.Marshal(winner)
-	if err != nil {
-		t.Fatalf("encode the claim that wins the race: %v", err)
-	}
+	record := mustJSON(t, winner)
 	racing := &racingRoleClaimUpdate{KeyValue: rig.roleKV}
 	racing.beforeFirstUpdate = func(kv natsgo.KeyValue) {
 		if _, err := kv.Put(role, record); err != nil {

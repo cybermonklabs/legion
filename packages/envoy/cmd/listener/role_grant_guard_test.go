@@ -35,10 +35,11 @@ import (
 // clock the test moves (store.WithClock), whose role claim watcher measures on that clock too
 // (kvwatch.WithNow) and keeps its scheduled read for the test (kvwatchtest.Waits), the session
 // registry the route reads its live window from, on that same clock (session.WithSessionClock),
-// and the routes' shared log. The session registry stamps each registration's time on the clock,
-// and the claim route and the registration's renewal stamp a claim with that time
-// (store.RoleClaimRequest.RegisteredAt, store.Registry.RenewRoleClaims), so a claim is stamped on
-// the clock it is judged by, as in the listener, which runs both registries on the wall clock.
+// and the routes' shared log. The session registry stamps each registration, claim refresh, and
+// fallback restamp on the clock, and the claim route and the registration's renewal stamp a claim
+// with that completed session write's actual time (store.RoleClaimRequest.Refresh,
+// store.Registry.RenewRoleClaims), so a claim is stamped on the clock it is judged by, as in the
+// listener, which runs both registries on the wall clock.
 type grantGuardRig struct {
 	client    *bus.Client
 	clock     *listenerClock
@@ -235,10 +236,7 @@ func (r *grantGuardRig) ageClaim(t *testing.T, role string, age time.Duration) {
 	}
 	aged := r.clock.Now().Add(-age).UnixMilli()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
-	record, err := json.Marshal(claim)
-	if err != nil {
-		t.Fatalf("encode %s's aged claim: %v", role, err)
-	}
+	record := mustJSON(t, claim)
 	if _, err := roles.Update(role, record, entry.Revision()); err != nil {
 		t.Fatalf("store %s's aged claim: %v", role, err)
 	}

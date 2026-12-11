@@ -48,14 +48,14 @@ type RoleClaim struct {
 	// earlier build wrote, or one whose caller has no instance - and an empty instance is
 	// never evidence that two claims come from the same process.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	// RenewedAt is the wall clock in milliseconds at which the holder's process last answered
-	// for this claim; a claim write stamps it with that write's own ClaimedAt. Zero means the
-	// record carries no renewal, which a claim an earlier build wrote does not, and such a
-	// claim is read at the time it was claimed rather than at the epoch: every reader of a
-	// renewal reads it through LastAnsweredAt, which says so.
+	// RenewedAt is the holder's last renewal stamp in Unix milliseconds. Each grant starts at
+	// ClaimedAt; LatestStamp confirmation may change only RenewedAt afterwards. A completed
+	// own-process renewal uses its actual session-write stamp (RenewRoleClaims), which can
+	// decrease across listener clocks. Unrelated registrations do not renew this process's
+	// claim. Zero is an older record with no renewal; LastAnsweredAt then reads ClaimedAt.
 	RenewedAt int64 `json:"renewed_at,omitempty"`
 	// RenewedWithoutProcess is the note a registration that states no process leaves on a
-	// claim that names none when it renews it (Registry.renewRoleClaim): the claim's holder
+	// claim that names none when it renews it (Registry.RenewRoleClaims): the claim's holder
 	// answers for it without saying which process it is, so from then on no registration that
 	// states a process adopts it. It is absent on every other claim. Every grant writes a fresh
 	// record without it (SetRoleWithPrevious), and a claim an earlier build stored has none
@@ -71,7 +71,7 @@ type RoleClaim struct {
 	// whether the claim names a process or none. It is written by that release alone - never by
 	// the administrator's force, which frees the claim outright, and never by the empty-topics
 	// deregistration. Its readers are the renewal, which renews and adopts no marked claim
-	// whoever registers (Registry.renewRoleClaim), so the role claim reaper frees the role once
+	// whoever registers (Registry.RenewRoleClaims), so the role claim reaper frees the role once
 	// that renewal has lapsed, a live window and up to one reap interval later, and GET
 	// /v1/roles/<role>, which reports it as handed_back. Absent means no hand-back of that shape
 	// has reached this claim: a claim granted since clears the mark, because every grant writes
@@ -114,7 +114,7 @@ func (c RoleClaim) LastAnsweredAt() int64 {
 // holder's. It is the one strict test of a claim against a process, which every decision that
 // weighs the two reads through: the release (RoleReleaseAuthority.frees), a claim of a role held
 // under the claimant's own session id (POST /v1/roles/set), and the renewal
-// (Registry.renewRoleClaim, which also adopts a claim that names no process at its first
+// (Registry.RenewRoleClaims, which also adopts a claim that names no process at its first
 // heartbeat).
 //
 // An absent id on either side names no process, so it matches nothing: a claim whose claimant
@@ -956,7 +956,7 @@ func (r *Registry) roleViewEpoch() uint64 {
 // roleClaimWrite is one conditional write of one role's claim, as its caller means it: which
 // records the write may be made over, the write itself, and what the view owes a write that
 // landed. Three callers make such a write - the release's delete (releaseReadRoleClaim), the
-// hand-back's mark (markRoleClaimHandedBack) and the renewal (renewRoleClaim) - and what they
+// hand-back's mark (markRoleClaimHandedBack) and the renewal (RenewRoleClaims) - and what they
 // share is the protocol, not the meaning: the bounded call, the bucket's answers read one way,
 // the bounded re-read, and the bound on attempts. writeRoleClaim runs that, each caller states
 // the rest here, and nothing is flattened: a lost race means something different to each of
@@ -964,10 +964,9 @@ func (r *Registry) roleViewEpoch() uint64 {
 type roleClaimWrite struct {
 	// role is the claim's key: what the write is sent against and what a re-read reads.
 	role string
-	// attempts is how many conditional writes may be sent in all, counting the first. One is a
-	// write that is never retried, which is what a lost race means to the renewal: the record
-	// is another claimant's now, and a renewal written into it would stamp this process's
-	// heartbeat on a claim it does not hold.
+	// attempts is the total number of conditional writes, counting the first. Renewal uses
+	// one: a lost CAS restarts the whole read/session-write/claim-write stage, never this
+	// inner loop with the preceding session receipt.
 	attempts int
 	// writes reports whether this write may be made over claim, the record as it was last
 	// read. It is asked before every attempt, so a retry is made only over a record its caller

@@ -4,7 +4,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,15 +25,25 @@ import (
 // 503 with Retry-After: 1, and its client claims again.
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
 
+// ClaimRefreshError is a failed registration refresh before any grant committed.
+// The listener distinguishes it from a committed grant's best-effort confirmation failure.
+type ClaimRefreshError struct {
+	Err error
+}
+
+func (e *ClaimRefreshError) Error() string {
+	return "refresh role claimant registration: " + e.Err.Error()
+}
+func (e *ClaimRefreshError) Unwrap() error { return e.Err }
+
 // RoleClaimRequest is one claim of a role, as SetRoleWithPrevious takes it: who is claiming,
 // under which process, what it is claiming, and the preconditions it is claiming under. The
 // fields are named because a claim states five strings in a row - the session, the machine, the
 // process, the role and the predecessor - and any two of them swapped would still compile and
 // would still write a claim, naming the wrong session or taking the role from the wrong one.
 //
-// The zero value of a field is a caller that states nothing there: no process, no registration
-// time, no predecessor, no precondition and nothing supersedable, which is the hard
-// last-claim-wins claim SetRole makes.
+// The zero value states no process, no refresh or latest-stamp read, no predecessor,
+// no precondition and nothing supersedable: the hard last-claim-wins claim SetRole makes.
 type RoleClaimRequest struct {
 	// SessionID is the session the claim makes the holder of Role, and MachineID the machine
 	// its interest record is written for (UpsertWithin).
@@ -44,23 +53,16 @@ type RoleClaimRequest struct {
 	// records as the process that holds the role (RoleClaim.ClientInstanceID). A caller with
 	// no instance to give states none, and the claim then names no process.
 	ClientInstanceID string
-	// RegisteredAt is the registration time (session.SessionEntry.UpdatedAt, Unix milliseconds)
-	// the claimant's registration refresh wrote in the same request, just before this claim
-	// (session.SessionRegistry.PutClearingGap, from cmd/listener's roleSetHandler), and the claim
-	// is stamped claimed and renewed at it (RoleClaim.ClaimedAt, RoleClaim.RenewedAt) in place of
-	// this registry's clock. A role lookup judges a holder's state by its registration time, and
-	// POST /v1/roles/set judges a claim held under the claimant's own session id by the claim's
-	// renewal (ClaimRenewedWithin): with one stamp for both, a holder the lookup reads as lapsed
-	// is one whose claim the route reads as no longer renewed, where a claim stamped after the
-	// refresh would read renewed for as long again as its write came after the refresh. Zero, for
-	// a caller that refreshes no registration, stamps the claim with this registry's clock. Either
-	// way a claim that replaces a claim of its own holder session never moves that claim's renewal
-	// back: a stored renewal later than the claim's stamp - one a renewal of that session stamped
-	// from a registration written after this request's refresh, landed before the claim's write -
-	// is kept as the claim's renewal, as a renewal keeps it (Registry.RenewRoleClaims), so the
-	// route never reads as no longer renewed a claim whose holder the lookup still reads as live.
-	// A claim over another session's claim is renewed at its own stamp alone.
-	RegisteredAt int64
+	// Refresh runs on every try after the claim read and BeforeTry. It returns the actual
+	// session write's positive UpdatedAt, used verbatim for ClaimedAt and RenewedAt.
+	// An error or nonpositive stamp rolls the topic back and returns ClaimRefreshError.
+	// Nil selects the legacy registry clock, not a fallback after a refresh fails.
+	Refresh func(context.Context) (int64, error)
+	// LatestStamp reads the writer-authenticated standing registration after an acknowledged
+	// grant. A matching nonempty process resynchronizes only RenewedAt at that exact grant
+	// revision. A later role writer wins. A read/source/write failure records uncertainty
+	// for the grant guard but leaves the committed claim successful.
+	LatestStamp func(context.Context) (stamp int64, recordInstanceID string, written bool, err error)
 	// Role is the role claimed, whose lane topic the claim writes onto the holder's interest
 	// record (contracts.RoleTopicPrefix).
 	Role string
@@ -135,18 +137,14 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // the standing claim's own process and renewal), so a claim arriving with its own session id as
 // the holder and nothing in Supersedable is *ErrRoleHeld naming that holder.
 //
-// req.ClientInstanceID is the client instance of the claimant's own process, which the claim
-// records as the process that holds the role (RoleClaim.ClientInstanceID), and the claim is
-// stamped claimed and renewed at the same moment (ClaimedAt and RenewedAt): req.RegisteredAt, the
-// registration time the claimant's refresh wrote in the same request, where the caller states one,
-// and one reading of this registry's clock otherwise. The one exception is a claim that replaces a
-// claim held by req.SessionID itself whose renewal is later than that moment: it keeps that
-// renewal, so a claim never moves its own session's renewal back, while a claim over another
-// session's claim is renewed at its own moment alone. Either way a claim is live from the instant
-// it lands, and where the request refreshed the claimant's registration the claim's renewal is that
-// registration's, or a later one of the same session's that already stood
-// (RoleClaimRequest.RegisteredAt says why). A caller with no instance to give states none, and the
-// claim then names no process.
+// req.ClientInstanceID names the holder's process. Each try runs Refresh after its claim read
+// and BeforeTry, stamping ClaimedAt and RenewedAt with that write's actual stamp, or r.now()
+// when Refresh is nil. No clock maximum orders writes. After an acknowledged grant, LatestStamp
+// confirms the standing own-process registration by one exact-revision renewal CAS; ClaimedAt
+// stays the grant's. Missing or another process's registration leaves the grant unchanged.
+// Confirmation errors record a renewal failure and WARN, never roll back a committed grant.
+// Success over the claimant's own standing claim after an unacknowledged write instead runs
+// the whole read/Refresh/CAS stage, because that claim is not this request's acknowledged grant.
 //
 // The record it writes is a fresh claim and never the standing one amended: every field this
 // build knows is written anew, and only the keys this build does not know are carried over from
@@ -233,6 +231,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	var (
 		revision uint64
 		epoch    uint64
+		granted  RoleClaim
 	)
 	for {
 		if req.BeforeTry != nil {
@@ -241,14 +240,19 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 				return Interest{}, hookErr
 			}
 		}
-		// The claim replaces the stored one at its revision, keeping the fields a newer build stored
-		// in it that this build does not know. It is stamped at the registration time its request
-		// wrote, where the caller states one, and never moves a renewal of its own session back
-		// (RoleClaimRequest.RegisteredAt).
-		now := cmp.Or(req.RegisteredAt, r.now().UnixMilli())
-		renewedAt := now
-		if oldClaim.HolderSessionID == req.SessionID {
-			renewedAt = max(now, oldClaim.RenewedAt)
+		var now int64
+		if req.Refresh != nil {
+			var refreshErr error
+			now, refreshErr = req.Refresh(tries)
+			if refreshErr == nil && now <= 0 {
+				refreshErr = errors.New("the registration stamp is not positive")
+			}
+			if refreshErr != nil {
+				r.rollBackClaimTopic(ctx, req, roleTopic)
+				return Interest{}, &ClaimRefreshError{Err: refreshErr}
+			}
+		} else {
+			now = r.now().UnixMilli()
 		}
 		claim := RoleClaim{
 			HolderSessionID:   req.SessionID,
@@ -257,7 +261,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			GrantID:           grantID,
 			unknown:           oldClaim.unknown,
 			ClientInstanceID:  req.ClientInstanceID,
-			RenewedAt:         renewedAt,
+			RenewedAt:         now,
 		}
 		if req.Soft {
 			claim.PreviousSessionID = req.PreviousSessionID
@@ -295,6 +299,8 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)
 		}
 		if err == nil {
+			granted = claim
+			granted.Revision = revision
 			break
 		}
 		if answered && !req.Soft && req.IfClaimRevision == nil && bus.IsCASConflict(err) {
@@ -355,6 +361,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
 		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && bus.IsCASConflict(err)
 		if heldByClaimant && !conditionalLoss {
+			r.finishHeldClaim(cleanup, req, current)
 			return item, nil
 		}
 		if holderErr != nil {
@@ -384,6 +391,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// fails is logged and changes nothing the claim answers, since the claim record, which every
 	// role route reads, stands.
 	ensureCtx, cancelEnsure := r.claimCleanupContext(ctx)
+	r.confirmClaimStamp(ensureCtx, req, granted)
 	if ensured, ensureErr := r.UpsertWithin(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); ensureErr == nil {
 		item = ensured
 	} else {
@@ -422,6 +430,71 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 	}
 	return item, nil
+}
+
+// finishHeldClaim reconciles success over a standing own-process claim, not an acknowledged
+// grant of this request. Every lost CAS needs a new read and Refresh under the cleanup context.
+func (r *Registry) finishHeldClaim(ctx context.Context, req RoleClaimRequest, current RoleClaim) {
+	if req.Refresh == nil {
+		return
+	}
+	_, err := r.renewStage(ctx, renewalStage{
+		set: []string{req.Role}, sessionID: req.SessionID, instanceID: req.ClientInstanceID,
+		held: &current,
+		restamp: func(ctx context.Context) (int64, bool, error) {
+			stamp, err := req.Refresh(ctx)
+			return stamp, true, err
+		},
+	})
+	if err != nil {
+		r.warnClaimRenewal(req, err)
+	}
+}
+
+// confirmClaimStamp changes only the acknowledged grant's renewal. A lost CAS means a later
+// role writer won, unlike finishHeldClaim's unacknowledged standing-claim case.
+func (r *Registry) confirmClaimStamp(ctx context.Context, req RoleClaimRequest, granted RoleClaim) {
+	if req.LatestStamp == nil {
+		return
+	}
+	stamp, instance, written, err := req.LatestStamp(ctx)
+	if err == nil && (!written || !granted.HeldByProcess(instance)) {
+		return
+	}
+	if err == nil && stamp <= 0 {
+		err = errors.New("the confirmed registration stamp is not positive")
+	}
+	if err == nil && stamp == granted.RenewedAt {
+		return
+	}
+	if err == nil {
+		_, _, err = r.writeRoleClaim(ctx, granted, roleClaimWrite{
+			role: req.Role, attempts: 1, writes: func(RoleClaim) bool { return true },
+			send: func(claim RoleClaim) (uint64, error) {
+				claim.RenewedAt = stamp
+				data, err := encodeRoleClaim(claim)
+				if err != nil {
+					return 0, err
+				}
+				return r.roles().Update(req.Role, data, claim.Revision)
+			},
+			landed: func(_ RoleClaim, revision, epoch uint64) {
+				r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
+				r.renewalFailures.clear(renewalFailureKey{role: req.Role, sessionID: req.SessionID})
+			},
+		})
+	}
+	if err != nil {
+		err = fmt.Errorf("confirm role %s's grant held by %s: %w", req.Role, req.SessionID, err)
+		r.renewalFailures.record(r.now(), renewalFailureKey{role: req.Role, sessionID: req.SessionID}, err)
+		r.warnClaimRenewal(req, err)
+	}
+}
+
+func (r *Registry) warnClaimRenewal(req RoleClaimRequest, err error) {
+	r.logger().Warn("registry committed role claim left a role claim unrenewed",
+		slog.String("role", req.Role), slog.String("session_id", req.SessionID),
+		slog.String("error", err.Error()))
 }
 
 // claimCleanupWindow is the reserve of a claim's budget its tries leave to the work after them -

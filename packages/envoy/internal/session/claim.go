@@ -1,8 +1,8 @@
 package session
 
-// stampClaim is the registration a claim writes for sessionID: next, stamped with the moment of
-// the write, so StateOf judges the latest heartbeat on the registry's live/gone windows, whose
-// defaults are LiveWindow and GoneHorizon. It keeps the fields of the stored registration cur, if
+// stampClaim stamps next with this session write's clock reading. Session records are shared
+// across processes: StateOf follows the last actual write, not the largest timestamp, on the
+// registry's live/gone windows (LiveWindow and GoneHorizon). It keeps the fields of cur, if
 // there is one (found), that this build does not know (SessionEntry.unknown), and only where cur
 // is bound to sessionID: it names sessionID as its key and a machine, which DecodeEntry checks of
 // every record naming a key. A newer build's field is the session's, not the claiming process's,

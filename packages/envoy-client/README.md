@@ -613,6 +613,25 @@ says a role was given up is the mark a hand-back leaves on a claim it could not 
 marked claim is renewed by nobody. A registration that
 states no instance renews the claims of its own session that name no process, and adopts none, so
 a claim standing at a deploy is kept by a client that cannot say which process it is.
+Successful own-process renewal uses the actual session-write stamp of its completed stage.
+Matching claim versions captured before registration reuse that registration's stamp; a changed
+version makes the listener read the whole eligible batch, restamp only the standing registration,
+and conditionally renew the batch. A conflict retries with a fresh stamp, for at most three
+fallback rounds within the request's budget. A restamp never restores old registration fields or
+recreates a deleted registration. Optional renewal failure leaves the registration successful,
+logs a warning, and records uncertainty for the existing grant guard.
+
+Each `setRole` try refreshes registration before stamping its claim. After a grant commits, the
+listener confirms the latest registration only for that same nonempty process and only at that
+grant's revision; another role writer wins. Success over an own-process standing claim after an
+unanswered write instead runs a fresh read/refresh/conditional-write stage. A pre-grant refresh
+failure returns 503, while failed confirmation or finalization keeps the successful claim and
+records uncertainty. Timestamps may move backward across listener clocks: they are actual write
+stamps, not clock maxima. Another process's registration, an edge-only renewal, a failed or
+abandoned operation, or a bucket restore gives no own-process renewal guarantee. At exactly the
+live window, lookup remains live but the claim renewal check is strict; past that boundary,
+lapsed lookup and reclaim agree after a completed own-process stage.
+
 `getRole` returns a role holder with its last-seen timestamp and, where the
 claim names a process, the `client_instance_id` of that process; a claim that names none leaves
 the field out, on the 200 as on a lapsed holder's 404. It also returns `handed_back` where the

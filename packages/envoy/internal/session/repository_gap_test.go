@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // losingUpdateKV is a session bucket whose every conditional update loses, as to writers that keep
@@ -43,7 +46,7 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -65,6 +68,10 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 			return err
 		}},
 		{"a gap mark (SetRepositoryGap)", func() error { return registry.SetRepositoryGap(ctx, sessionID, "a-mark") }},
+		{"a restamp (RestampWithin)", func() error {
+			_, _, err := registry.RestampWithin(ctx, sessionID)
+			return err
+		}},
 	} {
 		updates.Store(0)
 		err := write.write()
@@ -95,16 +102,15 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 // A write of an entry that lost to another write reads the entry again from the bucket stream's
 // leader, which holds every write the bucket took, so a copy that keeps answering its direct gets
 // a write behind cannot spend the write's bound of lost writes (entryWriteLosses): a
-// registration (PutWithin) over a stale copy of the entry and a change of the stored entry
-// (SetRepositoryGap through rewriteStoredEntry) each land at their second write. Here the
-// registry's copy is held behind the bucket by stopping its watch, and its direct get answers the
-// entry the bucket held before. Control: with every read after a lost write a direct get
-// (readLatest answering GetLatest whatever fromLeader asks), each write reads the stale entry
-// again until it has lost 32 writes, and the row fails.
+// registration (PutWithin) over a stale copy retries and lands at its second write.
+// SetRepositoryGap and RestampWithin read the leader before their first update and land there.
+// Here the registry's copy is held behind the bucket by stopping its watch, and its direct get
+// answers the entry the bucket held before. The stale-direct-get control applies to registration:
+// making its reread a direct get spends all 32 lost writes and fails the row.
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -119,7 +125,11 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	}
 	useKV(t, registry, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale})
 	registry.StopWatch()
-	bucket, err := client.JS().KeyValue(bus.SessionBucket)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
@@ -135,6 +145,13 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 			return err
 		}},
 		{"a gap mark (SetRepositoryGap)", func() error { return registry.SetRepositoryGap(t.Context(), sessionID, "a-mark") }},
+		{"a restamp (RestampWithin)", func() error {
+			_, found, err := registry.RestampWithin(t.Context(), sessionID)
+			if err == nil && !found {
+				return errors.New("the standing registration was missing")
+			}
+			return err
+		}},
 	} {
 		if err := write.write(); err != nil {
 			t.Fatalf("%s while the bucket's direct get answers a write behind: %v; want it written at the revision the leader holds", write.what, err)
@@ -163,11 +180,11 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the writing registry: %v", err)
 	}
-	marker, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	marker, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the marking registry: %v", err)
 	}
@@ -249,7 +266,7 @@ func TestAGapMarkClearLeavesAMarkAnotherRelaySetSince(t *testing.T) {
 	ctx := t.Context()
 	relays := make([]*SessionRegistry, 2)
 	for i := range relays {
-		registry, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+		registry, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open relay %d's registry: %v", i, err)
 		}
@@ -307,12 +324,13 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	ctx := t.Context()
-	edge, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+	now := &clock{}
+	edge, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1), WithSessionRequestWait(testwait.UntilGiveUp(t)), WithSessionClock(now.Now))
 	if err != nil {
 		t.Fatalf("open the edge's registry: %v", err)
 	}
 	t.Cleanup(edge.StopWatch)
-	other, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+	other, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1), WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}
@@ -320,7 +338,11 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	const sessionID = "ses_renewal_raced"
 	read := func() (SessionEntry, uint64) {
 		t.Helper()
-		bucket, err := client.JS().KeyValue(bus.SessionBucket)
+		js, err := client.Conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("JetStream: %v", err)
+		}
+		bucket, err := js.KeyValue(bus.SessionBucket)
 		if err != nil {
 			t.Fatalf("open the session bucket: %v", err)
 		}
@@ -342,10 +364,11 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 		t.Fatalf("mark %s: %v", sessionID, err)
 	}
 	before, beforeRevision := read()
+	now.advance(time.Second)
 	if err := edge.RenewWithin(ctx, sessionID, ours); err != nil {
 		t.Fatalf("renew %s: %v", sessionID, err)
 	}
-	if renewed, revision := read(); revision <= beforeRevision || renewed.Title != "edge-a's" || renewed.RepositoryGap != "a-mark" || renewed.UpdatedAt < before.UpdatedAt {
+	if renewed, revision := read(); revision <= beforeRevision || renewed.Title != "edge-a's" || renewed.RepositoryGap != "a-mark" || renewed.UpdatedAt <= before.UpdatedAt {
 		t.Fatalf("after a renewal no write raced %s's entry is %+v at revision %d, want edge-a's, its mark, past revision %d", sessionID, renewed, revision, beforeRevision)
 	}
 

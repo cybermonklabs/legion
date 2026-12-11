@@ -329,7 +329,7 @@ func TestTheRestartGraceOfARestoredClaimStillHolds(t *testing.T) {
 
 // The restart grace is for a holder to register again after a listener restart, and a claim its
 // own holder handed back is one no registration will renew whoever sends it
-// (Registry.renewRoleClaim): the mark is that holder's own word that it gave the role up. So
+// (Registry.RenewRoleClaims): the mark is that holder's own word that it gave the role up. So
 // the grace has nothing to do over a marked claim but hold the role past the bound the reaper
 // states - one live window after the claim's last renewal and up to one reap interval - and a
 // marked claim this registry restored is freed by the first pass past that renewal.

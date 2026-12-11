@@ -1,6 +1,6 @@
 // A role claim's renewal: the heartbeat that says its holder's process is still answering for
-// the claim, written by the registration every client repeats while it runs (RenewRoleClaims,
-// renewRoleClaim), the one test of it every decision that turns on a renewal reads
+// the claim, written by the registration every client repeats while it runs (RenewRoleClaims),
+// the one test of it every decision that turns on a renewal reads
 // (Registry.ClaimRenewedWithin), and this listener's record of the renewals that failed
 // (RecordRenewalFailures, RenewalFailedWithin). It is a concern of its own, split from roles.go
 // the way interest_writes.go and reaper.go are: nothing here takes a role or gives one away, and
@@ -37,114 +37,88 @@ type RoleRenewal struct {
 	// Set is every role whose claim record the renewal read to renew it, sorted and without
 	// repeats: the role topics of the interest record it was given (rolesOfTopics) and the roles
 	// the role claim copy names for the session (RolesHeldBy) while that copy can be served
-	// (weighedRoles), less the roles its hold refused (RenewRoleClaims' holds).
+	// (weighedRoles), less the roles RoleRenewalRequest.Holds refused.
 	Set []string
 	// Renewed is the roles of Set whose claim the renewal wrote, sorted. A role of Set it did
 	// not renew is one whose claim record names another session, a process this registration is
-	// not or a hand-back, one with no claim record at all, one whose write lost its
-	// compare-and-swap, and one whose read or write failed, which the error RenewRoleClaims
-	// returns beside it names.
+	// not or a hand-back, one with no claim record at all, or one whose final stage failed.
+	// Success before a later restamp is not proof of renewal at that later stamp.
 	Renewed []string
 }
 
-// RenewRoleClaims stamps the moment clientInstanceID's process last answered on every claim
-// sessionID holds that names that process (RoleClaim.RenewedAt), which is what makes a claim's
-// renewal its holder's heartbeat rather than the instant the role was taken: the listener calls
-// it from POST /v1/interests/subscribe, the registration every client repeats while it runs. A
-// claim of sessionID that names no process is adopted by the first such registration that
-// states a process, and by no registration after its holder has renewed it stating none
-// (renewRoleClaim).
-//
-// The moment it stamps is registeredAt, the registration time (session.SessionEntry.UpdatedAt,
-// Unix milliseconds) the registration's own entry write stamped (session.SessionRegistry.PutWithin),
-// which is what a role lookup judges the holder's state by. So a claim's renewal is never later
-// than the registration that renewed it, and a holder the lookup reads as lapsed is one whose claim
-// POST /v1/roles/set reads as no longer renewed (ClaimRenewedWithin), where a renewal stamped after
-// the entry's write would read renewed for as long again as its write came after the entry's. Nor
-// does a renewal ever move a claim's renewal back: a stored renewal later than registeredAt - one a
-// claim or a renewal of the same holder stamped from a registration written after this one - is
-// left as it stands, so the renewal is monotonic and still no later than the holder's newest
-// registration, and the claim route never reads as no longer renewed a claim whose holder the
-// lookup still reads as live. A registeredAt of zero, for a caller that wrote no registration,
-// stamps this registry's clock.
-//
-// The roles it weighs (RoleRenewal.Set) are the role topics of record and the roles the role
-// claim copy names for sessionID (RolesHeldBy), sorted and without repeats, and each is renewed
-// only as its own claim record, read here, says (renewRoleClaim). record is the interest row the
-// registration's own write returned (UpsertPlanned, UpsertWithin), which that write read from
-// the bucket and merged with the registration's plan, so this call makes no interest-record read
-// of its own and its set does not wait on a cache that has not yet followed the bucket. The
-// record is what renews a claim the copy lost, since a grant writes the role's lane topic into
-// its holder's record beside the claim (SetRoleWithPrevious). The copy is what renews a claim the
-// record does not name: a record this build could not decode, which the registration's write
-// replaced with its own topics, or one an earlier build stored without the lane topic. While the
-// copy cannot be served (ErrRoleViewNotReady) the set is the record's roles alone, and that is
-// no error and no failure: every role there is still decided on its claim record.
-//
-// A registration that states no process (an empty clientInstanceID) renews the claims of its own
-// session that name no process, and adopts none: an absent instance names no process, so it
-// matches no claim that names one. Such a renewal also notes on the claim that it was renewed
-// by a registration that states no process (RoleClaim.RenewedWithoutProcess), and from then on
-// no registration that states a process adopts it: the claim's holder is answering for it, and
-// a process that states its instance under the same session id may be a second process that
-// resumed that id. A claim nothing has renewed so is adopted by the first registration of its
-// session that states a process: a claim standing at a deploy, whose holder's next heartbeat
-// adopts it, and a session pod's claim of its launch role, which the pod's role claimer writes
-// naming no process for the session the pod's agent registered. That is the one heartbeat in
-// which such a claim is open to any process of its session. The renewal that states no process
-// is what keeps a claim of an older client renewed while that client runs: without it that renewal
-// would age out while the holder is still registering, and POST /v1/roles/set would hand the
-// role to a second process claiming it under the same session id, since that route decides a
-// claim held under the claimant's own session id on the renewal alone and reads no session
-// record (roleOwnSessionVerdict, through Registry.ClaimRenewedWithin).
-//
-// A hand-back is read off the claim and not out of this registration. A release that hands one
-// role back and may not free it marks the claim instead (RoleClaim.HandedBack, written by
-// Registry.Remove's release path), and renewRoleClaim renews no marked claim, so that claim's
-// renewal lapses and the role claim reaper frees the role at its first pass past the live
-// window: one live window plus up to one reap interval, about ten minutes with the shipped
-// defaults. The mark is what says the hand-back happened, so the record's topics say only which
-// claims to read: a lane topic the hand-back left on the record renews nothing, a registration
-// carrying no topic list is no case of its own, and a holder the copy names is renewed whatever
-// topics it registers.
-//
-// Every failure is returned, not raised: a claim read or write that did not answer or failed, a
-// record this build cannot read, a key the bus refuses. Each role is attempted whatever the roles
-// before it did, and the errors are joined, one per role and each naming its role, so one
-// unreadable claim does not cost the session its other renewals. Each failure is also recorded
-// against its role and sessionID (RenewalFailedWithin), until a renewal of that role for that
-// session writes. The caller is a heartbeat and must not fail over any of them (subscribeHandler
-// logs and goes on).
-//
-// Each bucket call waits no longer than ctx (bus.BoundedOn): the route passes its request's own
-// context. A write ctx abandoned may still land after this answer, which is safe - it is
-// conditional on the revision it read and renews that claim alone.
-//
-// holds holds the renewal to a rule of the caller's own, nil for none: cmd/listener's edge
-// listener holds a session to the projects of the broker token that registered it, and so holds
-// its roles as it holds a new claim (edgeRoleRefusal). A role of the weighed set that holds
-// refuses is not renewed. Freeing such a claim is ReleaseRefusedRoleClaims', which the edge asks
-// before it registers the session.
-func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool) (RoleRenewal, error) {
-	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
+// RenewalFences captures the role copy's epoch and revisions before a session write.
+// Its zero value cannot prove that a claim version preceded that write.
+type RenewalFences struct {
+	epoch     uint64
+	revisions map[string]uint64
+	watched   bool
+}
+
+// CaptureRenewalFences captures the weighed roles without I/O or applying an edge hold.
+// The copy supplies only version fences, never permission to renew a claim.
+func (r *Registry) CaptureRenewalFences(sessionID string, record Interest) RenewalFences {
+	if r.roleWatcher == nil {
+		return RenewalFences{}
+	}
 	set, _ := r.weighedRoles(sessionID, record.Topics)
-	var renewal RoleRenewal
-	var failures []error
+	r.holdersMu.RLock()
+	defer r.holdersMu.RUnlock()
+	_, epoch := r.roleWatcher.Handle()
+	fences := RenewalFences{epoch: epoch, watched: true, revisions: make(map[string]uint64, len(set))}
 	for _, role := range set {
-		if holds != nil && !holds(role) {
-			continue
-		}
-		renewal.Set = append(renewal.Set, role)
-		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if renewed {
-			renewal.Renewed = append(renewal.Renewed, role)
+		if revision := r.roleHolders.FenceFor(epoch, role); revision > 0 {
+			fences.revisions[role] = revision
 		}
 	}
-	return renewal, errors.Join(failures...)
+	return fences
+}
+
+// RoleRenewalRequest describes a registration's renewal of its own process's claims.
+// Record is the interest row its write returned; the copy contributes additional role names.
+// Neither source decides eligibility: each authoritative claim read and CAS does.
+type RoleRenewalRequest struct {
+	SessionID        string
+	ClientInstanceID string
+	Record           Interest
+	// Fences were captured before the session write that returned RegisteredAt.
+	Fences RenewalFences
+	// RegisteredAt is that write's actual UpdatedAt, not a maximum of listener clocks.
+	RegisteredAt int64
+	// Restamp writes only the standing registration's UpdatedAt and reports missing explicitly.
+	// Every fallback round reads claims, restamps once, then writes at those read revisions.
+	// Nil with a zero RegisteredAt selects legacy registry-clock, single-pass mode only.
+	Restamp func(context.Context) (stamp int64, found bool, err error)
+	// Holds is the caller's eligibility hold, nil for none.
+	Holds func(role string) bool
+}
+
+// RenewRoleClaims renews the weighed claims of req.SessionID under their existing process,
+// hand-back and first-heartbeat adoption rules. A processless registration renews only a
+// processless claim and marks it RenewedWithoutProcess, preventing later adoption.
+//
+// The original stamp is used only when every eligible claim's positive revision matches its
+// captured fence in the same watcher epoch. Otherwise a fresh stamp-only session write follows
+// all claim reads. A CAS race restarts the whole batch, including roles already written, for
+// at most three fallback rounds in ctx. Each writeRoleClaim has one attempt: a reread must
+// never reuse an earlier session receipt. No eligible claim means no session write.
+//
+// A completed own-process stage leaves the claims at its actual session-write stamp, which
+// may be numerically lower than a prior listener's. Another process's registration, an edge-only
+// renewal, an abandoned operation or a bucket restore is not such a stage. Lookup judges the
+// shared session record and is live at its window boundary; ClaimRenewedWithin is strict.
+// Read, source and still-eligible final write failures are role-specific, recorded for the
+// grant guard, and returned beside the final stage's Renewed set. Registration still succeeds.
+func (r *Registry) RenewRoleClaims(ctx context.Context, req RoleRenewalRequest) (RoleRenewal, error) {
+	set, _ := r.weighedRoles(req.SessionID, req.Record.Topics)
+	if req.Holds != nil {
+		set = slices.DeleteFunc(set, func(role string) bool { return !req.Holds(role) })
+	}
+	renewed, err := r.renewStage(ctx, renewalStage{
+		set: set, sessionID: req.SessionID, instanceID: req.ClientInstanceID,
+		fences: req.Fences, stamp: req.RegisteredAt, restamp: req.Restamp,
+		legacy: req.Restamp == nil && req.RegisteredAt == 0,
+	})
+	return RoleRenewal{Set: set, Renewed: renewed}, err
 }
 
 // ReleaseRefusedRoleClaims frees each claim sessionID holds of a role holds refuses, whatever
@@ -336,111 +310,160 @@ func roleOfTopic(topic string) (string, bool) {
 	return role, true
 }
 
-// renewRoleClaim writes role's claim back with its renewal moved to registeredAt, or left where the
-// stored claim's own renewal is later, or moved to this registry's clock where registeredAt is
-// zero (RenewRoleClaims says why, and why a renewal never moves back), conditional on the very
-// revision this call read it at, and only while the stored claim still names sessionID as its
-// holder and the process it names answers to clientInstanceID. It reports whether it wrote. Which
-// roles it is asked about is RenewRoleClaims' set, from the registration's interest record and
-// the role claim copy; whether one is renewed is this read of its record alone. A registration
-// that states a process renews the claim naming that very process (RoleClaim.HeldByProcess), and
-// adopts one naming none by writing its instance in, while no registration that states no
-// process has renewed it (RoleClaim.RenewedWithoutProcess): the first registration of its
-// session after it was written, after which every renewal takes the first arm. A registration
-// that states no process renews the claims of its session that name none, leaving them naming
-// none and noting that renewal, and matches no claim that names one - an absent instance names
-// no process, so it can neither be a holder's heartbeat nor adopt what another process holds.
-// Once its holder has renewed a claim that names no process so, a registration that states a
-// process is no longer the claim's first heartbeat: it may be a second process that resumed the
-// session's id while the holder still answers, and it leaves the claim as it stands.
-//
-// A claim marked handed back (RoleClaim.HandedBack) is renewed by nobody, its own process
-// included: the mark is the release's word that the holder gave the role up, so the claim ages
-// out and the role claim reaper frees the role one live window and up to one reap interval
-// later. A claim naming another session or another process is left exactly as it stands - the
-// renewal is the holder's own heartbeat, and no other process's heartbeat may move it - and so
-// is a role with no claim record at all, which the read answers as a zero claim and so a zero
-// revision (RoleClaim).
-//
-// Only RenewedAt, on adoption ClientInstanceID, and on a renewal that states no process
-// RenewedWithoutProcess, are written: HolderSessionID, ClaimedAt, PreviousSessionID and GrantID
-// are the claim's own provenance and are carried over untouched, so a renewal never re-dates a
-// claim, rewrites who took it from whom, or reads as a grant of its own to a hand-back that read
-// the claim before it (Registry.markRoleClaimHandedBack). A claim with no grant id, which an
-// earlier build wrote, keeps none.
-//
-// A lost compare-and-swap (bus.IsCASConflict for the wrong last sequence, nats.ErrKeyNotFound for
-// a claim deleted in between) means another claim landed after this call read the record. The
-// renewal is dropped and logged, never read again and retried: the record is now another
-// claimant's, and a renewal retried into it would stamp this process's heartbeat on a claim it
-// does not hold. The next registration renews the claim that stands, if it is still this
-// session's. That is what this write says by allowing one attempt of writeRoleClaim, the loop
-// the release's delete and the hand-back's mark send their writes through, where each of those
-// reads a lost race as a record to weigh again.
-//
-// A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
-// refuses included - and a write that did not answer or failed are this renewal's failures: each
-// is returned naming role and recorded against role and sessionID (renewalFailures.record),
-// since such a claim may be sessionID's and is then not renewed. A lost compare-and-swap, a claim
-// of another session or process, a handed-back claim and a role with no claim record are none:
-// the record said what stands, and nothing of sessionID's went unrenewed. A write that landed
-// clears the record of role for sessionID (renewalFailures.clear).
-func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64) (bool, error) {
-	key := renewalFailureKey{role: role, sessionID: sessionID}
-	claim, err := r.RoleClaim(ctx, role)
-	if err != nil {
-		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
-		r.renewalFailures.record(r.now(), key, err)
-		return false, err
+// renewalStage is the shared batch protocol for a registration and an unacknowledged grant.
+// A held claim supplies its first read and forbids adoption; later rounds always read again.
+type renewalStage struct {
+	set                   []string
+	sessionID, instanceID string
+	fences                RenewalFences
+	stamp                 int64
+	restamp               func(context.Context) (int64, bool, error)
+	legacy                bool
+	held                  *RoleClaim
+}
+
+type renewalStageClaim struct {
+	claim   RoleClaim
+	err     error
+	renewed bool
+	raced   bool
+}
+
+func (s renewalStage) eligible(claim RoleClaim) bool {
+	if claim.Revision == 0 || claim.HolderSessionID != s.sessionID || claim.HandedBack {
+		return false
 	}
-	outcome, _, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
-		role:     role,
-		attempts: 1,
-		writes: func(claim RoleClaim) bool {
-			if claim.HolderSessionID != sessionID || claim.HandedBack {
-				return false
-			}
-			if claim.ClientInstanceID == "" {
-				return clientInstanceID == "" || !claim.RenewedWithoutProcess
-			}
-			return claim.HeldByProcess(clientInstanceID)
-		},
-		send: func(claim RoleClaim) (uint64, error) {
-			renewed := claim
-			renewed.ClientInstanceID = clientInstanceID
-			renewed.RenewedWithoutProcess = clientInstanceID == ""
-			// A renewal never moves the claim's renewal back: a claim or a renewal of this holder
-			// stamped from a later registration than this one's already stands (RenewRoleClaims).
-			if registeredAt > 0 {
-				renewed.RenewedAt = max(registeredAt, claim.RenewedAt)
+	if s.held != nil {
+		return claim.HeldByProcess(s.instanceID)
+	}
+	if claim.ClientInstanceID == "" {
+		return s.instanceID == "" || !claim.RenewedWithoutProcess
+	}
+	return claim.HeldByProcess(s.instanceID)
+}
+
+// renewStage compares the entire eligible batch before a write and never reuses a receipt after
+// a reread. The legacy single pass intentionally drops CAS losses without retry or failure.
+func (r *Registry) renewStage(ctx context.Context, req renewalStage) ([]string, error) {
+	claims := make([]renewalStageClaim, len(req.set))
+	for round, first := 0, true; ; first = false {
+		eligible := 0
+		for i, role := range req.set {
+			var claim RoleClaim
+			var err error
+			if first && req.held != nil {
+				claim = *req.held
 			} else {
-				renewed.RenewedAt = r.now().UnixMilli()
+				claim, err = r.RoleClaim(ctx, role)
 			}
-			data, err := encodeRoleClaim(renewed)
-			if err != nil {
-				return 0, err
+			claims[i] = renewalStageClaim{claim: claim, err: err}
+			if err == nil && req.eligible(claim) {
+				eligible++
 			}
-			return r.roles().Update(role, data, claim.Revision)
-		},
-		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
-	})
-	switch {
-	case err != nil:
-		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
-		r.renewalFailures.record(r.now(), key, err)
-		return false, err
-	case outcome == roleClaimWriteLanded:
-		r.renewalFailures.clear(key)
-		return true, nil
-	case outcome == roleClaimWriteRaced, outcome == roleClaimWriteMissing:
-		r.logger().Info("registry dropped a role claim renewal a claim landed under",
-			slog.String("role", role),
-			slog.String("session_id", sessionID),
-			slog.String("client_instance_id", clientInstanceID),
-			slog.Uint64("read_revision", claim.Revision),
-		)
+		}
+		if eligible == 0 {
+			break
+		}
+		fast := first && req.fences.watched && r.roleWatcher != nil &&
+			r.roleViewEpoch() == req.fences.epoch && req.stamp > 0
+		if fast {
+			for i, current := range claims {
+				if current.err == nil && req.eligible(current.claim) &&
+					req.fences.revisions[req.set[i]] != current.claim.Revision {
+					fast = false
+					break
+				}
+			}
+		}
+		stamp := req.stamp
+		var sourceErr error
+		if req.legacy {
+			stamp = r.now().UnixMilli()
+		} else if !fast {
+			round++
+			if req.restamp == nil {
+				sourceErr = errors.New("no stamp-only registration writer")
+			} else {
+				var found bool
+				stamp, found, sourceErr = req.restamp(ctx)
+				if sourceErr == nil && !found {
+					sourceErr = errors.New("the registration is missing")
+				}
+			}
+		}
+		if sourceErr == nil && stamp <= 0 && !req.legacy {
+			sourceErr = errors.New("the registration stamp is not positive")
+		}
+		if sourceErr != nil {
+			for i := range claims {
+				if claims[i].err == nil && req.eligible(claims[i].claim) {
+					claims[i].err = sourceErr
+				}
+			}
+			break
+		}
+		raced := false
+		for i, role := range req.set {
+			current := &claims[i]
+			if current.err != nil || !req.eligible(current.claim) {
+				continue
+			}
+			outcome, _, err := r.writeRoleClaim(ctx, current.claim, roleClaimWrite{
+				role: role, attempts: 1, writes: req.eligible,
+				send: func(claim RoleClaim) (uint64, error) {
+					claim.RenewedAt = stamp
+					if req.held == nil {
+						claim.ClientInstanceID = req.instanceID
+						claim.RenewedWithoutProcess = req.instanceID == ""
+					}
+					data, err := encodeRoleClaim(claim)
+					if err != nil {
+						return 0, err
+					}
+					return r.roles().Update(role, data, claim.Revision)
+				},
+				landed: func(_ RoleClaim, revision, epoch uint64) {
+					r.setOwnRoleHolder(role, req.sessionID, revision, epoch)
+				},
+			})
+			current.err = err
+			current.renewed = outcome == roleClaimWriteLanded
+			current.raced = outcome == roleClaimWriteRaced || outcome == roleClaimWriteMissing
+			raced = raced || current.raced
+		}
+		if !raced || req.legacy {
+			break
+		}
+		if round == 3 {
+			// A changed holder, process or hand-back is skipped, not guarded as an eligible failure.
+			for i, role := range req.set {
+				if !claims[i].raced {
+					continue
+				}
+				claim, err := r.RoleClaim(ctx, role)
+				if err == nil && req.eligible(claim) {
+					err = errors.New("the claim changed under every renewal stage")
+				}
+				claims[i].err = err
+			}
+			break
+		}
 	}
-	return false, nil
+	var renewed []string
+	var failures []error
+	for i, role := range req.set {
+		current := claims[i]
+		key := renewalFailureKey{role: role, sessionID: req.sessionID}
+		if current.err != nil {
+			err := fmt.Errorf("renew role %s's claim held by %s: %w", role, req.sessionID, current.err)
+			r.renewalFailures.record(r.now(), key, err)
+			failures = append(failures, err)
+		} else if current.renewed {
+			r.renewalFailures.clear(key)
+			renewed = append(renewed, role)
+		}
+	}
+	return renewed, errors.Join(failures...)
 }
 
 // ClaimRenewedWithin reports whether claim's holder answered for it less than liveWindow ago
@@ -466,7 +489,7 @@ type RenewalFailure struct {
 	// At is when the failure was recorded, on the registry's clock (WithClock).
 	At time.Time
 	// Err is the failure, naming the role and the session: the renewal's own read or write
-	// (renewRoleClaim), or the registration's store work that failed before its renewal could
+	// (RenewRoleClaims), or the registration's store work that failed before its renewal could
 	// run (RecordRenewalFailures).
 	Err error
 }

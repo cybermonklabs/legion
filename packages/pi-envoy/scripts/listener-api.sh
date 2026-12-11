@@ -103,13 +103,14 @@ role_reason() {
   role_field "$1" 404 '.reason // ""'
 }
 
-# role_unrenewed ROLE: nobody has answered for the role's claim inside the live window. The
-# lookup's 404 is the listener's own word for it: a claim is renewed by its holder's
-# registrations, and every write that renews one — the claim itself included — refreshes that
-# holder's registration too, so a holder the lookup reads as lapsed is a claim past the window.
-# It reads one way only. A claim the listener marked handed back is renewed by nobody while its
-# holder goes on registering, so such a claim is past the window with this lookup still answering
-# 200; the rows that turn on a mark read role_handed_back instead.
+# role_unrenewed ROLE: the lookup reports no live holder. After a completed own-process renewal,
+# its claims and session entry carry that stage's actual session-write stamp, not a clock maximum,
+# so a lookup past the live window also puts that claim past the renewal window. At the exact
+# boundary lookup is still live while the renewal check is strict. Another process's registration
+# can replace the shared session record without renewing the claim; an edge-only renewal, failed
+# or abandoned operation, or bucket restore establishes no such completed stage. This reader is
+# therefore a lookup verdict, not an unconditional claim-renewal verdict. A hand-back can also
+# leave a live holder's claim unrenewed while lookup answers 200; those rows read role_handed_back.
 role_unrenewed() {
   [[ "$(listener_get "/v1/roles/$1")" == 404 ]]
 }
