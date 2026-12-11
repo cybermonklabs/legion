@@ -55,10 +55,13 @@ The last round merges the base only on a trigger every pull request has: GitHub 
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
+If the pull request merged before its last round, move nothing back.
+Once the children close:
 
 1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
+
 2. Read each `ci_check` result in `dispatch results`.
+
 3. Post the results in the acceptance comment, then `sign_off`.
 
 ## After your sign-off
@@ -77,7 +80,7 @@ When the merger reports:
 
 - a required check that fails on the base too:
   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
-  The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
+  Have your tree's implementer fix it as "A check that fails on the base" in acceptance-steps.md says.
 
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.

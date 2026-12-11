@@ -39,9 +39,10 @@ A fault of Legion's own machinery that holds your phase is a finding too, never 
 tell the owning architect too where a stop rule says so.
 
 Search first (`skill://dispatch-first`).
-An open issue that tracks the problem gets your evidence, or what you fixed, as a comment.
+An open issue that tracks the problem gets what you fixed as a comment.
 It is no reason to wait: wait only when it is claimed, it is `in_progress`, and its holder said on Envoy that it works on it now.
 Then tell that holder what you need and by when, and fix it yourself once that time has passed.
+Evidence alone is enough only before the fix.
 An open ask about it (`dispatch open-asks --project <PROJECT>`) gets your evidence as a reply (`dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`); open no second one.
 
 ## Write by a mention
