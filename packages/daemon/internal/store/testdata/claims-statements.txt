@@ -8,7 +8,7 @@
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
 # the named issues' claims), session (claims_session), tree (claims_tree), tree-live and live
-# (claims_live), shown (claims_live or claims_live_issue_prefix and claims_tree, with indexed roots), project
+# (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and claims_tree, with indexed roots), project
 # (claims_project, boot only), boot-database (one statement over the table, boot census only),
 # and migration (the send of a migrations.Migration's SQL, which applies an
 # embedded migration: no read at run time, so no plan row holds it, and migration time and its
@@ -70,7 +70,7 @@ internal/store Store.LiveClaimsTx 1 changed live
 internal/store Store.MergedHeads 1 changed issue
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 same token
 internal/store Store.PausePodHoldOf 1 same issue
-internal/store Store.PausePodHoldsSince 1 changed issue-probe
+internal/store Store.PausePodHoldsSince 1 same issue-probe
 internal/store Store.PutClaimActivity 1 same token
 internal/store Store.PutClaimStep 1 same token
 internal/store Store.ReadClaim 1 same token

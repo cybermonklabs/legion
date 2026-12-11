@@ -502,7 +502,7 @@ func fixtureRows(t *testing.T) []planRow {
 		one("internal/store Store.RecordClaimsTx 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
 		// The live claims of the project, read through claims_live, or the claims of the issues the

@@ -5632,34 +5632,43 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 // RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
 // The issue-prefix range also includes claims held under another project token.
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
-	rows, err := tx.Query(ctx, `select distinct issue from (
-		select c.issue from claims c
-		where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($1 || '-') collate "C"
-			and c.issue collate "C" < ($1 || '.') collate "C"
-			and (c.updated_at >= $2 or (c.state, c.suspended_by) in (select * from unnest($4::text[], $5::text[])))
-		union all
-		select c.issue from (
-			select distinct key from (
-				select i.key from issues i where i.project = $1 and i.key = i.tree and (i.phase <> 'done' or i.status = 'todo')
-				union all
-				select i.key from slots s cross join lateral (
-					select key, tree, project from issues where key = s.issue offset 0
-				) i where i.project = $1 and i.key = i.tree
-				union all
-				select i.key from issues i where i.project = $1 and i.key = i.tree and i.linger_until > $3
-			) selected_roots
-		) roots cross join lateral (
-			select issue, updated_at from claims where tree = roots.key and retired offset 0
-		) c where starts_with(c.issue, $1 || '-') and c.updated_at >= $2
-	) shown order by issue`, dispatchProject, since, now, roleHoldingStates, roleHoldingSources)
+	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
-		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
+		return nil, err
 	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
-	}
-	return issues, nil
+	return storetext.LiveRead(ctx, tx, func() ([]string, error) {
+		rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
+			live_issues as materialized (
+				select c.issue from claims c
+				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
+					and c.issue collate "C" < ($2 || '.') collate "C"
+					and (c.updated_at >= $4 or (c.state, c.suspended_by) in (select * from unnest($5::text[], $6::text[])))
+				order by c.issue collate "C"
+			)
+			select distinct issue from (
+				select issue from live_issues
+				union all
+				select c.issue from roots cross join lateral (
+					select key from issues where tree = roots.key and project = $2 offset 0
+				) i cross join lateral (
+					select issue, updated_at from claims where issue collate "C" = i.key collate "C"
+						and strpos(issue, '-') > 0 and retired offset 0
+				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $4
+				union all
+				select c.issue from tree_lifecycles l cross join lateral (
+					select issue, updated_at from claims where tree = l.tree and retired offset 0
+				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
+					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
+			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates, roleHoldingSources)
+		if err != nil {
+			return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
+		}
+		issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
+		}
+		return issues, nil
+	})
 }
 
 // QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the

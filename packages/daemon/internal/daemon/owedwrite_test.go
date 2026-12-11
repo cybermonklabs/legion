@@ -433,12 +433,12 @@ func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owed
 // handles read the newest from here on.
 func (r *owedWriteRig) boot() {
 	r.t.Helper()
-	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, owedProject, time.Now().UTC()); err != nil {
+	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, "LEGION", time.Now().UTC()); err != nil {
 		r.t.Fatalf("hold the recorded session names: %v", err)
 	}
 	logs := &syncBuffer{}
 	switcher := &switchStore{target: r.real}
-	sup := newSupervisor(r.ctx, r.st, owedProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: switcher, Specs: outboxSpecs{},
 		Clock: stillClock{}, Log: slog.New(slog.NewJSONHandler(logs, nil)),

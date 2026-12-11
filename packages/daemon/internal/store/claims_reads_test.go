@@ -23,9 +23,10 @@ import (
 // claimsReadsVersion is the version of 20261205105245_claims_reads.up.sql, the migration that adds
 // claims.retired and the indexes of the daemon's reads of claims.
 const claimsReadsVersion = 20261205105245
+const shownClaimsVersion = 20261211045931
 
-// beforeClaimsReads is a database that records every embedded migration but claims_reads, each
-// applied in version order and recorded as it ran, and a store on it. Those it records include
+// beforeClaimsReads builds a database with every embedded migration except claims_reads and the
+// later shown-claims indexes, each applied in version order and recorded as it ran. Those it records include
 // the migrations whose versions are above claims_reads', such as
 // 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
@@ -52,7 +53,7 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 		t.Fatalf("no embedded migration has the version %d", claimsReadsVersion)
 	}
 	for _, migration := range all {
-		if migration.Version == claimsReadsVersion {
+		if migration.Version == claimsReadsVersion || migration.Version == shownClaimsVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
@@ -439,7 +440,10 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	seedDatabase(t, dsn, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
 	('legion-legion-legion-1-implementer', 'legion', 'LEGION-1', 'LEGION-1', 'implementer', 1, 'ses-1', '', 'working', 0, 0, 0, 0),
-	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0)`)
+	('legion-legion-legion-2-implementer', 'legion', 'LEGION-1', 'LEGION-2', 'implementer', 1, 'ses-2', '', 'retired', 0, 0, 0, 0);
+	insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-1', 'LEGION-1', 'legion', 'root', 'implementing', 1, 'in_progress', '1', 0),
+	('LEGION-2', 'LEGION-1', 'legion', 'child', 'done', 1, 'done', '2', 0)`)
 	const live, retired = claim.Token("legion-legion-legion-1-implementer"), claim.Token("legion-legion-legion-2-implementer")
 	sent := &sentStatements{}
 	st := meteredStore(t, dsn, sent)
@@ -538,7 +542,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		}{
 			{"LiveClaimsTx", func() ([]supervise.Claim, error) { return st.LiveClaimsTx(ctx, tx, "legion") }, []claim.Token{live}},
 			{"RecordClaimsTx", func() ([]supervise.Claim, error) {
-				return st.RecordClaimsTx(ctx, tx, "legion", []string{"LEGION-2"})
+				return st.RecordClaimsTx(ctx, tx, "legion", "legion", time.Now().UTC(), []string{"LEGION-2"})
 			}, []claim.Token{live, retired}},
 		} {
 			mark := len(sent.statements())

@@ -33,7 +33,7 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "U"})
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -122,7 +122,7 @@ func stepAgentRig(t *testing.T) (*store.Pool, *store.Store, *supervisor, *workfl
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "U"})
 	counted := &countingHolds{Store: st}
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: counted, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

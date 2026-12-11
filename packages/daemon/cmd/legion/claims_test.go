@@ -261,10 +261,10 @@ func (s *memoryClaims) CleanupReservedTree(ctx context.Context, _, tree string, 
 
 // seenRequest is one request that reached the daemon, and what the daemon answered it.
 type seenRequest struct {
-	method, path, authorization, contentType string
-	body                                     []byte
-	status                                   int
-	answer                                   []byte
+	method, path, query, authorization, contentType string
+	body                                            []byte
+	status                                          int
+	answer                                          []byte
 }
 
 // recordingDaemon is a daemon's HTTP handler served on a loopback port, with every request that
@@ -292,7 +292,7 @@ func serveRecorded(t *testing.T, handler http.Handler) *recordingDaemon {
 		handler.ServeHTTP(recorder, r)
 		d.mu.Lock()
 		d.seen = append(d.seen, seenRequest{
-			method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization"),
+			method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, authorization: r.Header.Get("Authorization"),
 			contentType: r.Header.Get("Content-Type"), body: body, status: recorder.Code, answer: recorder.Body.Bytes(),
 		})
 		d.mu.Unlock()
@@ -827,6 +827,28 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	out = d.succeed(append([]string{"list", "--json"}, d.reach()...)...)
 	if answer := d.lastOperatorRequest().answer; out != string(answer) {
 		t.Fatalf("list --json printed %q, want the daemon's answer %q verbatim", out, answer)
+	}
+}
+
+func TestClaimsListFiltersByIssue(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
+		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+	d.succeed(worker...)
+	out := d.succeed(append([]string{"list", "--json", "--issue", "LEGION-209"}, d.reach()...)...)
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodGet, "/legion/v1/operator/claims")
+	if seen.query != "issue=LEGION-209" {
+		t.Fatalf("query = %q, want issue=LEGION-209", seen.query)
+	}
+	var answer api.OperatorClaims
+	if err := json.Unmarshal([]byte(out), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Claims) != 1 || answer.Claims[0].Issue != "LEGION-209" {
+		t.Fatalf("claims = %+v, want only LEGION-209", answer.Claims)
 	}
 }
 

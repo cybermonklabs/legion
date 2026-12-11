@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -178,46 +179,46 @@ type SessionConflict struct {
 // recording it; one only an abandoned session records is left out, since nothing resumes or
 // enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string, now time.Time) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
-	rows, err := q.Query(ctx, `select token, session, session_file,
-			case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'session', '') else '' end,
-			case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'sessionFile', '') else '' end
-		from (
-			select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.retired
-			union all
-			select c.token, c.session, c.session_file, c.abandoned_session
-			from (select distinct key from (`+shownRoots+`) selected_roots) roots
-			cross join lateral (
-				select token, session, session_file, abandoned_session from claims
-				where tree = roots.key and project = $1 and retired offset 0
-			) c
-		) shown order by token collate "C"`, project, dispatchProject, now)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	current, abandoned, unholdable = map[supervise.Hold][]claim.Token{}, map[supervise.Hold][]claim.Token{}, map[supervise.Hold][]claim.Token{}
-	var token, session, file, abandonedSession, abandonedFile string
-	if _, err := pgx.ForEachRow(rows, []any{&token, &session, &file, &abandonedSession, &abandonedFile}, func() error {
-		seen := map[supervise.Hold]bool{}
-		for _, h := range supervise.RecordedHolds(session, file) {
-			if !seen[h] {
-				seen[h] = true
-				current[h] = append(current[h], claim.Token(token))
+	_, err = storetext.LiveRead(ctx, q, func() (struct{}, error) {
+		rows, err := q.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
+			select token, session, session_file,
+				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'session', '') else '' end,
+				case when coalesce(abandoned_session ->> 'released', '') = '' then coalesce(abandoned_session ->> 'sessionFile', '') else '' end
+			from (
+				select c.token, c.session, c.session_file, c.abandoned_session from claims c where c.project = $1 and not c.retired
+				union all
+				select c.token, c.session, c.session_file, c.abandoned_session from retired_tokens r
+				cross join lateral (select token, session, session_file, abandoned_session from claims where token = r.token offset 0) c
+			) shown order by token collate "C"`, project, dispatchProject, now)
+		if err != nil {
+			return struct{}{}, err
+		}
+		current, abandoned, unholdable = map[supervise.Hold][]claim.Token{}, map[supervise.Hold][]claim.Token{}, map[supervise.Hold][]claim.Token{}
+		var token, session, file, abandonedSession, abandonedFile string
+		if _, err := pgx.ForEachRow(rows, []any{&token, &session, &file, &abandonedSession, &abandonedFile}, func() error {
+			seen := map[supervise.Hold]bool{}
+			for _, h := range supervise.RecordedHolds(session, file) {
+				if !seen[h] {
+					seen[h] = true
+					current[h] = append(current[h], claim.Token(token))
+				}
 			}
-		}
-		for _, h := range supervise.RecordedHolds(abandonedSession, abandonedFile) {
-			if !seen[h] {
-				seen[h] = true
-				abandoned[h] = append(abandoned[h], claim.Token(token))
+			for _, h := range supervise.RecordedHolds(abandonedSession, abandonedFile) {
+				if !seen[h] {
+					seen[h] = true
+					abandoned[h] = append(abandoned[h], claim.Token(token))
+				}
 			}
+			for _, h := range supervise.UnholdableNames(session, file) {
+				unholdable[h] = append(unholdable[h], claim.Token(token))
+			}
+			return nil
+		}); err != nil {
+			return struct{}{}, err
 		}
-		for _, h := range supervise.UnholdableNames(session, file) {
-			unholdable[h] = append(unholdable[h], claim.Token(token))
-		}
-		return nil
-	}); err != nil {
-		return nil, nil, nil, err
-	}
-	return current, abandoned, unholdable, nil
+		return struct{}{}, nil
+	})
+	return current, abandoned, unholdable, err
 }
 
 // sortedHolds is the names of every map in the one order every transaction that holds several

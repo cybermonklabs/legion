@@ -656,13 +656,18 @@ func recordAbandoningClaim(t *testing.T, store *Store, token claim.Token, sessio
 // holds each statement back by delay before it goes, which gives a loopback Postgres the round trip
 // of one across a network.
 type statementTracer struct {
-	delay time.Duration
-	sent  atomic.Int64
-	rows  atomic.Int64
+	delay    time.Duration
+	sent     atomic.Int64
+	rows     atomic.Int64
+	planning atomic.Int64
 }
 
-func (s *statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (s *statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	s.sent.Add(1)
+	switch data.SQL {
+	case "savepoint claims_live_read", "set local random_page_cost = 1.1", "rollback to savepoint claims_live_read", "release savepoint claims_live_read":
+		s.planning.Add(1)
+	}
 	time.Sleep(s.delay)
 	return ctx
 }
@@ -822,7 +827,7 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	// The first boot after a rollback holds every name.
 	started := time.Now()
 	held, err := traced.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC())
-	firstTook, firstSent := time.Since(started), tracer.sent.Swap(0)
+	firstTook, firstSent, firstPlanning := time.Since(started), tracer.sent.Swap(0), tracer.planning.Swap(0)
 	if err != nil || held != names {
 		t.Fatalf("the first hold held %d names, %v; want %d", held, err, names)
 	}
@@ -837,7 +842,7 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	if err != nil || len(conflicts) != 0 {
 		t.Fatalf("the conflict read answered %+v, %v; want none", conflicts, err)
 	}
-	steadyTook, steadySent := time.Since(started), tracer.sent.Load()
+	steadyTook, steadySent, steadyPlanning := time.Since(started), tracer.sent.Load(), tracer.planning.Load()
 	t.Logf("%d claims, %d names, a millisecond a statement: the first hold %d statements in %v; a steady boot step %d statements in %v",
 		productionClaims, names, firstSent, firstTook, steadySent, steadyTook)
 	// The same steady step on the pool with no added delay: on a loopback it is the step's own cost,
@@ -863,6 +868,7 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	}
 	tracer.sent.Store(0)
 	tracer.rows.Store(0)
+	tracer.planning.Store(0)
 	started = time.Now()
 	if again, err := traced.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || again != 0 {
 		t.Fatalf("the steady hold over the stale rows held %d names, %v; want none", again, err)
@@ -870,11 +876,11 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	if conflicts, err := traced.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC()); err != nil || len(conflicts) != 0 {
 		t.Fatalf("the conflict read over the stale rows answered %+v, %v; want none", conflicts, err)
 	}
-	staleTook, staleSent, staleRows := time.Since(started), tracer.sent.Load(), tracer.rows.Load()
+	staleTook, staleSent, staleRows, stalePlanning := time.Since(started), tracer.sent.Load(), tracer.rows.Load(), tracer.planning.Load()
 	t.Logf("with %d more rows no claim records: a steady boot step %d statements, %d rows returned, in %v", stale, staleSent, staleRows, staleTook)
-	if staleSent > statementBound || staleTook > timeBound {
-		t.Errorf("with %d stale rows the steady boot step sent %d statements in %v; want at most %d statements, within %v",
-			stale, staleSent, staleTook, statementBound, timeBound)
+	if stalePlanning != 8 || staleSent-stalePlanning > statementBound || staleTook > timeBound {
+		t.Errorf("with %d stale rows the steady boot step sent %d statements (%d planner statements) in %v; want 8 planner statements and at most %d others, within %v",
+			stale, staleSent, stalePlanning, staleTook, statementBound, timeBound)
 	}
 
 	// The rows returned say nothing of the rows the server reads (review F2), so the read's tuples
@@ -903,9 +909,9 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 			names+stale, tuples, bound)
 	}
 
-	if firstSent > statementBound || steadySent > statementBound {
-		t.Errorf("the boot step sent %d statements at the first hold and %d at a steady boot; want at most %d each, whatever the project's size",
-			firstSent, steadySent, statementBound)
+	if firstPlanning != 4 || steadyPlanning != 8 || firstSent-firstPlanning > statementBound || steadySent-steadyPlanning > statementBound {
+		t.Errorf("the boot step sent %d statements (%d planner statements) at the first hold and %d (%d planner statements) at a steady boot; want 4 and 8 planner statements and at most %d others each",
+			firstSent, firstPlanning, steadySent, steadyPlanning, statementBound)
 	}
 	if firstTook > timeBound || steadyTook > timeBound {
 		t.Errorf("the boot step took %v at the first hold and %v at a steady boot; want each within %v, a third of the 30 s boot budget",

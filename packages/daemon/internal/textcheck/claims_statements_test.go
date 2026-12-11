@@ -97,7 +97,7 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
 	"tree-live", "live", "shown", "project", "boot-database", "migration"}
 
-// The boot alone retains the full project read until it restores live claims.
+// The boot alone retains the full project read.
 var everyClaimReaders = []string{
 	"internal/daemon openSupervision",
 }

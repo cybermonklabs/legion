@@ -730,7 +730,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup := newSupervisor(ctx, st, project, t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, project, strings.ToUpper(project), t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

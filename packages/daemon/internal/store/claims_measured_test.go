@@ -45,8 +45,8 @@ func readMeasuredPairs(t *testing.T) []measuredPair {
 			continue
 		}
 		fields := strings.Split(line, "\t")
-		if len(fields) < 3 || (fields[0] != "problem" && fields[0] != "changed") {
-			t.Fatalf("claims-measured.txt's line %q is not `problem|changed<TAB>now<TAB>main[<TAB>identifiers]`", line)
+		if len(fields) < 3 || (fields[0] != "problem" && fields[0] != "changed" && fields[0] != "same") {
+			t.Fatalf("claims-measured.txt's line %q is not `problem|changed|same<TAB>now<TAB>main[<TAB>identifiers]`", line)
 		}
 		pair := measuredPair{kind: fields[0], now: fields[1], main: fields[2]}
 		if len(fields) > 3 {
@@ -150,6 +150,10 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 			if !marks[pair.now] {
 				failures = append(failures, fmt.Sprintf("the pair of %s is marked changed, and the inventory does not mark the statement changed", pair.now))
 			}
+		case "same":
+			if marks[pair.now] || !sameTexts(now[pair.now], atMain[pair.main]) {
+				failures = append(failures, fmt.Sprintf("the pair of %s is marked same but its texts differ from the baseline", pair.now))
+			}
 		}
 	}
 	for _, id := range problemIdentifiers {
@@ -172,15 +176,16 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 	return failures
 }
 
-// claims-measured.txt holds a pair for each problem statement, by its identifiers
-// (problemIdentifiers), and for each statement whose texts this change writes, and no other; which
-// statements changed is read from each statement's texts now (the inventory's walk) beside its
+// claims-measured.txt holds each problem statement and each statement this change writes; a same
+// pair may also retain a comparison against the integration base.
+// Whether a statement changed is read from its texts now (the inventory's walk) beside its
 // texts at main (claims-statements-at-main.txt), not from the inventory's marks alone, and the
 // marks agree with it. A statement whose texts changed while its mark did not, a text added
 // beside a statement's own included, and a marked statement with no pair, each fail it.
 //
-// testdata/claims-statements-at-main.txt holds each text of each statement of the measurement's
-// main source, b989e76d937d51eca866286031f578c1ac000505, one line per text. Regenerate it with
+// testdata/claims-statements-at-main.txt holds each text of the measurement's original source,
+// b989e76d937d51eca866286031f578c1ac000505, except PausePodHoldsSince, captured at integration
+// base abc7d87cc989. Regenerate the original set with
 // historical walker a68109f6b4d313c483be319289e8779be8dfbdee, its maxCombinations raised from 64
 // to 1024 (main's mergeHistory sends a text in 120 combinations), and `go test ./internal/textcheck/
 // -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
@@ -219,6 +224,12 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	unpaired := slices.DeleteFunc(slices.Clone(pairs), func(pair measuredPair) bool { return pair.now == "internal/store Store.IdlePods 1" })
 	if failures := strings.Join(measuredFailures(unpaired, now, atMain, marks), "\n"); !strings.Contains(failures, "Store.IdlePods 1's texts are this change's") {
 		t.Errorf("a marked statement with no pair passes:\n%s", failures)
+	}
+	const pause = "internal/store Store.PausePodHoldsSince 1"
+	changedPause := maps.Clone(now)
+	changedPause[pause] = append(slices.Clone(now[pause]), "select 1 from claims")
+	if failures := strings.Join(measuredFailures(pairs, changedPause, atMain, marks), "\n"); !strings.Contains(failures, "marked same but its texts differ") {
+		t.Errorf("a changed statement in a same pair passes:\n%s", failures)
 	}
 }
 
@@ -390,7 +401,8 @@ func claimsPages(t *testing.T, st *Store) int64 {
 
 // liveReads are the reads of the project's live claims, each by its inventory line: the reads that
 // plan with liveReadPageCost (claims.go).
-var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
+var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1",
+	"internal/store recordedNames 1", "internal/record Postgres.RecentClaimIssues 1"}
 
 // liveReadCalls is a call of each of liveReads through st, by its inventory line, on the seeds'
 // project, alpha. LiveClaimsTx's statement is sent through LiveClaims, the read the minute sweeps
@@ -402,7 +414,16 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 	return map[string]func() error{
 		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "alpha"); return err },
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := st.RecordClaimsTx(ctx, tx, "alpha", []string{"ALPHA-7", "ALPHA-1"})
+			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", time.Now().UTC(), []string{"ALPHA-7", "ALPHA-1"})
+			return err
+		}),
+		"internal/store recordedNames 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, _, _, err := recordedNames(ctx, tx, "alpha", "ALPHA", time.Now().UTC())
+			return err
+		}),
+		"internal/record Postgres.RecentClaimIssues 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			now := time.Now().UTC()
+			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now.Add(-time.Hour), now)
 			return err
 		}),
 	}
@@ -414,7 +435,11 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 func requireThroughClaimsLive(t *testing.T, key string, statement *pgplan.Statement) {
 	t.Helper()
 	for _, measured := range statement.Measured {
-		throughLive := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool { return scan.Index == "claims_live" })
+		index := "claims_live"
+		if key == "internal/record Postgres.RecentClaimIssues 1" {
+			index = "claims_issue_lifecycle"
+		}
+		throughLive := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool { return scan.Index == index })
 		if sequential := pgplan.SeqScans(t, measured.Plan, "claims"); !throughLive || len(sequential) > 0 {
 			t.Errorf("%s, %s plan on the first seed: reads claims through claims_live %t and scans claims sequentially %d times, want claims_live and no sequential scan:\n%s",
 				key, measured.Form, throughLive, len(sequential), pgplan.Outline(t, measured.Plan))
@@ -451,7 +476,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	ctx := context.Background()
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
-	migrateThrough(t, seeding, claimsReadsVersion)
+	migrateThrough(t, seeding, shownClaimsVersion)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
 			pg_relation_size('claims_live') / current_setting('block_size')::bigint
@@ -552,7 +577,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	migrateThrough(t, migrating, claimsReadsVersion)
+	migrateThrough(t, migrating, shownClaimsVersion)
 	took := time.Since(began)
 	migratedPages := claimsPages(t, migrating)
 	migrating.Close()
@@ -759,6 +784,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			args, explicit := mainArgs[pair.now]
 			if !explicit {
 				args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
+			}
+			if pair.now == "internal/record Postgres.RecentClaimIssues 1" {
+				args = []any{sent[0].Args[1], sent[0].Args[3], sent[0].Args[4], sent[0].Args[5]}
 			}
 			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
 				rows, err := tx.Query(ctx, mainTexts[0], args...)

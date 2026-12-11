@@ -42,7 +42,7 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 		claimsCommand("forget-session", "clear a stopped claim's recorded session", claimsForgetSession, stdout, stderr),
 		claimsCommand("release-names", "free the names of a claim's other sessions once the secrets broker carries nothing of them", claimsReleaseNames, stdout, stderr),
 		claimsCommand("close", "close a tree no workflow issue backs, through its root claim", claimRequest("close"), stdout, stderr),
-		claimsCommand("list", "print every claim the daemon supervises, one line each", claimsList, stdout, stderr),
+		claimsCommand("list", "print shown claims, or every claim of one issue", claimsList, stdout, stderr),
 	)
 }
 
@@ -750,6 +750,7 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 // claimsList prints the claims the daemon's operator list shows, in token order.
 // Under --json it joins the pages into one answer for `legion sessions import --claims`.
 func claimsList(c *claimsCall) action {
+	issue := c.flags.String("issue", "", "read every claim of this issue, including retired claims")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
 			return code
@@ -757,6 +758,23 @@ func claimsList(c *claimsCall) action {
 		op, ok := c.connect()
 		if !ok {
 			return 1
+		}
+		if *issue != "" {
+			path := claimsRoute + "?" + url.Values{"issue": {*issue}}.Encode()
+			_, answer, ok := c.request(ctx, op, http.MethodGet, path, nil)
+			if !ok {
+				return 1
+			}
+			if *c.asJSON {
+				return c.printAnswer(op, path, answer, writeAnswer)
+			}
+			var list api.OperatorClaims
+			if err := decodeAnswer(answer, &list); err != nil {
+				c.unreadList(op, err)
+				return 1
+			}
+			writeClaims(c.stdout, list)
+			return 0
 		}
 		if *c.asJSON {
 			answer, ok := c.everyClaimAsServed(ctx, op)

@@ -149,7 +149,7 @@ func (r *backgroundRig) findGone(token claim.Token, m *supervise.Machine, displa
 func (r *backgroundRig) restart() {
 	r.t.Helper()
 	r.sup.stop()
-	sup := newSupervisor(r.ctx, nil, "legion", r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
 	sup.deps.IssueInTurn, sup.deps.IssueBackgroundWork = sup.claimInTurn, sup.claimBackgroundWork
 	r.t.Cleanup(sup.stop)

@@ -2793,8 +2793,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervising, cancel := context.WithCancel(context.Background())
 	draining, endDrain := context.WithCancel(context.Background())
 	tokens := api.NewBootTokens(st)
-	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
-	sup.dispatchProject = cfg.Project
+	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
@@ -4926,7 +4925,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
 		},
 	})
 	if err != nil {

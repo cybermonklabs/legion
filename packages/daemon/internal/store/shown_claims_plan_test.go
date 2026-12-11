@@ -61,8 +61,8 @@ analyze claims; analyze issues`)
 					t.Errorf("%s plan did not enumerate any claims index scans", measured.Form)
 				}
 				for _, scan := range claimScans {
-					if scan.Index != "claims_live" && scan.Index != "claims_tree" {
-						t.Errorf("%s plan reads claims via %s, not a shown-claims index\n%s", measured.Form, scan.Index, pgplan.Outline(t, measured.Plan))
+					if (scan.Index != "claims_live" && scan.Index != "claims_tree" && scan.Index != "claims_issue" && scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_pkey") || !scan.HasIndexCond {
+						t.Errorf("%s plan reads claims through an unbounded or unexpected index %s\n%s", measured.Form, scan.Index, pgplan.Outline(t, measured.Plan))
 					}
 				}
 				issueScans := pgplan.IndexScans(t, measured.Plan, "issues")
@@ -70,7 +70,7 @@ analyze claims; analyze issues`)
 					t.Errorf("%s plan did not enumerate any issues index scans", measured.Form)
 				}
 				for _, scan := range issueScans {
-					if scan.Index != "issues_live" && scan.Index != "issues_lingering_roots" && scan.Index != "issues_pkey" {
+					if (scan.Index != "issues_live" && scan.Index != "issues_lingering_roots" && scan.Index != "issues_pkey" && scan.Index != "issues_tree") || !scan.HasIndexCond {
 						t.Errorf("%s plan reads issues via unexpected index %s", measured.Form, scan.Index)
 					}
 				}

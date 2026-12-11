@@ -76,9 +76,9 @@ type member struct {
 	issue   string
 }
 
-func newSupervisor(ctx context.Context, st *store.Store, project, stateDir string, log *slog.Logger) *supervisor {
+func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
 	return &supervisor{
-		ctx: ctx, store: st, project: project, dispatchProject: project, stateDir: stateDir, log: log,
+		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
 		restored: make(chan struct{}),
 	}
 }

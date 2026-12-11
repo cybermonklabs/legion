@@ -1,9 +1,14 @@
--- Index roots whose linger may still be active and live claims by issue prefix.
--- A rollback may leave the indexes in place; to remove them, drop both indexes
--- and delete version 20261211045931 from schema_version before restarting.
-create index if not exists issues_lingering_roots on issues (project, linger_until)
+-- 20261211045931_issues_lingering_roots.up.sql — the indexes the reads of shown claims use.
+--
+-- issues_lingering_roots indexes roots whose linger may still run.
+-- claims_issue_lifecycle indexes live and retired claims by issue; its hyphen predicate keeps it
+-- out of live-claim reads that need the project-keyed index.
+-- Each create index blocks writes to its table while it builds, in this migration's transaction
+-- under the daemon's migration lock.
+--
+-- It carries no way back: a release before this one reads and writes claims and issues the same
+-- with both indexes in place, so a rollback leaves them standing.
+create index issues_lingering_roots on issues (project, linger_until)
     where linger_until is not null and key = tree;
--- A prefix read always names a hyphen; the predicate keeps the index out of
--- other live-claim reads that need the project-keyed index.
-create index if not exists claims_live_issue_prefix on claims (issue collate "C")
-    where not retired and strpos(issue, '-') > 0;
+create index claims_issue_lifecycle on claims (retired, issue collate "C", project)
+    where strpos(issue, '-') > 0;

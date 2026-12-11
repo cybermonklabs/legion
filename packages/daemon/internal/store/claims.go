@@ -849,8 +849,7 @@ const ClaimsPageLimit = 1000
 // its own. A stored locator that does not validate refuses the whole read, naming the claim: a
 // daemon that loaded it would believe in a process it has no way to act on.
 //
-// Only the boot calls this read. The supervisor-eviction change removes it when
-// boot restores live claims and reconstructs a retired claim on demand.
+// Only the boot calls this read.
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.EveryClaimOfProjectTx(ctx, tx, project)
@@ -862,17 +861,6 @@ func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project st
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
-// shownRoots selects the roots whose retired claims remain in whole answers.
-const shownRoots = `select i.key from issues i
-	where i.project = $2 and i.key = i.tree and (i.phase <> 'done' or i.status = 'todo')
-	union all
-	select i.key from slots s cross join lateral (
-		select key, tree, project from issues where key = s.issue offset 0
-	) i where i.project = $2 and i.key = i.tree
-	union all
-	select i.key from issues i
-	where i.project = $2 and i.key = i.tree and i.linger_until > $3`
-
 // ShownClaims reads live claims and retired claims of open or lingering trees.
 func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
@@ -883,8 +871,11 @@ func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string
 // ShownClaimsTx reads the shown claims through the caller's snapshot.
 func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		query := `select * from ((` + claimSelect + ` where c.project = $1 and not c.retired)
-			union all (` + claimSelect + ` where c.project = $1 and c.retired and c.tree in (` + shownRoots + `))) shown
+		query := `with retired_tokens as materialized (` + storetext.ShownRetiredTokens + `)
+			select * from ((` + claimSelect + ` where c.project = $1 and not c.retired)
+			union all (` + claimColumns + ` from retired_tokens r
+				cross join lateral (select * from claims where token = r.token offset 0) c
+				left join pending_task_deliveries d on d.claim_token = c.token)) shown
 			order by token collate "C"`
 		return queryClaims(ctx, tx, query, project, dispatchProject, now)
 	})
@@ -899,15 +890,13 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 		return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
 			query := `with live_claims as materialized (
 				select * from claims where project = $1 and not retired
-			), roots as materialized (
-				select distinct key from (` + shownRoots + `) selected_roots
-			) select * from ((` + claimColumns + ` from live_claims c
+			), retired_tokens as materialized (` + storetext.ShownRetiredTokens + `)
+			select * from ((` + claimColumns + ` from live_claims c
 				left join pending_task_deliveries d on d.claim_token = c.token
 				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
-				union all (` + claimColumns + ` from roots r
-				cross join lateral (
-					select * from claims where tree = r.key and project = $1 and retired offset 0
-				) c left join pending_task_deliveries d on d.claim_token = c.token
+				union all (` + claimColumns + ` from retired_tokens r
+				cross join lateral (select * from claims where token = r.token offset 0) c
+				left join pending_task_deliveries d on d.claim_token = c.token
 				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
 				order by token collate "C" limit $5`
 			return queryClaims(ctx, tx, query, project, dispatchProject, now, string(after), limit+1)
@@ -984,20 +973,19 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 	return readClaims(ctx, tx, " where c.issue = any($1) and c.project = $2", issues, project)
 }
 
-// RecordClaimsTx reads, through tx's snapshot, the claims one issue's record is built from: every
-// live claim of project (claims_live) and every claim of the named issues (claims_issue), the
-// record's own issue and its tree's members, each claim once, in the order readClaims gives, so
-// the first claim of a role is the one the whole state shows. The live arm holds each live claim
-// of the named issues, so the issues' arm reads their retired claims alone. It plans as LiveClaims
-// does, with random_page_cost at liveReadPageCost in a savepoint of tx that it rolls back and
-// releases (liveRead), so its live arm reads claims_live and tx keeps its own value.
-func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]supervise.Claim, error) {
+// RecordClaimsTx reads the project's live claims and shown retired claims of the named issues.
+func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time, issues []string) ([]supervise.Claim, error) {
 	if issues == nil {
 		issues = []string{}
 	}
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
-		return queryClaims(ctx, tx, "("+claimSelect+" where c.project = $1 and not c.retired) union all ("+
-			claimSelect+" where c.issue = any($2) and c.project = $1 and c.retired) order by token", project, issues)
+		return queryClaims(ctx, tx, `with roots as materialized (select distinct key from (`+
+			storetext.ShownRoots+`) shown_roots) select * from ((`+claimSelect+` where c.project = $1 and not c.retired)
+			union all (`+claimSelect+` where c.issue = any($4) and c.project = $1 and c.retired
+				and (exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))
+					or exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
+						and l.authority = 'operator' and l.cleanup_confirmed_at is null)))) shown
+			order by token collate "C"`, project, dispatchProject, now, issues)
 	})
 }
 
@@ -1070,7 +1058,7 @@ func (s *Store) readClaimsOnly(ctx context.Context, what, filter string, args ..
 // on every page of the table, where the plan PostgreSQL makes alone reads 18,032. liveRead takes
 // it with set local in a savepoint of the read's transaction, claims_live_read, which it rolls
 // back to once the rows are read and then releases, so no other statement plans with it.
-const liveReadPageCost = "1.1"
+const liveReadPageCost = storetext.LiveReadPageCost
 
 // liveRead answers read on tx with random_page_cost at liveReadPageCost inside claims_live_read.
 // It rolls back to that savepoint, undoing the setting and recovering a transaction a failed read
@@ -1079,26 +1067,7 @@ const liveReadPageCost = "1.1"
 // set fails the read, and so does one that cannot be rolled back or released after a read that
 // succeeded, since its setting or the savepoint may still stand.
 func liveRead(ctx context.Context, tx pgx.Tx, read func() ([]supervise.Claim, error)) ([]supervise.Claim, error) {
-	if _, err := tx.Exec(ctx, "savepoint claims_live_read"); err != nil {
-		return nil, fmt.Errorf("read claims: open the savepoint of random_page_cost: %w", err)
-	}
-	var claims []supervise.Claim
-	_, err := tx.Exec(ctx, "set local random_page_cost = "+liveReadPageCost)
-	if err != nil {
-		err = fmt.Errorf("read claims: set random_page_cost: %w", err)
-	} else {
-		claims, err = read()
-	}
-	if _, undone := tx.Exec(ctx, "rollback to savepoint claims_live_read"); undone != nil {
-		if err != nil {
-			return claims, err
-		}
-		return nil, fmt.Errorf("read claims: roll back the savepoint of random_page_cost: %w", undone)
-	}
-	if _, released := tx.Exec(ctx, "release savepoint claims_live_read"); released != nil && err == nil {
-		return nil, fmt.Errorf("read claims: release the savepoint of random_page_cost: %w", released)
-	}
-	return claims, err
+	return storetext.LiveRead(ctx, tx, read)
 }
 
 // ClaimTx is the claim of token through tx, as the boot reads every claim: with its pending

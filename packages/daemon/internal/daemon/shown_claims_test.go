@@ -84,8 +84,7 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 			}
 		})
 	}
-	sup := newSupervisor(ctx, r.claims, "legion", t.TempDir(), quietLogger())
-	sup.dispatchProject = "LEGION"
+	sup := newSupervisor(ctx, r.claims, "legion", "LEGION", t.TempDir(), quietLogger())
 	t.Cleanup(sup.stop)
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: "legion", DispatchProject: "LEGION", Supervisor: sup, OperatorToken: "test-operator", Log: quietLogger(),

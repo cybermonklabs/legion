@@ -102,8 +102,9 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	trace := &claimsTrace{}
 	st := tracedStore(t, cfg.PostgresDSN, trace)
 	var logs syncBuffer
+	reportAt := time.Now().UTC()
 	reportStranded(ctx, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, project,
-		cfg.Gates.Steps(), time.Now, slog.New(slog.NewJSONHandler(&logs, nil)))
+		cfg.Gates.Steps(), func() time.Time { return reportAt }, slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	lines := loggedLines(t, logs.String(), strandedLine)
 	if len(lines) != 1 {
@@ -130,6 +131,17 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	reads := claimsReads(t, trace.since(0))
 	if shown := countReads(reads, "internal/store Store.ShownClaimsTx 1"); shown != 1 {
 		t.Errorf("the report read shown claims in %d statements, want one", shown)
+	}
+	for _, read := range reads {
+		if read.is("internal/store Store.ShownClaimsTx 1") {
+			if len(read.Args) < 3 {
+				t.Fatalf("shown claims read has arguments %v, want snapshot time", read.Args)
+			}
+			at, ok := read.Args[2].(time.Time)
+			if !ok || !at.Equal(reportAt) {
+				t.Errorf("stranded report's shown-claims time = %v, want %s", read.Args[2], reportAt)
+			}
+		}
 	}
 	if project := projectReads(reads); len(project) != 0 {
 		t.Errorf("the report made whole-project claims reads: %v", project)

@@ -182,7 +182,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 		recordOne("internal/record Postgres.RecentClaimIssues 1",
-			scansOf(pgplan.Scan{Index: "claims_live_issue_prefix", Range: "issue", Rows: pgplan.FixtureLive},
+			scansOf(pgplan.Scan{Index: "claims_issue_lifecycle", Rows: pgplan.FixtureLegion},
 				pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.FixtureLegion}), func(ctx context.Context, tx pgx.Tx) error {
 				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", since, time.Now().UTC())
 				return err
@@ -286,11 +286,20 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 		('legion-legion-legion-9001-implementer', 'legion', 'LEGION-9001', 'LEGION-9001', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
 		('legion-legion-legion-9002-implementer', 'legion', 'LEGION-9002', 'LEGION-9002', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
 		('legion-legion-legion-9003-implementer', 'legion', 'LEGION-9003', 'LEGION-9003', 'implementer', 0, '', '', 'idle', 0, 0, 0, 0, now()),
-		('legion-other-legion-9004-implementer', 'other', 'LEGION-9004', 'LEGION-9004', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now());
+		('legion-other-legion-9004-implementer', 'other', 'LEGION-9004', 'LEGION-9004', 'implementer', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('open-retired', 'legion', 'LEGION-9005', 'LEGION-9005', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('slotted-retired', 'legion', 'LEGION-9006', 'LEGION-9006', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('carried-retired', 'legion', 'LEGION-9001', 'LEGION-9007', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now()),
+		('operator-retired', 'legion', 'LEGION-9008', 'LEGION-9008', 'tester', 0, '', '', 'retired', 0, 0, 0, 0, now());
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
 		('LEGION-9001', 'LEGION-9001', 'LEGION', 'ended', 'done', 0, 'done', '1', 0, now() - interval '1 hour'),
 		('LEGION-9002', 'LEGION-9002', 'LEGION', 'lingering', 'done', 0, 'done', '2', 0, now() + interval '1 hour'),
-		('LEGION-9004', 'LEGION-9004', 'LEGION', 'lingering', 'done', 0, 'done', '4', 0, now() + interval '1 hour');
+		('LEGION-9004', 'LEGION-9004', 'LEGION', 'lingering', 'done', 0, 'done', '4', 0, now() + interval '1 hour'),
+		('LEGION-9005', 'LEGION-9005', 'LEGION', 'open', 'implementing', 0, 'in_progress', '5', 0, null),
+		('LEGION-9006', 'LEGION-9006', 'LEGION', 'slotted', 'done', 0, 'done', '6', 0, null),
+		('LEGION-9007', 'LEGION-9005', 'LEGION', 'carried', 'done', 0, 'done', '7', 0, null);
+		insert into slots (issue, index, admitted_at) values ('LEGION-9006', 0, now());
+		insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', 'LEGION-9008', 1, 'operator');
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'closed', 'done', 0, 'done', n::text, 0
 		from generate_series(20000,24999) n;
@@ -319,18 +328,22 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 			t.Errorf("%s plan has no claims index scan", measured.Form)
 		}
 		for _, scan := range claimScans {
-			if scan.Index != "claims_live_issue_prefix" && scan.Index != "claims_tree" {
+			if scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_issue" && scan.Index != "claims_tree" {
 				t.Errorf("%s plan reads claims through %s", measured.Form, scan.Index)
 			}
 		}
-		if measured.RowsRead > 5 || measured.HeapRowsFetched > 5 {
-			t.Errorf("%s plan read %d claims and fetched %d heap rows, want at most 5",
+		if measured.RowsRead > 10 || measured.HeapRowsFetched > 10 {
+			t.Errorf("%s plan read %d claims and fetched %d heap rows, want at most 10 for the eight matching claims",
 				measured.Form, measured.RowsRead, measured.HeapRowsFetched)
 		}
 	}
-	if !slices.Contains(issues, "LEGION-9000") || slices.Contains(issues, "LEGION-9001") ||
-		!slices.Contains(issues, "LEGION-9002") || !slices.Contains(issues, "LEGION-9004") {
-		t.Errorf("RecentClaimIssues answered %v, want the foreign live and both lingering claims, but not the ended claim", issues)
+	for _, key := range []string{"LEGION-9000", "LEGION-9002", "LEGION-9004", "LEGION-9005", "LEGION-9006", "LEGION-9007", "LEGION-9008"} {
+		if !slices.Contains(issues, key) {
+			t.Errorf("RecentClaimIssues omitted %s: %v", key, issues)
+		}
+	}
+	if slices.Contains(issues, "LEGION-9001") {
+		t.Errorf("RecentClaimIssues included the ended tree: %v", issues)
 	}
 }
 

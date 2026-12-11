@@ -98,7 +98,7 @@ func (r *newsPathRig) restartDaemon() {
 	}
 	deps := r.sup.deps
 	r.sup.stop()
-	sup := newSupervisor(context.Background(), nil, "legion", r.t.TempDir(), quietLogger())
+	sup := newSupervisor(context.Background(), nil, "legion", "LEGION", r.t.TempDir(), quietLogger())
 	deps.Conns = fake.NewConns()
 	sup.deps = deps
 	r.t.Cleanup(sup.stop)
