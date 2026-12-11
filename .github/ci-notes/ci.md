@@ -2134,6 +2134,12 @@ The target holds no move map: a map changes no refusal, the mode script reads on
 A change to any file the target holds selects the step, a change to a test file under Dispatch's server too, though `run.tests` false keeps the step from reading tests; the Go test jobs, whose targets hold the test files, check that a package with a changed test file still loads.
 The cost of the shared output: such a change also runs the notices step and the release-path check, as a change to their targets runs the boundary step.
 
+### Dispatch boundary lint prerequisites
+
+The blocking `Dispatch reaches Envoy through public packages` step in `.github/workflows/ci-job-lint.yaml` reads both the pinned `GolangciVersion` and `go env GOVERSION` before installing the linter.
+A missing version, a failed installation, or a failure of `dispatch-modules-mode.sh` stops the step immediately.
+Failures from the module checks, their refusal proof, package-pattern selection, and boundary lint are collected and fail the step at its end.
+
 ## Why every Biome step prints every warning and error
 
 Every step that runs Biome over a tree links here, and each but lint's whole-tree check carries

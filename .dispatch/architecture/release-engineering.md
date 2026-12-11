@@ -39,9 +39,3 @@ Browser suites still use pinned image digests and do not wait for these image bu
 
 `ci-ok` accepts an unselected caller's skip.
 A selected caller must succeed; a skipped, failed, cancelled, or absent selected job, or a failed selector, still fails the verdict.
-
-## Dispatch boundary lint prerequisites
-
-The blocking `Dispatch reaches Envoy through public packages` step in `.github/workflows/ci-job-lint.yaml` reads both the pinned `GolangciVersion` and `go env GOVERSION` before installing the linter.
-A missing version, a failed installation, or a failure of `dispatch-modules-mode.sh` stops the step immediately.
-Failures from the module checks, their refusal proof, package-pattern selection, and boundary lint are collected and fail the step at its end.
