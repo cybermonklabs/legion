@@ -1,4 +1,6 @@
-"""The pinned PostgreSQL clients, unpacked without installation or maintainer scripts."""
+"""Locked Debian packages of the declared test tools, unpacked without installation or maintainer
+scripts: each package group of packages.lock.json for the host's machine, with a wrapper for each
+executable that puts the group's own libraries first on the loader's path."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
@@ -12,7 +14,7 @@ exec "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):
-    """The exact system-library closure of the declared clients, as a keyed file."""
+    """The exact system-library closure of the declared executables, as a keyed file."""
     libraries = {}
     root = str(rctx.path("root"))
     for program in rctx.attr.executables.values():
@@ -43,17 +45,17 @@ def _host_runtime(rctx, machine):
             rctx.watch(path)
             rctx.watch(real)
             libraries[str(real)] = True
-    # A changed loader mapping must resolve the clients again, but unrelated
+    # A changed loader mapping must resolve the executables again, but unrelated
     # library changes do not change the resulting test input.
     cache = rctx.path("/etc/ld.so.cache")
     if cache.exists:
         rctx.watch(cache)
     paths = sorted(libraries.keys())
     if not paths:
-        fail("deb_package: the PostgreSQL clients resolved no system runtime")
+        fail("deb_package: the executables of %s resolved no system runtime" % rctx.attr.package)
     result = rctx.execute(["sha256sum"] + paths)
     if result.return_code != 0:
-        fail("deb_package: cannot hash the resolved client runtime: " + result.stderr)
+        fail("deb_package: cannot hash the resolved runtime of %s: %s" % (rctx.attr.package, result.stderr))
     hashes = {}
     for line in result.stdout.splitlines():
         digest, _, path = line.partition("  ")
@@ -93,5 +95,5 @@ deb_package = repository_rule(
         "lock": attr.label(default = "//bazel/deb:packages.lock.json", allow_single_file = True),
         "package": attr.string(mandatory = True),
     },
-    doc = "Locked PostgreSQL client packages and all their files as runfiles.",
+    doc = "A locked package group of packages.lock.json for the host's machine, with all its files as runfiles.",
 )

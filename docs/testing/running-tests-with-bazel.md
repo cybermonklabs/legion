@@ -29,9 +29,12 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
 The wrapper is not a global setting.
 The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
+The shell `harness_test` and `step_test` macros (`bazel/sh/defs.bzl`) and `go_vet_darwin` (`bazel/go/defs.bzl`) accept `tools = [...]` too, and `go_vet_darwin` passes its `cacheable` opt-out (below) to `step_test`.
+Each adds the tools' `data` to the target's, leaving out a label the target already holds, and their variables to its `env`.
 A part never inherits its base target's tool activation; it names its own `tools`.
 A browser or shell suite can use the same interface without changing the Go macros.
-The tool names are `bun`, `bun_checkout`, `go`, `go_modules` and `postgresql`:
+A tool the runner image does not carry is a pinned repository.
+The tool names are `bun`, `bun_checkout`, `carry_typescript`, `curl`, `go`, `go_modules`, `helm`, `jj`, `jq`, `postgresql` and `util_linux`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -45,6 +48,16 @@ The tool names are `bun`, `bun_checkout`, `go`, `go_modules` and `postgresql`:
   A stale or modified developer install is refused, not trusted or overwritten.
   A workflow whose earlier steps read `node_modules` runs the same publisher first: `bazel run //bazel/tools:publish_bun_checkout` publishes the same archive into the checkout the command runs from, and refuses as the wrapper does.
 
+- `carry_typescript` declares `@carry_typescript//:cache`, the Bun install cache of the TypeScript that `legion-carry`'s specifier pass runs (`tools/moves/internal/tsbridge`).
+  The repository rule copies that directory's `package.json` and `bun.lock`, runs the declared Bun's `install --frozen-lockfile --ignore-scripts` with the cache inside the repository, and keeps only the cache.
+  It deletes the `<name>/<version>` links Bun writes beside each package's directory, whose targets are absolute paths of the output base.
+  Bun checks each package against the lock's sha512 integrity, which pins its bytes.
+  Bun 1.4.4 refuses a read-only cache and skips symbolic links when it copies a package out of one, so the wrapper copies the declared cache, links followed, into a writable directory under `$TEST_TMPDIR` and sets `BUN_INSTALL_CACHE_DIR` to it.
+  The bridge's own `bun install --frozen-lockfile` then installs from that copy with no registry access.
+
+- `curl` declares curl and its `libcurl4t64` from Ubuntu 24.04's archive, locked in `bazel/deb/packages.lock.json` and unpacked as the `postgresql` packages are.
+  The repository declares the host libraries curl resolves in `host-runtime.json`.
+
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   A target that runs host Go also declares `//:go_work` and its source inputs.
@@ -55,20 +68,37 @@ The tool names are `bun`, `bun_checkout`, `go`, `go_modules` and `postgresql`:
   `go` checks each module against `go.sum`, or a tool's module against the checksum database, so the bytes do not depend on the proxy that served them.
   The fetch reads the environment's `GOPROXY`, else `https://proxy.golang.org`, and fails naming each module it cannot download.
   The repository keeps only the download cache, without the extracted trees and the checksum database's tiles, and lists each module's path, version and sums in `modules.json`.
+  It deletes the go command's lock files from that cache and keeps only the `Version` and `Time` of each `.info`, whose `Origin` records which source served it, so one `go.sum` gives the same bytes on every machine.
   The wrapper sets `GOPROXY` to that directory alone, with no network fallback, `GONOPROXY=none`, `GOSUMDB=off` and `GOTOOLCHAIN=local`, adds `-modcacherw` to `GOFLAGS`, and puts `GOMODCACHE` and `GOCACHE` under `$TEST_TMPDIR`, so the test never reads the job's caches.
+  The wrapper also fills `$GOMODCACHE/cache/download` with links to every file of the closure, in real directories the test can write.
+  So a `go` command that sets `GOPROXY=off` itself (the `legion-carry` build of `tools/moves/internal/carry/split_test.go`, the listing of `.github/scripts/go_build_tags.py`) still finds every module and extracts it into the test's own module cache.
   A target whose `go` command reads modules declares `go_modules` beside `go`.
+
+- `helm` declares the helm of the `helm` row of `.github/ci-tools.yaml`: the linux-amd64 tarball from `get.helm.sh`, else its copy in the ghcr.io package the manifest's `registry:` names, held to the row's digest by the `ci_tool` repository rule of `bazel/ci_tools.bzl`.
+  The row has no arm64 build, so on arm64 the repository's `helm` is a script that exits 1 naming the tool and the machine, and only a test that runs it there fails.
+
+- `jj` declares the jj binary of the `jj` row on amd64 and the `jj-aarch64` row on arm64: the `./jj` member of the fork's GitHub release tarball, else the ghcr.io copy of that binary, held to the row's digest, which is the binary's.
+
+- `jq` declares jq with `libjq1` and `libonig5` from Ubuntu 24.04's archive, locked and unpacked as `curl` is.
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
 
+- `util_linux` declares util-linux's `flock` and `setsid` from Ubuntu 24.04's archive, locked and unpacked as `curl` is.
+  Each executable of a Debian package repository is a wrapper that exports `LD_LIBRARY_PATH` as the repository's own `usr/lib/<triplet>`, and a command that `flock` or `setsid` starts inherits it.
+  The util-linux package holds no library there, so that path names a directory that does not exist.
+
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles before it executes the test.
 Tool declaration alone does not install or start a service.
 The CI configuration passes `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
 `setup-bazel` and `bazel-test` write them using the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+A utility of the runner image, such as `bash`, `git`, `tar`, the coreutils, `sed`, `awk`, `openssl` or `mkfs.ext4`, is not pinned:
+`LEGION_RUNNER_TOOLS` hashes the bytes of each runner tool `setup-bazel` lists and the libraries each resolves, so a change to one of them changes every test's inputs under `--config=ci`.
+A target that runs a runner utility missing from that list adds its name there rather than pinning it.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
+The Go macros, `go_vet_darwin`, and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.
 A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.

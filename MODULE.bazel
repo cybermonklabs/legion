@@ -25,6 +25,30 @@ ci_tools_archive(
     row = "nats-server-aarch64",
 )
 
+# The tools a test runs that the runner image does not carry, each from its row of
+# .github/ci-tools.yaml for the host's machine, held to the row's digest (bazel/ci_tools.bzl's
+# ci_tool): helm, whose one row is get.helm.sh's linux-amd64 tarball, so an arm64 host gets a helm
+# that refuses to run; and jj, the binary of the fork's release tarball for each machine.
+ci_tool = use_repo_rule("//bazel:ci_tools.bzl", "ci_tool")
+
+ci_tool(
+    name = "helm",
+    ci_tools = "//:.github/ci-tools.yaml",
+    executables = {"helm": "helm"},
+    rows = {"amd64": "helm"},
+    strip_prefix = "linux-{machine}",
+)
+
+ci_tool(
+    name = "jj",
+    ci_tools = "//:.github/ci-tools.yaml",
+    executables = {"jj": "jj"},
+    rows = {
+        "amd64": "jj",
+        "arm64": "jj-aarch64",
+    },
+)
+
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
@@ -113,12 +137,23 @@ bun_install(
     package_json = "//:package.json",
 )
 
+# The Bun install cache of the TypeScript legion-carry's specifier pass runs, from
+# tools/moves/internal/tsbridge's own package.json and bun.lock.
+carry_typescript = use_repo_rule("//bazel/bun:repositories.bzl", "carry_typescript")
+
+carry_typescript(
+    name = "carry_typescript",
+    bun = "@bun//:bun",
+)
+
 # The checkout install uses @bun_deps' existing public manifest, with its actual
 # dependency bytes archived as a runfile. Targets also hold //:bun_install_inputs.
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 bun_checkout(name = "bun_checkout")
 
-# Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
+# Pinned Debian packages, without a host apt install: the PostgreSQL 18 clients and matching
+# libpq, and curl, jq and util-linux's flock and setsid from Ubuntu 24.04
+# (bazel/deb/packages.lock.json).
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 deb_package(
     name = "postgresql",
@@ -128,4 +163,25 @@ deb_package(
         "psql": "usr/lib/postgresql/18/bin/psql",
     },
     package = "postgresql",
+)
+
+deb_package(
+    name = "curl",
+    executables = {"curl": "usr/bin/curl"},
+    package = "curl",
+)
+
+deb_package(
+    name = "jq",
+    executables = {"jq": "usr/bin/jq"},
+    package = "jq",
+)
+
+deb_package(
+    name = "util_linux",
+    executables = {
+        "flock": "usr/bin/flock",
+        "setsid": "usr/bin/setsid",
+    },
+    package = "util-linux",
 )

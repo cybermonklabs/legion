@@ -173,6 +173,26 @@ def _go_module_proxy_impl(rctx):
     rctx.rename("modcache/cache/download", "proxy")
     for scratch in ["modcache", "proxy/sumdb", "skeleton", "toolwork", "gobin", "gocache"]:
         rctx.delete(scratch)
+
+    # Two kinds of bytes there differ between two fetches of the same go.sum: the lock files the
+    # go command took while it downloaded, and the Origin of each .info, which records whether
+    # proxy.golang.org or a direct fetch from the module's repository served it. A go command
+    # reads only the Version and Time of an .info from a proxy, so the repository keeps those and
+    # no lock, and one go.sum gives the same proxy/ on every machine. list, .mod, .zip and .ziphash
+    # are kept as the go command wrote them.
+    locks = rctx.execute(["find", "proxy", "-type", "f", "-name", "*.lock", "-delete"])
+    if locks.return_code != 0:
+        fail("go_module_proxy: cannot delete the download cache's lock files: " + locks.stderr)
+    infos = rctx.execute(["find", "proxy", "-type", "f", "-name", "*.info"])
+    if infos.return_code != 0:
+        fail("go_module_proxy: cannot list the download cache's .info files: " + infos.stderr)
+    for info in infos.stdout.splitlines():
+        decoded = json.decode(rctx.read(info), default = None)
+        if type(decoded) != "dict" or type(decoded.get("Version")) != "string":
+            fail("go_module_proxy: %s holds no JSON object with a Version" % info)
+        kept = {field: decoded[field] for field in ["Version", "Time"] if field in decoded}
+        rctx.file(info, json.encode(kept), executable = False)
+
     listed = [
         {"Path": d["Path"], "Version": d["Version"], "Sum": d["Sum"], "GoModSum": d["GoModSum"]}
         for _, d in sorted(modules.items())

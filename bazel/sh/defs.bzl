@@ -21,6 +21,10 @@ image build, the Lean build): its command, from its working directory of the che
 tagged no-sandbox, and its data names every file the command reads, which is what
 the tool hashes.
 
+harness_test and step_test take tools = names of bazel/tools/defs.bzl's TOOLS: each tool's
+runfiles join data and its variables join env, which --run_under=//bazel/tools:with_tools turns
+into PATH entries and absolute paths before the test runs.
+
 job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local
 actions it uses, the scripts its steps run and the files those read in turn, each in data.
 job-steps.sh checks each of them: an action parses and names files that exist, a shell script
@@ -29,6 +33,7 @@ passes bash -n, a Python script compiles.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tool_env")
 
 def test_tags(tags, cacheable = False):
     """Keep undeclared reads external unless this target explicitly proves cacheability.
@@ -42,7 +47,19 @@ def test_tags(tags, cacheable = False):
         return tags + ["external"]
     return tags
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], cacheable = False, **kwargs):
+def _with_tools(tools, data, kwargs):
+    """data with the data of tools, after the tools' variables join kwargs' env.
+
+    merge_data leaves out a tool's label that data already holds, since Bazel refuses a label
+    listed twice. The variables take effect only under --run_under=//bazel/tools:with_tools.
+    """
+    if not tools:
+        return data
+    declared = tool_attributes(tools)
+    kwargs["env"] = with_tool_env(kwargs.get("env", {}), declared)
+    return merge_data(data, declared.data)
+
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], cacheable = False, tools = [], **kwargs):
     """The harness src.
 
     Args:
@@ -57,6 +74,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
       args: the harness's arguments.
       tags: the target's tags.
       cacheable: opt out of automatic external tagging for this target only.
+      tools: the names of bazel/tools/defs.bzl's TOOLS the harness runs.
       **kwargs: passed to sh_test.
     """
     if checkout and parts:
@@ -65,6 +83,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         fail("%s: deadline is a part's, so it takes parts" % name)
     if parts and args:
         fail("%s: a harness run in parts takes no argument but its part" % name)
+    data = _with_tools(tools, data, kwargs)
     if src.startswith("//"):
         if checkout or parts:
             fail("%s: checkout and parts take src as a file of this package" % name)
@@ -96,7 +115,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         **kwargs
     )
 
-def step_test(name, command, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], cacheable = False, tools = [], **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -111,10 +130,12 @@ def step_test(name, command, directory = ".", data = [], tags = [], cacheable = 
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
       cacheable: opt out of automatic external tagging for this target only.
+      tools: the names of bazel/tools/defs.bzl's TOOLS the command runs.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    data = _with_tools(tools, data, kwargs)
     sh_test(
         name = name,
         srcs = ["//bazel/sh:checkout.sh"],

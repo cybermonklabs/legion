@@ -143,7 +143,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
     part_data = base["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
     _go_test(data = merge_data(part_data, declared.data), **common)
 
-def go_vet_darwin(name, data = [], tags = []):
+def go_vet_darwin(name, data = [], tags = [], tools = [], cacheable = False):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
@@ -156,6 +156,8 @@ def go_vet_darwin(name, data = [], tags = []):
       name: the target's name.
       data: the trees of the other modules the module imports.
       tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
+      tools: the names of bazel/tools/defs.bzl's TOOLS the vet runs, passed to step_test.
+      cacheable: opt out of automatic external tagging for this target only, passed to step_test.
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
@@ -181,4 +183,6 @@ def go_vet_darwin(name, data = [], tags = []):
             "no-sandbox",
             "requires-network",
         ],
+        tools = tools,
+        cacheable = cacheable,
     )

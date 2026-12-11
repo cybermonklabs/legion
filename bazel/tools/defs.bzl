@@ -1,14 +1,18 @@
 """Explicit tools for a test, paired with --run_under=//bazel/tools:with_tools.
 
 A caller adds tool_attributes(names).data and .env to its target; the Go test
-macros also accept tools = names. The wrapper is never a global flag. Tool
-packages and the complete SDK are runfiles. Host runtime bytes are keyed by
-LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
+macros, the shell harness_test and step_test macros and go_vet_darwin also accept
+tools = names. The wrapper is never a global flag. Tool packages and the complete
+SDK are runfiles. A runner image's own utilities are not pinned: their bytes and
+resolved libraries are keyed by LEGION_RUNNER_TOOLS, and each Debian package
+repository's host libraries by its resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. go_modules is @go_module_proxy's offline Go module closure, which
 with-tools.sh makes the go command's only module source, with module and build caches of the
-test's own.
+test's own. helm and jj are rows of .github/ci-tools.yaml (bazel/ci_tools.bzl's ci_tool); curl,
+jq and util_linux are packages of bazel/deb/packages.lock.json; carry_typescript is the Bun cache
+of tools/moves/internal/tsbridge's TypeScript, which BUN_INSTALL_CACHE_DIR names.
 """
 
 TOOLS = {
@@ -20,12 +24,21 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    "carry_typescript": struct(
+        dirs = {"BUN_INSTALL_CACHE_DIR": "@carry_typescript//:cache/.root"},
+        data = ["@carry_typescript//:cache"],
+    ),
+    "curl": struct(path = ["@curl//:curl"]),
     "go": struct(path = ["//bazel/tools:go"]),
     "go_modules": struct(
         files = {"LEGION_GO_MODULE_PROXY": "@go_module_proxy//:proxy.root"},
         data = ["@go_module_proxy//:proxy"],
     ),
+    "helm": struct(path = ["@helm//:helm"]),
+    "jj": struct(path = ["@jj//:jj"]),
+    "jq": struct(path = ["@jq//:jq"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
+    "util_linux": struct(path = ["@util_linux//:flock", "@util_linux//:setsid"]),
 }
 
 def tool_attributes(tools):

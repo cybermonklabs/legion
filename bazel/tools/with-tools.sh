@@ -40,9 +40,31 @@ if [ -n "${LEGION_GO_MODULE_PROXY:-}" ]; then
   # GOPRIVATE module's included, with no network fallback. Bazel's fetch checked its bytes against
   # go.sum or the checksum database. The module and build caches are this test's own and
   # writable, so the job's caches are never read.
-  export GOPROXY="file://${LEGION_GO_MODULE_PROXY%/*}/proxy" GONOPROXY=none GOSUMDB=off
+  proxy="${LEGION_GO_MODULE_PROXY%/*}/proxy"
+  export GOPROXY="file://$proxy" GONOPROXY=none GOSUMDB=off
   export GOMODCACHE="${TEST_TMPDIR:?go_modules needs TEST_TMPDIR}/go/mod" GOCACHE="$TEST_TMPDIR/go/cache"
   export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw" GOTOOLCHAIN=local
+  # A go command that sets GOPROXY=off itself (legion-carry's build in
+  # tools/moves/internal/carry/split_test.go, .github/scripts/go_build_tags.py's listing) reads
+  # its module cache's download directory and nothing else. That directory gets every file of the
+  # closure, each a link to the declared one, in real writable directories where the go command
+  # takes its lock files, so such a command still finds every module and extracts it into this
+  # test's own GOMODCACHE.
+  mkdir -p "$GOMODCACHE/cache/download"
+  cp -rs "$proxy/." "$GOMODCACHE/cache/download/"
+  chmod -R u+w "$GOMODCACHE/cache/download"
+fi
+
+if [[ " ${LEGION_TOOL_DIRS:-} " == *" BUN_INSTALL_CACHE_DIR "* ]]; then
+  # carry_typescript: Bun 1.4.4 refuses a read-only cache directory, and when it copies a package
+  # out of its cache it skips each symbolic link, which is what every file of a runfiles tree is.
+  # So the declared cache is copied, its links followed, into a writable directory of this test's
+  # own, which BUN_INSTALL_CACHE_DIR then names; an install from it reads no registry.
+  cache="${TEST_TMPDIR:?carry_typescript needs TEST_TMPDIR}/bun-install-cache"
+  mkdir -p "$cache"
+  cp -rL "$BUN_INSTALL_CACHE_DIR/." "$cache/"
+  chmod -R u+w "$cache"
+  export BUN_INSTALL_CACHE_DIR="$cache"
 fi
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then

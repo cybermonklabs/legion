@@ -6,6 +6,11 @@ bun_install: the node_modules of the whole workspace, from `bun install --frozen
   --ignore-scripts` over bun.lock, the root package.json, every workspace manifest it lists, each
   file: tarball a manifest installs, and patches/. After installation, missing bins of resolved
   peers in isolated-store dependency cycles are finalized without changing existing links.
+carry_typescript: the Bun install cache of the TypeScript legion-carry's specifier pass runs
+  (tools/moves/internal/tsbridge), from the same install over that directory's own package.json
+  and bun.lock. Only the cache is kept: tsbridge's install() runs `bun install --frozen-lockfile`
+  in a directory of its own, and with BUN_INSTALL_CACHE_DIR naming a copy of this cache it reads
+  no registry. Bun checks each package against the lock's sha512 integrity, which pins the bytes.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -171,4 +176,62 @@ bun_install = repository_rule(
         "_peer_bin_finalizer": attr.label(default = "//bazel/bun:finalize-peer-bins.mjs", allow_single_file = True),
     },
     doc = "The frozen, script-free workspace install, with missing cyclic peer bins finalized.",
+)
+
+# The directory of the carry's TypeScript: a project of its own outside the root workspace, with
+# its own package.json and bun.lock.
+_CARRY_TYPESCRIPT = "tools/moves/internal/tsbridge"
+
+def _carry_typescript_impl(rctx):
+    # The install stages the project's two files at their own path in this repository, and its
+    # cache and HOME are this repository's too; the staged project and HOME are deleted after it,
+    # and the cache is kept.
+    root = rctx.workspace_root
+    for name in ["package.json", "bun.lock"]:
+        _copy(rctx, root, _CARRY_TYPESCRIPT + "/" + name)
+    home = rctx.path(".home")
+    result = rctx.execute(
+        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
+        timeout = 600,
+        quiet = False,
+        working_directory = _CARRY_TYPESCRIPT,
+        environment = {
+            "BUN_INSTALL_CACHE_DIR": str(rctx.path("cache")),
+            "DO_NOT_TRACK": "1",
+            "HOME": str(home),
+        },
+    )
+    if result.return_code != 0:
+        fail("carry_typescript: bun install failed:\n" + result.stdout + result.stderr)
+    rctx.delete(_CARRY_TYPESCRIPT.partition("/")[0])
+    rctx.delete(home)
+
+    # Beside each package's <name>@<version>@@@1 directory Bun writes a link <name>/<version>@@@1
+    # to it by its absolute path, which differs with Bazel's output base, and which a glob follows
+    # into a second copy of every file. Bun finds a package by its directory alone, so the links
+    # and the directories they leave empty are deleted.
+    for step in [["-type", "l", "-delete"], ["-mindepth", "1", "-type", "d", "-empty", "-delete"]]:
+        result = rctx.execute(["find", "cache"] + step)
+        if result.return_code != 0:
+            fail("carry_typescript: cannot delete the cache's links: " + result.stderr)
+
+    # cache/.root is a file of the cache whose directory bazel/tools/defs.bzl's carry_typescript
+    # resolves BUN_INSTALL_CACHE_DIR to; :cache is every file of the cache, the runfiles that
+    # directory holds. with-tools.sh copies them into a writable directory of the test's own
+    # before the test runs.
+    rctx.file("cache/.root", "The directory of this file is a Bun install cache: BUN_INSTALL_CACHE_DIR.\n", executable = False)
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+exports_files(["cache/.root"])
+filegroup(
+    name = "cache",
+    srcs = glob(["cache/**"]),
+)
+""")
+
+carry_typescript = repository_rule(
+    implementation = _carry_typescript_impl,
+    attrs = {
+        "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
+    },
+    doc = "The Bun install cache of tools/moves/internal/tsbridge's frozen, script-free install.",
 )
