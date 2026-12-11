@@ -65,7 +65,7 @@ Move the coverage chrome into the document's own blocks.
 }
 
 /** The mark the page's document carries once its editor has built every block and the build has
- *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx). */
+ *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/editor-attributes.ts). */
 const DOCUMENT_DRAWN = "data-document-drawn";
 
 /** How many checks and plan tasks serve each requirement, as the coverage read counts them. */

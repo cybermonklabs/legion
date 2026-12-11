@@ -126,7 +126,7 @@ export function inboxApprovalDrawn(page: Page): Locator {
  *  stays hidden until the build's first batch shows it, so the named textbox proves only that the
  *  document's first blocks are on the screen: later batches may still be building. The
  *  document's article carries `data-document-drawn="true"` (`DOCUMENT_DRAWN_ATTRIBUTE`,
- *  `web/src/features/doc/ProofDocument.tsx`) only once `createEditor` has answered its handle,
+ *  `web/src/features/doc/editor-attributes.ts`) only once `createEditor` has answered its handle,
  *  after the build's last batch, so the article with that mark proves every block is built;
  *  `openDocument` (`./document-pages`) waits for the same mark. The dot and the editor are
  *  spelled here rather than imported from `./editor`, which locates the same two: `./editor`

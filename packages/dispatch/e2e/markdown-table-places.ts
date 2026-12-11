@@ -664,7 +664,7 @@ export async function visitTablePlaces(
         // moves the control down the page. A press in that moment puts its button down on the
         // control and its button up on the document, which presses nothing, and the list never
         // opens. The article carries `data-document-drawn="true"` once every block is built
-        // (`DOCUMENT_DRAWN_ATTRIBUTE`, `web/src/features/doc/ProofDocument.tsx`), so the control
+        // (`DOCUMENT_DRAWN_ATTRIBUTE`, `web/src/features/doc/editor-attributes.ts`), so the control
         // is pressed where it stays.
         await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
           "data-document-drawn",

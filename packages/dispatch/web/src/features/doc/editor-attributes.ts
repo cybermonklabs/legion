@@ -1,8 +1,8 @@
-/** The attributes `createEditor` (`editor.ts`) sets on a document editor's root: a multiline
- * textbox named "Document editor". They live in a module of their own, importing nothing, so a
- * reader of the drawn document, such as the margin's card stack (`card-stack.ts`), names the
- * editor the same way without loading `editor.ts` and the dependencies it imports, as
- * `block-id.ts` does for a block's id. */
+/** Shared document attributes: the multiline textbox root `createEditor` (`editor.ts`) names
+ * "Document editor", and the completed-draw mark `ProofDocument` stamps on its article.
+ * They live in a module of their own, importing nothing, so readers of the drawn document,
+ * such as the margin's card stack (`card-stack.ts`), can use them without loading `editor.ts`,
+ * `ProofDocument.tsx` or their dependencies, as `block-id.ts` does for a block's id. */
 export const editorAttributes = {
   "aria-label": "Document editor",
   "aria-multiline": "true",
@@ -17,9 +17,8 @@ export const EDITOR_SELECTOR = `[role="${editorAttributes.role}"][aria-label="${
  *
  * The build draws the document a batch of blocks at a time
  * (`@legion/proof-editor`'s `progressive-build.ts`), so a document already holding blocks says
- * nothing about a block it has not reached yet. A reader of the drawn document that has to tell
- * a block this document does not hold from one the build is still on its way to - the Inbox's
- * column, which falls back where the block it was opened at is not there
- * (`inbox/PaneDocument.tsx`) - waits for this mark before it decides.
+ * nothing about a block it has not reached yet. The Inbox's column (`inbox/PaneDocument.tsx`)
+ * waits for this mark before treating a block not yet drawn as missing. The phone sidebar's
+ * Review group checks the same mark before drawing its controls, within its existing bound.
  */
 export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";

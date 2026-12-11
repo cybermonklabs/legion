@@ -43,7 +43,7 @@ const PROBE = { intervals: [50, 50, 100, 200, 500] };
 const BUILD_TIMEOUT_MS = 30_000;
 
 /** The mark the page's document carries once its editor has built every block and the build has
- *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/ProofDocument.tsx). */
+ *  ended (`DOCUMENT_DRAWN_ATTRIBUTE` in web/src/features/doc/editor-attributes.ts). */
 const DOCUMENT_DRAWN = "data-document-drawn";
 
 /** The paragraph at `index` of a seeded document, each with words of its own so a row can name

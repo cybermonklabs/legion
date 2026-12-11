@@ -197,7 +197,7 @@ jobs:
           export DISPATCH_E2E_KEEP_LOGS=1
           export TMPDIR="$RUNNER_TEMP/re-record-diagnostics"
           export E2E_MEASURE_FILE="$TMPDIR/timing.jsonl"
-          mkdir -p "$DISPATCH_E2E_STUB_RECORDINGS" "$TMPDIR"
+          mkdir -p "$TMPDIR"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
             --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout --workers=2
         working-directory: packages/dispatch
