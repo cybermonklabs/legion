@@ -1569,6 +1569,10 @@ A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in
 
 ## Check and start the daemon
 
+Install `legion` and `legiond` from the same release beside each other, or put both on `PATH`.
+`legion start` and `legion config check` replace the CLI process with `legiond`; they do not
+leave a wrapper process running. If `legiond` is missing, the command names the locations it tried.
+
 Validate the file first. `legion config check` makes every refusal boot would make from the
 configuration, the environment and the files it names, without starting anything, running a key
 command or writing a file:

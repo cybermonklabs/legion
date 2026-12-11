@@ -194,7 +194,8 @@ project="E2E$(( ($$ + $(date +%s)) % 1000000 ))"
 # serves the same port and nothing else can take it in between.
 keep_port daemon_keeper port
 go build -o "$work/legion" ./cmd/legion
-bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" | sed 's/^/   /'
+go build -o "$work/legiond" ./cmd/legiond
+bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" | sed 's/^/   /'
 
 # CI passes its service's DSN; the devbox brings its own container on an ephemeral port.
 if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
@@ -620,6 +621,15 @@ jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/s
 # legion stop finds the daemon in the legions registry of the XDG_STATE_HOME it runs under: B's.
 XDG_STATE_HOME="$work/second-xdg" "$work/legion" stop --config "$work/second.yaml"
 stop_daemon "legion stop"
+XDG_STATE_HOME="$work/second-xdg" "$work/legion" legions --json |
+  jq -e --arg p "$project" 'map(select(.team == $p)) | length == 0' >/dev/null ||
+  fail "the stopped daemon's registry entry remains"
+jq -Rne '[inputs | fromjson? | objects | select(.msg == "control stop requested")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null ||
+  fail "the daemon did not log its control stop"
+if grep -qF SIGTERM "$work/logs/second_daemon.log"; then
+  fail "the daemon logged SIGTERM during its control stop"
+fi
 # B's keeper is the step's own, as step 2's is, and exits 0 on SIGTERM.
 kill -TERM "$second_keeper_pid"
 wait "$second_keeper_pid"

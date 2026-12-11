@@ -1394,6 +1394,7 @@ go_srcs(
     name = "lint_go_notices_go_srcs",
     deps = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
         "//packages/envoy/cmd/cipher",
         "//packages/envoy/cmd/cipher-helper",
         "//packages/envoy/cmd/listener",

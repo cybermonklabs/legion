@@ -13,12 +13,11 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from
-// (.github/ci-notes/release.md), for each target the release builds
-// (.github/go-release-targets.json's legion list, with CGO_ENABLED=0 as release-build-legion.sh
-// builds): every envoy package it links, as `go list -deps ./cmd/legion` names them, and the
-// module files that decide what those packages compile with, which are the workspace's go.work
-// (`go env GOWORK`) and the go.mod of each first-party module it links. The release finds no
+// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion and legiond binaries
+// are built from (.github/ci-notes/release.md), for each target the release builds
+// (.github/go-release-targets.json's legion and legiond lists, with CGO_ENABLED=0 as
+// release-build-legion.sh builds): every envoy package either links, and the workspace's go.work
+// (`go env GOWORK`) and go.mod files that decide what those packages compile with. The release finds no
 // commit in the listed paths when one it misses alone changes (release-push.sh version), so no
 // legion carries that change, and an envoy package it names that no target links releases a
 // legion for nothing. A package one target alone links, by a file with a build constraint, counts
@@ -66,12 +65,15 @@ func legionReleaseTargets(t *testing.T, path string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var targets struct{ Legion []string }
+	var targets struct{ Legion, Legiond []string }
 	if err := json.Unmarshal(raw, &targets); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
 	if len(targets.Legion) == 0 {
 		t.Fatalf("%s lists no legion target, so this row would compare nothing", path)
+	}
+	if !slices.Equal(targets.Legion, targets.Legiond) {
+		t.Fatalf("%s lists different targets for legion and legiond", path)
 	}
 	for _, target := range targets.Legion {
 		if goos, goarch, ok := strings.Cut(target, "/"); !ok || goos == "" || goarch == "" {
@@ -121,8 +123,8 @@ func legionReleaseEnvoyPackages(t *testing.T, paths []string) []string {
 	return packages
 }
 
-// legionBuildInputs is what `go list -deps` finds this package (the legion binary) built from for
-// any of targets, each with the targets that read it: every package of the envoy module it links,
+// legionBuildInputs is what `go list -deps` finds legion and legiond built from for
+// any of targets, each with the targets that read it: every package of the envoy module either links,
 // as packages/envoy/<path>, and the module files, from the repository's root at root: the go.mod
 // of each first-party module it links (a module of the workspace, or one a replace takes from a
 // directory) and the workspace's go.work. Each go command runs with CGO_ENABLED=0, the target's
@@ -151,12 +153,12 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	const format = `{{.ImportPath}}{{with .Module}}{{if .Main}} {{.GoMod}}{{else}}{{with .Replace}}{{if not .Version}} {{.GoMod}}{{end}}{{end}}{{end}}{{end}}`
 	for _, target := range targets {
 		goos, goarch, _ := strings.Cut(target, "/")
-		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".")
+		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".", "../legiond")
 		list.Dir = dir
 		list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=")
 		out, err := list.Output()
 		if err != nil {
-			t.Fatalf("go list -deps ./cmd/legion for %s: %v", target, err)
+			t.Fatalf("go list -deps ./cmd/legion ./cmd/legiond for %s: %v", target, err)
 		}
 		found, gomods := 0, map[string]bool{}
 		for line := range strings.Lines(string(out)) {
@@ -170,10 +172,10 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 			}
 		}
 		if found == 0 {
-			t.Fatalf("go list -deps ./cmd/legion for %s names no envoy package, so this row would compare nothing", target)
+			t.Fatalf("go list -deps ./cmd/legion ./cmd/legiond for %s names no envoy package, so this row would compare nothing", target)
 		}
 		if len(gomods) == 0 {
-			t.Fatalf("go list -deps ./cmd/legion for %s names no first-party module, so this row would compare no go.mod", target)
+			t.Fatalf("go list -deps ./cmd/legion ./cmd/legiond for %s names no first-party module, so this row would compare no go.mod", target)
 		}
 		for gomod := range gomods {
 			moduleFiles[gomod] = append(moduleFiles[gomod], target)

@@ -32,7 +32,10 @@ harness_test(
 # keep
 go_srcs(
     name = "stage1_go_srcs",
-    deps = ["//packages/daemon/cmd/legion"],
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+    ],
 )
 
 # Job test (unit test/test): the daemon contract order script's test. Its cases read scratch git

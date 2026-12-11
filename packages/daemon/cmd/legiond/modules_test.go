@@ -182,7 +182,9 @@ sigs.k8s.io/yaml
 func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 	t.Parallel()
 	want := strings.Fields(legiondModules)
-	if len(want) == 0 { t.Fatal("no expected daemon modules") }
+	if len(want) == 0 {
+		t.Fatal("no expected daemon modules")
+	}
 	for _, goos := range []string{"linux", "darwin"} {
 		t.Run(goos, func(t *testing.T) {
 			t.Parallel()
@@ -190,29 +192,53 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 			cmd.Dir = testcheckout.Dir(t)
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH=amd64")
 			stdout, err := cmd.StdoutPipe()
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
-			if err := cmd.Start(); err != nil { t.Fatal(err) }
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
 			modules := make(map[string]bool)
 			var imports []string
 			dec := json.NewDecoder(stdout)
 			for {
-				var p struct { ImportPath string; Imports []string; Module *struct { Path, Version string } }
+				var p struct {
+					ImportPath string
+					Imports    []string
+					Module     *struct{ Path, Version string }
+				}
 				if err := dec.Decode(&p); err != nil {
-					if err != io.EOF { _ = cmd.Process.Kill(); _ = cmd.Wait(); t.Fatalf("decode go list: %v", err) }
+					if err != io.EOF {
+						_ = cmd.Process.Kill()
+						_ = cmd.Wait()
+						t.Fatalf("decode go list: %v", err)
+					}
 					break
 				}
-				if p.ImportPath == "github.com/sjawhar/legion/daemon/cmd/legiond" { imports = p.Imports }
-				if p.Module != nil && p.Module.Version != "" { modules[p.Module.Path] = true }
+				if p.ImportPath == "github.com/sjawhar/legion/daemon/cmd/legiond" {
+					imports = p.Imports
+				}
+				if p.Module != nil && p.Module.Version != "" {
+					modules[p.Module.Path] = true
+				}
 			}
-			if err := cmd.Wait(); err != nil { t.Fatalf("go list: %v: %s", err, stderr.String()) }
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("go list: %v: %s", err, stderr.String())
+			}
 			slices.Sort(imports)
-			if !slices.Equal(imports, []string{"github.com/sjawhar/legion/daemon/internal/app", "os"}) { t.Fatalf("legiond imports = %v", imports) }
+			if !slices.Equal(imports, []string{"github.com/sjawhar/legion/daemon/internal/app", "os"}) {
+				t.Fatalf("legiond imports = %v", imports)
+			}
 			var got []string
-			for name := range modules { got = append(got, name) }
+			for name := range modules {
+				got = append(got, name)
+			}
 			slices.Sort(got)
-			if !slices.Equal(got, want) { t.Fatalf("%s daemon modules changed\n got %v\nwant %v", goos, got, want) }
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s daemon modules changed\n got %v\nwant %v", goos, got, want)
+			}
 		})
 	}
 }
