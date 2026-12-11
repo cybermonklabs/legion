@@ -5,6 +5,14 @@ name: CI job contracts
 # workers, and only then runs the independent GOWORK=off Go decoder in a second ordered unit.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -53,6 +61,11 @@ jobs:
         with:
           job: contracts
           export-go-env: 'true'
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      # The typecheck, the tests and the build of packages/contracts, each a target that runs on
+      # Bazel's own Bun and install, so the checkout needs no install of its own.
       - name: Run the reached contracts package targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -99,6 +112,9 @@ jobs:
         with:
           job: contracts
           export-go-env: 'true'
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       - name: Point origin/main at the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
