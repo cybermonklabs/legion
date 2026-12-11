@@ -281,6 +281,16 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
 	}},
+	"dispatch_lens": {{
+		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+	}},
+	// The remaining reasoning writes await their /api/v2 routes.
+	"dispatch_finding":    nil,
+	"dispatch_risk":       nil,
+	"dispatch_constraint": nil,
+	"dispatch_pointer":    nil,
 }
 
 // GoingRoute is one row of the server's table an action writes, as the catalogue serves it:

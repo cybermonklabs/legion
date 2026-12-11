@@ -57,6 +57,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // goingCallInput is one call as its row's translation reads it: the arguments the action's
@@ -636,7 +637,7 @@ func goingReplyTarget(value string) (id, block string) {
 // A bare comment prefix, as reopen takes, uses the comment route's unscoped lookup.
 func goingPostID(ctx context.Context, read goingReader, kind, value string) (string, error) {
 	id, _ := goingReplyTarget(value)
-	if !text.IsIDPrefix(id) {
+	if !mentions.IsIDPrefix(id) {
 		return id, nil
 	}
 	if ref, ok := text.ParseRef(value, text.Origins{}); ok && (ref.Kind == kind || ref.Kind == "block" && ref.Item == kind) {
