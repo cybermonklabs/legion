@@ -71,8 +71,8 @@ import (
 // asks, added, edited or removed, are no change to anything its reviewer approved (readingCase):
 // the version a session writes when it adds its reading of a person's decision still reads
 // approved, at the version it wrote. The server-owned ask attributes are R10's
-// (attributeRemovalCase). An edit that only adds a check's marks, subject or program, where the
-// approved block held neither does not reword the check (checkMarksCase). The answered asks the
+// (attributeRemovalCase). An edit that only adds a check's marks, subject or program, that the
+// approved block lacked does not reword the check (checkMarksCase). The answered asks the
 // restore returns to the spec's `## Decisions` part, in place of the part's pointer line, are R7's
 // (restoreCase): the restore changes where an ask's block stands and not its words. The decisions
 // the conversion of an issue's decisions document writes into that part, and the links it gives

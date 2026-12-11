@@ -19,7 +19,7 @@ import (
 // such changes alone are the same once both are taken through it. neutral reads the tree beside
 // what carryNewestApproval read of the two versions (carryInput): the ask blocks whose asks the
 // approver answered since the approval, each ask block of the version whose ask holds an answer,
-// the check blocks of A that hold neither mark (checkMarksCase), the asks the restore returned,
+// the marks each check block of A holds (checkMarksCase), the asks the restore returned,
 // and what the decisions step's write added (decisionStepCases); approved says whether the tree
 // is the approved version's, A's, or the new one's, N's, since the check marks, the restore and
 // the conversion take out of each only what changed in it.
@@ -73,14 +73,14 @@ var attributeRemovalCase = carryCase{
 }
 
 // checkMarksCase is the rule that an edit that only adds a check's marks does not reword the check:
-// a check block the approved version holds with neither of its marks (subject and program) gains one or
-// both, and Dispatch and Legion read the check as the approved one. It takes the marks off each
-// check block of N whose block of the same id in A holds neither (withoutGainedCheckMarks), and
-// nothing off A. A check block whose approved block holds a mark keeps its marks, and every other
-// block, a check's words and its other attributes are left as they are, so a mark changed, or
+// a check block gains subject or program where its approved block lacked that mark, and keeps
+// each mark the approved block held. Dispatch and Legion read the check as the approved one.
+// It takes off each gained mark of a check block of N whose block of the same id in A lacked it
+// (withoutGainedCheckMarks), and nothing off A. Every mark A held stays in the comparison, as do
+// every other block, a check's words and its other attributes, so a mark changed or removed, or
 // anything changed beside the marks gained, still differs.
 var checkMarksCase = carryCase{
-	change: "the marks its check blocks gained, subject or program, where the approved blocks held neither",
+	change: "the marks its check blocks gained, subject or program, that the approved blocks lacked",
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
 		if approved {
 			return tree, false
@@ -284,53 +284,62 @@ func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 	})
 }
 
-// withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with the
-// subject and program taken off each check block whose block of the same id in approved, A's
-// tree, is a check block holding neither (unmarkedCheckIDs), and whether any block held one.
+// withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with each
+// check block's subject or program taken off only where the block of the same id in approved,
+// A's tree, lacked that mark (approvedCheckBlocks), and whether it took any off. A block with no
+// approved check block of the same id stays as it is, and each mark A held stays in the comparison.
 // Each container on the way and each such block is a fresh node; every other node is the tree's
 // own, which nothing here changes (withBlocksOfTypeChanged).
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	unmarked := unmarkedCheckIDs(approved)
-	if len(unmarked) == 0 {
+	blocks := approvedCheckBlocks(approved)
+	if len(blocks) == 0 {
 		return version, false
 	}
 	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		check := CheckBlockOf(node)
-		if _, wasUnmarked := unmarked[check.BlockID]; !wasUnmarked || !checkBlockMarked(check) {
+		earlier, exists := blocks[check.BlockID]
+		if !exists {
+			return node, false
+		}
+		gainedSubject := earlier.Subject == "" && check.Subject != ""
+		gainedProgram := earlier.Program == "" && check.Program != ""
+		if !gainedSubject && !gainedProgram {
 			return node, false
 		}
 		shown := *node
 		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
 		view := pmdoc.CheckOf(&shown)
-		view.ClearSubject()
-		view.ClearProgram()
+		if gainedSubject {
+			view.ClearSubject()
+		}
+		if gainedProgram {
+			view.ClearProgram()
+		}
 		return &shown, true
 	})
 }
 
-// unmarkedCheckIDs is the id of every check block of tree that holds neither mark
-// (checkBlockMarked), nil where it holds none.
-func unmarkedCheckIDs(tree *pmdoc.Node) map[string]struct{} {
-	var ids map[string]struct{}
+// approvedCheckBlocks reads every check block of tree by id through CheckBlockOf, including which
+// marks each holds, so withoutGainedCheckMarks takes off only marks that block lacked.
+// It returns nil where tree holds no check block.
+func approvedCheckBlocks(tree *pmdoc.Node) map[string]displaymodel.CheckBlock {
+	var blocks map[string]displaymodel.CheckBlock
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
 		check := CheckBlockOf(node)
-		if checkBlockMarked(check) {
-			return true
+		if blocks == nil {
+			blocks = map[string]displaymodel.CheckBlock{}
 		}
-		if ids == nil {
-			ids = map[string]struct{}{}
-		}
-		ids[check.BlockID] = struct{}{}
+		blocks[check.BlockID] = check
 		return true
 	})
-	return ids
+	return blocks
 }
 
 // holdsCheckMark reports whether tree holds a check block that holds a mark (checkBlockMarked),
-// the one thing checkMarksCase takes out of N.
+// as every mark checkMarksCase takes out of N must be one its check block holds.
 func holdsCheckMark(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

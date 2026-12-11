@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A person's approval of a document now also carries to a later version when a check block approved
+  with `subject` alone gains `program`, or one approved with `program` alone gains `subject`.
+  Adding one mark in an edit and the other in a later edit carries the approval each time, because
+  each version is compared with the version the approval was carried to. The approval still does
+  not carry when a mark the approved block held changes or is removed, a check's words or another
+  attribute changes, or anything else changes that no carry rule covers.
+time: 2026-12-11T09:47:40Z
+custom:
+    Issue: INFRA-5610
