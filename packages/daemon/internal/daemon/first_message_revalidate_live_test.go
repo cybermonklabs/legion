@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -33,6 +34,10 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 		RepositoryCache: config.DefaultRepositoryCache(),
 		IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
 	}}
+	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
+	if setting, unavailable := pause.Unavailable(r.cfg); unavailable {
+		t.Fatalf("the proof's pause configuration is unavailable: %s", setting)
+	}
 	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "First-message revalidation proof"}, nil)
 	newIssue := func(title string) string {
 		var result struct {
