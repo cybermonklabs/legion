@@ -204,20 +204,21 @@ func GrantLogIDs(t *testing.T, ctx context.Context, st *store.Store, since, unti
 	return grantLogIDs(t, ctx, st, since, until, after, limit)
 }
 
-// RefusalProblems executes the original six mutations under rolled-back savepoints on every
-// relation, then reads every trigger and tuple. It never changes retained history for a probe.
-func RefusalProblems(t *testing.T, ctx context.Context, st *store.Store) []string {
+// RefusalProblems executes the original six mutations as the table's owner under rolled-back
+// savepoints on every relation, then reads every trigger and tuple through the administrator.
+// It never changes retained history for a probe.
+func RefusalProblems(t *testing.T, ctx context.Context, db auditSession) []string {
 	t.Helper()
-	before := readAuditTuples(t, ctx, st.Pool)
-	problems := triggerProblems(t, ctx, st.Pool)
-	for _, miss := range unrefusedMutations(t, ctx, st) {
+	before := readAuditTuples(t, ctx, db)
+	problems := triggerProblems(t, ctx, db)
+	for _, miss := range unrefusedMutations(t, ctx, db) {
 		code := "success"
 		if miss.err != nil {
 			code = fmt.Sprintf("%T", miss.err)
 		}
 		problems = append(problems, miss.statement+" answered "+code+", want SQLSTATE 23514")
 	}
-	if !maps.Equal(before, readAuditTuples(t, ctx, st.Pool)) {
+	if !maps.Equal(before, readAuditTuples(t, ctx, db)) {
 		problems = append(problems, "a retained tuple changed during the rolled-back mutation probes")
 	}
 	return problems

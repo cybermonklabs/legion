@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 // mutationStatements is every statement that would change or remove rows of relation: an UPDATE
@@ -55,15 +55,20 @@ func auditRelations(t *testing.T, ctx context.Context, q auditQuerier) []string 
 }
 
 // unrefusedMutations runs each of mutationStatements against the parent and every partition, as
-// the broker's own login, which owns them, each in a savepoint it rolls back, and answers each one
-// that was not refused with SQLSTATE 23514.
-func unrefusedMutations(t *testing.T, ctx context.Context, st *store.Store) []unrefused {
+// their actual owner, each in a savepoint it rolls back, and answers each one that was not refused
+// with SQLSTATE 23514. The administrator session selects the owner only within this transaction.
+func unrefusedMutations(t *testing.T, ctx context.Context, db auditSession) []unrefused {
 	t.Helper()
-	tx, err := st.Pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	var owner string
+	if err := tx.QueryRow(ctx, `select pg_get_userbyid(relowner) from pg_class where oid = 'audit'::regclass`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, ctx, tx, "set local role "+pgx.Identifier{owner}.Sanitize())
 	var misses []unrefused
 	for _, relation := range auditRelations(t, ctx, tx) {
 		for _, statement := range mutationStatements(relation) {
@@ -143,7 +148,7 @@ func describePartitions(parts []auditPartition) []string {
 // table to INFRA-7123 R7's keep-every-row rule. On the parent and on every partition pg_inherits
 // lists, history, each month, the default and a month created later by
 // create_audit_month_partition, every UPDATE and DELETE, one matching no row included, and every
-// TRUNCATE is refused with SQLSTATE 23514 from the table's own login, and every row reads as it
+// TRUNCATE is refused with SQLSTATE 23514 as the table's actual owner, and every row reads as it
 // did. Each relation carries a statement-level refusal and each
 // partition the parent's row-level one. create_audit_month_partition refuses to create a month
 // whose rows the default partition already holds, with SQLSTATE 23514, and changes no partition
@@ -157,6 +162,7 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := expandedURL(t)
 	st := openAuditStore(t, databaseURL)
+	admin := storetest.AdminPool(t, st.Pool)
 	now := time.Now()
 	for i := range 3 {
 		insertAuditAt(t, ctx, st.Pool, now.AddDate(0, 0, i-3), fmt.Sprintf("fixture:history-%d", i))
@@ -169,7 +175,7 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	end := *parts[len(parts)-2].to
 	laterMonth := end.AddDate(0, 2, 0)
 	var created string
-	if err := st.Pool.QueryRow(ctx, `select create_audit_month_partition($1)::text`, laterMonth).Scan(&created); err != nil {
+	if err := admin.QueryRow(ctx, `select create_audit_month_partition($1)::text`, laterMonth).Scan(&created); err != nil {
 		t.Fatalf("create the partition of %s: %v", laterMonth.Format("2006-01"), err)
 	}
 	// A row in each kind of partition but the months left empty: the first month, the default
@@ -183,7 +189,7 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	}
 
 	before := readAuditTuples(t, ctx, st.Pool)
-	for _, miss := range unrefusedMutations(t, ctx, st) {
+	for _, miss := range unrefusedMutations(t, ctx, admin) {
 		t.Errorf("every-partition-refuses: %s answered %v, want it refused with SQLSTATE 23514: audit is only appended to", miss.statement, miss.err)
 	}
 	for _, problem := range triggerProblems(t, ctx, st.Pool) {
@@ -202,7 +208,7 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 	heldMonth := end.AddDate(0, 6, 0)
 	insertAuditAt(t, ctx, st.Pool, heldMonth.AddDate(0, 0, 10), "fixture:default-held")
 	partsBefore, tuplesBefore := describePartitions(readAuditPartitions(t, ctx, st.Pool)), readAuditTuples(t, ctx, st.Pool)
-	_, err := st.Pool.Exec(ctx, `select create_audit_month_partition($1)`, heldMonth)
+	_, err := admin.Exec(ctx, `select create_audit_month_partition($1)`, heldMonth)
 	if refused := (*pgconn.PgError)(nil); !errors.As(err, &refused) || refused.Code != "23514" {
 		t.Errorf("creating the partition of %s, whose row the default holds, answered %v, want it refused with SQLSTATE 23514", heldMonth.Format("2006-01"), err)
 	}
@@ -230,7 +236,7 @@ func RunNoStatementRemovesAnAuditRow(t *testing.T) {
 			t.Fatalf("the partitions are %q, want the default last", describePartitions(parts))
 		}
 		insertAuditAt(t, ctx, st.Pool, parts[len(parts)-2].to.AddDate(1, 0, 0), "fixture:default")
-		misses := unrefusedMutations(t, ctx, st)
+		misses := unrefusedMutations(t, ctx, storetest.AdminPool(t, st.Pool))
 		var passed []string
 		for _, miss := range misses {
 			if miss.relation != def.name {

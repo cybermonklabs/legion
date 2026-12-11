@@ -264,7 +264,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	var refused *pgconn.PgError
 	atomicRefusal := errors.As(createErr, &refused) && refused.Code == "23514" && beforeCreate.Equal(auditpartitiontest.ReadTuples(t, ctx, db)) && slices.Equal(beforeParts, auditpartitiontest.Describe(t, ctx, db))
 	if selected["every-partition-refuses"] {
-		p := auditpartitiontest.RefusalProblems(t, ctx, st)
+		p := auditpartitiontest.RefusalProblems(t, ctx, db)
 		e.judge("every-partition-refuses", caseName, len(p) == 0 && atomicRefusal, "all six mutations refused on every catalog relation; default-content maintenance changes nothing", map[string]any{"problems": p, "atomic_default_refusal": atomicRefusal, "relations": auditpartitiontest.Describe(t, ctx, db)})
 	}
 	if !selected["partition-runtime-paths"] && !selected["partition-backfill-immutable"] {
@@ -438,6 +438,13 @@ func partitionBackfillRefusals(t *testing.T, db *pgx.Conn) []string {
 	}
 	defer tx.Rollback(context.Background())
 	var problems []string
+	var owner string
+	if err := tx.QueryRow(ctx, `select pg_get_userbyid(relowner) from pg_class where oid = 'audit_facts_backfill'::regclass`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "set local role "+pgx.Identifier{owner}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
 	for _, sql := range []string{`update audit_facts_backfill set facts='{}'`, `update audit_facts_backfill set frozen_at=now() where false`, `delete from audit_facts_backfill`, `delete from audit_facts_backfill where false`, `truncate audit_facts_backfill`} {
 		sp, err := tx.Begin(ctx)
 		if err != nil {

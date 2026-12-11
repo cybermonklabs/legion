@@ -103,6 +103,12 @@ type auditQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// auditSession is a fixture administrator connection or pool that can begin a transaction.
+type auditSession interface {
+	auditQuerier
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
 // conversionSQL is the conversion file's text.
 func conversionSQL(t *testing.T) string {
 	t.Helper()
@@ -162,10 +168,11 @@ const timeZoneGuard = `do $$ begin if current_setting('TimeZone') <> '` + conver
 	raise exception 'the conversion''s session runs in %, not ` + conversionTimeZone + `', current_setting('TimeZone'); end if; end $$`
 
 // applyConversion runs sql in psql under ON_ERROR_STOP, as the harness applies the file, on
-// databaseURL's database in a session of conversionTimeZone (timeZoneGuard), each of vars a psql
-// variable (name=value), and answers psql's exit status and what it printed. The status is the
-// verdict; the output only goes into failure messages. Without psql the test is skipped, except on
-// GitHub Actions, where it fails, so CI cannot pass without running the conversion.
+// databaseURL's database as fixture administrator, in a session of conversionTimeZone
+// (timeZoneGuard), each of vars a psql variable (name=value), and answers psql's exit status and
+// what it printed. The status is the verdict; the output only goes into failure messages.
+// Without psql the test is skipped, except on GitHub Actions, where it fails, so CI cannot pass
+// without running the conversion.
 func applyConversion(t *testing.T, databaseURL, sql string, vars ...string) (int, string) {
 	t.Helper()
 	psql, err := exec.LookPath("psql")
@@ -177,7 +184,7 @@ func applyConversion(t *testing.T, databaseURL, sql string, vars ...string) (int
 		args = append(args, "-v", v)
 	}
 	cmd := exec.CommandContext(t.Context(), psql, append(args, "-c", timeZoneGuard, "-f", "-")...)
-	cmd.Env = psqlEnvironment(t, databaseURL)
+	cmd.Env = psqlEnvironment(t, storetest.AdminURL(t, databaseURL))
 	cmd.Stdin = strings.NewReader(sql)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
@@ -1000,10 +1007,11 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		ctx := t.Context()
 		databaseURL := expandedURL(t)
 		st := openAuditStore(t, databaseURL)
+		admin := storetest.AdminPool(t, st.Pool)
 		// live's one connection is the one its writer's statements are prepared on, before the
 		// conversion and again after it.
 		live := openAuditStore(t, databaseURL, "pool_max_conns=1")
-		execAll(t, ctx, st.Pool, shapeTheExpansionLacks...)
+		execAll(t, ctx, admin, shapeTheExpansionLacks...)
 
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		thisMonth := monthStart(now)
@@ -1020,7 +1028,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		if len(prepared) == 0 {
 			t.Fatal("live's connection holds no prepared statement after the writer ran: the conversion would meet none")
 		}
-		before := captureAudit(t, ctx, st.Pool)
+		before := captureAudit(t, ctx, admin)
 
 		nowBefore := time.Now()
 		mustConvert(t, databaseURL, sql)
@@ -1042,7 +1050,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 			t.Errorf("partition-secondary-index: %s", strings.Join(problems, "; "))
 		}
 		parent := partitionedParent(t, ctx, st.Pool)
-		sequence := readIDSequence(t, ctx, st.Pool)
+		sequence := readIDSequence(t, ctx, admin)
 
 		if got := backendPID(t, ctx, live); got != pid {
 			t.Fatalf("live's connection is backend %d, was %d: the statements prepared before the conversion are gone", got, pid)
@@ -1081,13 +1089,14 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		ctx := t.Context()
 		databaseURL := expandedURL(t)
 		st := openAuditStore(t, databaseURL)
+		admin := storetest.AdminPool(t, st.Pool)
 		thisMonth := monthStart(time.Now())
 		bound := thisMonth.AddDate(0, -4, 0)
 		var history []writtenRow
 		for i, at := range []time.Time{bound.AddDate(0, 0, -40), bound.AddDate(0, 0, -20), bound.Add(-time.Microsecond)} {
 			history = append(history, writtenRow{id: insertAuditAt(t, ctx, st.Pool, at, fmt.Sprintf("fixture:history-%d", i)), at: at})
 		}
-		before := captureAudit(t, ctx, st.Pool)
+		before := captureAudit(t, ctx, admin)
 
 		for _, refused := range []struct{ why, value string }{
 			{"not later than every retained row", bound.AddDate(0, -1, 0).Format(time.DateOnly)},
@@ -1107,7 +1116,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 				t.Errorf("after the refused history_before=%s audit is relkind %q with %d partitions, want the table unpartitioned", refused.value, relkind, partitions)
 			}
 			requireKept(t, ctx, st.Pool, before)
-			if got := readIDSequence(t, ctx, st.Pool); got != before.sequence {
+			if got := readIDSequence(t, ctx, admin); got != before.sequence {
 				t.Errorf("after the refused history_before=%s the id sequence reads %+v, was %+v", refused.value, got, before.sequence)
 			}
 		}
@@ -1125,7 +1134,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		if problems := secondaryIndexProblems(t, ctx, st.Pool, before.secondaries); len(problems) > 0 {
 			t.Errorf("partition-secondary-index: %s", strings.Join(problems, "; "))
 		}
-		sequence := readIDSequence(t, ctx, st.Pool)
+		sequence := readIDSequence(t, ctx, admin)
 		written := appendTokenLogin(t, ctx, st)
 		if problems := sequenceProblems(before, sequence, partitionedParent(t, ctx, st.Pool), written.id); len(problems) > 0 {
 			t.Errorf("sequence-progress: %s", strings.Join(problems, "; "))
@@ -1189,29 +1198,34 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		// The roles first: their cleanups then run after the database's drop, which releases
 		// every privilege and default privilege naming them.
 		reader := scenarioRole(t, "audit_partition_reader")
-		roles, owner := []string{reader}, "current_user"
+		roles := []string{reader}
 		if ownedByRole {
 			roles = append(roles, scenarioRole(t, "audit_partition_owner"))
-			owner = pgx.Identifier{roles[1]}.Sanitize()
 		}
 		databaseURL := expandedURL(t)
 		st := openAuditStore(t, databaseURL)
+		admin := storetest.AdminPool(t, st.Pool)
 		now := time.Now()
 		for i := range 3 {
 			insertAuditAt(t, ctx, st.Pool, now.AddDate(0, 0, i-3), fmt.Sprintf("fixture:history-%d", i))
 		}
 		schema := pgx.Identifier{tablesSchema(t, st)}.Sanitize()
 		if ownedByRole {
+			owner := pgx.Identifier{roles[1]}.Sanitize()
 			// An owner of a table needs CREATE on its schema.
-			execAll(t, ctx, st.Pool, "grant "+owner+" to current_user", "grant usage, create on schema "+schema+" to "+owner,
+			execAll(t, ctx, admin, "grant "+owner+" to current_user", "grant usage, create on schema "+schema+" to "+owner,
 				"alter table audit owner to "+owner)
 		}
+		var owner string
+		if err := admin.QueryRow(ctx, `select pg_get_userbyid(relowner) from pg_class where oid = 'audit'::regclass`).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
 		readerName := pgx.Identifier{reader}.Sanitize()
-		execAll(t, ctx, st.Pool,
+		execAll(t, ctx, admin,
 			"grant insert on audit to public",
 			"grant select on audit to "+readerName,
 			"grant references on audit to "+readerName+" with grant option",
-			"revoke truncate on audit from "+owner,
+			"revoke truncate on audit from "+pgx.Identifier{owner}.Sanitize(),
 			"alter default privileges in schema "+schema+" grant select, delete, truncate on tables to "+readerName)
 		var source uint32
 		if err := st.Pool.QueryRow(ctx, `select 'audit'::regclass::oid`).Scan(&source); err != nil {
@@ -1238,7 +1252,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 			}
 			parts := readAuditPartitions(t, ctx, st.Pool)
 			laterMonth := parts[len(parts)-2].to.AddDate(0, 2, 0)
-			if _, err := st.Pool.Exec(ctx, `select create_audit_month_partition($1)`, laterMonth); err != nil {
+			if _, err := storetest.AdminPool(t, st.Pool).Exec(ctx, `select create_audit_month_partition($1)`, laterMonth); err != nil {
 				t.Fatalf("create the partition of %s: %v", laterMonth.Format("2006-01"), err)
 			}
 			if problems := privilegeProblems(t, ctx, st.Pool, want, roles); len(problems) > 0 {
@@ -1269,7 +1283,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		for i := range 3 {
 			insertAuditAt(t, ctx, st.Pool, now.AddDate(0, 0, i-3), fmt.Sprintf("fixture:history-%d", i))
 		}
-		before := captureAudit(t, ctx, st.Pool)
+		before := captureAudit(t, ctx, storetest.AdminPool(t, st.Pool))
 		if code, out := applyConversion(t, databaseURL, mutated); code != 0 {
 			t.Fatalf("the mutated conversion exited %d before reaching the assertion it is the control of:\n%s", code, out)
 		}
@@ -1305,7 +1319,7 @@ func RunCodeOnAMonthPartitionedTable(t *testing.T) {
 		st, before := convertMutant(t, conversionMutant(t, sql, sequenceOwnerLine, sequenceOwnerLine+
 			"  perform setval(id_sequence, 1, false);\n"))
 		ctx := t.Context()
-		sequence := readIDSequence(t, ctx, st.Pool)
+		sequence := readIDSequence(t, ctx, storetest.AdminPool(t, st.Pool))
 		written := appendTokenLogin(t, ctx, st)
 		problems := sequenceProblems(before, sequence, partitionedParent(t, ctx, st.Pool), written.id)
 		if len(problems) == 0 {
