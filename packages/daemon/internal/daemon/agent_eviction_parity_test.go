@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -219,5 +221,127 @@ func TestOperatorClaimListsMatchBeforeAndAfterEviction(t *testing.T) {
 				t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
 			}
 		})
+	}
+}
+
+func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
+	t.Helper()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.store, sup.deps.Store = st, st
+	sup.keepRetiredMachines = keep
+	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
+	hash := sha256.Sum256([]byte("old-capability"))
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		State: supervise.StateReady, Session: "ses-fixed", CapabilityHash: hash[:],
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}}
+	grants := credential.New(nil)
+	grant, err := grants.Mint(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.State, c.CapabilityHash, c.Locator = supervise.StateRetired, nil, nil
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, release, found, err := sup.MachineOf(ctx, token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load retired claim: found=%t err=%v", found, err)
+	}
+	release()
+	want := 0
+	if keep {
+		want = 1
+	}
+	if got := sup.count(); got != want {
+		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
+	}
+	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
+		Grants: grants, Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
+	body, err := json.Marshal(api.ClaimRequest{GrantID: grant.ID, Issue: "LEGION-209", Role: string(claim.RoleTester)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/agents/stop", strings.NewReader(string(body)))
+	response := httptest.NewRecorder()
+	server.Handler.ServeHTTP(response, request)
+	return response.Code, response.Body.String()
+}
+
+func TestRetiredWorkerGrantIsRevokedWhetherMachineIsEvicted(t *testing.T) {
+	t.Parallel()
+	retainedStatus, retainedBody := retiredWorkerGrantOutcome(t, true)
+	evictedStatus, evictedBody := retiredWorkerGrantOutcome(t, false)
+	if retainedStatus != evictedStatus || retainedBody != evictedBody {
+		t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
+	}
+	if evictedStatus != http.StatusForbidden || !strings.Contains(evictedBody, "GRANT_REVOKED") {
+		t.Fatalf("retired worker grant = %d %s, want GRANT_REVOKED", evictedStatus, evictedBody)
+	}
+}
+
+func retiredRegistrationOutcome(t *testing.T, keep bool) (int, string) {
+	t.Helper()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.store, sup.deps.Store = st, st
+	sup.keepRetiredMachines = keep
+	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
+	const bootToken = "old-boot-token"
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "ses-fixed", Generation: 1, BootTokenHash: supervise.HashBootToken(bootToken)}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, release, found, err := sup.MachineOf(ctx, token)
+	if err != nil || !found || release == nil {
+		t.Fatalf("load retired claim: found=%t err=%v", found, err)
+	}
+	release()
+	want := 0
+	if keep {
+		want = 1
+	}
+	if got := sup.count(); got != want {
+		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
+	}
+	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
+		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
+	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: "ses-stale",
+		OmpSessionFile: "/sessions/stale.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/claims/register", strings.NewReader(string(body)))
+	response := httptest.NewRecorder()
+	server.Handler.ServeHTTP(response, request)
+	stored, found, err := st.ClaimOfProject(ctx, "legion", token)
+	if err != nil || !found || stored.State != supervise.StateRetired || stored.Session != c.Session {
+		t.Fatalf("after stale registration: found=%t claim=%+v err=%v", found, stored, err)
+	}
+	return response.Code, response.Body.String()
+}
+
+func TestRetiredRegistrationMatchesBeforeAndAfterEviction(t *testing.T) {
+	t.Parallel()
+	retainedStatus, retainedBody := retiredRegistrationOutcome(t, true)
+	evictedStatus, evictedBody := retiredRegistrationOutcome(t, false)
+	if retainedStatus != evictedStatus || retainedBody != evictedBody {
+		t.Fatalf("retained: %d %s; evicted: %d %s", retainedStatus, retainedBody, evictedStatus, evictedBody)
+	}
+	if evictedStatus < http.StatusBadRequest || evictedStatus >= http.StatusInternalServerError {
+		t.Fatalf("retired registration = %d %s, want a refusal", evictedStatus, evictedBody)
 	}
 }
