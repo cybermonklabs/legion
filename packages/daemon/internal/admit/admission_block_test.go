@@ -201,7 +201,8 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
 
-		block := changed(t, pool, admission, 1, func() { tick(t, pool, admission, "tick") })
+		// The promotion and its independently committed final-rank answer each publish a block.
+		block := changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 		if !reflect.DeepEqual(block.Active, []string{first}) || len(block.Waiting) != 0 {
 			t.Fatalf("the last block's active = %v and waiting = %v, want %s moved from the line to the slot", block.Active, block.Waiting, first)
@@ -299,7 +300,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 // judges no block for it either, so the push reads no live records and queues no state_admission
 // row. A root waits in the line with a slot free and no pass has written the first block, so a
 // judgement would read the project and queue that first block. The tick after the push publishes
-// the unread line and the block its promotion leaves.
+// the unread line, the promotion and the independently committed final-rank answer.
 func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	t.Parallel()
 	const root, unrecorded = "LEGION-101", "LEGION-102"
@@ -322,8 +323,8 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 	after := admissionEvents(t, pool)
-	if len(after) != len(before)+2 {
-		t.Fatalf("the tick and its rank answers queued %d admission events, want two: one unread and one granting the slot", len(after)-len(before))
+	if len(after) != len(before)+3 {
+		t.Fatalf("the tick and its rank answers queued %d admission events, want three: unread line, promotion and final rank", len(after)-len(before))
 	}
 	for i := len(before) + 1; i < len(after); i++ {
 		if reflect.DeepEqual(decodedBlock(t, after[i].Admission), decodedBlock(t, after[i-1].Admission)) {
@@ -394,7 +395,8 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
 		applySweep(t, pool, admission, "sweep")
-		published(t, pool, admission, []string{first}, 1)
+		// The promotion and its independently committed final-rank answer each publish a block.
+		published(t, pool, admission, []string{first}, 2)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
 

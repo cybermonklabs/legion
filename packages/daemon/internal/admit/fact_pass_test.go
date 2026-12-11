@@ -113,8 +113,9 @@ func TestAFactThatWritesAnIssueRecordRunsOnePassThatPromotesTheLine(t *testing.T
 	if !pushRecorded(t, pool, "LEGION-PR", "2222222") {
 		t.Fatal("the pull request's record holds no push to 2222222, want the push the workflow writes into it")
 	}
-	if reads.live != 1 {
-		t.Fatalf("the push read the project's live records %d times, want 1: one pass", reads.live)
+	// The push and its independently committed final-rank answer each read the project once.
+	if reads.live != 2 {
+		t.Fatalf("the push read the project's live records %d times, want 2: one for the push and one for its final-rank answer", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
@@ -175,8 +176,9 @@ func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 stands in %s after the tester's handoff, want testing: the completion records its row and moves nothing", got.Phase)
 	}
-	if reads.live != 1 {
-		t.Fatalf("the completion read the project's live records %d times, want 1: one pass", reads.live)
+	// The completion and its independently committed final-rank answer each read the project once.
+	if reads.live != 2 {
+		t.Fatalf("the completion read the project's live records %d times, want 2: one for the completion and one for its final-rank answer", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow},
