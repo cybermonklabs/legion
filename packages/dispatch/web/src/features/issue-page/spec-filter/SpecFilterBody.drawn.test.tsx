@@ -1149,15 +1149,9 @@ test("the Spec view opened more than 30 s after whoami answered asks for it noth
   }
 });
 
-// The address's statement takes the tab stop only where the reader has not acted since they
-// followed the address, in whatever render the view first draws it. The coverage and every
-// document's blocks, which the statements come from and the settling waits on as well, are held,
-// so the view draws no statement and the stage finds no row to give the focus, which stays on the
-// page's body. The reader turns the wheel there. The reads then answer together, and the
-// statements are first drawn in the render the reads settle in: the landing yields to the wheel,
-// and the stage gives the focus it finds on nothing to the tab-stop row, the first statement, and
-// not the address's, which a spec taller than the screen draws below it.
-test("a Spec address whose statements are drawn only once the reads settle keeps the stop off the address's statement where the reader acted first", async () => {
+// A wheel before the reads settle ends the stage's take as well as the addressed landing,
+// without moving the tab stop; see the module doc of `components/focus-place.ts`.
+test("a Spec address whose statements arrive after a wheel keeps focus on the body and the stop off the addressed statement", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -1190,19 +1184,13 @@ test("a Spec address whose statements are drawn only once the reads settle keeps
     await act(async () => answered.resolve());
     const first = await waitFor(() => {
       const row = rowOf(view, "spec#b-r1");
-      expect(
-        row,
-        `the statements drawn after a turn of the wheel left the focus on ${document.activeElement?.closest<HTMLElement>("[data-node-row]")?.dataset.nodeId ?? document.activeElement?.tagName}`
-      ).toHaveFocus();
+      expect(row).toHaveAttribute("tabindex", "0");
       return row;
     });
-    // The frame a landing would have asked for as the reads settled.
+    // The landing's frame is read too; see `components/focus-place.ts`'s module doc.
     await act(() => nextFrame());
     const addressed = rowOf(view, "spec#b-r2");
-    expect(
-      first,
-      `the reads settling moved the focus to ${document.activeElement?.tagName}`
-    ).toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
     expect(
       [first.tabIndex, addressed.tabIndex],
       "the address's statement took the tab stop after the reader acted"

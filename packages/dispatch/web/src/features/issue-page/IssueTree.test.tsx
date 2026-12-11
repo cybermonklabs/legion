@@ -25,7 +25,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -56,6 +56,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -120,13 +121,13 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
-import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
-import { TAB_STOP_ROW } from "./tree-focus";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -556,8 +557,8 @@ function renderPageTree(
     ask: (id: string | undefined, focusBranch: boolean) =>
       act(async () => held.ask?.(id, focusBranch)),
     focusBranch: (next: boolean) => act(async () => held.focusBranch?.(next)),
-    land: (under: string, to: Landing["to"] = "newest") =>
-      act(async () => held.writer?.land({ to, under: { id: under, kind: "comment" } })),
+    land: (under: string, to: Landing["to"] = "newest", mayFocus?: () => boolean) =>
+      act(async () => held.writer?.land({ mayFocus, to, under: { id: under, kind: "comment" } })),
     redraw: (drawn: TreeNode) => view.rerender(draw(drawn)),
     show: (shown: boolean) => act(async () => held.show?.(shown)),
     view,
@@ -8844,6 +8845,33 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   expect(tree.writer()?.landing).toBeUndefined();
 });
 
+// Keeps the send's watch through the read drawing its row; the module doc of
+// `components/focus-place.ts` states the rule.
+test("a write's landing leaves the focus where the reader moved before its new row was drawn", async () => {
+  setViewport(1440);
+  const comment = (id: string) =>
+    node({ author: { id: "alice", kind: "user" }, id, text: id, type: "comment" });
+  const root = node({
+    children: [comment("comment-1"), comment("comment-2")],
+    id: KEY,
+    type: "issue",
+  });
+  const tree = renderPageTree(root);
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const from = rowsFor(container, "comment-1")[0];
+  if (from === undefined) throw new Error("the first row was not drawn");
+  result.current.start(true, (node) => from.contains(node));
+  await tree.land(KEY, "newest", () => result.current.held() !== undefined);
+  await userEvent.keyboard("j");
+  expect(focusedRow(container)).toBe("comment-2");
+  tree.redraw({ ...root, children: [...root.children, comment("comment-3")] });
+  await waitFor(() => expect(tree.writer()?.landing).toBeUndefined());
+  expect(focusedRow(container)).toBe("comment-2");
+  unmount();
+});
+
 // The reviewer's finding on the landing: one the writer already holds as the tree mounts was
 // asked for while no outline was drawn - under a view drawn in the tree's place, or before a
 // reload - and the reader has been elsewhere since. Drawing the outline ends it and takes them
@@ -9500,9 +9528,11 @@ test("the outline says the issue holds nothing only once the reads its nodes com
         <QueryClientProvider client={client}>
           <KeymapProvider>
             <MarginProvider>
-              <ProvidersSlot issue={issue} route={route}>
-                <BodySlot issue={issue} route={route} />
-              </ProvidersSlot>
+              <FollowingReaderActsProvider>
+                <ProvidersSlot issue={issue} route={route}>
+                  <BodySlot issue={issue} route={route} />
+                </ProvidersSlot>
+              </FollowingReaderActsProvider>
             </MarginProvider>
           </KeymapProvider>
         </QueryClientProvider>
@@ -9732,9 +9762,11 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <ProvidersSlot issue={issue} route={route}>
-              {shown ? <BodySlot issue={issue} route={route} /> : null}
-            </ProvidersSlot>
+            <FollowingReaderActsProvider>
+              <ProvidersSlot issue={issue} route={route}>
+                {shown ? <BodySlot issue={issue} route={route} /> : null}
+              </ProvidersSlot>
+            </FollowingReaderActsProvider>
           </MarginProvider>
         </KeymapProvider>
       </QueryClientProvider>
@@ -9761,6 +9793,66 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   }
 });
 
+// The page's opening answers the address the reader followed, and the following's watch
+// (`FollowingReaderActsProvider`) starts above the issue's read, where the outline's own starts
+// as the outline mounts. A key the reader pressed while the issue was still loading, with the
+// focus on the page itself, is an act of that following: the outline drawn after it opens on no
+// row, where one drawn before any act opens on its first. See the module doc of
+// `components/focus-place.ts`.
+test("an outline drawn after the reader acted since following its address opens on no row", async () => {
+  setViewport(1440);
+  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
+  const route = { key: KEY, kind: "issue" } as const;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedBodyReads(client, { comments: TWO_THREADS });
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The page while the issue's read is out (`shown` false) and once it has answered.
+  const draw = (shown: boolean) => (
+    <MemoryRouter initialEntries={[buildIssuePath(route)]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <FollowingReaderActsProvider>
+              <ProvidersSlot issue={issue} route={route}>
+                {shown ? <BodySlot issue={issue} route={route} /> : null}
+              </ProvidersSlot>
+            </FollowingReaderActsProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const unacted = render(draw(false));
+    unacted.rerender(draw(true));
+    await waitFor(() =>
+      expect(
+        focusedRow(unacted.container),
+        "the outline drawn before the reader acted opened on no row"
+      ).toBe("head-a")
+    );
+    unacted.unmount();
+
+    const view = render(draw(false));
+    // Shift alone, which moves nothing, with the focus on the page itself.
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+    });
+    view.rerender(draw(true));
+    await waitFor(() => expect(rowsFor(view.container, "head-a")).not.toEqual([]));
+    await nextFrame();
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the page's opening took the focus after the reader acted before the outline was drawn"
+    ).toBe(document.body);
+  } finally {
+    names.mockRestore();
+  }
+});
+
 /** The page's body at the address the router holds, as the page's root draws it
  *  (`IssueOutlinePage.tsx`): the route read from the address at every render. `held.navigate`
  *  is what a link followed calls. `Slot` is what draws the address: the body, or the stage that
@@ -9778,10 +9870,12 @@ function AddressedBody({
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search) ?? ({ key: KEY, kind: "issue" } as const);
   return (
-    <ProvidersSlot issue={issue} route={route}>
-      <IssueScope />
-      <Slot issue={issue} route={route} />
-    </ProvidersSlot>
+    <FollowingReaderActsProvider>
+      <ProvidersSlot issue={issue} route={route}>
+        <IssueScope />
+        <Slot issue={issue} route={route} />
+      </ProvidersSlot>
+    </FollowingReaderActsProvider>
   );
 }
 
@@ -10267,13 +10361,11 @@ async function moveOnFromFirstRow(user: UserEvent, container: HTMLElement): Prom
   expect(focusedRow(container), "j left the focus on no row").toBeDefined();
 }
 
-// The mark that lets a line take the focus after the reader acted was held on the fallback's own
-// box, which the outline is not drawn in: a reader who had moved to a row of the outline by a key
-// while the item's read was out lost the focus with the outline as the line replaced it, and the
-// line took none, leaving it on the page's body. The mark is the body's box's, which holds the
-// outline and every line drawn in its place, so the line takes the focus the outline took off the
-// page with it.
-test("an item's failure drawn in place of the outline after the reader moved to a row takes the focus", async () => {
+// A reader who moved to a row of the outline by a key while the item's read was out loses the
+// focus with the outline as the line replaces it. That loss is no act of the reader's - the item's
+// read answering took the outline away - so the focus stays on the page's body, as on every page
+// of Dispatch; after an act a line takes it only for a loss the reader's own Retry caused.
+test("an item's failure drawn in place of the outline after the reader moved to a row leaves the focus on the body", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -10288,15 +10380,62 @@ test("an item's failure drawn in place of the outline after the reader moved to 
     await moveOnFromFirstRow(user, body.view.container);
 
     await act(async () => answer.reject(noSuchComment()));
-    const heading = await waitFor(() =>
-      body.view.getByRole("heading", { name: "Comment not found" })
+    await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
+    expect(body.view.queryByRole("tree"), "the outline stayed beside the line").toBeNull();
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the line that names no comment, drawn in place of the outline the reader had moved in, took the focus off the page's body"
+    ).toBe(document.body);
+  } finally {
+    names.mockRestore();
+    read.mockRestore();
+  }
+});
+
+// The reader moves to a row of the outline while the item's read is out, and a read takes that
+// row away while the outline stays - another session deleted the comments - so the focus falls to
+// the page's body, a loss no act of the reader's caused. A line that took any focus on the body
+// after the reader acted, wherever the focus had been on the body's box, would take it off the
+// body once the item's read answered and the line that names no comment was drawn. The read here
+// drops every comment, not the reader's alone, so no row is left for the focus to move to: a
+// focused row a render drops gives the focus to the nearest row still drawn where the reader's
+// own act dropped it (`IssueTree`).
+test("a line drawn after a read took away the outline's row the reader moved to leaves the focus on the body", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const answer = Promise.withResolvers<never>();
+  const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
+  try {
+    const body = renderAddressedBody(
+      buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" }),
+      TWO_THREADS
     );
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the line that names no comment, drawn in place of the outline the reader had moved in, left the focus on the page's body"
-      ).toBe(heading)
-    );
+    const { container } = body.view;
+    await waitFor(() => expect(read).toHaveBeenCalledWith(GONE_COMMENT));
+    await moveOnFromFirstRow(user, container);
+    const moved = focusedRow(container);
+    if (moved === undefined) throw new Error("j left the focus on no row");
+
+    await act(async () => {
+      body.client.setQueryData(["comments", KEY], []);
+    });
+    await waitFor(() => expect(rowsFor(container, moved)).toEqual([]));
+    expect(body.view.queryByRole("tree"), "the outline left the page with the row").not.toBeNull();
+    expect(
+      document.activeElement,
+      "the row's leaving left the focus on an element, not the page's body"
+    ).toBe(document.body);
+
+    await act(async () => answer.reject(noSuchComment()));
+    await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the line that names no comment, drawn after a read took away the row the reader had moved to, took the focus off the page's body"
+    ).toBe(document.body);
+    body.view.unmount();
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -10359,10 +10498,10 @@ test("a line drawn after the reader's row left the outline and they pressed a co
 // The line saying the outline holds no row of the block a `#b-` address names is drawn once the
 // last of the tree's reads answers, which can be after a read that answered first drew the rows
 // and the reader moved to one of them by keys: the page places no focus of its own until every
-// read has answered, so they entered the outline with Tab. Drawn in place of the outline, the
-// line takes the focus the outline took off the page with it, as an item's line does. Here the
+// read has answered, so they entered the outline with Tab. No act of the reader's takes the
+// outline away as the line is drawn in its place, so the focus stays on the page's body. Here the
 // messages' read is the last to answer.
-test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, takes the focus", async () => {
+test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, leaves the focus on the body", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -10381,13 +10520,12 @@ test("the line that names no row of a block, drawn in place of the outline after
     await moveOnFromFirstRow(user, view.container);
 
     await act(async () => answer.resolve([]));
-    const title = await waitFor(() => view.getByRole("heading", { name: "No row for this block" }));
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the line that names no row of the block, drawn in place of the outline the reader had moved in, left the focus on the page's body"
-      ).toBe(title)
-    );
+    await waitFor(() => view.getByRole("heading", { name: "No row for this block" }));
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the line that names no row of the block, drawn in place of the outline the reader had moved in, took the focus off the page's body"
+    ).toBe(document.body);
     view.unmount();
   } finally {
     names.mockRestore();
@@ -10451,16 +10589,15 @@ test("a line drawn after the focus left a portal inside the outline's box for a 
 
 // happy-dom fires nothing at a focused element it takes out of the page, where Chromium fires blur
 // and focusout, their relatedTarget null, while the element is still connected (measured in
-// Chromium 156). The case fires them as Chromium does, at the focused row as React takes the
-// outline out to draw the line in its place. Heard as the focus leaving the box for nowhere, that
-// focusout cleared the mark, and the line took no focus, though the focus fell to the page's body
-// with the outline it was on: the line takes it.
-test("a line drawn in place of the outline takes the focus though taking out the focused row fires focusout, as Chromium does", async () => {
+// Chromium 156). The case fires them as Chromium does, at the focused Retry as React takes the
+// failure out to draw, in its place, the line its read answered with. The line takes the focus:
+// the reader's own Retry took it off the page, and a focusout says nothing of where the reader
+// moved, which only a focus coming into something outside the body's box, or a press there, does.
+test("a line drawn in place of the failure whose Retry the reader pressed takes the focus though taking out the focused Retry fires focusout, as Chromium does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const answer = Promise.withResolvers<never>();
-  const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
+  const read = spyOn(api, "getComment").mockRejectedValueOnce(serverDown());
   const removeChild = Node.prototype.removeChild;
   // The focusouts fired at a focused element as it was taken out of the page.
   let fired = 0;
@@ -10469,8 +10606,14 @@ test("a line drawn in place of the outline takes the focus though taking out the
       buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" }),
       TWO_THREADS
     );
-    await waitFor(() => expect(read).toHaveBeenCalledWith(GONE_COMMENT));
-    await moveOnFromFirstRow(user, body.view.container);
+    const retry = await waitFor(() =>
+      body.view.getByRole("button", { name: CONTROL_LABELS.retry })
+    );
+    const again = Promise.withResolvers<never>();
+    read.mockReturnValueOnce(again.promise);
+    await user.click(retry);
+    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+    expect(document.activeElement, "the Retry pressed lost the focus").toBe(retry);
 
     const removals = spyOn(Node.prototype, "removeChild").mockImplementation(function (
       this: Node,
@@ -10486,18 +10629,18 @@ test("a line drawn in place of the outline takes the focus though taking out the
     } as typeof Node.prototype.removeChild);
     let heading: HTMLElement;
     try {
-      await act(async () => answer.reject(noSuchComment()));
+      await act(async () => again.reject(noSuchComment()));
       heading = await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
     } finally {
       removals.mockRestore();
     }
-    expect(fired, "taking the outline out of the page fired no focusout at the focused row").toBe(
+    expect(fired, "taking the failure out of the page fired no focusout at the focused Retry").toBe(
       1
     );
     await waitFor(() =>
       expect(
         document.activeElement,
-        "the line that names no comment, drawn in place of the outline whose focused row fired focusout as it was taken out, left the focus on the page's body"
+        "the line that names no comment, drawn in place of the failure whose focused Retry fired focusout as it was taken out, left the focus on the page's body"
       ).toBe(heading)
     );
   } finally {

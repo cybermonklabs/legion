@@ -322,6 +322,7 @@ export function replyRefusal(reply: {
 export function AskReplyComposer({
   ask,
   quoteKey,
+  takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
@@ -329,6 +330,8 @@ export function AskReplyComposer({
    *  (`quoteInto` in `threads/quote-reply.ts`): the card's own, so the box beside the words takes
    *  them where the page draws the ask twice. */
   quoteKey?: MutationKey;
+  /** The collapsed disclosure's live quote landing, separate from the words it always takes. */
+  takeQuoteFocus?: () => boolean;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
   uploadOwner?: ArtifactOwner;
@@ -362,7 +365,12 @@ export function AskReplyComposer({
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
   // mounts.
   const fieldHandle = useRef<MentionFieldHandle | null>(null);
-  const placeQuote = useQuotePlacement(useFieldTextarea(fieldHandle), draft.text);
+  const placeQuote = useQuotePlacement(
+    useFieldTextarea(fieldHandle),
+    draft.text,
+    undefined,
+    takeQuoteFocus
+  );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
   useQuoteIntake(quoteName, (blocks) => {
     setDraft((current) => {
