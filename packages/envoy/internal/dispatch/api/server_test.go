@@ -375,6 +375,8 @@ type testServerOptions struct {
 	// the person scope nor the legion-status scope. False is the deployment that has not turned
 	// it on, which every test but legion_status_scope_test.go's runs as.
 	legionStatusScope bool
+	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
+	issueCreateScope bool
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -638,6 +640,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		IssueCreateScope:       options.issueCreateScope,
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
