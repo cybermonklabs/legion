@@ -106,7 +106,7 @@ _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"
 
 def go_test_part(name, of, args, data = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
-    dependencies and embedded library, with `-test.paniconexit0` first, then its own selection args
+    dependencies and embedded library, with `-test.paniconexit0` first, then its own args
     (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
