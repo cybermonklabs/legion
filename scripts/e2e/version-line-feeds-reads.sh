@@ -16,8 +16,8 @@
 # never touched. To check a change before its merge, make the merge of its head with the default
 # branch in this checkout and name that merge; to check a deployment, check out the commit it
 # serves and name it. --out names the directory the run writes its evidence to, which it creates;
-# by default that is a new directory under TMPDIR. Either way the run prints the directory and
-# keeps it.
+# by default that is `out` inside the run's work directory, a new directory under TMPDIR. The run
+# prints both directories when it starts and when it ends, and keeps both.
 #
 # It needs a full checkout of this repository that holds the commit it builds, which it takes with
 # `git archive` from --commit (a CI checkout is shallow and carries none but its own head, and which
@@ -39,24 +39,28 @@
 # reaches a deployed Dispatch, and no value of a deployment is an input.
 #
 # The probe prints one line per assertion:
-#   CHECK PASS|FAIL <name> :: <detail>  a CR LF version against its copy with line feeds alone:
-#                                       every read answers 200; each read with blocks answers the
-#                                       same blocks, types, attributes, ranges and named ids, and the
-#                                       same rendering once each minted id is set aside; each range
-#                                       slices the rendering it indexes at its block; the text read
-#                                       without blocks answers the stored bytes; two version reads
+#   CHECK PASS|FAIL <name> :: <detail>  a CR LF version against its copy with line feeds alone, on
+#                                       the issue: every read of each answers 200; each read with
+#                                       blocks answers the same blocks, types, attributes, ranges
+#                                       and named ids, and the same rendering once each minted id is
+#                                       set aside; each range of each document slices the rendering
+#                                       it indexes at its block; the text read without blocks of each
+#                                       answers its stored bytes; each document's two version reads
 #                                       answer the same bytes; the minted ids are named from the
 #                                       stored bytes; and no read writes a version
 #   PROBE PASS|FAIL <name> :: <detail>  lone carriage returns, mixed line endings, versions that
 #                                       hold an ask block, the project block read, concurrent and
 #                                       conditional reads, and a malformed typed block that stays
 #                                       refused 409 DOC_SCHEMA
-# and a RESULT line for each kind. answers.json in the evidence directory holds every answer, so the
-# answers of two builds can be compared.
+# and a RESULT line for each kind. Once every read is made, answers.json in the evidence directory
+# holds each document's reads, so the answers of two builds can be compared; a probe that stops
+# before then writes none.
 #
-# Exit 0: every assertion passed. Exit 1: a guard refused the run, a step failed, or an assertion
-# failed; the evidence directory's `statuses` names each step's status, where `route=1` is a CHECK
-# assertion that failed and `route=2` a PROBE assertion alone.
+# Exit 0: every assertion passed. Exit 1 otherwise: a guard or an argument refused the run, a step
+# stopped it, or an assertion failed. exit-status in the evidence directory keeps the status the
+# run stopped with, and `statuses` names the status of the steps install, build and route: route=1
+# is a CHECK assertion that failed or a probe that stopped before its results (route.log says
+# which), and route=2 a PROBE assertion alone.
 set -euo pipefail
 
 fail() {
@@ -64,8 +68,12 @@ fail() {
   exit 1
 }
 
-self=${BASH_SOURCE[0]}
-root=$(cd "$(dirname "$self")/../.." && pwd -P)
+# The absolute path of the file bash runs, resolved from the caller's working directory, as bash
+# resolved it: a relative path given to git -C would be resolved against the checkout instead.
+self_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) ||
+  fail "guard: cannot resolve the directory of ${BASH_SOURCE[0]}"
+self=$self_dir/$(basename "${BASH_SOURCE[0]}")
+root=$(cd "$(dirname "$self")/../.." && pwd -P) || fail "guard: cannot resolve the checkout of $self"
 commit_arg=''
 OUT=''
 while [ "$#" -gt 0 ]; do
@@ -81,12 +89,12 @@ top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) ||
   fail "guard: $self is not in a git checkout, so no committed file says what it runs"
 [ "$(cd "$top" && pwd -P)" = "$root" ] ||
   fail "guard: $self is not at scripts/e2e/ of the checkout $top"
-head=$(git -C "$root" rev-parse --verify HEAD)
-driver_blob=$(git -C "$root" hash-object --no-filters -- "$self")
+head=$(git -C "$root" rev-parse --verify HEAD) || fail "guard: the checkout $root has no HEAD commit"
+driver_blob=$(git -C "$root" hash-object --no-filters -- "$self") || fail "guard: cannot hash $self"
 driver_want=$(git -C "$root" rev-parse --verify --quiet "HEAD:scripts/e2e/version-line-feeds-reads.sh") ||
   fail "guard: HEAD $head holds no scripts/e2e/version-line-feeds-reads.sh"
 testpg=$root/packages/daemon/docker/legion-testpg
-testpg_blob=$(git -C "$root" hash-object --no-filters -- "$testpg")
+testpg_blob=$(git -C "$root" hash-object --no-filters -- "$testpg") || fail "guard: cannot hash $testpg"
 testpg_want=$(git -C "$root" rev-parse --verify --quiet "HEAD:packages/daemon/docker/legion-testpg") ||
   fail "guard: HEAD $head holds no packages/daemon/docker/legion-testpg"
 echo "OBSERVED checkout HEAD $head"
@@ -104,19 +112,17 @@ for tool in git tar go bun python3 psql createdb pg_isready flock; do
   command -v "$tool" >/dev/null || fail "prerequisites: $tool is not on PATH"
 done
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/version-line-feeds-reads.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/version-line-feeds-reads.XXXXXX") || fail "setup: mktemp could not make a work directory"
 [ -n "$OUT" ] || OUT=$work/out
-mkdir -p "$OUT" "$work/src"
-OUT=$(cd "$OUT" && pwd -P)
-echo "OBSERVED evidence directory $OUT"
-printf '%s\n' "$head" > "$OUT/checkout-head.txt"
-printf 'driver %s\nlegion-testpg %s\n' "$driver_blob" "$testpg_blob" > "$OUT/blobs.txt"
-printf '%s\n' "$commit" > "$OUT/tree-head.txt"
-git -C "$root" log -1 --format='%H %P %s' "$commit" > "$OUT/tree-log.txt"
-date -u +%FT%TZ > "$OUT/started-at"
+mkdir -p "$OUT" "$work/src" || fail "setup: cannot make $OUT"
+OUT=$(cd "$OUT" && pwd -P) || fail "setup: cannot resolve $OUT"
+echo "OBSERVED evidence directory $OUT; work directory $work"
 
 harness=''
 testpg_dir=$work/testpg
+# finish runs at every exit from here on. Any status but 0 becomes 1, so the run's exit says only
+# whether every assertion passed. exit-status in the evidence directory keeps the status the run
+# stopped with: a step that `set -e` stops shows it there, after that command's own output.
 # shellcheck disable=SC2329 # the EXIT trap below runs it
 finish() {
   local rc=$?
@@ -132,9 +138,16 @@ finish() {
   date -u +%FT%TZ > "$OUT/ended-at"
   echo "OBSERVED evidence kept in $OUT; work directory $work"
   echo "JOB-END rc=$rc"
-  exit "$rc"
+  [ "$rc" = 0 ] || exit 1
+  exit 0
 }
 trap finish EXIT
+
+printf '%s\n' "$head" > "$OUT/checkout-head.txt"
+printf 'driver %s\nlegion-testpg %s\n' "$driver_blob" "$testpg_blob" > "$OUT/blobs.txt"
+printf '%s\n' "$commit" > "$OUT/tree-head.txt"
+git -C "$root" log -1 --format='%H %P %s' "$commit" > "$OUT/tree-log.txt"
+date -u +%FT%TZ > "$OUT/started-at"
 
 git -C "$root" archive --format=tar "$commit" | tar -x -C "$work/src"
 unset DATABASE_URL DISPATCH_TEST_DATABASE_URL
@@ -171,22 +184,24 @@ for _ in $(seq 1 600); do
   sleep 1
 done
 grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$OUT/exports.sh" ||
-  fail "harness: harness-up.ts printed no exports within 600 s; see $OUT/harness.log"
+  fail "harness: harness-up.ts exited, or printed no exports within 600 s; see $OUT/harness.log"
 grep -v 'DATABASE_URL' "$OUT/exports.sh" > "$OUT/ports.txt" || true
 # shellcheck disable=SC1091 # the harness writes this file at run time
 . "$OUT/exports.sh"
 run_check route python3 - "http://127.0.0.1:$DISPATCH_E2E_PORT" "$DATABASE_URL" "$OUT/answers.json" <<'PYTHON_PROBE_END'
-#!/usr/bin/env python3
 """The probe of scripts/e2e/version-line-feeds-reads.sh, against a running Dispatch with a private
-database. Usage: route_probe.py BASE_URL DATABASE_URL OUT_JSON.
+database. The driver feeds it to python3 on standard input, with three arguments: the server's
+base URL, the database URL and the path answers.json is written to.
 
 Seeds, by a direct write to artifact_versions after an upload, pairs of documents on one issue
 (and one pair on the project): each pair is one version stored with carriage returns and the same
 version with line feeds alone. Reads each over HTTP. Prints one line per assertion:
   CHECK PASS|FAIL <name> :: <detail>   assertions about a CR LF version and its line-feed copy
   PROBE PASS|FAIL <name> :: <detail>   assertions beyond them (other line endings, wrong inputs)
-and writes every answer to OUT_JSON so two builds' answers can be compared offline.
-Exits 1 when any CHECK fails, 2 when only a PROBE fails.
+and, once every read is made, writes each document's reads to answers.json, so two builds' answers
+can be compared offline.
+Exits 1 when any CHECK fails, or when it stops before its results (a refused setup request, an
+exception); 2 when only a PROBE fails.
 """
 import hashlib
 import json
@@ -399,16 +414,22 @@ def body(answer):
     return answer[2] if answer[0] == 200 else None
 
 
-def compare_pair(kind, label, variant, lf, vdoc, ldoc):
-    """kind's assertions that variant's reads answer as lf's reads, and that each range slices."""
+def compare_pair(kind, label, variant, lf, vdoc, ldoc, rendered_forms=()):
+    """kind's assertions that variant's reads answer as lf's reads, that each document's two
+    version reads answer the same bytes, and that each range slices the rendering it indexes.
+    rendered_forms names the forms whose text read without blocks renders the version again,
+    because its stored text holds an attribute that form takes off; every other form's text read
+    without blocks answers each document's stored bytes. Both are fixed by the stored text, before
+    any read."""
     assert_ = check if kind == "CHECK" else probe
     for read, answer in variant.items():
         assert_(f"{label}: {read} answers 200", answer[0] == 200, f"{answer[0]} {answer[1][:200]!r}")
     for read, answer in lf.items():
         assert_(f"{label} (line feeds alone): {read} answers 200", answer[0] == 200, f"{answer[0]} {answer[1][:200]!r}")
-    assert_(f"{label}: the two version reads answer the same bytes",
-            variant["version1"][0] == 200 and variant["version1"][1] == variant["version2"][1],
-            f"{len(variant['version1'][1])} and {len(variant['version2'][1])} bytes")
+    for which, reads in (("", variant), (" (line feeds alone)", lf)):
+        assert_(f"{label}{which}: the two version reads answer the same bytes",
+                reads["version1"][0] == 200 and reads["version1"][1] == reads["version2"][1],
+                f"{len(reads['version1'][1])} and {len(reads['version2'][1])} bytes")
     for read in ("version1", "text-asks-blocks", "text-kept-blocks"):
         a, b = body(variant[read]), body(lf[read])
         if a is None or b is None:
@@ -419,30 +440,37 @@ def compare_pair(kind, label, variant, lf, vdoc, ldoc):
                 f"{comparable(a.get('blocks'))} vs {comparable(b.get('blocks'))}")
         assert_(f"{label}: {read} answers the same rendering once each minted id is set aside",
                 aside(a["markdown"]) == aside(b["markdown"]), repr(a["markdown"][:120]))
-        ok, bad = cuts_ok(a["markdown"], a.get("blocks"))
-        assert_(f"{label}: {read} ranges slice its rendering at each block", ok, str(bad))
+        for which, got in (("", a), (" (line feeds alone)", b)):
+            ok, bad = cuts_ok(got["markdown"], got.get("blocks"))
+            assert_(f"{label}{which}: {read} ranges slice its rendering at each block", ok, str(bad))
     a, b = body(variant["blocks"]), body(lf["blocks"])
     if a is None or b is None:
         assert_(f"{label}: blocks read at T compares", False, "a read did not answer 200")
     else:
         assert_(f"{label}: blocks read at T answers the same blocks, types, attributes, ranges and named ids",
                 comparable(a) == comparable(b), f"{comparable(a)} vs {comparable(b)}")
-        version = body(variant["version1"])
-        if version is not None:
-            ok, bad = cuts_ok(version["markdown"], a)
-            assert_(f"{label}: blocks read at T ranges slice the version's rendering at each block", ok, str(bad))
+        for which, blocks, version in (("", a, body(variant["version1"])), (" (line feeds alone)", b, body(lf["version1"]))):
+            if version is None:
+                assert_(f"{label}{which}: blocks read at T ranges compare", False, "the version read did not answer 200")
+                continue
+            ok, bad = cuts_ok(version["markdown"], blocks)
+            assert_(f"{label}{which}: blocks read at T ranges slice the version's rendering at each block", ok, str(bad))
     for form in ("asks", "kept"):
         a, b = body(variant[f"text-{form}-plain"]), body(lf[f"text-{form}-plain"])
         if a is None or b is None:
             assert_(f"{label}: text-{form}-plain compares", False, "a read did not answer 200")
             continue
-        if b["markdown"] == ldoc["stored"]:
+        if form in rendered_forms:
+            assert_(f"{label}: text-{form}-plain is rendered again as its line-feed copy is",
+                    a["markdown"] != vdoc["stored"] and b["markdown"] != ldoc["stored"]
+                    and "\r" not in a["markdown"] and 'state="open"' not in a["markdown"] + b["markdown"]
+                    and aside(a["markdown"]) == aside(b["markdown"]),
+                    repr(a["markdown"][:120]))
+        else:
             assert_(f"{label}: text-{form}-plain answers the stored bytes", a["markdown"] == vdoc["stored"],
                     repr(a["markdown"][:80]))
-        else:
-            assert_(f"{label}: text-{form}-plain is rendered again as its line-feed copy is",
-                    "\r" not in a["markdown"] and aside(a["markdown"]) == aside(b["markdown"]),
-                    repr(a["markdown"][:120]))
+            assert_(f"{label} (line feeds alone): text-{form}-plain answers the stored bytes",
+                    b["markdown"] == ldoc["stored"], repr(b["markdown"][:80]))
         assert_(f"{label}: text-{form}-plain answers the line-feed copy's asks",
                 json.dumps(a.get("asks"), sort_keys=True) == json.dumps(b.get("asks"), sort_keys=True),
                 f"{a.get('asks')} vs {b.get('asks')}")
@@ -488,8 +516,8 @@ def main():
         for read, answer in answers[name].items():
             print(f"OBSERVED {name} {read}: {answer[0]} {answer[1][:160]!r}", flush=True)
 
-    # The CHECK assertions: the CR LF document against its line-feed copy, on the issue;
-    # the blocks read at T on the project too.
+    # The CHECK assertions: the CR LF document against its line-feed copy, on the issue. The project
+    # blocks read at T is a PROBE.
     compare_pair("CHECK", "crlf", answers["crlf"], answers["crlf-lf"], docs["crlf"], docs["crlf-lf"])
     a, b = answers["project-crlf"]["blocks"], answers["project-crlf-lf"]["blocks"]
     probe("project blocks read at T answers 200 for both documents", a[0] == 200 and b[0] == 200, f"{a[0]} {b[0]}")
@@ -497,11 +525,14 @@ def main():
         probe("project blocks read at T: the CR LF document answers its line-feed copy's blocks",
               comparable(a[2]) == comparable(b[2]), f"{comparable(a[2])} vs {comparable(b[2])}")
 
-    # Probes beyond the check's words: lone carriage returns, mixed endings, ask blocks.
+    # Probes beyond the CHECK pair: lone carriage returns, mixed endings, ask blocks. The askstate
+    # pair's ask block holds `state`, which the asks form takes off, so that form's text read without
+    # blocks renders the version again; the kept form keeps it, and answers the stored bytes.
     for name in ("lonecr", "mixed", "ask", "askstate"):
-        compare_pair("PROBE", name, answers[name], answers[name + "-lf"], docs[name], docs[name + "-lf"])
+        compare_pair("PROBE", name, answers[name], answers[name + "-lf"], docs[name], docs[name + "-lf"],
+                     rendered_forms=("asks",) if name == "askstate" else ())
 
-    # R2: minted ids named from the stored bytes, on the version read and on the blocks read.
+    # The minted ids are named from the stored bytes, on the version read and on the blocks read.
     for name in ("crlf", "lonecr", "mixed"):
         version, lf = body(answers[name]["version1"]), body(answers[name + "-lf"]["version1"])
         if version is None or lf is None:

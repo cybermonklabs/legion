@@ -6,14 +6,14 @@
   each document's one version is seeded by a direct write to the database, as a write from before line endings were normalized could have stored it;
   the version read with its blocks, the issue and project block reads at a past time (`as_of`) and the text read at a past time, with and without its blocks, each answer 200;
   each read with blocks answers the same blocks, types, attributes, ranges and named ids as the copy with line feeds alone, and the same rendering once each minted id is set aside;
-  the text read without blocks answers the stored bytes;
+  the text read without blocks answers each document's stored bytes;
   the ids minted for blocks that name none are named from the stored bytes;
   and a malformed typed block stays refused 409 `DOC_SCHEMA`.
-  Run with `--commit` naming a commit from before the server read such versions, each read of the CR LF document with blocks answers 409 `DOC_SCHEMA` and the CHECK assertions fail, which is the change's negative control
+  Run with `--commit` naming a commit from before the server read such versions, each read of the CR LF document with blocks answers 409 `DOC_SCHEMA`, the text read without blocks still answers 200 with the stored bytes, since it parses nothing, and the CHECK result is a fail, which is the change's negative control
 
 ```sh
 bash scripts/e2e/version-line-feeds-reads.sh --commit <rev> [--out <dir>]
-# → "RESULT CHECK PASS: 34 passed, 0 failed" and "RESULT PROBE PASS: <n> passed, 0 failed", exit 0
+# → "RESULT CHECK PASS: <n> passed, 0 failed" and "RESULT PROBE PASS: <n> passed, 0 failed", exit 0
 ```
 
 It needs a full checkout of this repository that holds the commit it builds, which it takes with `git archive` from `--commit` into its own work directory, so the checkout is never touched.
@@ -29,10 +29,10 @@ Each item below names an input and its default, then what it means.
   To check a change before its merge, make the merge of its head with the default branch in the checkout and name that merge.
   To check a deployment, check out the commit it serves and name it.
 
-- `--out` — a new directory under `TMPDIR`
+- `--out` — `out` inside the run's work directory
 
   the directory the run writes its evidence to.
-  The run creates it, prints it and keeps it, with the work directory beside it.
+  The run creates it, and keeps it and the work directory, a new directory under `TMPDIR`, printing both when it starts and when it ends.
 
 ## The guard
 
@@ -52,11 +52,11 @@ The probe, the Python program at the end of the script, prints one line per asse
 
 - `CHECK PASS|FAIL <name> :: <detail>`
 
-  a CR LF version against its copy with line feeds alone: every read answers 200;
+  a CR LF version against its copy with line feeds alone, on the issue: every read of each answers 200;
   each read with blocks answers the same blocks, types, attributes, ranges and named ids, and the same rendering once each minted id is set aside;
-  each range slices the rendering it indexes at its block;
-  the text read without blocks answers the stored bytes;
-  two version reads answer the same bytes;
+  each range of each document slices the rendering it indexes at its block;
+  the text read without blocks of each answers its stored bytes;
+  each document's two version reads answer the same bytes;
   the minted ids are named from the stored bytes;
   and no read writes a version
 
@@ -65,10 +65,13 @@ The probe, the Python program at the end of the script, prints one line per asse
   lone carriage returns, mixed line endings, versions that hold an ask block, the project block read, concurrent and conditional reads, and a malformed typed block that stays refused 409 `DOC_SCHEMA`
 
 A `RESULT` line follows for each kind.
-`answers.json` in the evidence directory holds every answer, so the answers of two builds can be compared.
+Once every read is made, `answers.json` in the evidence directory holds each document's reads, so the answers of two builds can be compared.
+A probe that stops before then writes none.
 
 ## Its exit status
 
-It exits 0 when every assertion passed.
-It exits 1 when a guard refused the run, a step failed or an assertion failed.
-The evidence directory's `statuses` names each step's status, where `route=1` is a CHECK assertion that failed and `route=2` a PROBE assertion alone.
+It exits 0 when every assertion passed, and 1 otherwise: when a guard or an argument refused the run, a step stopped it, or an assertion failed.
+`exit-status` in the evidence directory keeps the status the run stopped with.
+`statuses` names the status of the steps `install`, `build` and `route`.
+`route=1` is a CHECK assertion that failed, or a probe that stopped before its results, such as on a refused setup request or an exception, which `route.log` names.
+`route=2` is a PROBE assertion alone.
