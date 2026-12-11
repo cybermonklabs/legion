@@ -15,8 +15,8 @@
 // It prints one JSON object, with the regions it found, `missingRegions` (each file above that is
 // not in <web-src>, and each name that no declaration in its file matches), `mappedFrames` (the
 // distinct script frames a map placed in a source) and `unmappedScripts` (the scripts with no map).
-// analyze.mjs gives no profiled verdict when a region is missing, no frame mapped or no sample fell
-// in a region.
+// analyze.mjs gives no profiled verdict, and a `MISSING` line for each cause, when a profile count is
+// not 20, a region is missing, no frame mapped, a script had no map or no sample fell in a region.
 //   T=<run directory> bun placement-profile.mjs <dist> <web-src> <profile>...
 // It reads @jridgewell/trace-mapping from the install under $T/src.
 import { existsSync, readdirSync, readFileSync } from "node:fs";

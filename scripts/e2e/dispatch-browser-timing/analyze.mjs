@@ -105,7 +105,7 @@ const blockPlaces = { profile: {}, timed: {} };
 for (const mode of ["caret", "select-all"]) {
   const profiled = row(places, "fixed", `placement cost ${mode} 1804$`);
   const attribution =
-    profiled?.results && join(run, "results", profiled.results, "placement-attribution.json");
+    profiled && join(run, "results", profiled.results, "placement-attribution.json");
   const attributed = Boolean(attribution) && existsSync(attribution);
   if (profiled?.exit !== 0 || !attributed) {
     missing.push(
@@ -117,6 +117,7 @@ for (const mode of ["caret", "select-all"]) {
       a.profiles !== 20 && `has ${a.profiles} profiles, not 20`,
       a.missingRegions.length > 0 && `misses the regions ${a.missingRegions.join(", ")}`,
       a.mappedFrames === 0 && "had no frame that a source map placed",
+      a.unmappedScripts.length > 0 && `had scripts no map placed: ${a.unmappedScripts.join(", ")}`,
       Object.keys(a.functions).length === 0 && "had no sample in a placement region",
     ].filter(Boolean);
     for (const why of unattributed) missing.push(`the fixed build's ${mode} profile row ${why}`);

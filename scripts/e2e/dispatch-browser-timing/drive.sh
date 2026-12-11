@@ -47,7 +47,8 @@ for tool in git jq kubectl curl tar sha256sum node; do
 done
 [ -n "${KUBECONFIG:-}" ] || refuse "KUBECONFIG must name the kubeconfig of the cluster the Jobs run in"
 [ -f "$site" ] || refuse "no site file $site"
-# A prefix's characters stay inside one word of SOURCES and BUILDS and inside an object URL.
+# A prefix's characters stay inside one word of SOURCES and BUILDS, hold no `:`, which separates
+# the fields of every entry, and stay inside an object URL.
 jq -e '
   (.namespace | type == "string" and length > 0) and
   (.bucket | type == "string" and length > 0) and
@@ -136,7 +137,7 @@ if ! answer=$(browser_manifest "$placeholder" "$placeholder" "" dry-run/ |
   refuse "the cluster refuses the browser Job: $answer"
 fi
 
-# From here on anything staged can be lost, so every failure that is not a verdict exits 1.
+# From here on objects are staged, so every failure that is not a verdict exits 1, not 2.
 set -E
 trap 'exit 1' ERR
 mkdir -p "$out/stage" "$out/cases"
@@ -188,18 +189,18 @@ wait_job() {
     sleep 30
   done
 }
-# pod_of <prefix> <objects file>: lists the prefix into the file, then answers the pod directory
-# whose result.txt starts with exit=0, else the last pod directory that wrote one, and whether it
-# passed. Each result.txt is read at the generation the list gave.
+# pod_of <objects file>: from a listing of one Job's output prefix, sets pod to the pod directory
+# whose result.txt starts with exit=0, else the last pod directory that wrote one, and passed to
+# whether it passed. Each result.txt is read at the generation the list gave. It runs in the
+# driver's own shell, not in a command substitution, so a failed read reaches the ERR trap.
 pod_of() {
-  local object generation chosen="" passed=no
-  gcs_list "$1" > "$2"
+  local object generation
+  pod="" passed=no
   while read -r object generation _; do
     gcs_get "$object" "$out/result.txt" "$generation"
-    chosen=$(dirname "$object")
+    pod=$(dirname "$object")
     if [ "$(cut -d' ' -f1 < "$out/result.txt")" = exit=0 ]; then passed=yes && break; fi
-  done < <(awk '$1 ~ /\/result\.txt$/' "$2" | sort)
-  printf '%s %s' "$chosen" "$passed"
+  done < <(awk '$1 ~ /\/result\.txt$/' "$1" | sort)
 }
 # generation_of <objects file> <object>: the generation the list gave for the object, or nothing.
 generation_of() { awk -v o="$2" '$1 == o {print $2}' "$1"; }
@@ -210,8 +211,10 @@ build_job=$(create "$out/job-build.json")
 [ -n "$build_job" ] || fail "the cluster created no build Job"
 log "build Job $build_job created"
 wait_job "$build_job" 7200 || log "build Job $build_job did not complete"
-read -r build_pod build_passed <<< "$(pod_of "${out_prefix}build/" "$out/build-objects.txt")"
-[ "$build_passed" = yes ] || fail "build Job $build_job wrote no passing result under ${out_prefix}build/ (last pod: ${build_pod:-none})"
+gcs_list "${out_prefix}build/" > "$out/build-objects.txt"
+pod_of "$out/build-objects.txt"
+build_pod=$pod
+[ "$passed" = yes ] || fail "build Job $build_job wrote no passing result under ${out_prefix}build/ (last pod: ${build_pod:-none})"
 builds=""
 for name in dist-fixed dist-fixed-timed dist-base dist-base-timed sources-fixed dispatch-bins; do
   generation=$(generation_of "$out/build-objects.txt" "$build_pod/$name.tar.gz")
@@ -229,7 +232,9 @@ browser_job=$(create "$out/job-browser.json")
 [ -n "$browser_job" ] || fail "the cluster created no browser Job"
 log "browser Job $browser_job created"
 wait_job "$browser_job" 14400 || log "browser Job $browser_job did not complete"
-read -r browser_pod browser_passed <<< "$(pod_of "${out_prefix}browser/" "$out/browser-objects.txt")"
+gcs_list "${out_prefix}browser/" > "$out/browser-objects.txt"
+pod_of "$out/browser-objects.txt"
+browser_pod=$pod browser_passed=$passed
 [ -n "$browser_pod" ] || fail "browser Job $browser_job wrote no result under ${out_prefix}browser/"
 generation=$(generation_of "$out/browser-objects.txt" "$browser_pod/cases-final.tar.gz")
 [ -n "$generation" ] || fail "browser Job $browser_job wrote no cases-final.tar.gz"

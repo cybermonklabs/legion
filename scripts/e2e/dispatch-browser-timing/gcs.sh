@@ -5,7 +5,6 @@
 #   gcs_put <file> <object>              writes the file and prints "<object> <generation> <size>"
 #   gcs_get <object> <file> [generation] reads the object, at that generation when one is given
 #   gcs_list <prefix>                    prints "<object> <generation> <size>" for each object under it
-# Run as a command, it takes the same words: gcs.sh put|get|list ....
 
 gcs__enc() { printf '%s' "$1" | sed 's,/,%2F,g'; }
 
@@ -43,16 +42,3 @@ gcs_list() {
     [ -n "$page" ] || return 0
   done
 }
-
-if [ "${BASH_SOURCE[0]:-}" = "$0" ]; then
-  set -euo pipefail
-  case "${1:-}" in
-    put) gcs_put "$2" "$3" ;;
-    get) gcs_get "$2" "$3" "${4:-}" ;;
-    list) gcs_list "$2" ;;
-    *)
-      echo 'usage: gcs.sh put <file> <object> | get <object> <file> [generation] | list <prefix>' >&2
-      exit 2
-      ;;
-  esac
-fi

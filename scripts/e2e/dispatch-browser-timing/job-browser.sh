@@ -10,7 +10,7 @@
 #              dist-fixed-timed, dist-base, dist-base-timed, sources-fixed and dispatch-bins
 # It writes, under $OUTPUT_PREFIX$POD_NAME/, `cases-<stage>.tar.gz` after each stage (setup, first,
 # pairs, final), so a lost node keeps what ran before it, and `result.txt`.
-# shellcheck disable=SC2164 # common.sh, which runs first in the same bash, sets -e
+# shellcheck disable=SC2164 # common.sh, which runs before this file in the same bash, sets -e
 : "${SPECS:?}" "${BUILDS:?}"
 export T="$W/run"
 mkdir -p "$T/logs" "$T/results" "$T/attempts"
@@ -83,7 +83,7 @@ EOF
 pg_ctl -D "$W/pg" -m fast stop
 # Each profiled row's CPU profiles, mapped through the fixed build's source maps: the row's own
 # output files, in the results folder its row names.
-for results in $(jq -r '.[] | select(.spec == "block-places.e2e.ts" and (.grep | startswith("placement cost"))) | .results // empty' places.json); do
+for results in $(jq -r '.[] | select(.spec == "block-places.e2e.ts" and (.grep | startswith("placement cost"))) | .results' places.json); do
   mapfile -t files < <(find "$T/results/$results" -name '*.cpuprofile' | sort -V)
   [ "${#files[@]}" -gt 0 ] || continue
   bun "$T/placement-profile.mjs" "$T/builds/dist-fixed" "$T/builds/sources-fixed" "${files[@]}" > "$T/results/$results/placement-attribution.json"

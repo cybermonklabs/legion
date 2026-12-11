@@ -8,7 +8,7 @@ export function median(values) {
 }
 
 /** The median, the quartiles by the exclusive method (as Python's statistics.quantiles(n=4) gives
- *  them), the least and the greatest of `values`, which must hold at least two. */
+ *  them), the least and the greatest of `values`, which must hold at least four. */
 export function spread(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const m = sorted.length + 1;

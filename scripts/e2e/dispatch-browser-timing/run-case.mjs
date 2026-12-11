@@ -7,7 +7,7 @@
 // $T/results/<label>, without the second copy of each attached profile that Playwright keeps under
 // attachments/. A completed case appends {side, spec, grep, project, at, exit, obs[], log, results}
 // to out.json, where obs holds each `OBS ` line the case printed and results is <label>.
-import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const T = process.env.T;
@@ -73,7 +73,8 @@ async function stop() {
     }
   }
 }
-/** Copies the case's Playwright output to $T/results/<label>, less attachments/ profile copies. */
+/** Copies the case's Playwright output to $T/results/<label>, which it always makes, less the
+ *  attachments/ profile copies; a case that wrote no output leaves the folder empty. */
 async function keepResults(label) {
   const dest = join(T, "results", label);
   await mkdir(dest, { recursive: true });
@@ -83,7 +84,6 @@ async function keepResults(label) {
   }).catch((error) => {
     if (error.code !== "ENOENT") throw error;
   });
-  return (await readdir(dest)).length > 0 ? label : null;
 }
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
@@ -167,8 +167,18 @@ try {
     `Side: ${side}\nSpec: ${spec}\nGrep: ${grep}\nProject: ${project}\nStarted: ${at}\nExit: ${run.code}\n${run.text}`
   );
   const obs = run.text.split("\n").filter((line) => line.startsWith("OBS "));
-  const results = await keepResults(label);
-  result = { side, spec, grep, project, at, exit: run.code, obs, log: `${label}.log`, results };
+  await keepResults(label);
+  result = {
+    side,
+    spec,
+    grep,
+    project,
+    at,
+    exit: run.code,
+    obs,
+    log: `${label}.log`,
+    results: label,
+  };
 } finally {
   await stop();
 }

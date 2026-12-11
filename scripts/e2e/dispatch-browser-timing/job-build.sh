@@ -13,7 +13,7 @@
 # `dispatch-bins.tar.gz`, each with a `.sha256` of the archive, a `.files.sha256` of every file in
 # it and a `.commit.txt`; a log for each step; and `result.txt`, whose first word is `exit=0` only
 # when every step passed.
-# shellcheck disable=SC2164 # common.sh, which runs first in the same bash, sets -e
+# shellcheck disable=SC2164 # common.sh, which runs before this file in the same bash, sets -e
 : "${SOURCES:?}" "${BINS_FROM:?}"
 cd "$W"
 
@@ -54,8 +54,7 @@ pack() {
 
 # install_go <checkout>: the Go the checkout's packages/envoy/go.mod names, installed by the
 # checkout's own .github/scripts/go-install-archive.sh, read back as tools/models/internal/buildjob
-# reads it. Its output goes to logs/go-install.log; it runs outside `step`, whose `||` would turn off
-# `set -e` inside a function.
+# reads it. It runs outside `step`, whose `||` would turn off `set -e` inside a function.
 install_go() {
   local path
   mkdir -p "$W/go-install"

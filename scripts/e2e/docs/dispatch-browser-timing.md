@@ -17,20 +17,20 @@ Both timings use the 1804-block document of `packages/dispatch/e2e/big-document.
 - **Block places.**
   `block-places.e2e.ts` profiles each remote change on the fixed build, with a caret and with Mod+A.
   `placement-profile.mjs` maps each profile through that build's source maps to the time of the margin's placement work, with the function bodies read from the fixed commit's `packages/dispatch/web/src`.
-  Those rows wait for the placement reports a build publishes, so they run only on a build that publishes them.
+  Those rows wait for the placement reports a build publishes, so they give a reading only on a build that publishes them.
   `placement-timing.e2e.ts` times, with `performance.now`, every placement callback the page runs, both card-stack passes counted, on a timed dashboard of each build.
   Each of the four verdicts passes when its fixed-build median, profiled or timed, with a caret or with Mod+A, is at most 5 ms.
 
 `analyze.mjs` gives each verdict, and prints the base build's audit and timed readings beside the fixed build's.
 
-A profiled verdict reads `no reading` when the profile was not attributed: a function the mapper looks for is not in its file, no frame of the profiles mapped to a source, or no sample fell in a placement region.
-A build or a source that changed shape then gives no pass on no measurement.
+A profiled verdict reads `no reading` when the profile was not fully attributed, and a `MISSING` line names each cause: a profile count other than 20, a file or a function the mapper looks for that is not there, no frame that a source map placed, a script with no map, or no sample in a placement region.
+A build or a source that changed shape then gives no pass on part of the measurement or on none.
 
 The timed dashboard is built for this measurement alone.
 `time-card-stack.cjs` rewrites the build checkout's `packages/dispatch/web/src/features/margin/card-stack.ts` so that each card-stack pass records its time in `window.__cardStackWork`, and the build Job builds the timed dashboard from it.
 Nothing else is built from that file, and the checkout is deleted after it.
 The patcher knows the three forms that file has had, and it refuses a file in another form, so a change to the card stack fails the build Job rather than the reading.
-The timed rows find the observer and frame callbacks of the placement work by their source text, and each row fails unless each character timed at least one of them, so a build that renames them gives no reading rather than the card-stack time alone.
+The timed rows find the observer and frame callbacks of the placement work by their source text, and each row fails when a character timed none of them, so a build that renames all of them gives no reading rather than the card-stack time alone.
 `placement-timing.e2e.ts` is not a row of the browser suite: it asserts no bound, and the browser Job copies it into the measured checkout's `packages/dispatch/e2e/` before the cases run.
 It runs in the project `chromium`, which shares its configuration with `chromium-alone` (`packages/dispatch/e2e/configurations.ts`): `chromium-alone` selects only the files that the checkout's `clockSpecNames` lists.
 
@@ -68,7 +68,7 @@ It runs in the project `chromium`, which shares its configuration with `chromium
 }
 ```
 
-Each prefix holds only letters, digits, `.`, `_`, `-` and `/`, and ends in `/`, so that it stays one word of the Jobs' input lists and one part of an object's URL.
+Each prefix holds only letters, digits, `.`, `_`, `-` and `/`, and ends in `/`, so that it stays one word of the Jobs' input lists, holds no `:`, which separates the fields of every entry, and stays one part of an object's URL.
 `build_job` and `browser_job` are merged into `job-build.json` and `job-browser.json` with `jq`'s `*`: objects merge key by key, and a list in the site file replaces the template's, so the site file sets no container.
 
 ## How to run it

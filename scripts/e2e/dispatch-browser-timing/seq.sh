@@ -10,6 +10,7 @@ cd "$T" || exit 1
 out=$1
 n=0
 mkdir -p attempts
+[ -f "$out" ] || echo '[]' > "$out"
 while IFS='|' read -r side spec grep project; do
   [ -z "$side" ] && continue
   n=$((n + 1))
@@ -29,7 +30,8 @@ while IFS='|' read -r side spec grep project; do
     break
   done
   [ -f case.json ] || echo '[]' > case.json
-  if [ -f "$out" ]; then jq -s add "$out" case.json > "$out.next"; else jq . case.json > "$out.next"; fi
-  mv "$out.next" "$out"
+  # The output file is replaced only by a good merge, so a case.json a killed run left half written
+  # loses that case alone, never the cases before it.
+  if jq -s add "$out" case.json > "$out.next"; then mv "$out.next" "$out"; else echo "CASE MERGE FAILED $n"; fi
 done
 echo "seq done $(date -u +%FT%TZ)"
