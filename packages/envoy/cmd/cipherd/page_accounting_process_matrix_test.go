@@ -209,12 +209,18 @@ func (s *pageAccountingSuite) walk(t *testing.T, scenario, login string, states 
 }
 func (s *pageAccountingSuite) matrix(t *testing.T) {
 	t.Helper()
+	filters := pageAccountingFilters()
+	if s.configuration == "anyone_queue" {
+		for _, filter := range filters {
+			for _, viewer := range []string{"queue-viewer@example.com", "restricted-viewer@example.com"} {
+				ok := s.walk(t, "anyone_queue", viewer, filter.states, 100)
+				s.e.require(t, fmt.Sprintf("%s/%s/anyone_queue/%s/%s", s.scale, s.physical, viewer, filter.name), ok)
+			}
+		}
+		return
+	}
 	answer, batch, _, dispatchOK := s.call(t, "real_dispatch_empty", "empty@example.com", nil, "", 100)
 	s.e.require(t, s.scale+"/"+s.physical+"/real_dispatch_empty", dispatchOK && len(batch.Candidates) == 0 && len(answer.Pending) == 0 && answer.NextAfter == nil)
-	filters := []struct {
-		name   string
-		states []string
-	}{{"no_state", nil}, {"pending", []string{"pending"}}, {"expired", []string{"expired"}}, {"both", []string{"pending", "expired"}}}
 	for _, filter := range filters {
 		for _, viewer := range []struct{ scenario, login string }{{"mixed_visibility_invalid_bodies", "alice@example.com"}, {"hidden_1000_then_one_visible_traversal", "hidden-viewer@example.com"}, {"terminal_full_100", "terminal-viewer@example.com"}, {"empty", "empty@example.com"}, {"interleaved_live_before_expired_candidates", "sparse-viewer@example.com"}, {"group", "member@example.com"}} {
 			if viewer.scenario == "interleaved_live_before_expired_candidates" && filter.name != "expired" && filter.name != "both" {
@@ -247,19 +253,16 @@ func (s *pageAccountingSuite) matrix(t *testing.T) {
 			s.e.require(t, fmt.Sprintf("%s/%s/empty_continuation/%s", s.scale, s.physical, filter.name), ok)
 		}
 	}
-	// Keep the dedicated 1000+1 and 100-row lists exact while also measuring the
-	// shared queue. At the post-vacuum stage, vacuum after this source write too.
-	membershipSQL(t, s.db, `update requests set state='pending',decided_at=null,pending_expires_at=now()+interval '12 hours'where record_id=any($1::text[])`, s.anyoneIDs)
-	if s.physical == "post_vacuum" {
-		s.vacuum(t)
-	}
-	for _, filter := range filters {
-		for _, viewer := range []string{"queue-viewer@example.com", "restricted-viewer@example.com"} {
-			ok := s.walk(t, "anyone_queue", viewer, filter.states, 100)
-			s.e.require(t, fmt.Sprintf("%s/%s/anyone_queue/%s/%s", s.scale, s.physical, viewer, filter.name), ok)
-		}
-	}
-	membershipSQL(t, s.db, `update requests set state='cancelled',decided_at=now()where record_id=any($1::text[])`, s.anyoneIDs)
+}
+
+func pageAccountingFilters() []struct {
+	name   string
+	states []string
+} {
+	return []struct {
+		name   string
+		states []string
+	}{{"no_state", nil}, {"pending", []string{"pending"}}, {"expired", []string{"expired"}}, {"both", []string{"pending", "expired"}}}
 }
 func (s *pageAccountingSuite) controlPage(t *testing.T) {
 	if s.e.label == "empty_cursor_on_short_page" {

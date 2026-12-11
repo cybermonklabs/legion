@@ -193,6 +193,32 @@ The evidence retains each traversal's call count and uncapped total, including `
 Each response must finish before the route's four-second deadline.
 The tenfold response-time distribution has a two-second p99 target, not a two-second per-call cap.
 
+Primary and anyone-queue accounting use separate paired epochs on fresh file-copy databases from the same pristine source.
+Each peer completes its boot sweep and commits a visible serving-clock beat before staging restores the original fixture lease timestamps.
+Staging and the independent intended-state checkpoint commit before dedicated request and machine-login row guards begin.
+Only obsolete cancelled events on agent-secret records revived as pending are removed; terminal records and interleaved launcher boot-expiry events remain.
+Every filter and page runs before any explicit vacuum, then after vacuum of those same guarded rows, with no logical population writes in between.
+Normal serving beats continue.
+The original future judge, deadline and lease windows must cover a fifteen-minute epoch, or the run fails without rebasing any timestamp.
+Independent request, event, dismissal, anchor revision/computed-state and full enrollment-cohort digests are checked before and after every timed page, outside both the timer and the nonce window.
+Guards are released before peer shutdown, writer comparisons, exact-boundary cases and native sweeps.
+A released peer may commit real expiry work, so its database is never reused for another accounting configuration.
+
+Every head run first invokes `TestPageAccountingEpochControls` through the retained driver and refuses to load the large corpus if that control fails.
+It exercises both real expiry paths on PostgreSQL while actual peer pages and a normal serving beat proceed, then checks expiry commits after guard release.
+It compares guarded and guard-less copies of the same small real-writer population, retaining raw vacuum notices, physical state and complete page EXPLAIN envelopes, including buffers and Heap Fetches.
+It also checks incomplete guard coverage, state and enrollment drift, invalid clock/lease windows and cancellation cleanup.
+Neither a control pass nor guarded accounting proves unrestricted sweep concurrency, physical preservation of an earlier fixture recipe, or full M3 success.
+The standalone external-worker invocation uses the existing built broker and driver:
+
+```sh
+AUDIT_BINARIES="$OUT/build/head/bin" \
+  BROKER_TEST_DATABASE_URL="$DISPOSABLE_POSTGRES_URL" \
+  PAGE_ACCOUNTING_GUARD_CAPTURE="$OUT/epoch-controls" \
+  "$OUT/build/head/bin/driver" -test.run '^TestPageAccountingEpochControls$' \
+  -test.count=1 -test.parallel=1 -test.timeout=150s -test.v
+```
+
 The writer comparisons reuse the inventoried native operations of the membership driver.
 Exact judge/deadline rows use the existing test-database comparison-clock pattern on the actual broker connection.
 They compare all filters immediately before, exactly at and immediately after each boundary, without a sweep, then after a native sweep.

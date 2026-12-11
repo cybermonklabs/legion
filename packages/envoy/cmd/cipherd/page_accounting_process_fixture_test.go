@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -20,12 +21,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Direct clients and capture use the stack's database without pgxpool-only keys
@@ -125,7 +130,12 @@ func (s *pageAccountingSuite) configure(t *testing.T) {
 	visibility := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.visibilityActive.Load() {
 			var open int
-			err := s.stack.store.Pool.QueryRow(r.Context(), `select count(*) from pg_stat_activity where datname=current_database() and application_name='page-accounting-reader' and xact_start is not null and (query like '%with pending_generation as materialized%' or query like '%where cr.id = any(%' or query like 'begin isolation level repeatable read read only%')`).Scan(&open)
+			database, err := url.Parse(s.dsn)
+			if err != nil {
+				s.visibilityOpen.Store(true)
+				return
+			}
+			err = s.stack.store.Pool.QueryRow(r.Context(), `select count(*) from pg_stat_activity where datname=$1 and application_name='page-accounting-reader' and xact_start is not null and (query like '%with pending_generation as materialized%' or query like '%where cr.id = any(%' or query like 'begin isolation level repeatable read read only%')`, strings.TrimPrefix(database.Path, "/")).Scan(&open)
 			s.visibilityChecks.Add(1)
 			if err != nil || open != 0 {
 				s.visibilityOpen.Store(true)
@@ -210,7 +220,7 @@ func (s *pageAccountingSuite) corpus(t *testing.T) {
 	}
 	membershipSQL(t, s.db, `update requests set pending_expires_at=now()-interval '1 hour'where record_id=any($1::text[])`, private[6:])
 	membershipSQL(t, s.db, `update enrollments set lease_expires_at=now()+interval '7 days'where id=$1`, s.pod.EnrollmentID)
-	membershipSQL(t, s.db, `create table page_accounting_source_checkpoint as select id,state,judge_until,pending_expires_at,decided_at from requests where record_id=any($1::text[])`, all)
+	membershipSQL(t, s.db, `create table page_accounting_source_checkpoint as select id,record_id,state,judge_until,pending_expires_at,decided_at,clock_timestamp() checkpoint_at,record_id=any($2::text[]) anyone,clock_timestamp()+interval '12 hours' anyone_deadline from requests where record_id=any($1::text[])`, slices.Concat(all, anyone), anyone)
 	membershipSQL(t, s.db, `insert into credential_requests(id,body,kind,approver,created_at,expires_at)select encode(sha256(('page-unverifiable-'||i)::bytea),'hex'),'unverifiable','launcher_credential','alice@example.com',now()+interval '1 second',now()+case when i<4 then interval '1 hour'else interval '-1 hour'end from generate_series(1,5)i`)
 	s.e.require(t, "corpus/hidden_1000_then_one_visible", len(s.hidden) == 1000 && len(tail) == 1)
 	s.e.write(t, map[string]any{"kind": "corpus", "visible_ids": s.visible, "private_ids": private, "group_ids": group, "anyone_ids": anyone, "terminal_ids": terminal, "hidden_prefix_ids": s.hidden, "visible_tail_ids": tail, "body_ids": s.bodyIDs, "producer": "actual cipherd signed POST /v1/requests and storetest.ClonePendingRecords"})
@@ -327,6 +337,12 @@ func (s *pageAccountingSuite) history(t *testing.T, factor int) {
 		return err
 	})
 	membershipSQL(t, s.db, "analyze "+strings.Join(pageAccountingRelations, ","))
+	if factor == 1 {
+		membershipSQL(t, s.db, `create table page_accounting_lease_intent as select id,lease_expires_at,revoked_at,dormant_since from enrollments;
+create table page_accounting_launcher_intent as select id,expires_at,clock_timestamp() checkpoint_at from credential_requests where kind='launcher_credential'`)
+	} else {
+		membershipSQL(t, s.db, `insert into page_accounting_launcher_intent select id,expires_at,clock_timestamp() from credential_requests where kind='launcher_credential' and id not in(select id from page_accounting_launcher_intent)`)
+	}
 	counts := map[string]int64{}
 	for _, table := range []string{"grants", "enrollments", "credential_requests", "pending_memberships", "credential_request_dismissals"} {
 		var n int64
@@ -343,24 +359,36 @@ func (s *pageAccountingSuite) history(t *testing.T, factor int) {
 func (s *pageAccountingSuite) physicalState(t testing.TB) json.RawMessage {
 	t.Helper()
 	var raw []byte
-	if err := s.db.QueryRow(t.Context(), `select coalesce(json_agg(json_build_object('relation',c.relname,'relfilenode',c.relfilenode,'pages',c.relpages,'estimated_all_visible',c.relallvisible,'options',c.reloptions,'last_vacuum',st.last_vacuum,'last_autovacuum',st.last_autovacuum,'active_vacuum',exists(select 1 from pg_stat_progress_vacuum p where p.relid=c.oid))order by c.relname),'[]')from pg_class c left join pg_stat_all_tables st on st.relid=c.oid where c.oid=any(select to_regclass(x)from unnest($1::text[])x)`, pageAccountingRelations).Scan(&raw); err != nil {
+	if err := s.db.QueryRow(t.Context(), `select coalesce(json_agg(json_build_object('relation',c.relname,'relfilenode',c.relfilenode,'pages',c.relpages,'estimated_all_visible',c.relallvisible,'heap_bytes',pg_relation_size(c.oid),'total_bytes',pg_total_relation_size(c.oid),'estimated_live_tuples',st.n_live_tup,'estimated_dead_tuples',st.n_dead_tup,'options',c.reloptions,'last_vacuum',st.last_vacuum,'last_autovacuum',st.last_autovacuum,'active_vacuum',exists(select 1 from pg_stat_progress_vacuum p where p.relid=c.oid))order by c.relname),'[]')from pg_class c left join pg_stat_all_tables st on st.relid=c.oid where c.oid=any(select to_regclass(x)from unnest($1::text[])x)`, pageAccountingRelations).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	return raw
 }
 func (s *pageAccountingSuite) vacuum(t *testing.T) {
 	t.Helper()
-	for _, table := range pageAccountingRelations {
-		membershipSQL(t, s.db, "vacuum (analyze) "+table)
+	config, err := pgx.ParseConfig(s.dsn)
+	if err != nil {
+		t.Fatal("invalid owned vacuum URL")
 	}
-	s.e.write(t, map[string]any{"kind": "vacuum-completed", "scale": s.scale, "relations": pageAccountingRelations, "state": s.physicalState(t)})
-}
-
-func (s *pageAccountingSuite) restoreSource(t *testing.T) {
-	t.Helper()
-	membershipSQL(t, s.db, `update requests r set state=c.state,judge_until=c.judge_until,pending_expires_at=c.pending_expires_at,decided_at=c.decided_at from page_accounting_source_checkpoint c where r.id=c.id;
- delete from credential_request_events where record_id in(select id from credential_requests where body='unverifiable')`)
-	s.e.write(t, map[string]any{"kind": "post-boot-source-restoration", "scale": s.scale, "state": s.physicalState(t), "purpose": "stage the identical unswept authoritative population after the real boot sweep, before either physical measurement"})
+	var notices []string
+	config.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		notices = append(notices, n.Message+"\n"+n.Detail+"\n"+n.Hint)
+	}
+	db, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal("connect owned vacuum backend")
+	}
+	defer db.Close(context.WithoutCancel(t.Context()))
+	before := s.physicalState(t)
+	for _, table := range pageAccountingRelations {
+		tag, err := db.Exec(t.Context(), "vacuum (verbose, analyze) "+table)
+		s.e.write(t, map[string]any{"kind": "vacuum-output", "configuration": s.configuration, "relation": table, "command_tag": tag.String(), "sqlstate": membershipSQLState(err), "notices": notices})
+		notices = nil
+		if err != nil {
+			t.Fatal("owned vacuum failed: ", membershipSQLState(err))
+		}
+	}
+	s.e.write(t, map[string]any{"kind": "vacuum-completed", "scale": s.scale, "configuration": s.configuration, "guard_held": s.guard != nil, "relations": pageAccountingRelations, "before": before, "state": s.physicalState(t)})
 }
 
 // A peer has a different physical address but the original public audience.
@@ -387,4 +415,416 @@ func (s *pageAccountingSuite) signed(t *testing.T, method, path string, body any
 		t.Fatal("actual source writer returned invalid JSON")
 	}
 	return response.StatusCode, answer
+}
+
+// Epochs have a real, bounded clock window. Neither a delayed history build nor
+// a slow matrix may silently move the fixture's original deadline/judge facts.
+const pageAccountingEpochLimit = 15 * time.Minute
+
+type pageAccountingFingerprint struct {
+	Rows   int64  `json:"rows"`
+	SHA256 string `json:"sha256"`
+}
+
+type pageAccountingEpoch struct {
+	Start, End time.Time
+	Intended   map[string]pageAccountingFingerprint
+}
+
+type pageAccountingGuard struct {
+	db       *pgx.Conn
+	tx       pgx.Tx
+	pid      uint32
+	xid      string
+	released bool
+}
+
+type pageAccountingWitnessDB interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// Each part is independent of the live list oracle and includes missing rows
+// through a LEFT JOIN. Historical granted requests cannot be changed by either
+// expiry path; their enrollment cohort instead excludes endEnrollment's grant
+// revocation path. No million-grant per-call hash is needed.
+var pageAccountingWitnessParts = []struct{ name, query string }{
+	{"keys", `select record_id k,to_jsonb(k)::text v from page_accounting_epoch_keys k`},
+	{"records", `select k.record_id k,to_jsonb(cr)::text v from page_accounting_epoch_keys k left join credential_requests cr on cr.id=k.record_id`},
+	{"requests", `select k.record_id k,to_jsonb(r)::text v from page_accounting_epoch_keys k left join requests r on r.record_id=k.record_id`},
+	{"events", `select e.id::text k,to_jsonb(e)::text v from credential_request_events e join page_accounting_epoch_keys k on k.record_id=e.record_id`},
+	{"dismissals", `select k.record_id k,to_jsonb(d)::text v from page_accounting_epoch_keys k left join credential_request_dismissals d on d.record_id=k.record_id`},
+	{"anchors", `select k.record_id k,to_jsonb(a)::text v from page_accounting_epoch_keys k left join pending_memberships a on a.record_id=k.record_id`},
+	{"enrollments", `select id::text k,jsonb_build_array(id,lease_expires_at,revoked_at,dormant_since)::text v from enrollments`},
+}
+
+const pageAccountingFingerprintSQL = `select count(*),encode(sha256(convert_to(coalesce(string_agg(encode(sha256(convert_to(coalesce(v,'<missing>'),'UTF8')),'hex'),'' order by k),''),'UTF8')),'hex') from `
+
+func pageAccountingFingerprintQuery(ctx context.Context, db pageAccountingWitnessDB, query string, args ...any) (pageAccountingFingerprint, error) {
+	var f pageAccountingFingerprint
+	err := db.QueryRow(ctx, pageAccountingFingerprintSQL+`(`+query+`) witness`, args...).Scan(&f.Rows, &f.SHA256)
+	return f, err
+}
+
+func pageAccountingRemoveEvents(ctx context.Context, tx pgx.Tx, deletion string) (pageAccountingFingerprint, error) {
+	var f pageAccountingFingerprint
+	err := tx.QueryRow(ctx, `with removed as (`+deletion+` returning e.*) `+pageAccountingFingerprintSQL+`(select id::text k,to_jsonb(removed)::text v from removed) witness`).Scan(&f.Rows, &f.SHA256)
+	return f, err
+}
+
+func pageAccountingReadWitness(ctx context.Context, db pageAccountingWitnessDB) (map[string]pageAccountingFingerprint, error) {
+	result := make(map[string]pageAccountingFingerprint, len(pageAccountingWitnessParts))
+	for _, part := range pageAccountingWitnessParts {
+		fingerprint, err := pageAccountingFingerprintQuery(ctx, db, part.query)
+		if err != nil {
+			return nil, err
+		}
+		result[part.name] = fingerprint
+	}
+	return result, nil
+}
+
+func pageAccountingCheckWitness(want, got map[string]pageAccountingFingerprint) error {
+	if len(want) != len(pageAccountingWitnessParts) || len(got) != len(want) {
+		return pageAccountingRefuse("intended_state_drift", "incomplete independent witness")
+	}
+	for _, part := range pageAccountingWitnessParts {
+		if got[part.name] != want[part.name] {
+			return pageAccountingRefuse("intended_state_drift", "%s changed: intended=%+v observed=%+v", part.name, want[part.name], got[part.name])
+		}
+	}
+	return nil
+}
+
+func pageAccountingCheckWindow(ctx context.Context, db pageAccountingWitnessDB, epoch *pageAccountingEpoch) (time.Time, error) {
+	var at time.Time
+	var leases, windows bool
+	err := db.QueryRow(ctx, `select clock_timestamp(),
+ not exists(select 1 from enrollments where revoked_at is null and(dormant_since is not null or lease_expires_at<=$1)),
+ not exists(select 1 from page_accounting_epoch_windows where (future and at<=$1) or (not future and at>$2))`, epoch.End, epoch.Start).Scan(&at, &leases, &windows)
+	if err != nil {
+		return at, err
+	}
+	if at.Before(epoch.Start) || !at.Before(epoch.End) || !leases || !windows {
+		return at, pageAccountingRefuse("epoch_clock_window", "at=%s start=%s end=%s lease_margin=%t intended_windows=%t", at, epoch.Start, epoch.End, leases, windows)
+	}
+	return at, nil
+}
+
+func (s *pageAccountingSuite) observeEpoch(t *testing.T, side string) (map[string]any, bool) {
+	t.Helper()
+	if s.epoch == nil {
+		return nil, true // Original writers, boundaries and causal controls are unguarded.
+	}
+	guardLive := s.configuration != "primary" && s.configuration != "anyone_queue"
+	if s.guard != nil {
+		if err := s.db.QueryRow(t.Context(), `select exists(select 1 from pg_stat_activity where pid=$1 and xact_start is not null and backend_xid is not null)`, s.guard.pid).Scan(&guardLive); err != nil {
+			t.Fatal("observe owned guard transaction: ", membershipSQLState(err))
+		}
+	}
+	if !guardLive {
+		s.e.fail(t, "expiry_guard_lost", "the dedicated guard transaction is no longer open")
+	}
+	at, clockErr := pageAccountingCheckWindow(t.Context(), s.db, s.epoch)
+	got, err := pageAccountingReadWitness(t.Context(), s.db)
+	if err != nil {
+		t.Fatal("independent epoch witness failed: ", membershipSQLState(err))
+	}
+	stateErr := pageAccountingCheckWitness(s.epoch.Intended, got)
+	ok := s.e.check(t, clockErr) && guardLive
+	ok = s.e.check(t, stateErr) && ok
+	row := map[string]any{"kind": "intended-state-witness", "call": s.e.calls, "side": side, "configuration": s.configuration, "at": at, "epoch_end": s.epoch.End, "intended": s.epoch.Intended, "observed": got, "guard_live": guardLive, "clock_valid": clockErr == nil, "state_equal": stateErr == nil, "passed": ok}
+	s.e.write(t, row)
+	return row, ok
+}
+
+func (s *pageAccountingSuite) stageEpoch(t *testing.T) {
+	t.Helper()
+	if s.guard != nil || s.epoch != nil {
+		t.Fatal("previous epoch was not released")
+	}
+	tx, err := s.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	// A capped lease may be restored; a missing, unexpectedly revoked or dormant
+	// enrollment must never be repaired into a passing fixture.
+	var unchanged bool
+	var terminalsPreserved bool
+	if err := tx.QueryRow(t.Context(), `select not exists(select 1 from page_accounting_lease_intent c full join enrollments e using(id) where c.id is null or e.id is null or (e.revoked_at,e.dormant_since) is distinct from(c.revoked_at,c.dormant_since))`).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("enrollment cohort ended or changed before lease intent restoration")
+	}
+	if _, err := tx.Exec(t.Context(), `update enrollments e set lease_expires_at=c.lease_expires_at from page_accounting_lease_intent c where e.id=c.id and e.lease_expires_at is distinct from c.lease_expires_at`); err != nil {
+		t.Fatal(err)
+	}
+	anyone := s.configuration == "anyone_queue"
+	if _, err := tx.Exec(t.Context(), `update requests r set state=case when c.anyone and $1 then 'pending' else c.state end,judge_until=c.judge_until,pending_expires_at=case when c.anyone and $1 then c.anyone_deadline else c.pending_expires_at end,decided_at=case when c.anyone and $1 then null else c.decided_at end from page_accounting_source_checkpoint c where r.id=c.id`, anyone); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := pageAccountingRemoveEvents(t.Context(), tx, `delete from credential_request_events e using page_accounting_source_checkpoint c,credential_requests cr,requests r where e.record_id=c.record_id and cr.id=c.record_id and cr.kind='agent_secret' and r.id=c.id and r.state='pending' and e.event='cancelled'`)
+	if err != nil {
+		t.Fatal("normalize obsolete fixture cancellations: ", membershipSQLState(err))
+	}
+	// Only these five explicitly staged unswept launcher rows are restored.
+	// In particular the interleaved overdue rows' boot-expiry events survive.
+	unswept, err := pageAccountingRemoveEvents(t.Context(), tx, `delete from credential_request_events e using credential_requests cr where cr.id=e.record_id and cr.kind='launcher_credential' and cr.body='unverifiable' and e.event='expired'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(t.Context(), `select
+ not exists(select 1 from page_accounting_source_checkpoint c left join requests r on r.id=c.id left join credential_requests cr on cr.id=c.record_id where r.id is null or cr.id is null),
+ not exists(select 1 from page_accounting_launcher_intent c left join credential_requests cr using(id) where cr.id is null or cr.expires_at is distinct from c.expires_at or cr.body='unverifiable interleaved' and c.expires_at<clock_timestamp() and not exists(select 1 from credential_request_events e where e.record_id=c.id and e.event='expired' and e.actor='broker'))`).Scan(&unchanged, &terminalsPreserved); err != nil || !unchanged || !terminalsPreserved {
+		t.Fatal("staging lost intended source rows or real interleaved boot-expiry events")
+	}
+	if _, err := tx.Exec(t.Context(), `create table page_accounting_epoch_keys(record_id text primary key);
+insert into page_accounting_epoch_keys select record_id from page_accounting_source_checkpoint union select id from credential_requests where kind='launcher_credential' union select record_id from requests where state='pending' and record_id is not null;
+create table page_accounting_guard_requests as select id from requests where state='pending';
+create table page_accounting_epoch_windows as select record_id,'judge'::text boundary,judge_until at,judge_until>checkpoint_at future from page_accounting_source_checkpoint where judge_until is not null
+union all select record_id,'deadline',case when anyone and $1 then anyone_deadline else pending_expires_at end,case when anyone and $1 then anyone_deadline else pending_expires_at end>checkpoint_at from page_accounting_source_checkpoint where pending_expires_at is not null or anyone and $1
+union all select id,'launcher',expires_at,expires_at>checkpoint_at from page_accounting_launcher_intent;
+create table page_accounting_epoch_checkpoint(part text primary key,rows bigint,sha256 text)`, pgx.QueryExecModeSimpleProtocol, anyone); err != nil {
+		t.Fatal("atomic epoch staging failed: ", membershipSQLState(err))
+	}
+	if err := tx.QueryRow(t.Context(), membershipAuthoritative+`
+select not exists(select 1 from expected e join page_accounting_epoch_keys k on k.record_id=e.id left join pending_memberships a on a.record_id=e.id
+where a.record_id is null or not a.computed or (a.approver,a.created_at)is distinct from(e.approver,e.created_at)
+or coalesce(a.stored_pending @>now(),false)is distinct from coalesce(e.stored,false)
+or coalesce(a.pending @>now(),false)is distinct from coalesce(e.state='pending',false)
+or coalesce(a.expired @>now(),false)is distinct from coalesce(e.state='expired' and not e.dismissed,false))`).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("staged anchors do not match independently intended source state")
+	}
+	epoch := &pageAccountingEpoch{}
+	if err := tx.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&epoch.Start); err != nil {
+		t.Fatal(err)
+	}
+	epoch.End = epoch.Start.Add(pageAccountingEpochLimit)
+	if _, err := pageAccountingCheckWindow(t.Context(), tx, epoch); err != nil {
+		t.Fatal(err)
+	}
+	epoch.Intended, err = pageAccountingReadWitness(t.Context(), tx)
+	if err != nil {
+		t.Fatal("capture independent intended witness: ", membershipSQLState(err))
+	}
+	for part, value := range epoch.Intended {
+		if _, err := tx.Exec(t.Context(), `insert into page_accounting_epoch_checkpoint values($1,$2,$3)`, part, value.Rows, value.SHA256); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.epoch = epoch
+	s.e.write(t, map[string]any{"kind": "epoch-staged-committed", "configuration": s.configuration, "scale": s.scale, "epoch": epoch, "normalized_cancelled_agent_events": removed, "restored_explicit_unswept_launcher_events": unswept, "state": s.physicalState(t)})
+}
+
+func pageAccountingLockIDs(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, sql string, args ...any) ([]string, error) {
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func pageAccountingSubset(targets, guarded []string) error {
+	covered := make(map[string]bool, len(guarded))
+	for _, id := range guarded {
+		covered[id] = true
+	}
+	for _, id := range targets {
+		if !covered[id] {
+			return pageAccountingRefuse("expiry_guard_coverage", "unguarded expiry target %s", id)
+		}
+	}
+	return nil
+}
+
+func (s *pageAccountingSuite) acquireGuard(t *testing.T) {
+	t.Helper()
+	if s.epoch == nil || s.guard != nil {
+		t.Fatal("guard must follow one committed intended population")
+	}
+	before := s.physicalState(t)
+	g := &pageAccountingGuard{db: membershipConnect(t, s.dsn)}
+	tx, err := g.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.tx, g.pid = tx, g.db.PgConn().PID()
+	s.guard = g
+	t.Cleanup(func() { s.closeGuard(t, g) })
+	if err := tx.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&g.xid); err != nil {
+		t.Fatal(err)
+	}
+	requests, err := pageAccountingLockIDs(t.Context(), tx, `select r.id::text from requests r join page_accounting_guard_requests g using(id) order by r.id for update of r`)
+	if err != nil {
+		t.Fatal("acquire request row guards: ", membershipSQLState(err))
+	}
+	records, err := pageAccountingLockIDs(t.Context(), tx, `select cr.id from credential_requests cr join page_accounting_epoch_keys k on k.record_id=cr.id where cr.kind='launcher_credential' and cr.expires_at<=$1 order by cr.id for update of cr`, s.epoch.End)
+	if err != nil {
+		t.Fatal("acquire event-only expiry row guards: ", membershipSQLState(err))
+	}
+	// Derive the actual production selection predicates independently on the
+	// observer connection, not from the rows returned by the lock statements.
+	requestTargets, err := pageAccountingLockIDs(t.Context(), s.db, `select id::text from requests where state='pending' and pending_expires_at<$1 order by id`, s.epoch.End)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordTargets, err := pageAccountingLockIDs(t.Context(), s.db, `select id from credential_requests where kind='launcher_credential' and expires_at<$1 order by id`, s.epoch.End)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pageAccountingSubset(requestTargets, requests); err != nil {
+		t.Fatal(err)
+	}
+	if err := pageAccountingSubset(recordTargets, records); err != nil {
+		t.Fatal(err)
+	}
+	s.e.write(t, map[string]any{"kind": "guard-acquired", "configuration": s.configuration, "backend_pid": g.pid, "transaction": g.xid, "request_guards": requests, "machine_login_guards": records, "request_expiry_targets": requestTargets, "machine_login_expiry_targets": recordTargets, "coverage": true, "physical_before": before, "physical_after": s.physicalState(t)})
+	if _, ok := s.observeEpoch(t, "after-guard-acquisition"); !ok {
+		t.Fatal("guard acquisition did not preserve intended state")
+	}
+}
+
+func (s *pageAccountingSuite) closeGuard(t testing.TB, g *pageAccountingGuard) {
+	t.Helper()
+	if g == nil || g.released {
+		return
+	}
+	ctx, cancel := testdb.DropContext(t)
+	defer cancel()
+	err := g.tx.Rollback(ctx)
+	closeErr := g.db.Close(ctx)
+	g.released = true
+	s.e.write(t, map[string]any{"kind": "guard-released", "backend_pid": g.pid, "transaction": g.xid, "rollback_sqlstate": membershipSQLState(err), "close_sqlstate": membershipSQLState(closeErr)})
+	if err != nil && err != pgx.ErrTxClosed || closeErr != nil {
+		t.Error("owned expiry guard did not release cleanly")
+	}
+}
+
+func (s *pageAccountingSuite) releaseGuard(t testing.TB) {
+	t.Helper()
+	s.closeGuard(t, s.guard)
+	s.guard = nil
+}
+
+// copySource follows the existing file-copy template lifecycle. The source is
+// this driver's disposable database, never a shared template or caller's DB.
+// Its paused original broker cannot reconnect while its identified sessions
+// are drained; an unknown session is a failure, not permission to kill it.
+func (s *pageAccountingSuite) copySource(t *testing.T) string {
+	t.Helper()
+	testwait.Until(t, "owned source broker to be stopped before its connections are drained", func() (bool, bool) {
+		status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", s.sourcePID))
+		stopped := err == nil && strings.Contains(string(status), "State:\tT")
+		return stopped, stopped
+	})
+	u, err := url.Parse(s.dsn)
+	if err != nil {
+		t.Fatal("invalid source database URL")
+	}
+	name := strings.TrimPrefix(u.Path, "/")
+	adminURL := *u
+	adminURL.Path = "/postgres"
+	admin := membershipConnect(t, adminURL.String())
+	var oid uint32
+	var owner string
+	var allowed bool
+	if err := admin.QueryRow(t.Context(), `select oid,pg_get_userbyid(datdba),datallowconn from pg_database where datname=$1`, name).Scan(&oid, &owner, &allowed); err != nil || !allowed {
+		t.Fatal("source database identity or connection state is invalid")
+	}
+	s.stack.store.Close()
+	ctx, cancel := testdb.DropContext(t)
+	if err := s.db.Close(ctx); err != nil {
+		t.Fatal("close owned source observer")
+	}
+	cancel()
+	membershipSQL(t, admin, "alter database "+pgx.Identifier{name}.Sanitize()+" allow_connections false")
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		ctx, cancel := testdb.DropContext(t)
+		defer cancel()
+		_, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" allow_connections true")
+		if err != nil {
+			t.Error("restore owned source database connections: ", membershipSQLState(err))
+			return
+		}
+		restored = true
+	}
+	defer restore()
+	type session struct {
+		PID             int32
+		User, App, Kind string
+		Client          string
+		Port            int
+		Started         time.Time
+	}
+	rows, err := admin.Query(t.Context(), `select pid,usename,application_name,backend_type,coalesce(host(client_addr),''),coalesce(client_port,0),backend_start from pg_stat_activity where datid=$1 order by pid`, oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[session])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ports []int
+	if len(sessions) > 0 {
+		ports = processTCPPorts(t, s.sourcePID, "01")
+	}
+	for _, backend := range sessions {
+		address := net.ParseIP(backend.Client)
+		if backend.User != owner || backend.Kind != "client backend" || !slices.Contains(ports, backend.Port) || address == nil || !address.IsLoopback() {
+			t.Fatal("unaccounted source database session; refusing broader drain")
+		}
+	}
+	s.e.write(t, map[string]any{"kind": "source-template-drain", "database": name, "oid": oid, "owner": owner, "paused_broker_pid": s.sourcePID, "broker_established_ports": ports, "sessions": sessions})
+	for _, backend := range sessions {
+		var terminated bool
+		if err := admin.QueryRow(t.Context(), `select pg_terminate_backend(pid) from pg_stat_activity where pid=$1 and datid=$2 and usename=$3 and backend_start=$4 and backend_type='client backend' and client_port=$5`, backend.PID, oid, owner, backend.Started, backend.Port).Scan(&terminated); err != nil || !terminated {
+			t.Fatal("identified owned broker backend did not terminate")
+		}
+	}
+	testwait.Until(t, "owned source connections to drain before file copy", func() (bool, bool) {
+		var empty bool
+		err := admin.QueryRow(t.Context(), `select not exists(select 1 from pg_stat_activity where datid=$1)`, oid).Scan(&empty)
+		return empty, err == nil && empty
+	})
+	templateDSN := testdb.DatabaseOn(t, adminURL.String(), name, "page_accounting_pristine")
+	templateURL, err := url.Parse(templateDSN)
+	if err != nil {
+		t.Fatal("invalid owned template URL")
+	}
+	restore()
+	if !restored {
+		t.Fatal("owned source connections remain disabled")
+	}
+	s.db = membershipConnect(t, s.dsn)
+	s.stack.store, err = store.Open(t.Context(), s.stack.brokerEnv["BROKER_DATABASE_URL"])
+	if err != nil {
+		t.Fatal("reopen owned source pool")
+	}
+	t.Cleanup(s.stack.store.Close)
+	s.e.write(t, map[string]any{"kind": "source-template-copied", "source_database": name, "source_oid": oid, "template": strings.TrimPrefix(templateURL.Path, "/"), "source_connections_restored": restored})
+	return strings.TrimPrefix(templateURL.Path, "/")
+}
+
+func pageAccountingProcessIdentity(t testing.TB, pid int) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatal("read owned process identity")
+	}
+	end := strings.LastIndexByte(string(data), ')')
+	if end < 0 {
+		t.Fatal("invalid owned process stat")
+	}
+	fields := strings.Fields(string(data[end+1:]))
+	if len(fields) < 4 {
+		t.Fatal("incomplete owned process stat")
+	}
+	return map[string]any{"pid": pid, "state": fields[0], "ppid": fields[1], "pgid": fields[2], "sid": fields[3]}
 }
