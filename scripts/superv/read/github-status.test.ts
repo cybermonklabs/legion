@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { openStore } from '../store';
+import { GithubRestBudgetError } from './github-rest';
 import { readStatusHistory, cachedStatusHistory } from './github-status';
 
 test('reads every linked status page in chronological order with the repository selected', async () => {
@@ -101,4 +102,9 @@ test('a latest GraphQL context mismatch is an unreadable refresh', async () => {
   expect(result.statuses).toBeNull();
   expect(result.error).toContain('disagrees');
   db.close();
+});
+
+test('preserves a shared REST budget stop for the caller', async () => {
+  const error=new GithubRestBudgetError('example',4999,'2026-12-11T03:00:00Z');
+  await expect(readStatusHistory('example/app','abc',async () => {throw error;})).rejects.toBe(error);
 });

@@ -1,4 +1,5 @@
 import type { Store } from '../store';
+import { GithubRestBudgetError } from './github-rest';
 
 export interface CommitStatus {
   context:string;
@@ -21,7 +22,7 @@ export async function readStatusHistory(repo:string,sha:string,execute:StatusExe
     seen.add(path);
     let page:{body:unknown;headers:Record<string,string>};
     try { page=await execute(path,repo); }
-    catch (error) { throw new Error(`GitHub status history: cannot read ${path}: ${error}`); }
+    catch (error) { if (error instanceof GithubRestBudgetError) throw error; throw new Error(`GitHub status history: cannot read ${path}: ${error}`); }
     if (!page || !Array.isArray(page.body) || !page.headers || typeof page.headers !== 'object' || Array.isArray(page.headers)) throw new Error(`GitHub status history: malformed page at ${path}`);
     for (const item of page.body) {
       if (!item || typeof item !== 'object' || typeof item.context !== 'string' || !item.context || typeof item.state !== 'string' || !['pending','success','failure','error'].includes(item.state) || typeof item.created_at !== 'string' || !Number.isFinite(Date.parse(item.created_at))) {

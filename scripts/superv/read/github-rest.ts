@@ -6,6 +6,9 @@ export type RestTransport = (args:string[],env:NodeJS.ProcessEnv) => Promise<{st
 export class GithubRestError extends Error {
   constructor(readonly status:number,readonly body:unknown) { super(`GitHub REST HTTP ${status}: ${JSON.stringify(body)}`); }
 }
+export class GithubRestBudgetError extends Error {
+  constructor(readonly org:string,readonly remaining:number,readonly resetAt:string) { super(`GitHub REST budget below 5000 for ${org} until ${resetAt}`); }
+}
 
 interface RestBudget {remaining:number;reset_at:string;observed_at:string}
 let inFlight=0;
@@ -19,7 +22,7 @@ async function acquire(db:Store,org:string):Promise<void> {
     if (known && row.remaining < 5000) {
       const at=new Date().toISOString();
       db.query('INSERT INTO runs(id,kind,started_at,ended_at,ok,note) VALUES(?,?,?,?,?,?)').run(crypto.randomUUID(),'github_rest_stop',at,at,0,JSON.stringify({org,remaining:row.remaining,resetAt:row.reset_at}));
-      throw new Error(`GitHub REST budget below 5000 for ${org} until ${row.reset_at}`);
+      throw new GithubRestBudgetError(org,row.remaining,row.reset_at);
     }
     const cap=known ? Math.min(4,row.remaining-4999) : 1;
     const own=activeByOrg.get(org) ?? 0;
