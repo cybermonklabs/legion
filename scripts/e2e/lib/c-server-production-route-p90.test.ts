@@ -1,0 +1,232 @@
+import { expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { requireHostTools } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { shellQuote } from "./script-functions";
+
+// c-server-production-route-p90.py, the production check's read of Dispatch's request log, run as
+// the real script under python3 with a stand-in gcloud first on PATH. For each route's query the
+// stand-in prints the entries the row gives that route, picked by the route's text at the end of
+// the query, and writes each argument vector it was given, so a row reads what the script
+// printed, its exit status and what it asked gcloud for. No row reads a real log.
+
+const script = join(import.meta.dir, "..", "c-server-production-route-p90.py");
+const scratch = temporaryDirectories("route-p90-test");
+const project = "example-logging-project";
+const start = "2026-12-01T00:00:00Z";
+const end = "2026-12-02T00:00:00Z";
+
+/** The script's six routes, in its order: label, method, route, and whether the cohort is the web app's. */
+const routes = [
+  ["open an ask", "GET", "/api/v1/asks/{id}", true],
+  ["answer an ask", "POST", "/api/v1/asks/{id}/answer", true],
+  ["read comments", "GET", "/api/v1/issues/{key}/comments", true],
+  ["post a comment", "POST", "/api/v1/issues/{key}/comments", true],
+  ["Send", "POST", "/api/v1/agents/{session_id}/messages", true],
+  ["open an ask, all callers", "GET", "/api/v1/asks/{id}", false],
+] as const;
+
+// The script's line formats, verbatim as it printed them before it left out missing keys, so an
+// expected line comes from the format earlier readings were printed in, never from the script.
+const windowFormat = "window %s to %s (end exclusive)";
+const pendingFormat = "%-26s %-11s %s %s: n=%d, fewer than 20: pending";
+const routeFormat =
+  "%-26s %-11s %s %s: n=%d p50=%d p90=%d p99=%d | db_ms p90=%d db_wait_ms p90=%d db_calls p90=%d | over 100 ms: %d";
+
+/** printf's %s, %d and %-<width>s, which the formats above use. */
+function printf(format: string, ...values: readonly (string | number)[]): string {
+  let next = 0;
+  return format.replace(/%(-?)(\d*)[sd]/g, (_, left: string, width: string) => {
+    const value = String(values[next++]);
+    return left === "-" ? value.padEnd(Number(width)) : value.padStart(Number(width));
+  });
+}
+
+/** The label, cohort, method and route that open the line of routes[index]. */
+function fields(index: number): readonly [string, string, string, string] {
+  const [label, method, route, web] = routes[index];
+  return [label, web ? "web app" : "all callers", method, route];
+}
+
+/** The line of routes[index] up to its colon. */
+function head(index: number): string {
+  return printf("%-26s %-11s %s %s:", ...fields(index));
+}
+
+/** A request-log entry of routes[index] that carries only the keys given. */
+function entry(index: number, keys: Record<string, number | string>): string {
+  const [, method, route, web] = routes[index];
+  const words = [`method=${method}`, `route=${route}`, "status=200"];
+  for (const [key, value] of Object.entries(keys)) words.push(`${key}=${value}`);
+  if (web) words.push("web_build=test");
+  return words.join(" ");
+}
+
+/** Every key the script reads. */
+const every = { elapsed_ms: 50, db_ms: 1, db_wait_ms: 0, db_calls: 1 };
+
+// The interpreter python3 reports as sys.executable, resolved once with the caller's environment
+// and run directly, as held-port.test.ts runs it: the first python3 on PATH can be a version
+// manager's shim, which runs the script with a PATH of its own, without the stand-in gcloud. Without
+// python3 a row fails naming it (requireHostTools).
+let resolvedPython: string | undefined;
+function python(): string {
+  if (resolvedPython !== undefined) return resolvedPython;
+  requireHostTools("python3");
+  const resolved = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"]);
+  const path = resolved.stdout.toString().trim();
+  if (resolved.exitCode !== 0 || !isAbsolute(path)) {
+    throw new Error(
+      `could not resolve the python3 interpreter (exit ${resolved.exitCode}): ${resolved.stderr.toString() || "no absolute executable path"}`
+    );
+  }
+  resolvedPython = path;
+  return path;
+}
+
+/**
+ * Runs the script over the window with `environment` and a stand-in gcloud first on PATH, which
+ * prints `entries[i]` for the query of routes[i] (nothing for a route `entries` does not hold) and
+ * writes each argument vector it was given, each argument on a line and a blank line after it.
+ * Answers the exit status, the printed lines, the error output and those argument vectors.
+ */
+function run(
+  entries: Record<number, readonly string[]>,
+  environment: Record<string, string> = { LOGGING_PROJECT: project }
+) {
+  const dir = scratch();
+  const log = join(dir, "gcloud.args");
+  writeFileSync(log, "");
+  const cases = routes.map(([, method, route, web], index) => {
+    const canned = join(dir, `route-${index}`);
+    writeFileSync(canned, (entries[index] ?? []).map((line) => `${line}\n`).join(""));
+    const ending = `method=${method} route=${route} "${web ? ' AND textPayload:"web_build="' : ""}`;
+    return `  *${shellQuote(ending)}) cat ${shellQuote(canned)} ;;`;
+  });
+  writeFileSync(
+    join(dir, "gcloud"),
+    `#!/bin/sh\nprintf '%s\\n' "$@" "" >>${shellQuote(log)}\ncase "$3" in\n${cases.join("\n")}\nesac\n`,
+    { mode: 0o755 }
+  );
+  const ran = Bun.spawnSync([python(), script, start, end], {
+    env: { PATH: `${dir}:${process.env.PATH ?? ""}`, ...environment },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = ran.stdout.toString();
+  return {
+    code: ran.exitCode,
+    out: out === "" ? [] : out.replace(/\n$/, "").split("\n"),
+    err: ran.stderr.toString(),
+    calls: readFileSync(log, "utf8")
+      .split("\n\n")
+      .filter(Boolean)
+      .map((call) => call.split("\n")),
+  };
+}
+
+test("a read that reaches the 200000-entry limit prints its route incomplete, and the script exits 1 after every route", () => {
+  // The limit counts every entry gcloud printed, the ones without elapsed_ms among them.
+  const timed = Array<string>(30).fill(entry(0, every));
+  const r = run({
+    0: [...timed, ...Array<string>(200000 - timed.length).fill(entry(0, {}))],
+    1: Array<string>(25).fill(entry(1, every)),
+  });
+  expect(r.err).toBe("");
+  expect(r.out).toEqual([
+    printf(windowFormat, start, end),
+    `${head(0)} incomplete, the read reached the 200000-entry limit`,
+    printf(routeFormat, ...fields(1), 25, 50, 50, 50, 1, 0, 1, 0),
+    ...[2, 3, 4, 5].map((index) => printf(pendingFormat, ...fields(index), 0)),
+  ]);
+  expect(r.code).toBe(1);
+});
+
+test("a line without db_ms is left out of that column, which names how many it left out, and its p90 is the present values'", () => {
+  const lines = [];
+  for (let i = 1; i <= 25; i++)
+    lines.push(entry(0, { elapsed_ms: 10 * i, db_ms: i, db_wait_ms: 0, db_calls: 1 }));
+  for (let i = 26; i <= 30; i++)
+    lines.push(entry(0, { elapsed_ms: 10 * i, db_wait_ms: 0, db_calls: 1 }));
+  const r = run({ 0: lines });
+  expect(r.err).toBe("");
+  // The p90 of the 25 present values 1..25 is 23 (index round(0.9 * 24) = 22); the five lines
+  // without db_ms counted as 0 would make it 22.
+  expect(r.out[1]).toBe(
+    `${head(0)} n=30 p50=150 p90=270 p99=300 | db_ms p90=23 (5 left out) db_wait_ms p90=0 db_calls p90=1 | over 100 ms: 20`
+  );
+  expect(r.code).toBe(0);
+});
+
+test("a column that no line carries prints n/a", () => {
+  const r = run({ 0: Array<string>(25).fill(entry(0, { elapsed_ms: 50, db_ms: 1, db_calls: 1 })) });
+  expect(r.err).toBe("");
+  expect(r.out[1]).toBe(
+    `${head(0)} n=25 p50=50 p90=50 p99=50 | db_ms p90=1 db_wait_ms p90=n/a (25 left out) db_calls p90=1 | over 100 ms: 0`
+  );
+  expect(r.code).toBe(0);
+});
+
+test("a route whose lines carry every key prints the line of the earlier format, and each read asks for its route's window in LOGGING_PROJECT", () => {
+  const lines = [];
+  for (let i = 41; i >= 1; i--) {
+    lines.push(entry(0, { elapsed_ms: 10 * i, db_ms: i, db_wait_ms: 2 * i, db_calls: 3 * i }));
+  }
+  const r = run({ 0: lines });
+  expect(r.err).toBe("");
+  expect(r.out).toEqual([
+    printf(windowFormat, start, end),
+    printf(routeFormat, ...fields(0), 41, 210, 370, 410, 37, 74, 111, 31),
+    ...[1, 2, 3, 4, 5].map((index) => printf(pendingFormat, ...fields(index), 0)),
+  ]);
+  expect(r.code).toBe(0);
+  expect(r.calls).toEqual(
+    routes.map(([, method, route, web]) => [
+      "logging",
+      "read",
+      'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" ' +
+        `AND timestamp>="${start}" AND timestamp<"${end}" AND textPayload:"method=${method} route=${route} "` +
+        (web ? ' AND textPayload:"web_build="' : ""),
+      `--project=${project}`,
+      "--limit=200000",
+      "--format=value(textPayload)",
+    ])
+  );
+});
+
+test("a route with fewer than 20 lines that carry elapsed_ms is pending, and one with 20 is not", () => {
+  const r = run({
+    0: [
+      ...Array<string>(19).fill(entry(0, every)),
+      ...Array<string>(3).fill(entry(0, { db_ms: 1 })),
+    ],
+    1: Array<string>(20).fill(entry(1, every)),
+  });
+  expect(r.err).toBe("");
+  expect(r.out[1]).toBe(printf(pendingFormat, ...fields(0), 19));
+  expect(r.out[2]).toBe(printf(routeFormat, ...fields(1), 20, 50, 50, 50, 1, 0, 1, 0));
+  expect(r.code).toBe(0);
+});
+
+test("a line whose elapsed_ms holds no number is not counted", () => {
+  const r = run({
+    0: [...Array<string>(19).fill(entry(0, every)), entry(0, { elapsed_ms: "", db_ms: 1 })],
+  });
+  expect(r.err).toBe("");
+  expect(r.out[1]).toBe(printf(pendingFormat, ...fields(0), 19));
+  expect(r.code).toBe(0);
+});
+
+for (const [state, environment] of [
+  ["unset", {}],
+  ["empty", { LOGGING_PROJECT: "" }],
+] as const) {
+  test(`an ${state} LOGGING_PROJECT is refused in one line with exit 2, and nothing is read`, () => {
+    const r = run({}, environment);
+    expect(r.err).toBe("required environment variable LOGGING_PROJECT is unset\n");
+    expect(r.out).toEqual([]);
+    expect(r.calls).toEqual([]);
+    expect(r.code).toBe(2);
+  });
+}

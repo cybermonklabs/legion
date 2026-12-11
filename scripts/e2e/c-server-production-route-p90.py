@@ -1,24 +1,27 @@
 """c-server-production's read of Dispatch's request log.
 
-Usage: python3 route_p90.py START END   (RFC 3339, END exclusive; a full UTC day is the check's unit)
+Usage: LOGGING_PROJECT=<project of the container logs> python3 c-server-production-route-p90.py START END
+       (RFC 3339, END exclusive; a full UTC day is the check's unit)
 
 For each of the six routes it reads the production request log in Cloud Logging, as the pod
-(gcloud logging read, the project LOGGING_PROJECT names, namespace dispatch, container envoy-dispatch),
+(gcloud logging read, the project LOGGING_PROJECT names, namespace dispatch, every container),
 and prints the count, the 50th, 90th and 99th percentile of the handler's server time
 (elapsed_ms), and the database time, connection wait and calls at the 90th percentile.
 
-  web app   a request whose log line carries web_build= (the page's own build), the check's cohort
-  all       every caller, for the sixth route, the ask read for all callers
+  web app       a request whose log line carries web_build= (the page's own build), the check's cohort
+  all callers   every caller, for the sixth route, the ask read for all callers
 
-A route with fewer than 20 web-app requests in the window is pending and names its count.
+A route with fewer than 20 lines that carry a number in elapsed_ms is pending and names its count.
+A route whose read reaches the 200000-entry limit may be cut short: it is incomplete, prints no
+percentiles, and the script exits 1 after printing every route. A line without a value for a
+database column is left out of that column, which names how many lines it left out; a column
+with no values prints n/a. An unset or empty LOGGING_PROJECT is refused with exit 2 before any read.
 """
 import os
 import re
 import subprocess
 import sys
 
-START, END = sys.argv[1], sys.argv[2]
-PROJECT = os.environ["LOGGING_PROJECT"]
 ROUTES = [
     ("open an ask", "GET", "/api/v1/asks/{id}", True),
     ("answer an ask", "POST", "/api/v1/asks/{id}/answer", True),
@@ -27,21 +30,23 @@ ROUTES = [
     ("Send", "POST", "/api/v1/agents/{session_id}/messages", True),
     ("open an ask, all callers", "GET", "/api/v1/asks/{id}", False),
 ]
+READ_LIMIT = 200000  # gcloud logging read --limit: a read that returns this many entries may have been cut
 
 
-def read(method, route, web):
+def read(project, start, end, method, route, web):
+    """Every entry gcloud printed for the route in the window, one per line, before any filter."""
     query = ('resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" '
-             'AND timestamp>="%s" AND timestamp<"%s" AND textPayload:"method=%s route=%s "' % (START, END, method, route))
+             f'AND timestamp>="{start}" AND timestamp<"{end}" AND textPayload:"method={method} route={route} "')
     if web:
         query += ' AND textPayload:"web_build="'
-    out = subprocess.run(["gcloud", "logging", "read", query, "--project=%s" % PROJECT, "--limit=200000",
-                          "--format=value(textPayload)"], check=True, capture_output=True, text=True).stdout
-    return [line for line in out.splitlines() if "elapsed_ms=" in line]
+    out = subprocess.run(["gcloud", "logging", "read", query, f"--project={project}", f"--limit={READ_LIMIT}",
+                          "--format=value(textPayload)"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    return out.splitlines()
 
 
 def num(line, key):
     m = re.search(r"\b" + key + r"=(\d+)", line)
-    return int(m.group(1)) if m else 0
+    return int(m.group(1)) if m else None
 
 
 def q(values, p):
@@ -49,15 +54,45 @@ def q(values, p):
     return values[min(len(values) - 1, int(round(p * (len(values) - 1))))]
 
 
-print("window %s to %s (end exclusive)" % (START, END))
-for label, method, route, web in ROUTES:
-    lines = read(method, route, web)
-    cohort = "web app" if web else "all callers"
-    if len(lines) < 20:
-        print("%-26s %-11s %s %s: n=%d, fewer than 20: pending" % (label, cohort, method, route, len(lines)))
-        continue
-    el = [num(l, "elapsed_ms") for l in lines]
-    print("%-26s %-11s %s %s: n=%d p50=%d p90=%d p99=%d | db_ms p90=%d db_wait_ms p90=%d db_calls p90=%d | over 100 ms: %d" % (
-        label, cohort, method, route, len(lines), q(el, .5), q(el, .9), q(el, .99),
-        q([num(l, "db_ms") for l in lines], .9), q([num(l, "db_wait_ms") for l in lines], .9),
-        q([num(l, "db_calls") for l in lines], .9), sum(1 for e in el if e > 100)))
+def column(lines, key):
+    """KEY p90=VALUE over the lines that carry the key (n/a if none does), and how many lines it left out."""
+    values = [value for value in (num(line, key) for line in lines) if value is not None]
+    text = f"{key} p90={q(values, .9) if values else 'n/a'}"
+    if len(values) < len(lines):
+        text += f" ({len(lines) - len(values)} left out)"
+    return text
+
+
+def main(argv) -> int:
+    project = os.environ.get("LOGGING_PROJECT", "")
+    if not project:
+        print("required environment variable LOGGING_PROJECT is unset", file=sys.stderr)
+        return 2
+    start, end = argv[0], argv[1]
+    print(f"window {start} to {end} (end exclusive)")
+    incomplete = False
+    for label, method, route, web in ROUTES:
+        entries = read(project, start, end, method, route, web)
+        cohort = "web app" if web else "all callers"
+        head = f"{label:<26} {cohort:<11} {method} {route}:"
+        if len(entries) >= READ_LIMIT:
+            print(f"{head} incomplete, the read reached the {READ_LIMIT}-entry limit")
+            incomplete = True
+            continue
+        lines, el = [], []
+        for line in entries:
+            elapsed = num(line, "elapsed_ms")
+            if elapsed is not None:
+                lines.append(line)
+                el.append(elapsed)
+        if len(lines) < 20:
+            print(f"{head} n={len(lines)}, fewer than 20: pending")
+            continue
+        print(f"{head} n={len(lines)} p50={q(el, .5)} p90={q(el, .9)} p99={q(el, .99)} | "
+              f"{column(lines, 'db_ms')} {column(lines, 'db_wait_ms')} {column(lines, 'db_calls')} | "
+              f"over 100 ms: {sum(1 for e in el if e > 100)}")
+    return 1 if incomplete else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
