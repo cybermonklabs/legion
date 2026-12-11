@@ -7,12 +7,13 @@
  */
 import { describe, expect, test } from "bun:test";
 
+import { stubProjectNames } from "../configurations";
 import { stubOnlyVariable, stubSelection } from "../stub/selection";
 
-const projects = ["stub", "stub-phone"];
-
+/** The selection for `argv`, read with the stub projects the config passes (`stubProjectNames`),
+ *  so a project added to the stubbed layer is read here as the config reads it. */
 function selectionOf(argv: readonly string[], env: NodeJS.ProcessEnv = {}, processes = 1) {
-  return stubSelection({ argv, env, processes, projects });
+  return stubSelection({ argv, env, processes, projects: stubProjectNames });
 }
 
 describe("which runs hold a stubbed row", () => {
@@ -20,6 +21,7 @@ describe("which runs hold a stubbed row", () => {
     expect(selectionOf(["--project=stub"]).holdsStubRow).toBe(true);
     expect(selectionOf(["--project", "stub-phone"]).holdsStubRow).toBe(true);
     expect(selectionOf(["--project=chromium", "--project=stub"]).holdsStubRow).toBe(true);
+    expect(selectionOf(["--project=stub-layout"]).holdsStubRow).toBe(true);
     // The case that killed the full lane: the containerised visual job, where no bun exists.
     expect(selectionOf(["--project=visual", "--project=visual-phone"]).holdsStubRow).toBe(false);
     expect(selectionOf(["--no-deps", "--project=webkit-alone"]).holdsStubRow).toBe(false);
@@ -43,6 +45,10 @@ describe("which runs hold a stubbed row", () => {
 describe("which runs are the stubbed layer alone", () => {
   test("a run of the stub projects and nothing else, which starts no stack", () => {
     expect(selectionOf(["--project=stub", "--project=stub-phone"]).onlyStub).toBe(true);
+    // `bun run e2e:stub`'s own line, which names the three.
+    expect(
+      selectionOf(["--project=stub", "--project=stub-phone", "--project=stub-layout"]).onlyStub
+    ).toBe(true);
     expect(selectionOf(["--project=stub", "--project=chromium"]).onlyStub).toBe(false);
     expect(selectionOf([]).onlyStub).toBe(false);
   });

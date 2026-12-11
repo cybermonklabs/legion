@@ -7,6 +7,11 @@
  *  `/ws/live` and `/ws/doc/<artifact>` are answered through `answers/sockets.ts`, and
  *  `GET /api/v1/dashboard/builds` is answered from its builder with the entry chunk the page
  *  loaded. There is no Go server, no Postgres, no fake listener, no sign-in and no database reset.
+ *
+ *  The stubbed projects select `*.stub.e2e.ts` files (e2e/playwright.config.ts). `stub` ignores
+ *  `layout-rule.stub.e2e.ts`, which `stub-layout` runs with `workers: 1`; `stub-phone` selects
+ *  its phone-tagged rows. Every other project ignores stubbed files. All three stubbed projects
+ *  use the static server and these typed fixtures.
  */
 import { basename } from "node:path";
 import {

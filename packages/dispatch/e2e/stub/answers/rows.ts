@@ -12,6 +12,7 @@ import { inboxSearchRows } from "./rows/inbox-search";
 import { inboxThreadsRows } from "./rows/inbox-threads";
 import { inboxViewRows } from "./rows/inbox-view";
 import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
+import { issueDetailsDiagnosticRows } from "./rows/issue-details-diagnostic";
 import { issueHeaderLayoutRows } from "./rows/issue-header-layout";
 import { keyboardRows } from "./rows/keyboard";
 import { keyboardInboxRows } from "./rows/keyboard-inbox";
@@ -75,6 +76,7 @@ export const rows: readonly RowSpec[] = [
   ...keyboardInboxRows,
   ...tableControlsRows,
   ...layoutMeasureRows,
+  ...issueDetailsDiagnosticRows,
   ...issueHeaderLayoutRows,
   ...inboxApprovalLayoutRows,
   ...layoutRuleRows,

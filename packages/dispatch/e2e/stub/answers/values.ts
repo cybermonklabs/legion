@@ -14,6 +14,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LiveServerFrame } from "@legion/contracts";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import * as encoding from "lib0/encoding";
 
@@ -290,12 +291,15 @@ async function subscribeLiveEntry(
   const ans = entry.answer(ids);
   const expectedCount = Math.max(ans.frames.length, 1);
   const expectsHeartbeat = ans.frames.some((frame) => frame.type === "heartbeat");
-  const wsUrl = `${api.baseUrl.replace(/^http/, "ws")}/ws/live`;
+  const wsUrl = new URL("/ws/live", api.baseUrl);
+  wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+  // The value harness has no rolling dashboard fleet; identify its development client.
+  wsUrl.searchParams.set(LIVE_SOCKET_WEB_BUILD_PARAM, "dev");
   const headers = await principalHeaders(api, req.principal);
 
   const collected: LiveServerFrame[] = [];
   const done = Promise.withResolvers<LiveServerFrame[]>();
-  const socket = new BunWebSocket(wsUrl, { headers });
+  const socket = new BunWebSocket(wsUrl.href, { headers });
   const timer = setTimeout(
     () =>
       done.reject(

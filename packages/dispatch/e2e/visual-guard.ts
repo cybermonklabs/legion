@@ -36,8 +36,9 @@ import { readFileSync } from "node:fs";
 
 import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
-import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
+import { createDecoder, readVarUint } from "lib0/decoding";
 
+import { SYNC_STEP_2, SYNC_UPDATE, syncMessage } from "./document-frames";
 import type { SeededReadMarks } from "./review-routes";
 
 /** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
@@ -51,11 +52,6 @@ const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: t
  *  guard. */
 const AGENT_READ_MARK = /^\/api\/v1\/me\/agents\/([^/]+)\/state$/u;
 const DOCUMENT_READ_MARK = /^\/api\/v1\/me\/documents\/([^/]+)\/read$/u;
-
-/** Hocuspocus's message type for a Yjs sync message, and y-protocols' sync subtypes. */
-const SYNC_MESSAGE = 0;
-const SYNC_STEP_2 = 1;
-const SYNC_UPDATE = 2;
 
 /** The guard records the writes it stopped on one row's page. Its derived count includes dropped
  *  repeats and changes to attributes the editor derives on load. It records each distinct API or
@@ -118,20 +114,6 @@ export function isSeededReadMark(
     return version !== undefined && keys.length === 1 && fields.version === version;
   }
   return false;
-}
-
-/** The sync message a document frame carries - its document, its y-protocols subtype and its
- *  update or state vector - or `undefined` for a frame of another message type (awareness,
- *  authentication). A frame is `<document name><message type><payload>` (Hocuspocus's framing, as
- *  `e2e/acceptance/socket-scope.ts` writes it). */
-function syncMessage(
-  frame: Uint8Array
-): { document: string; subtype: number; payload: Uint8Array } | undefined {
-  const decoder = createDecoder(frame);
-  const document = readVarString(decoder);
-  if (readVarUint(decoder) !== SYNC_MESSAGE) return undefined;
-  const subtype = readVarUint(decoder);
-  return { document, payload: readVarUint8Array(decoder), subtype };
 }
 
 /** Applies to `shadow` the document state a frame the server sent carries: its sync reply and

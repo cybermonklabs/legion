@@ -32,6 +32,7 @@ import {
   type ReviewSeed,
   reviewRoutes,
 } from "./review-routes";
+import { clickWithRendererDiagnosis } from "./settled";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the stress layer (`e2e/layout-seed.ts`) adds to the review corpus's. */
@@ -94,7 +95,7 @@ export async function openCappedGroups(
     const control = closed.first();
     // The control's own attribute, read once to find the group this one press opens.
     const opened = await control.getAttribute("aria-controls");
-    await control.click();
+    await clickWithRendererDiagnosis("the capped group's +N", control);
     await scope
       .locator(`[id=${JSON.stringify(opened ?? "")}][data-layout-open]`)
       .waitFor({ state: "attached" });

@@ -26,7 +26,7 @@ import { hidePhoneOptions } from "./inbox-filter";
 import { inboxPane } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { chooseView } from "./inbox-view";
-import { settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState } from "./settled";
 export const ROOT = "How far back does a replay go?";
 /** The six replies, oldest first; the newest two are the ones a collapsing surface keeps. */
 export const REPLIES = [1, 2, 3, 4, 5, 6].map((place) => `Reply ${place} about the replay budget.`);
@@ -209,7 +209,7 @@ export async function expand(card: Locator): Promise<void> {
     ["collapsed", collapsed],
     ["open", replies],
   ]);
-  if (shown === "collapsed") await collapsed.click();
+  if (shown === "collapsed") await clickWithRendererDiagnosis("the thread card", collapsed);
   await expect(replies).toHaveCount(1);
 }
 

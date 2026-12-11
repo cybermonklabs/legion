@@ -7,7 +7,7 @@
 import { fileURLToPath } from "node:url";
 
 import { harnessVariables } from "./harness-ports";
-import { harnessProcessCount } from "./harness-processes";
+import { entryChunkOf, harnessProcessCount, webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
 import {
   agentViewRefusal,
@@ -143,7 +143,13 @@ async function main(): Promise<void> {
   // a Dispatch that does not answer.
   const liveViewBoundMs = 10_000;
   const liveView = await untilInterrupted(
-    agentViewRefusal(baseUrl, await userHeaders("alice"), sessionIds.planner, liveViewBoundMs)
+    agentViewRefusal(
+      baseUrl,
+      await userHeaders("alice"),
+      sessionIds.planner,
+      entryChunkOf(webDistOf("a")),
+      liveViewBoundMs
+    )
   );
   check(liveView === undefined, `the Planner's live view: ${liveView}`);
 

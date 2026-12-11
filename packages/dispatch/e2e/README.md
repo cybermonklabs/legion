@@ -360,6 +360,14 @@ git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 ```
 
+`e2e/live-socket.e2e.ts` also exercises a real historical web bundle that predates build attribution.
+The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` without `web_build`.
+Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
+For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
+`--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
+`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
+When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
+
 To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
 
 ```bash
@@ -408,12 +416,46 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
+`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
+While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
+A probe normally waits for the suite's expect timeout (`e2e/expect-timeout.ts`, 15 s) before reporting that the renderer stopped answering.
+Before the trial passes, that full silence bound applies to the first state read and to probes during actionability.
+
+When the trial passes, the helper takes one deadline 40 s later.
+Every real click, retry, renderer probe and expected-state wait is capped by its own bound and the time remaining before that deadline.
+A probe or a retry with less than one 1 s probe window left does not start, and that time counts as spent: a probe with a few milliseconds measures no silence, so it may not report a stopped renderer.
+An expected-state read measures what it reads in any time, so it takes whatever time is left, down to 1 ms: a control that reaches its state in the last second passes.
+At the deadline it reports the cause the newest probe with a full window measured, leaving 5 s under the suite's 45 s action timeout (`actionTimeout` in `e2e/playwright.config.ts`) to report the failure.
+
+The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait; a click capped by the deadline keeps those 250 ms.
+A click that finishes inside that bound passes even if its renderer was busy for several seconds.
+`clickExpandedControl` judges a click that may have sent its input by its expected `aria-expanded` state.
+It starts its 15 s state-judgment budget after the bounded click attempt and any post-click probe return, and reads the state in windows of 1 s, the last one cut to the time left before the deadline.
+After each window that misses the state, it probes the renderer again while a full probe window is left, so the last window and its probe can end after that judgment budget, but never beyond the shared 40 s deadline.
+
+`setExpanded` clicks only when the control does not already show the requested state.
+Its first read of that state uses the same windows and silence bound as the trial click.
+Both click helpers retry once, and only when Playwright's call log confirms that no input was dispatched.
+The normal actionability trial runs only before the first attempt.
+The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
+`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
+
+`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+From the repository root, build the prerequisites, then run that file:
+
+```bash
+cd packages/dispatch
+bun run build:contracts
+bun run build:web
+bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
+```
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last two projects of the list run.
+last three projects of the list run.
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
@@ -430,7 +472,7 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
@@ -739,9 +781,10 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
 A closed select's `change` dispatched inside the key's own task, which the live header
@@ -927,9 +970,10 @@ fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the 
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Intrinsic widths of capped paragraphs in auto table layout: `markdown-table-width`'s wide row.
+Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
+cell: `markdown-table-width`'s wide-places rows.
 Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Scroll containment in each host: `markdown-table-width`'s each-place rows.
+Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
@@ -1189,17 +1233,14 @@ would be invisible to it.
 Its origin is its own, a static file server over `web/dist` rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
-`testIgnore: []` because `e2e/playwright.config.ts`'s own `testIgnore` holds `stubSpecs`, to keep a project
-that names neither selector from picking these rows up; a project's `testIgnore` replaces this
-one's, so the empty array is what lets these rows reach the project that exists for them.
-`retries: 0` on both, for a reason of this layer's own. A stubbed row reaches no server, no
-database and no fake: its answers come from its builders, so a row that fails once and passes
-once is not a flake to be retried past but a defect of a builder, the page or the row, and the
-lane should say so.
+Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds `stubSpecs`, to keep a project that names neither selector from picking these rows up.
+A project's `testIgnore` replaces this one's, so an array without `stubSpecs` lets these rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for `stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
+`retries: 0` on all three, for a reason of this layer's own.
+A stubbed row reaches no server, no database and no fake: its answers come from its builders, so a row that fails once and passes once is not a flake to be retried past but a defect of a builder, the page or the row, and the lane should say so.
 
 `stub-phone`:
-The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub
-row as `chromium` runs every row of the suite, and this one greps the `@phone` tag as
+The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub row,
+`stub-layout`'s apart, as `chromium` runs every row of the suite, and this one greps `@phone` as
 `iphone` does. `stub` does **not** invert the tag, which it did until a review read the
 three rows that cost: a `@phone` row that `chromium` ran at the desktop width lost that
 case in the move, and a moved row has to assert what it asserted before. A row that is a
@@ -1208,10 +1249,28 @@ phone row alone carries ` @phone-only` beside its `@phone`, which this project g
 invert. Those rows used to say it in their own bodies instead, with a `test.skip` against
 `testInfo.project.name`, so `stub` scheduled a row it was never going to run.
 
+`stub-layout`:
+The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
+names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
+`stub` ignores that file and this project selects no other, so its rows run here alone; none
+of them carries `@phone`, so `stub-phone` runs none of them either. A layout row loads the
+whole app fresh for each reading, and `layoutRowTimeoutMs` (e2e/layout-check.ts) gives a row
+6 s for each reading it takes, and never less than 60 s.
+Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
+read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
+four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
+15.9 s, and one of them failed. With the cap a run takes its layout rows one at a time while
+its other workers run its other rows: Playwright takes `workers` per project, as the paragraph
+of `aloneProjects` says, and the run's own `workers` stays what it was given. The cap is the
+project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
+and no row skips.
+Each layout row takes its scene and API answers from its typed state and inventory entries (`e2e/stub/answers/`), just as the other stubbed rows do.
+
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
-here so that a project which names neither selector never picks a stubbed row up: the `stub`
-project names `testIgnore: []`, which is what lets those rows reach it.
+here so that a project which names neither selector never picks a stubbed row up: each stub
+project names a `testIgnore` of its own that leaves `stubSpecs` out, which is what lets those
+rows reach it.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself
@@ -1231,7 +1290,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the three
 stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
 paragraph gives.
 

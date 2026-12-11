@@ -16,6 +16,8 @@ import {
   patchIssue,
 } from "./api";
 import { marginCard } from "./editor";
+import { clickWithRendererDiagnosis } from "./settled";
+
 // One agent component draws every agent the app shows (dispatch://INFRA-440): its current name,
 // whether it is running, and a link to its live conversation. These rows hold it to that in the
 // four places the issue names - "Claimed by", a Conversation turn, an Inbox ask card and a margin
@@ -172,6 +174,9 @@ export function messageTurn(page: Page, id: string): Locator {
 
 export async function openMarginThread(page: Page, commentId: string): Promise<Locator> {
   const card = marginCard(page, commentId);
-  await card.locator('button[aria-expanded="false"]').first().click();
+  await clickWithRendererDiagnosis(
+    "the margin thread",
+    card.locator('button[aria-expanded="false"]').first()
+  );
   return card;
 }

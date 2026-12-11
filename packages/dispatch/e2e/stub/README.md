@@ -27,6 +27,7 @@ A state makes its data through the server's API, through the server's test hooks
 fault points of `e2e/stub/answers/faults.ts`, or through the harness's seed helpers for data the API
 refuses.
 `bun run e2e:stub:values` runs `e2e/stub/answers/values.ts`, which starts a real harness stack, so it runs in CI or in a builds Job, never in an issue pod.
+Its cookie-authenticated `/ws/live` checks send `web_build=dev`, the development-client identity the server accepts, while retaining the entry's principal and frame comparisons.
 State `proof-build-poll` (`e2e/stub/answers/states/proof.ts`) reads `web/dist/index.html`: CI's `stub-values` job places the dashboard artifact there, and a run anywhere else, a builds Job among them, fails on that missing file unless `bun run build:web` in `packages/dispatch` built `web/dist` first.
 `bun run e2e:stub:inventory` reads no server and runs anywhere.
 
@@ -72,7 +73,8 @@ The text runs to the end of the comment, so doc text may stand before the tag:
  *  what it decided */
 ```
 
-The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone` projects and declares `@stack stub`, and every other spec file, each `*.multiprocess.e2e.ts` file among them, declares `@stack real`.
+The name still routes the file: a `*.stub.e2e.ts` file runs in `stub` and `stub-phone`, or in `stub-layout` for `layout-rule.stub.e2e.ts`, whose layout rows run one at a time (`e2e/README.md`, "The Playwright configuration").
+It declares `@stack stub`; every other spec file, each `*.multiprocess.e2e.ts` file among them, declares `@stack real`.
 `e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a file with no declaration, a declaration with no text, two declarations, or a choice its name does not agree with, naming each file and its fault.
 `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON.

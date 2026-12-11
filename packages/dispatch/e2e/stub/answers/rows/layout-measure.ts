@@ -21,7 +21,7 @@ const NO_ANSWER_TITLES = [
   "the layout measure reports nothing of what the rule allows @pr",
   "every font stack the app sets opens with a pinned face @pr",
   "a window scrolled sideways reads as it does unscrolled @pr",
-  "a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces @pr",
+  "a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces @pr",
   "a layout reading fails on a blank page, and on any breach of a drawn one @pr",
   "a layout reading counts the breaches of one element as one failure @pr",
   "a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator @pr",

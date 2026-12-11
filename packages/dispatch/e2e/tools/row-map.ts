@@ -81,11 +81,11 @@ const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 
-// One entry per moved row and not one per project it runs in: `stub` runs every stubbed row
-// and `stub-phone` runs the `@phone` ones again at a phone's width, so each of those rows is
-// listed twice by the listing and once here. What the map says of a row - the file it lives
-// in, what the move did to what it asserts, and why a builder can answer it - is true of the
-// row rather than of the viewport it ran at.
+// One entry per moved row and not one per project it runs in: `stub` runs every stubbed row but
+// the layout rows, which `stub-layout` runs, and `stub-phone` runs the `@phone` ones again at a
+// phone's width, so each of those rows is listed twice by the listing and once here. What the
+// map says of a row - the file it lives in, what the move did to what it asserts, and why a
+// builder can answer it - is true of the row rather than of the viewport it ran at.
 //
 // The usual sentence is that the move touched no line of what the row asserts, which is what
 // k2 is read from. A row where that is false carries its own note instead
