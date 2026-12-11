@@ -80,7 +80,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 				if err := rows.Scan(&id, &text, &stamp); err != nil {
 					return err
 				}
-				texts[id] = renderingText{text: text, read: docs.RenderingRead{Rendered: true, Math: pmdoc.StampReadsMath(stamp)}}
+				texts[id] = renderingText{text: text, read: pmdoc.RenderingRead{Rendered: true, Math: pmdoc.StampReadsMath(stamp)}}
 			}
 			return rows.Err()
 		})

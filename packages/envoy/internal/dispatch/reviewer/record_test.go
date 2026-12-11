@@ -306,9 +306,9 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
 		blockQuestion(&text, test.markdown, test.blockID, nil)
-		if text.Body != test.want || text.BodyRendered != test.rendered || text.BodyMath {
-			t.Errorf("%s: the record's question is %q (rendered %t, math %t), want %q (rendered %t, math false)",
-				name, text.Body, text.BodyRendered, text.BodyMath, test.want, test.rendered)
+		if want := (pmdoc.RenderingRead{Rendered: test.rendered}); text.Body != test.want || text.BodyRead != want {
+			t.Errorf("%s: the record's question is %q (read %+v), want %q (read %+v)",
+				name, text.Body, text.BodyRead, test.want, want)
 		}
 	}
 }
@@ -367,9 +367,9 @@ func TestHistoricalDecisionWordingAndPreservationUseTheVersionsRendererStamp(t *
 			if record.Text.Body != row.wantQuestion || record.Document == nil || record.Document.Markdown != markdown {
 				t.Fatalf("historical wording = %q in %+v, want %q from version 1", record.Text.Body, record.Document, row.wantQuestion)
 			}
-			if !record.Text.BodyRendered || record.Text.BodyMath != row.wantMath {
-				t.Fatalf("historical wording %q is rendered %t in the math grammar %t, want rendered in the math grammar %t",
-					record.Text.Body, record.Text.BodyRendered, record.Text.BodyMath, row.wantMath)
+			if want := (pmdoc.RenderingRead{Rendered: true, Math: row.wantMath}); record.Text.BodyRead != want {
+				t.Fatalf("historical wording %q is read %+v, want read %+v",
+					record.Text.Body, record.Text.BodyRead, want)
 			}
 			rewrite := record.Text
 			rewrite.Options = []model.AskOption{{Label: "A", Description: row.option + " please"}, {Label: "B", Description: "Wait"}}

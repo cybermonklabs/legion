@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -418,7 +417,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			continue
 		}
 		document := target.Kind == "block"
-		read := docs.RenderingRead{Rendered: document, Math: pmdoc.StampReadsMath(stamps[target])}
+		read := pmdoc.RenderingRead{Rendered: document, Math: pmdoc.StampReadsMath(stamps[target])}
 		contents[target] = renderingText{text: blockTextContent(whole, document, prefixes[target], read), read: read}
 	}
 	for index, target := range named {
@@ -503,7 +502,7 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // blank line of code is written without the definition's indentation, and the prefix taken off
 // cannot tell those columns from the code's, so such a line can keep other spaces than the
 // document reads in it (withoutPrefix).
-func blockTextContent(whole string, document bool, prefix string, read docs.RenderingRead) string {
+func blockTextContent(whole string, document bool, prefix string, read pmdoc.RenderingRead) string {
 	whole = withoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
 	columns := 0

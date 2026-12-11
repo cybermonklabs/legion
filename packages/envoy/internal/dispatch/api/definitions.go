@@ -516,21 +516,16 @@ func heldWords(own string, words []string) []string {
 // where it shows a `dispatch://` reference, as the card draws it (referenceNames,
 // drawnReferences), for person, who reads the card: an issue's reference as the issue's key, its
 // title nowhere. A decision block's question is a render of the block's, shown in the grammar that
-// render wrote: defineSubject.blockMath at a past version, and at the newest reviewer.Text.BodyMath,
-// where the record holds the block's question as a render wrote it (reviewer.Text.BodyRendered).
+// render wrote: defineSubject.blockMath at a past version, and at the newest the record's read of
+// it (reviewer.Text.BodyRead), where the record holds the block's question as a render wrote it.
 // Every other part is authored text, shown in the input grammar.
 func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person model.Actor) (string, error) {
 	wording := where.block
 	inputGrammar := pmdoc.DisplayGrammarNow()
-	questionGrammar := inputGrammar
-	switch {
-	case wording != nil:
-		questionGrammar = pmdoc.DisplayRenderingGrammar(where.blockMath)
-	case record.Text.BodyRendered:
-		questionGrammar = pmdoc.DisplayRenderingGrammar(record.Text.BodyMath)
-	}
+	questionGrammar := pmdoc.DisplayRenderingGrammar(where.blockMath)
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}
+		questionGrammar = record.Text.BodyRead.Grammar()
 	}
 	kept := wordingParts(nil, *wording)
 	if where.original != nil {

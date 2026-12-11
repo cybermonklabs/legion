@@ -49,14 +49,12 @@ type AskBlockEdit struct {
 	// a picture or a link the question holds is refused (refuseDroppedInlines). Every other edit
 	// writes its question as the plain text a person or an agent sends.
 	QuestionMarkdown bool
-	// QuestionRead is how a markdown question is read: a rewrite of the block's question as a
-	// server render wrote it (AskBlockQuestionMarkdown), in that render's grammar, or request
-	// input, the zero value. A rendered question keeps its formulas and escaped dollars, so it
-	// is read in that grammar (pmdoc.ParseRenderedFragment): a formula it kept stays a formula
-	// rather than becoming the text of its dollars. Request input is read in this build's input
-	// grammar (pmdoc.ParseFragment). Either read holds the write to what this build creates
-	// (questionMarkdownBlocks).
-	QuestionRead RenderingRead
+	// QuestionRead is how a markdown question is read (pmdoc.RenderingRead): a rewrite of the
+	// block's question as a server render wrote it (AskBlockQuestionMarkdown) is a rendering in
+	// that render's grammar, so a formula it kept stays a formula rather than becoming the text of
+	// its dollars, and any other markdown question is request input, the zero value. Either read
+	// holds the write to what this build creates (questionMarkdownBlocks).
+	QuestionRead pmdoc.RenderingRead
 }
 
 // ErrAskBlockUnrepresentable reports text the `:::ask` block cannot carry unchanged. The ask row
@@ -238,12 +236,10 @@ func withoutUnchanged(current askBlock, edit AskBlockEdit) AskBlockEdit {
 }
 
 // asksQuestion reports whether current already asks edit's question: its plain text, or, for a
-// markdown question, the markdown its paragraphs render to, read as QuestionRead says
-// questionMarkdownBlocks reads it. Equal bytes holding a `$` in two grammars can be two questions:
-// `Pay $y$.` is a formula in the math grammar and text in the base grammar, so a block asking the
-// formula does not ask the text, and the edit writes it. Bytes with no `$` read as one tree in
-// either grammar, so an unchanged question keeps its inner block ids. A block whose paragraphs
-// cannot be rendered is taken as asking another.
+// markdown question, the markdown its paragraphs render to, where the grammar that render wrote and
+// the one QuestionRead reads the edit's question in do not read those bytes apart
+// (pmdoc.ReadsApart), as they read `Pay $y$.` apart, a formula in the math grammar and text in the
+// base grammar. A block whose paragraphs cannot be rendered is taken as asking another.
 func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	question := normalizeAskQuestion(*edit.Question)
 	if !edit.QuestionMarkdown {
@@ -253,7 +249,7 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	if err != nil || question != markdown {
 		return false
 	}
-	return math == edit.QuestionRead.ReadsMath() || pmdoc.ReadsAlikeInEitherGrammar(markdown)
+	return !pmdoc.ReadsApart(markdown, math, edit.QuestionRead.ReadsMath())
 }
 
 // askBlockChildren is the block's children after edit: the parts it names rebuilt, the parts it
@@ -387,23 +383,14 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 // questionMarkdownBlocks is the paragraphs a markdown question is written as
 // (AskBlockEdit.QuestionMarkdown): the markdown parsed on budget, the write's, by the document's
 // own pipeline, so its pictures, links and marks are the document's own and its paragraphs carry
-// the attributes and block ids a parse gives. A rewrite of the block's question as a render wrote
-// it (AskBlockEdit.QuestionRead) is read in that render's grammar, as parsedBlockBody reads its own
-// render back, so a formula it kept stays one, and it may hold an element this build cannot create
-// only where held, the question paragraphs the block holds now, holds one. Any other markdown
-// question is request input, read as an upload reads it, in this build's input grammar, and holds
-// no such element. Markdown that reads as anything but paragraphs, or as nothing at all, is no
-// question, and is refused.
+// the attributes and block ids a parse gives. It is read as AskBlockEdit.QuestionRead says
+// (pmdoc.RenderingRead.ParseFragment), so a rewrite of the block's question is read in its
+// render's grammar, as parsedBlockBody reads its own render back, and a formula it kept stays
+// one; held, the question paragraphs the block holds now, is where alone such a rewrite may find
+// an element this build cannot create. Markdown that reads as anything but paragraphs, or as
+// nothing at all, is no question, and is refused.
 func questionMarkdownBlocks(question string, edit AskBlockEdit, held *pmdoc.Node, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	var (
-		doc *pmdoc.Node
-		err error
-	)
-	if edit.QuestionRead.Rendered {
-		doc, err = pmdoc.ParseRenderedFragment(question, edit.QuestionRead.Math, budget, held)
-	} else {
-		doc, err = pmdoc.ParseFragment(question, false, budget)
-	}
+	doc, err := edit.QuestionRead.ParseFragment(question, budget, held)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}

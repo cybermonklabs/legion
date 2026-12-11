@@ -178,27 +178,37 @@ func TestSetAskBlockTextReadsQuestionsInTheirGrammarAndKeepsThoseAlreadyAsked(t 
 	// creation policy.
 	actor := model.Actor{Kind: "system", ID: "dispatch-reviewer"}
 	// Each row seeds its own block, sends question read as read says, and checks the row's stored
-	// question, whether the document is kept block ids and all, and its formulas. An empty
-	// formulaSource counts every formula; otherwise only that source is counted.
+	// question, whether the document is kept block ids and all, and how many formulas it holds.
 	for _, row := range []struct {
 		name, blockQuestion, question, stored string
-		read                                  RenderingRead
+		read                                  pmdoc.RenderingRead
 		kept                                  bool
 		formulas                              int
-		formulaSource                         string
 	}{
-		{"a rewrite of the rendered question", "Pay $x$ now?", "Pay $x$ today?", "Pay x today?",
-			RenderingRead{Rendered: true, Math: true}, false, 1, "x"},
-		{"request input", "Pay $x$ now?", "Pay $x$ tomorrow?", "Pay $x$ tomorrow?",
-			RenderingRead{}, false, 0, "x"},
-		{"a rewrite of a base-grammar render", "Pay $y$.", "Pay $y$.", "Pay $y$.",
-			RenderingRead{Rendered: true}, false, 0, ""},
-		{"request input, read in the base input grammar", "Pay $y$.", "Pay $y$.", "Pay $y$.",
-			RenderingRead{}, false, 0, ""},
-		{"a retry of the math-grammar render", "Pay $y$.", "Pay $y$.", "Pay y.",
-			RenderingRead{Rendered: true, Math: true}, true, 1, ""},
-		{"a dollar-free rewrite of a math-grammar render", "Pay now.", "Pay now.", "Pay now.",
-			RenderingRead{Rendered: true, Math: true}, true, 0, ""},
+		{
+			name: "a rewrite of the rendered question", blockQuestion: "Pay $x$ now?", question: "Pay $x$ today?", stored: "Pay x today?",
+			read: pmdoc.RenderingRead{Rendered: true, Math: true}, kept: false, formulas: 1,
+		},
+		{
+			name: "request input", blockQuestion: "Pay $x$ now?", question: "Pay $x$ tomorrow?", stored: "Pay $x$ tomorrow?",
+			read: pmdoc.RenderingRead{}, kept: false, formulas: 0,
+		},
+		{
+			name: "a rewrite of a base-grammar render", blockQuestion: "Pay $y$.", question: "Pay $y$.", stored: "Pay $y$.",
+			read: pmdoc.RenderingRead{Rendered: true}, kept: false, formulas: 0,
+		},
+		{
+			name: "request input, read in the base input grammar", blockQuestion: "Pay $y$.", question: "Pay $y$.", stored: "Pay $y$.",
+			read: pmdoc.RenderingRead{}, kept: false, formulas: 0,
+		},
+		{
+			name: "a retry of the math-grammar render", blockQuestion: "Pay $y$.", question: "Pay $y$.", stored: "Pay y.",
+			read: pmdoc.RenderingRead{Rendered: true, Math: true}, kept: true, formulas: 1,
+		},
+		{
+			name: "a dollar-free rewrite of a math-grammar render", blockQuestion: "Pay now.", question: "Pay now.", stored: "Pay now.",
+			read: pmdoc.RenderingRead{Rendered: true, Math: true}, kept: true, formulas: 0,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			service, artifactID := seedHoldingMath(t, ":::ask{#price urgency=\"med\" multiple=\"false\" state=\"open\"}\n"+
@@ -214,10 +224,10 @@ func TestSetAskBlockTextReadsQuestionsInTheirGrammarAndKeepsThoseAlreadyAsked(t 
 				t.Fatalf("the write of %q: %v", question, err)
 			}
 			after := liveTree(t, service, artifactID)
-			formulas := formulasIn(after, row.formulaSource)
+			formulas := formulasIn(after, "")
 			if formulas != row.formulas || stored.Question != row.stored {
-				t.Fatalf("after %q the block holds %d formulas (source %q) and the row takes %q, want %d and %q:\n%s",
-					question, formulas, row.formulaSource, stored.Question, row.formulas, row.stored, liveMarkdownOf(t, service, artifactID))
+				t.Fatalf("after %q the block holds %d formulas and the row takes %q, want %d and %q:\n%s",
+					question, formulas, stored.Question, row.formulas, row.stored, liveMarkdownOf(t, service, artifactID))
 			}
 			if kept := after.EqualWithBlockIDs(before); kept != row.kept {
 				t.Fatalf("after %q the document is the one before it, block ids and all: %t, want %t", question, kept, row.kept)

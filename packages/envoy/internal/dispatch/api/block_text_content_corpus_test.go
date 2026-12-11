@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -56,7 +55,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					continue
 				}
 				counts.cut++
-				content, held := blockTextContent(whole, false, "", docs.RenderingRead{}), heldByItsOneBlock(t, whole)
+				content, held := blockTextContent(whole, false, "", pmdoc.RenderingRead{}), heldByItsOneBlock(t, whole)
 				if content == "" {
 					counts.empty++
 					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {

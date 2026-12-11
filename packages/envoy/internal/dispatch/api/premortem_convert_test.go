@@ -787,51 +787,47 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 	})
 }
 
-// A panic of pmdoc's while a conversion reads a version (pmdoc.ErrPanic) is pmdoc's bug and no
-// refusal of the document, so the route answers it 500 INTERNAL_ERROR, as writeHandlerError
-// answers a fault, from each stage that can meet one: the outline's read, wrapped as
-// parsePremortem wraps it, and a cut's read or write in the input grammar, wrapped as
-// premortem.inInputGrammar wraps it. A refusal of the document, here the reader's of a cut, is
-// still 400 ARTIFACT_INPUT, saying what is wrong.
-func TestAPanicOfPmdocInAConversionIsAnInternalErrorNotARefusal(t *testing.T) {
+// premortemReadError passes a panic of pmdoc's (pmdoc.ErrPanic) on as no refusal of the document,
+// which writePremortemConvertError answers 500 INTERNAL_ERROR as writeHandlerError answers a
+// fault, and any other error as the refusal writePremortemConvertError answers 400 ARTIFACT_INPUT,
+// saying the refusal's problem words and the error.
+func TestPremortemReadErrorPassesAPanicOnAsA500AndARefusalAsA400(t *testing.T) {
 	t.Parallel()
 	source := premortemSource{address: "dispatch://ACME-1/artifact/premortem", version: 3}
-	// unclosed is the reader's own refusal of a base-stamped cut whose typed block no line closes.
-	_, unclosed := pmdoc.ParseRendered(":::decision{#d1}\nCosts $5.", false)
-	if !errors.Is(unclosed, pmdoc.ErrSchema) {
-		t.Fatalf("ParseRendered of an unclosed decision = %v, want the reader's refusal", unclosed)
-	}
+	const problem = "cannot be converted on this build"
+	panicked := fmt.Errorf("%w: reading markdown: boom", pmdoc.ErrPanic)
 	for _, test := range []struct {
 		name string
 		err  error
 		// status and code are the answer, and says is what its error text holds.
 		status int
 		code   apicode.Code
-		says   string
+		says   []string
 	}{
 		{
-			name:   "a panic reading the outline",
-			err:    premortemRefusal(source, fmt.Errorf("its version's grammar cannot read it: %w", fmt.Errorf("%w: reading markdown: boom", pmdoc.ErrPanic)), "is no pre-mortem this conversion reads"),
-			status: http.StatusInternalServerError, code: apicode.InternalError, says: "internal server error",
+			name:   "a panic, wrapped as a stage wraps it",
+			err:    fmt.Errorf("%s: %w", "the verdict", panicked),
+			status: http.StatusInternalServerError, code: apicode.InternalError, says: []string{"internal server error"},
 		},
 		{
-			name:   "a panic writing a cut in the input grammar",
-			err:    premortemRefusal(source, fmt.Errorf("%s: %w", "the verdict", fmt.Errorf("%w: rendering a document: boom", pmdoc.ErrPanic)), "cannot be converted on this build"),
-			status: http.StatusInternalServerError, code: apicode.InternalError, says: "internal server error",
-		},
-		{
-			name:   "a cut the reader refuses",
-			err:    premortemRefusal(source, fmt.Errorf("%s cannot be read on its own in its version's grammar: %w", "the verdict", unclosed), "cannot be converted on this build"),
-			status: http.StatusBadRequest, code: apicode.ArtifactInput, says: "the verdict cannot be read on its own in its version's grammar",
+			name:   "a refusal",
+			err:    errors.New("refused"),
+			status: http.StatusBadRequest, code: apicode.ArtifactInput, says: []string{problem, "refused"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			err := premortemReadError(source, test.err, problem)
 			response := httptest.NewRecorder()
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/ACME-1/artifacts/premortem/premortem-convert", nil)
-			(&server{}).writePremortemConvertError(response, request, test.err)
+			(&server{}).writePremortemConvertError(response, request, err)
 			code, text := refusalOf(t, response)
-			if response.Code != test.status || code != test.code.V1Name() || !strings.Contains(text, test.says) {
-				t.Errorf("the route answers %v with %d %s %q, want %d %s saying %q", test.err, response.Code, code, text, test.status, test.code.V1Name(), test.says)
+			if response.Code != test.status || code != test.code.V1Name() {
+				t.Errorf("the route answers %v with %d %s %q, want %d %s", err, response.Code, code, text, test.status, test.code.V1Name())
+			}
+			for _, says := range test.says {
+				if !strings.Contains(text, says) {
+					t.Errorf("the route answers %v with %q, want it to say %q", err, text, says)
+				}
 			}
 		})
 	}

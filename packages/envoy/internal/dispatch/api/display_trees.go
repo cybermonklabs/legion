@@ -12,7 +12,6 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -580,7 +579,7 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 // build's input grammar.
 func graphTextSource(source blockTreeSource, document, math bool) blockTreeSource {
 	if document {
-		source.read = docs.RenderingRead{Rendered: true, Math: math}
+		source.read = pmdoc.RenderingRead{Rendered: true, Math: math}
 	}
 	return source
 }

@@ -687,15 +687,16 @@ func (r *issueRestore) sectionAuthors(ctx context.Context, sections []decisionSe
 // heading block id, with whether the sum it recorded is the section's text sum as it stands: the
 // sum the release before's Decisions read served, over the section's markdown from its heading to
 // its last block (decisionread.TextSum), which the Keep posts back. A sum names bytes, and the
-// same bytes in the two grammars are two texts (`$y$` is a formula in one and text in the other),
-// so a sum matches by itself only where the version the Keep names (changed_version, whose
-// renderer version stamp is read beside the Keep: pmdoc.StampReadsMath) is of the grammar this
-// build writes the document in (pmdoc.WritesMath). A Keep recorded before a renderer change sums
-// the section in its renderer's spelling, so a Keep whose sum is not the section's as it stands, or
-// is of the other grammar, matches too where the version it names holds that text in another
-// renderer version's or grammar's spelling (keptAcrossRenderers). Each carries the actor of the
-// newest decision.kept the issue holds for its heading, the event Keep appended in the transaction
-// that wrote the row (sectionKeep.keeper).
+// same bytes holding a `$` can be two texts in the two grammars (`$y$` is a formula in one and text
+// in the other), so a sum matches by itself only where the version the Keep names (changed_version,
+// whose renderer version stamp is read beside the Keep: pmdoc.StampReadsMath) and the grammar this
+// build writes the document in (pmdoc.WritesMath) do not read the section's text apart
+// (pmdoc.ReadsApart): where they are one grammar, or the text holds no `$`. A Keep recorded before
+// a renderer change sums the section in its renderer's spelling, so a Keep whose sum is not the
+// section's as it stands, or whose version's grammar reads the text apart, matches too where the
+// version it names holds that text in another renderer version's or grammar's spelling
+// (keptAcrossRenderers). Each carries the actor of the newest decision.kept the issue holds for its
+// heading, the event Keep appended in the transaction that wrote the row (sectionKeep.keeper).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, sections []decisionSection) (map[string]*sectionKeep, error) {
@@ -758,7 +759,7 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 			continue
 		}
 		text, found := sectionText(markdown, ranges, section.blockIDs())
-		matches := found && decisionread.TextSum(text) == keep.sum && pmdoc.StampReadsMath(keep.stamp) == math
+		matches := found && decisionread.TextSum(text) == keep.sum && !pmdoc.ReadsApart(text, pmdoc.StampReadsMath(keep.stamp), math)
 		converted := &sectionKeep{keptBy: keep.keptBy, keeper: keep.keeper, keptAt: keep.keptAt, matches: matches}
 		keeps[section.headingID()] = converted
 		if found && !matches {
@@ -774,11 +775,11 @@ func (r *issueRestore) sectionKeeps(ctx context.Context, tree *pmdoc.Node, secti
 }
 
 // keptElsewhere is a Keep of a section whose recorded sum is not the section's as it stands, or
-// names a version of the other grammar: the Keep the conversion carries (keep), where the
-// section's heading starts in this build's rendering of the document, the section's text there,
-// and the sum and version the Keep recorded (decision_keeps.text_sha256 and changed_version), with
-// that version's renderer version stamp (nil for none, and for a version the document no longer
-// has).
+// names a version whose grammar reads the section's text apart from this build's
+// (pmdoc.ReadsApart): the Keep the conversion carries (keep), where the section's heading starts
+// in this build's rendering of the document, the section's text there, and the sum and version the
+// Keep recorded (decision_keeps.text_sha256 and changed_version), with that version's renderer
+// version stamp (nil for none, and for a version the document no longer has).
 //
 // kept for one release: decisions-step
 type keptElsewhere struct {

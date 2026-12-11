@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -234,7 +233,7 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 			"```\n  code\n```\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			content := blockTextContent(row.whole, row.kind == document, row.prefix, docs.RenderingRead{})
+			content := blockTextContent(row.whole, row.kind == document, row.prefix, pmdoc.RenderingRead{})
 			if content != row.want {
 				t.Fatalf("blockTextContent(%q, document=%t, %q) = %q, want %q", row.whole, row.kind == document, row.prefix, content, row.want)
 			}

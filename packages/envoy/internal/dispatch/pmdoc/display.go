@@ -65,6 +65,55 @@ func DisplayRenderingGrammar(math bool) DisplayGrammar {
 	return DisplayGrammar{math: math, keepMathCode: math}
 }
 
+// RenderingRead is how a text is read back. Rendered is whether the text is a rendering, a server
+// render's or a stored row's, rather than request input, the zero value. Math is the grammar that
+// rendering was written in, a stored row's being its stamp's (StampReadsMath), and is read only
+// where Rendered is set: request input is read in this build's input grammar.
+type RenderingRead struct {
+	Rendered, Math bool
+}
+
+// Parse reads markdown as a whole text: a rendering in its own grammar (ParseRendered of Math)
+// where Rendered, else request input as a read-back reads it, in this build's input grammar
+// (ParseRendering).
+func (read RenderingRead) Parse(markdown string) (*Node, error) {
+	if read.Rendered {
+		return ParseRendered(markdown, read.Math)
+	}
+	return ParseRendering(markdown)
+}
+
+// ParseFragment reads markdown as a fragment a write puts into a document, its tables padded on
+// budget, the write's: a rendering in its own grammar where Rendered, holding an element this
+// build cannot create only where held holds one (ParseRenderedFragment of Math), else request
+// input as an upload reads it, in this build's input grammar and holding no such element
+// (ParseFragment).
+func (read RenderingRead) ParseFragment(markdown string, budget *WriteBudget, held *Node) (*Node, error) {
+	if read.Rendered {
+		return ParseRenderedFragment(markdown, read.Math, budget, held)
+	}
+	return ParseFragment(markdown, false, budget)
+}
+
+// ReadsMath reports whether this read uses the math grammar: the rendering's grammar (Math) where
+// Rendered, else this build's input grammar (WritesMath(nil)).
+func (read RenderingRead) ReadsMath() bool {
+	if read.Rendered {
+		return read.Math
+	}
+	return WritesMath(nil)
+}
+
+// Grammar is the grammar this read draws a display tree in: the rendering's own
+// (DisplayRenderingGrammar of Math) where Rendered, else that of text with no stamp
+// (DisplayGrammarNow).
+func (read RenderingRead) Grammar() DisplayGrammar {
+	if read.Rendered {
+		return DisplayRenderingGrammar(read.Math)
+	}
+	return DisplayGrammarNow()
+}
+
 // fenceFormula reports whether g reads a math-language code fence as a formula.
 func (g DisplayGrammar) fenceFormula() bool {
 	return g.math && !g.keepMathCode

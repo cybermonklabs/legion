@@ -725,17 +725,21 @@ func TestMathStoredOrderReadsEachVersionInItsGrammar(t *testing.T) {
 	}
 }
 
-// A Keep of a decisions section matches the section by its sum only where the version it names is
-// of the grammar the section is written in now; otherwise the conversion reads that version by its
-// stamp. Formula y replaced with the same bytes as text leaves the Keep unmatched on every pair of
-// builds, so the decision holds alice's kept_by and no kept_text_sum, and waits for review. Text
-// spelled in either grammar keeps matching, and the decision holds a kept_text_sum.
+// A Keep of a decisions section matches the section by its sum where the version it names and the
+// section as it is written now read its text alike: they are of one grammar, or the text holds no
+// `$` (pmdoc.ReadsApart); otherwise the conversion reads that version by its stamp. Formula y
+// replaced with the same bytes as text leaves the Keep unmatched on every pair of builds, so the
+// decision holds alice's kept_by and no kept_text_sum, and waits for review. Text spelled in either
+// grammar keeps matching, and the decision holds a kept_text_sum, as it does for a section that
+// holds no `$` and calls a footnote, which a read by the version's stamp leaves unmatched
+// (pmdoc.FragmentReadsAs).
 func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	alice := model.Actor{Kind: "user", ID: "alice"}
+	// sectionHolding puts content in the paragraph after the section's heading.
 	sectionHolding := func(content func() []*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
 		return func(tree *pmdoc.Node) *pmdoc.Node {
-			tree.Children[len(tree.Children)-1].Children = content()
+			tree.Children[2].Children = content()
 			return tree
 		}
 	}
@@ -746,9 +750,13 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 		name           string
 		kept, now      func() []*pmdoc.Node
 		keptMath, sums bool
+		// after is the markdown the section holds after that paragraph.
+		after string
 	}{
-		{"formula y replaced with the same bytes as text", inlineFormula, textRun("Pay $y$ now."), true, false},
-		{"literal dollars in either grammar's spelling", textRun("Pay $x$ now."), nil, false, true},
+		{"formula y replaced with the same bytes as text", inlineFormula, textRun("Pay $y$ now."), true, false, ""},
+		{"literal dollars in either grammar's spelling", textRun("Pay $x$ now."), nil, false, true, ""},
+		{"a dollar-free section that calls a footnote", textRun("Pay now."), nil, false, true,
+			"\nSee the memo.[^1]\n\n[^1]: The memo prices the rollout.\n"},
 	} {
 		for _, writer := range mathBuilds {
 			for _, reader := range mathBuilds {
@@ -756,7 +764,7 @@ func TestMathDecisionKeepReadsTheKeptVersionInItsGrammar(t *testing.T) {
 					ctx := context.Background()
 					issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 					decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
-						"# Decisions\n\n## The rollout is priced\n\nPlaceholder.\n")
+						"# Decisions\n\n## The rollout is priced\n\nPlaceholder.\n"+row.after)
 					sections := decisionSectionsOf(liveTree(t, issue.service, decisions))
 					if len(sections) != 1 {
 						t.Fatalf("the decisions document's sections are %+v, want one", sections)

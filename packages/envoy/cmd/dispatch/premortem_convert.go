@@ -66,7 +66,8 @@ the check, with --dry-run as without it, and the document stays unretired.
 Exit 0 when it converted, ran dry, or found the document converted already, printing the report; 1
 when it refused (the map file, or a document that is none, no pre-mortem, or retired by anything
 but a conversion), naming why and writing nothing; 2 when it could not run (a flag it does not
-take, no DATABASE_URL, a database it could not reach, a write that failed).
+take, no DATABASE_URL, a database it could not reach, a write that failed, a panic of pmdoc,
+Dispatch's markdown reader and writer).
 `
 
 // premortemConvert is `envoy-dispatch premortem-convert`, the command that runs the pre-mortem

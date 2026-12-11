@@ -660,7 +660,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 // docs.AskBlockEdit.QuestionMarkdown); every other edit's question is plain text. QuestionRead is
 // how such a markdown question is read: as a rendering in the grammar of the block's question the
 // rewrite rewrote, where the record read that question as a render wrote it
-// (reviewer.Text.BodyRendered, docs.AskBlockEdit.QuestionRead), else as request input, the zero
+// (reviewer.Text.BodyRead, docs.AskBlockEdit.QuestionRead), else as request input, the zero
 // read.
 type askWording struct {
 	Question         *string
@@ -668,7 +668,7 @@ type askWording struct {
 	Multiple         *bool
 	Urgency          *string
 	QuestionMarkdown bool
-	QuestionRead     docs.RenderingRead
+	QuestionRead     pmdoc.RenderingRead
 }
 
 // applyTo is ask with the wording's named fields in place of its own.

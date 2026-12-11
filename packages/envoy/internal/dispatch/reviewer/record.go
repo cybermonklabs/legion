@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,14 +44,12 @@ type Text struct {
 	// Body is an ask's or a decision block's question, a comment's or a message's body, an
 	// issue's spec, and a document's Markdown.
 	Body string `json:"body"`
-	// BodyRendered is whether Body is a server rendering rather than text as its writer wrote
-	// it: a decision block's question as its document holds it, rendered again from the version
-	// the record reads (blockQuestion). BodyMath is the grammar that render wrote
-	// (docs.AskBlockQuestionMarkdown), which need not be that version's grammar, and a reader of
-	// Body reads it in that grammar. Both are false for every other Body, which is read in the
-	// input grammar. No wire shape and no model reply carries them.
-	BodyRendered bool `json:"-"`
-	BodyMath     bool `json:"-"`
+	// BodyRead is how Body is read back (pmdoc.RenderingRead): a decision block's question as
+	// its document holds it, rendered again from the version the record reads (blockQuestion),
+	// is a rendering in the grammar that render wrote (docs.AskBlockQuestionMarkdown), which need
+	// not be that version's grammar; every other Body is request input, the zero value. No wire
+	// shape and no model reply carries it.
+	BodyRead pmdoc.RenderingRead `json:"-"`
 	// Options are an ask's or a decision block's options, and Multiple is whether its reader may
 	// choose more than one.
 	Options  []model.AskOption `json:"options,omitempty"`
@@ -493,8 +492,8 @@ const versionAt = `left join lateral (
 // holds it (docs.AskBlockQuestionMarkdown): with the pictures, the links and the marks the ask's
 // row leaves out, so every rule of what a rewrite keeps weighs them (Preserve) and the rewrite
 // writes them back (the server's rewriteDecisionBlock), and with the grammar its render wrote
-// (Text.BodyRendered, Text.BodyMath), which a Define reads it in and a rewrite of it is written
-// back in. It leaves every other kind's text as it is, and keeps the ask row's wording when the
+// (Text.BodyRead), which a Define reads it in and a rewrite of it is written back in. It leaves
+// every other kind's text as it is, and keeps the ask row's wording when the
 // version read does not hold the block or cannot be read as a document.
 func blockQuestion(text *Text, markdown, blockID string, stamp *int) {
 	if text.Kind != KindDecisionBlock || blockID == "" {
@@ -504,7 +503,7 @@ func blockQuestion(text *Text, markdown, blockID string, stamp *int) {
 	if err != nil {
 		return
 	}
-	text.Body, text.BodyRendered, text.BodyMath = question, true, math
+	text.Body, text.BodyRead = question, pmdoc.RenderingRead{Rendered: true, Math: math}
 }
 
 // readDocument is the document id at at, and its owner.
