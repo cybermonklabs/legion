@@ -30,12 +30,10 @@ import (
 // fails the room on every reload, and the document is never stamped.
 func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	// Not parallel: run alone with no race detector it peaked at 1,948,600 KiB resident (a gVisor
-	// pod), and beside the package's other tests it would add that heap to theirs. It added 891 MiB
-	// of live heap in the pod without -race.
+	// pod), and beside the package's other tests it would add that heap to theirs.
 	service, artifactID := newTestService(t)
 	// The settlement runs below, once, on the test's own goroutine.
 	service.settle = stagedAhead
-	// Keep the room resident through the live check, even if the version write is slow.
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
@@ -67,7 +65,7 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 		t.Fatalf("the settlement wrote %d versions, want 1", after-before)
 	}
 	if service.srv.GetDoc(artifactID) == nil {
-		t.Fatal("the settled room is no longer resident")
+		t.Fatal("the settled room is not resident, so its blocks would be read from the store")
 	}
 	if stamped, err := service.Blocks(ctx, artifactID); err != nil || len(stamped) != blocks+1 {
 		t.Fatalf("the settled document has %d blocks with ids (%v), want %d", len(stamped), err, blocks+1)
@@ -75,20 +73,18 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	persist := NewPgVersioned(service.store)
 	head, err := persist.Head(ctx, artifactID)
 	if err != nil {
-		t.Fatalf("read the head after settlement: %v", err)
+		t.Fatalf("read the settled document's head: %v", err)
 	}
-	// Release the live copy before decoding the durable one. Closing the room must not
-	// supply a stamp that the settlement failed to store.
+	// Eviction must not supply a stamp the settlement failed to persist.
 	if err := service.Evict(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("evict the settled room: %v", err)
 	}
-	// LoadDocument uses the fold's decoded read-back instead of decoding it again.
 	stored, err := persist.LoadDocument(ctx, artifactID)
 	if err != nil {
-		t.Fatalf("load and decode the stored history: %v", err)
+		t.Fatalf("load the stored history: %v", err)
 	}
-	if stored.Stamp.Version != int64(head) {
-		t.Fatalf("eviction moved the stored head from %d to %d", head, stored.Stamp.Version)
+	if got := stored.Stamp.Version; got != int64(head) {
+		t.Fatalf("eviction moved the stored head from %d to %d", head, got)
 	}
 	tree, err := treeOf(stored.Doc)
 	if err != nil {

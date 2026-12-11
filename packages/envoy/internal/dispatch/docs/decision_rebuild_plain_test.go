@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -36,6 +35,12 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		commentID = "00000000-0000-4000-8000-000000000049"
 		paragraph = "Each reading stays in the database."
 		other     = "We write no file beside the database."
+
+		// A paragraph weighs 4 elements (its block's 3 and its line of text), so a version stays
+		// below pmdoc.MaxDocumentElements. Each Update walks the fragment's deleted items, so fewer,
+		// larger versions build the same near-cap history with fewer walks.
+		historyParagraphs    = 12288
+		conversionParagraphs = 256
 	)
 	issue := newRestoreIssue(t, nil, seed+"\nThe first saved version keeps this sentence.\n")
 	issue.replaceAsPerson(issue.spec, seed)
@@ -95,22 +100,35 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		}
 		return count
 	}
-	version := func(index int) string {
-		return seed + "\n" + strings.Repeat(string(rune('a'+index%26))+"\n\n", 4096)
+	version := func(index, paragraphs int) string {
+		return seed + "\n" + strings.Repeat(string(rune('a'+index%26))+"\n\n", paragraphs)
 	}
 	const margin = 256 // Room for the original seed, the final short version and the comment.
-	write(version(0))
+	write(version(0, historyParagraphs))
 	first := items()
-	write(version(1))
-	added := items() - first
+	write(version(1, historyParagraphs))
+	second := items()
+	if second <= first || (second-first)%historyParagraphs != 0 {
+		t.Fatalf("the first two history versions hold %d and %d added items, want positive whole-item growth per paragraph", first, second)
+	}
+	added := second - first
+	itemsPerParagraph := added / historyParagraphs
 	versions := 1 + int((maxUpdateItems-margin-first)/added)
 	for index := 2; index < versions; index++ {
-		write(version(index))
+		write(version(index, historyParagraphs))
 	}
-	if count := items(); count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
+	count := items()
+	if count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
 		t.Fatalf("%d versions left %d added items, %d each, want less than one version below %d", versions, count, added, maxUpdateItems-margin)
 	}
+	// Replacing only a partial version's paragraphs adds the same items per paragraph as the
+	// full replacements above. Fill the coarse remainder, keeping room for the seed and comment.
+	partialParagraphs := int((maxUpdateItems - margin - count) / itemsPerParagraph)
+	write(version(versions, partialParagraphs))
 	write(seed)
+	if count := items(); count > maxUpdateItems-margin || count+itemsPerParagraph <= maxUpdateItems-margin {
+		t.Fatalf("the history after %d full versions and %d partial paragraphs holds %d added items, want within one paragraph's %d items below %d", versions, partialParagraphs, count, itemsPerParagraph, maxUpdateItems-margin)
+	}
 	writer, tree, fragment = nil, nil, nil
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -118,27 +136,21 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	if err != nil {
 		t.Fatalf("encode the spec's comment anchor: %v", err)
 	}
-	// The comment's mark, its row and its margin record are one transaction, so the margin record
-	// takes the fork and the rendering the mark left (applyMargin, reuseRendering) rather than
-	// reading and rendering the million-item history a second time. Its anchor names version 2,
-	// the spec's newest saved version: the transaction saves no version.
+	// Share one cold fork for the mark, SQL row and margin record, as a comment request does.
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		if _, err := service.MarkQuote(ctx, issue.spec, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
-			return fmt.Errorf("mark the spec's comment anchor: %w", err)
+			return err
 		}
 		tx, _ := txFromContext(ctx)
 		if _, err := tx.Exec(ctx, `
 			insert into comments (id, issue_key, author, body, anchor)
 			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
 		`, commentID, anchor); err != nil {
-			return fmt.Errorf("create the spec's anchored comment: %w", err)
+			return err
 		}
-		if err := service.ProjectMark(ctx, issue.spec, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice); err != nil {
-			return fmt.Errorf("write the spec's comment margin record: %w", err)
-		}
-		return nil
+		return service.ProjectMark(ctx, issue.spec, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice)
 	}); err != nil {
-		t.Fatalf("anchor the spec's comment: %v", err)
+		t.Fatalf("write the spec's comment anchor, row and margin record: %v", err)
 	}
 
 	// A successful load is not enough: establish that the current whole state is decodable too.
@@ -146,6 +158,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	loaded = loadDocument(t, versioned, issue.spec)
 	if refusal := refuseUndecodable(loaded.Doc); refusal != nil {
 		t.Fatalf("the spec's history is refused before the decisions step writes anything: %v", refusal)
+	}
+	if count := loaded.Doc.StructCount(); count < maxUpdateItems-margin || count >= maxUpdateItems {
+		t.Fatalf("the loadable spec holds %d items, want at least %d and strictly below the unchanged decode cap of %d", count, maxUpdateItems-margin, maxUpdateItems)
 	}
 	before, err := treeOf(loaded.Doc)
 	if err != nil {
@@ -158,9 +173,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	marginBefore := loaded.Doc.GetMap(marksMapName).Entries()
 	before, loaded = nil, LoadedDocument{}
 
-	// Twice a history version's paragraphs makes this write pass the cap whatever remainder
-	// the history left below it, just as TestAnUploadPastTheDecodeCapRebuildsTheDocument does.
-	body := strings.Repeat(paragraph+"\n\n", 8192)
+	// The partial history version leaves at most margin items below the cap. This smaller live
+	// body must still cross it: the ordinary writer below asserts its actual result is refused.
+	body := strings.Repeat(paragraph+"\n\n", conversionParagraphs)
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"## Keep each reading\n\n"+body+"## Keep files out\n\n"+other+"\n")
 	drainBlockIndex(t, service, "the complete decisions document before conversion")
@@ -255,8 +270,8 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	issue.requireRetiredAndOwedNothing(decisions)
 	markdown := issue.latest(issue.spec)
-	if count := strings.Count(markdown, paragraph); count != 8192 || !strings.Contains(markdown, other) {
-		t.Fatalf("the spec's newest version holds %d of 8192 reading paragraphs and the other decision %v, want every section's words", count, strings.Contains(markdown, other))
+	if count := strings.Count(markdown, paragraph); count != conversionParagraphs || !strings.Contains(markdown, other) {
+		t.Fatalf("the spec's newest version holds %d of %d reading paragraphs and the other decision %v, want every section's words", count, conversionParagraphs, strings.Contains(markdown, other))
 	}
 	if after := versionsOf(issue.spec); len(after) != len(saved)+1 {
 		t.Fatalf("the spec now has %d saved versions, want its %d earlier versions and the conversion's", len(after), len(saved))
