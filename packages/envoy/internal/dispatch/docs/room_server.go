@@ -21,7 +21,7 @@ import (
 // commit's update to the room's persistence inside the commit. Were the room's persistence worker
 // retired under the commit, the update would go to ygo's stranded persistence on the repair's own
 // goroutine, which waits for the worker to exit and then queues behind every other stranded write
-// into the same document, and neither wait could end (LEGION-498): a failed room's worker compacts
+// into the same document, and neither wait could end: a failed room's worker compacts
 // under the document's lock before it exits, while the settlement holding the lock waits for that
 // exit; a second writer's stranded write, waiting for the repair's suppression slot or for the
 // lock to append, holds the repair's write behind it. With the close waiting for the commit, the
@@ -31,7 +31,7 @@ import (
 //
 // ygo closes no room a caller is inside - a Server.Apply, a relay Inject, or a browser's join
 // before its peer registers - and answers websocket.ErrRoomInUse instead (sjawhar/ygo
-// v1.55.1-sami.2, reearth/ygo#342). So a close from outside the room waits for those callers to
+// v1.55.1-sami.2). So a close from outside the room waits for those callers to
 // leave (closeWhenFree), and the one close the service makes from inside its own Apply on the
 // room (closeInstance) is ygo's CloseRoomWithin.
 type roomServer struct {
@@ -43,6 +43,9 @@ type roomServer struct {
 	// afterClose runs after every close of a room the service makes that closed it, still holding
 	// the room's close gate (the test hooks' close count). It must not block. Nil runs nothing.
 	afterClose func(room string)
+	// awaitingCloseGate observes closeWhenFree finding its room's close gate contended.
+	// Nil outside tests; the callback must not block or change gate ownership.
+	awaitingCloseGate func(room string)
 	// gatesMu guards gates and every gate's holders.
 	gatesMu sync.Mutex
 	// gates holds a room's closeGate only while a close or a repair holds it or waits for it: the
@@ -110,7 +113,12 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 	defer r.releaseGate(room, gate)
 	var wait time.Duration
 	for {
-		gate.Lock()
+		if !gate.TryLock() {
+			if r.awaitingCloseGate != nil {
+				r.awaitingCloseGate(room)
+			}
+			gate.Lock()
+		}
 		if err := ctx.Err(); err != nil {
 			gate.Unlock()
 			return err
