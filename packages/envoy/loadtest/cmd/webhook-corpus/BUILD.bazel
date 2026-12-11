@@ -10,7 +10,10 @@ go_library(
         "mix.go",
         "mixbuild.go",
         "scan.go",
+        "slack.go",
+        "upstream.go",
     ],
+    embedsrcs = ["schemas/upstream.txt"],
     importpath = "github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus",
     visibility = ["//visibility:private"],
     deps = [
@@ -32,6 +35,7 @@ go_test(
         "derived_test.go",
         "inputs_test.go",
         "mixbuild_test.go",
+        "slack_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/intake/receiver:files_testdata_slack_any",  # keep
@@ -39,8 +43,5 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
     ],
     embed = [":webhook-corpus_lib"],
-    deps = [
-        "//packages/envoy/internal/verify",
-        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
-    ],
+    deps = ["//packages/envoy/internal/verify"],
 )
