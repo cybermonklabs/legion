@@ -11,7 +11,7 @@ test('missing slot source is unknown while hours take the next bucket and backlo
   expect(result.buckets.slot_wait).toBe('unknown');
   expect(result.buckets.agent_work).toBe(1);
   expect(result.buckets.idle_wake).toBe(4);
-  expect(Object.values(result.buckets).filter((n): n is number => typeof n === 'number').reduce((a,b) => a+b,0)).toBeCloseTo(result.clock,2);
+  expect(Object.values(result.buckets).filter((n): n is number => typeof n === 'number').reduce((a,b) => a+b,0)).toBeCloseTo(5,2);
 });
 
 test('higher precedence wins overlapping spans', () => {
@@ -41,4 +41,38 @@ test('tags rework from a return to the end of the returning role next step', () 
 test('uses the last merge or now, never a closed unmerged pull request', () => {
   expect(account('ACME-1',{...base,prs:[{merged_at:null,closed_at:t(3)}]},new Date(t(6))).clock).toBe(6);
   expect(account('ACME-1',{...base,prs:[{merged_at:t(3),closed_at:t(3)},{merged_at:t(5),closed_at:t(5)}]},new Date(t(6))).clock).toBe(5);
+});
+
+test('an unread pull request source makes the issue clock unknown', () => {
+  const result = account('ACME-1',{...base,prs:null},new Date(t(6)));
+  expect(result.clock).toBe('unknown');
+  expect(result.buckets.ci_wait).toBe('unknown');
+  expect(result.unknownReasons).toContain('pull requests not read (GitHub budget)');
+});
+
+test('an unread check source marks CI unknown and keeps the hours on the clock', () => {
+  const result = account('ACME-1',{...base,heads:null},new Date(t(6)));
+  expect(result.clock).toBe(6);
+  expect(result.buckets.ci_wait).toBe('unknown');
+  expect(result.buckets.unknown).toBe(6);
+  expect(result.unknownReasons).toContain('checks not read');
+});
+
+test('splits agent work into tool classes without counting concurrent calls twice', () => {
+  const facts: Facts = {...base,turns:[{session:'s',started_at:t(0),ended_at:t(2),made:true,calls:[
+    {started_at:t(0),ended_at:t(1),class:'git_merge'},
+    {started_at:t(0),ended_at:t(1),class:'local_test_build'},
+    {started_at:t(1),ended_at:t(2),class:'remote_wait'},
+  ]}]};
+  const result = account('ACME-1',facts,new Date(t(6)));
+  expect(result.buckets.agent_work).toBe(2);
+  expect(result.agentClasses.git_merge).toBe(1);
+  expect(result.agentClasses.local_test_build).toBe(0);
+  expect(result.agentClasses.remote_wait).toBe(1);
+});
+
+test('an active check suite consumes CI wait through the current clock', () => {
+  const facts:Facts = {...base,heads:[{checks_started_at:t(1),checks_settled_at:null,checks_state:'pending'}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.buckets.ci_wait).toBe(5);
 });

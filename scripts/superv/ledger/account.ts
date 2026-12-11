@@ -1,28 +1,38 @@
+import type { ToolClass } from './toolclass';
+
 export type Bucket = 'slot_wait' | 'ci_wait' | 'idle_wake' | 'agent_work' | 'person_wait' | 'handoff_wait' | 'unknown';
 export interface Facts {
   steps: {id:string; role:string; session:string; started_at:string; ended_at:string | null; returned_to:number | null; result:string | null}[];
   statuses: {status:string;from:string;to:string | null}[];
-  turns: {session:string;started_at:string;ended_at:string;made:boolean}[];
+  turns: {session:string;started_at:string;ended_at:string;made:boolean;calls?:{started_at:string;ended_at:string;class:ToolClass}[]}[];
   sessions: {id:string;title:string | null}[];
-  heads: {checks_started_at:string | null;checks_settled_at:string | null}[];
+  heads: {checks_started_at:string | null;checks_settled_at:string | null;checks_state?:'pending' | 'complete' | 'unknown' | 'none'}[] | null;
   asks: {opened_at:string;answered_at:string | null}[];
   slots: {from:string;to:string | null}[] | null;
-  prs: {merged_at:string | null;closed_at:string | null}[];
+  prs: {merged_at:string | null;closed_at:string | null}[] | null;
 }
 interface Span {from:number;to:number;bucket:Bucket}
 const millis = (value: string) => Date.parse(value.includes('T') ? value : value.replace(' ','T')+'Z');
 
 export function account(issue: string, facts: Facts, now: Date) {
   const buckets: Record<Bucket,number | 'unknown'> = {slot_wait:0,ci_wait:0,idle_wake:0,agent_work:0,person_wait:0,handoff_wait:0,unknown:0};
+  const agentClasses: Record<ToolClass,number | 'unknown'> = {local_test_build:0,remote_wait:0,credential_wait:0,git_merge:0,other:0};
   const unknownReasons: string[] = [];
   if (facts.slots === null) { buckets.slot_wait = 'unknown'; unknownReasons.push('no slot source'); }
+  if (facts.heads === null) { buckets.ci_wait = 'unknown'; unknownReasons.push('checks not read'); }
+  if (facts.prs === null) {
+    for (const key of Object.keys(buckets) as Bucket[]) buckets[key] = 'unknown';
+    for (const key of Object.keys(agentClasses) as ToolClass[]) agentClasses[key] = 'unknown';
+    return {buckets,agentClasses,rework:0,reworkCauses:[],clock:'unknown' as const,unknownReasons:[...unknownReasons,'pull requests not read (GitHub budget)']};
+  }
   const sorted = [...facts.steps].sort((a,b) => millis(a.started_at)-millis(b.started_at));
   const first = sorted.find(step => step.role === 'implementer');
-  if (!first) return {buckets,rework:0,reworkCauses:[],clock:0,unknownReasons:[...unknownReasons,'no implementer step']};
+  if (!first) return {buckets,agentClasses,rework:0,reworkCauses:[],clock:0,unknownReasons:[...unknownReasons,'no implementer step']};
   const start = millis(first.started_at);
   const merged = facts.prs.flatMap(pr => pr.merged_at ? [millis(pr.merged_at)] : []);
-  const end = Math.min(now.getTime(),merged.length ? Math.max(...merged) : now.getTime());
+  const end = Math.max(start,Math.min(now.getTime(),merged.length ? Math.max(...merged) : now.getTime()));
   const spans: Span[] = [];
+  const classSpans: {from:number;to:number;class:ToolClass}[] = [];
   const push = (bucket: Bucket, from: string | null, to: string | null) => {
     if (!from) return;
     const a = Math.max(start,millis(from));
@@ -30,7 +40,7 @@ export function account(issue: string, facts: Facts, now: Date) {
     if (Number.isFinite(a) && Number.isFinite(b) && b > a) spans.push({from:a,to:b,bucket});
   };
   for (const slot of facts.slots ?? []) push('slot_wait',slot.from,slot.to);
-  for (const head of facts.heads) if (head.checks_started_at && head.checks_settled_at) push('ci_wait',head.checks_started_at,head.checks_settled_at);
+  for (const head of facts.heads ?? []) if (head.checks_started_at && (head.checks_settled_at || head.checks_state === 'pending')) push('ci_wait',head.checks_started_at,head.checks_settled_at);
   for (const ask of facts.asks) push('person_wait',ask.opened_at,ask.answered_at);
   for (let index=0;index<sorted.length;index++) {
     const step = sorted[index];
@@ -44,6 +54,11 @@ export function account(issue: string, facts: Facts, now: Date) {
         if (idle) push('idle_wake',idle,turn.started_at);
         idle = null;
         push('agent_work',turn.started_at,turn.ended_at);
+        for (const call of turn.calls ?? []) {
+          const from = Math.max(start,stepStart,millis(turn.started_at),millis(call.started_at));
+          const to = Math.min(end,stepEnd,millis(turn.ended_at),millis(call.ended_at));
+          if (to > from) classSpans.push({from,to,class:call.class});
+        }
       } else if (!idle) idle = turn.started_at;
     }
     if (idle) push('idle_wake',idle,new Date(stepEnd).toISOString());
@@ -59,7 +74,7 @@ export function account(issue: string, facts: Facts, now: Date) {
   }
   const off = facts.statuses.filter(status => status.status === 'backlog' || status.status === 'icebox').map(status => ({from:millis(status.from),to:status.to ? millis(status.to) : end}));
   const bounds = new Set<number>([start,end]);
-  for (const span of [...spans,...off,...reworkSpans]) { bounds.add(Math.max(start,Math.min(end,span.from))); bounds.add(Math.max(start,Math.min(end,span.to))); }
+  for (const span of [...spans,...off,...reworkSpans,...classSpans]) { bounds.add(Math.max(start,Math.min(end,span.from))); bounds.add(Math.max(start,Math.min(end,span.to))); }
   const points = [...bounds].sort((a,b) => a-b);
   const precedence: Bucket[] = ['slot_wait','ci_wait','idle_wake','agent_work','person_wait','handoff_wait','unknown'];
   let clock = 0;
@@ -73,9 +88,15 @@ export function account(issue: string, facts: Facts, now: Date) {
     const bucket = precedence.find(name => spans.some(span => span.bucket === name && span.from <= from && span.to >= to)) ?? 'unknown';
     const old = buckets[bucket];
     if (typeof old === 'number') buckets[bucket] = old+hours;
+    if (bucket === 'agent_work') {
+      const active = classSpans.filter(span => span.from <= from && span.to >= to).sort((a,b) => a.from-b.from);
+      const kind = active[0]?.class ?? 'other';
+      const total = agentClasses[kind];
+      if (typeof total === 'number') agentClasses[kind] = total+hours;
+    }
     const matching = reworkSpans.filter(span => span.from <= from && span.to >= to);
     if (matching.length) { rework += hours; for (const item of matching) causes.add(item.cause); }
   }
   if ((buckets.unknown as number) > 0) unknownReasons.push('no source covers these hours');
-  return {buckets,rework,reworkCauses:[...causes],clock,unknownReasons};
+  return {buckets,agentClasses,rework,reworkCauses:[...causes],clock,unknownReasons};
 }
