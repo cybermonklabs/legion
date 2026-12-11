@@ -70,13 +70,8 @@ func TestBootDiagnosticsHeldSinkDoesNotBlockTLSOrCapture(t *testing.T) {
 		}
 		result <- err
 	}()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("the held diagnostic sink blocked a healthy TLS call")
+	if err := testwait.Receive(t, "the healthy TLS call's result", result); err != nil {
+		t.Fatalf("the healthy TLS call did not answer HTTP 200 within its 5 s request deadline beside the held diagnostic sink: %v", err)
 	}
 	if sink.calls.Load() != 0 {
 		t.Fatal("a network callback invoked the diagnostic sink")

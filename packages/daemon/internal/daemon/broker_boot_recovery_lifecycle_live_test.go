@@ -39,15 +39,12 @@ func (r *bootRun) startDiagnostics() {
 	})
 }
 
-// Existing timeline/control defers cancel their registrar contexts. This cleanup also covers
-// early test exits: it joins all Keep calls, then each keeper's stop waits for its last
+// Existing timeline/control defers cancel their registrar contexts, and the test body's defers
+// stop the offered load and end the roles' context before any cleanup runs. This cleanup also
+// covers early test exits: it joins all Keep calls, then each keeper's stop waits for its last
 // write and prevents later timers from starting another. Role Run and offered load are joined
 // before Dispatch or any sidecar stops. No quiet interval stands in for producer ownership.
 func (r *bootRun) stopDiagnosticRoots() {
-	r.stopLoad()
-	if r.endRoles != nil {
-		r.endRoles()
-	}
 	r.keepRuns.Wait()
 	r.mu.Lock()
 	keepers := append([]*bootKeeper(nil), r.keepers...)
