@@ -14,27 +14,48 @@ import (
 // LiveRead scopes the setting to the read with a savepoint so no other statement retains it.
 const LiveReadPageCost = "1.1"
 
+type plannerScope struct {
+	open, set, rollback, release, name string
+}
+
 // LiveRead confines the planner cost to the read and restores the caller's transaction setting.
 func LiveRead[T any](ctx context.Context, tx pgx.Tx, read func() (T, error)) (T, error) {
+	return scopedRead(ctx, tx, plannerScope{
+		open: "savepoint claims_live_read", set: "set local random_page_cost = " + LiveReadPageCost,
+		rollback: "rollback to savepoint claims_live_read", release: "release savepoint claims_live_read",
+		name: "random_page_cost",
+	}, read)
+}
+
+// CustomPlanRead confines force_custom_plan to the read and restores the caller's transaction setting.
+func CustomPlanRead[T any](ctx context.Context, tx pgx.Tx, read func() (T, error)) (T, error) {
+	return scopedRead(ctx, tx, plannerScope{
+		open: "savepoint claims_custom_plan", set: "set local plan_cache_mode = force_custom_plan",
+		rollback: "rollback to savepoint claims_custom_plan", release: "release savepoint claims_custom_plan",
+		name: "plan_cache_mode",
+	}, read)
+}
+
+func scopedRead[T any](ctx context.Context, tx pgx.Tx, scope plannerScope, read func() (T, error)) (T, error) {
 	var zero T
-	if _, err := tx.Exec(ctx, "savepoint claims_live_read"); err != nil {
-		return zero, fmt.Errorf("read claims: open the savepoint of random_page_cost: %w", err)
+	if _, err := tx.Exec(ctx, scope.open); err != nil {
+		return zero, fmt.Errorf("read claims: open the savepoint of %s: %w", scope.name, err)
 	}
 	var value T
-	_, err := tx.Exec(ctx, "set local random_page_cost = "+LiveReadPageCost)
+	_, err := tx.Exec(ctx, scope.set)
 	if err != nil {
-		err = fmt.Errorf("read claims: set random_page_cost: %w", err)
+		err = fmt.Errorf("read claims: set %s: %w", scope.name, err)
 	} else {
 		value, err = read()
 	}
-	if _, undone := tx.Exec(ctx, "rollback to savepoint claims_live_read"); undone != nil {
+	if _, undone := tx.Exec(ctx, scope.rollback); undone != nil {
 		if err != nil {
 			return value, err
 		}
-		return zero, fmt.Errorf("read claims: roll back the savepoint of random_page_cost: %w", undone)
+		return zero, fmt.Errorf("read claims: roll back the savepoint of %s: %w", scope.name, undone)
 	}
-	if _, released := tx.Exec(ctx, "release savepoint claims_live_read"); released != nil && err == nil {
-		return zero, fmt.Errorf("read claims: release the savepoint of random_page_cost: %w", released)
+	if _, released := tx.Exec(ctx, scope.release); released != nil && err == nil {
+		return zero, fmt.Errorf("read claims: release the savepoint of %s: %w", scope.name, released)
 	}
 	return value, err
 }

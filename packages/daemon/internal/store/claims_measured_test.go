@@ -464,8 +464,8 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 	}
 }
 
-// requireThroughClaimsLive fails t unless each plan form of statement, the live read key sent on
-// the first seed, reads claims through its live index and scans no claim sequentially.
+// requireThroughClaimsLive holds each live arm to its index. RecentClaimIssues may also scan claims
+// in its retired arm when the recent set is large; the small-set test holds that arm to its indexes.
 func requireThroughClaimsLive(t *testing.T, key string, statement *pgplan.Statement) {
 	t.Helper()
 	for _, measured := range statement.Measured {
@@ -478,6 +478,11 @@ func requireThroughClaimsLive(t *testing.T, key string, statement *pgplan.Statem
 		})
 		if key == "internal/record Postgres.RecentClaimIssues 1" {
 			t.Logf("%s, %s plan at the caller's page cost:\n%s", key, measured.Form, pgplan.Outline(t, measured.Plan))
+			if !throughLive {
+				t.Errorf("%s, %s plan does not read live claims through %s:\n%s",
+					key, measured.Form, index, pgplan.Outline(t, measured.Plan))
+			}
+			continue
 		}
 		if sequential := pgplan.SeqScans(t, measured.Plan, "claims"); !throughLive || len(sequential) > 0 {
 			t.Errorf("%s, %s plan on the first seed: reads claims through %s %t and scans claims sequentially %d times:\n%s",
@@ -540,7 +545,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	ctx := context.Background()
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
-	migrateThrough(t, seeding, shownClaimsVersion)
+	migrateThrough(t, seeding, retiredRecencyVersion)
 	vacuumMeasuredClaims(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
 			count(distinct (ctid::text::point)[0]), count(distinct (ctid::text::point)[0]) filter (where not retired),
@@ -648,7 +653,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	migrateThrough(t, migrating, shownClaimsVersion)
+	migrateThrough(t, migrating, retiredRecencyVersion)
 	took := time.Since(began)
 	vacuumMeasuredClaims(t, migrating)
 	migratedPages := claimsPages(t, migrating)
@@ -857,9 +862,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			if !explicit {
 				args = sent[0].Args[:min(parameters(mainTexts[0]), len(sent[0].Args))]
 			}
-			if pair.now == "internal/record Postgres.RecentClaimIssues 1" {
-				args = []any{sent[0].Args[1], sent[0].Args[3], sent[0].Args[4], sent[0].Args[5]}
-			}
 			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
 				rows, err := tx.Query(ctx, mainTexts[0], args...)
 				if err != nil {
@@ -926,6 +928,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	commit := os.Getenv("LEGION_CLAIMS_MEASURE_COMMIT")
 	fmt.Fprintf(&table, "Measured at commit %s, %s, on PostgreSQL with %d claims, %d of them live; the migration took %s; the migration adds %d pages to claims (%d → %d).\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond), growth, mainPages, migratedPages)
+	table.WriteString("The recent-issues read executes only its custom plan; its generic row is a counterfactual comparison.\n\n")
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range rows {
@@ -974,11 +977,49 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}
 	}()
 
+	table.WriteString("\nThe retired-timestamp trigger's server time over 100 individually rolled-back updates of each claim state, measured with EXPLAIN ANALYZE on the ten-times seed (milliseconds):\n\n")
+	table.WriteString("| Claim | Trigger median | Trigger p95 | Whole update median | Whole update p95 |\n")
+	table.WriteString("| --- | ---: | ---: | ---: | ---: |\n")
+	for _, cost := range measureRetiredTimestampTrigger(t, ctx, migrated) {
+		fmt.Fprintf(&table, "| %s | %.3f | %.3f | %.3f | %.3f |\n", cost.state,
+			cost.triggerMedian, cost.triggerP95, cost.executionMedian, cost.executionP95)
+	}
+	upsert := measuredNow["internal/store upsertClaim 1"]
+	if upsert == nil {
+		t.Fatal("the active upsert was not captured for the same-connection control")
+	}
+	warm, err := measureWarmActiveUpsert(t, ctx, migrated, upsert.SQL, upsert.Args)
+	if err != nil {
+		t.Fatalf("measure active upsert connection warmth: %v", err)
+	}
+	fmt.Fprintf(&table, "\nThe actual active upsert on one connection, each execution rolled back to the same savepoint: "+
+		"first %d hits + %d reads = %d blocks; second %d hits + %d reads = %d blocks. "+
+		"Both made one HOT claim update and called neither retired-write trigger.\n",
+		warm[0].Hit, warm[0].Read, warm[0].Hit+warm[0].Read, warm[1].Hit, warm[1].Read, warm[1].Hit+warm[1].Read)
+
+	table.WriteString("\nA separate ten-times fixture keeps exactly 100 retired claims inside the one-hour window; the two comparison seeds above are unchanged. RecentClaimIssues executes its custom form:\n\n")
+	table.WriteString("| Plan | Hits + reads | Claim rows | Sequential claims scans | Sequential retired-write scans | Time index | Token index |\n")
+	table.WriteString("| --- | ---: | ---: | ---: | ---: | --- | --- |\n")
+	for _, measured := range measureSparseRecency(t, ctx, migrated) {
+		blocks := pgplan.SharedBlocks(t, measured.Plan)
+		timeIndex := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claim_retired_writes"), func(scan pgplan.Node) bool {
+			return scan.Index == "claim_retired_writes_written_at" && scan.HasIndexCond
+		})
+		tokenIndex := slices.ContainsFunc(pgplan.IndexScans(t, measured.Plan, "claims"), func(scan pgplan.Node) bool {
+			return scan.Index == "claims_pkey" && scan.HasIndexCond
+		})
+		fmt.Fprintf(&table, "| %s | %d | %d | %d | %d | %t | %t |\n", measured.Form, blocks.Hit+blocks.Read,
+			measured.RowsRead, len(pgplan.SeqScans(t, measured.Plan, "claims")),
+			len(pgplan.SeqScans(t, measured.Plan, "claim_retired_writes")), timeIndex, tokenIndex)
+		t.Logf("sparse recency %s plan:\n%s", measured.Form, pgplan.Outline(t, measured.Plan))
+	}
+
 	spread := measureSpreadSeed(t)
 	fmt.Fprintf(&table, "\nThe second seed holds %d claims, %d of them live, inserted so that four or five retired claims stand between two live ones: "+
 		"the table claims holds %d heap pages, %d of them holding a claim and %d a live claim, and claims_live %d pages. "+
 		"Each read sent through its store function (random_page_cost %s for the scoped live reads), "+
-		"beside the same statement with the same values sent with no planner setting changed:\n\n",
+		"beside the same statement with the same values sent with no planner setting changed. "+
+		"RecentClaimIssues executes only the custom form; its generic row is a counterfactual comparison:\n\n",
 		spread.counts[0], spread.counts[1], spread.tablePages, spread.claimPages, spread.livePages, spread.indexPages, storetext.LiveReadPageCost)
 	table.WriteString("| Read | Plan | Hits function → no setting | Reads function → no setting | Hits + reads function → no setting | Rows read function → no setting | Workers function → no setting | ms function → no setting |\n")
 	table.WriteString("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
