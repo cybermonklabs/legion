@@ -48,7 +48,7 @@ function drawChild(one: IssueChild): void {
 
 test("a child that waits on nothing and that nobody holds says how it stands, and no more", () => {
   drawChild(child);
-  expect(screen.getByText("In progress")).toBeTruthy();
+  expect(screen.getByText("· In progress ·")).toBeVisible();
   expect(screen.queryByText("Claimed by")).toBeNull();
   expect(screen.queryByTestId("issue-child-blocked-by")).toBeNull();
 });
@@ -57,7 +57,7 @@ test("a child that waits on nothing and that nobody holds says how it stands, an
 // builds answer one load balancer during a rollout.
 test("a child an older build answered with a null claim draws its row", () => {
   drawChild({ ...child, claim: null } as unknown as IssueChild);
-  expect(screen.getByText("In progress")).toBeTruthy();
+  expect(screen.getByText("· In progress ·")).toBeVisible();
   expect(screen.queryByText("Claimed by")).toBeNull();
 });
 

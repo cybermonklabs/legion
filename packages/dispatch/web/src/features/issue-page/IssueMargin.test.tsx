@@ -4508,7 +4508,7 @@ async function drawnRow(name: string): Promise<HTMLElement> {
 }
 
 /** The link to `issueKey` in the sidebar row `label` draws (`data-sidebar-issue`): the issue as
- *  one unit, whose accessible name begins with the status its mark reads out. */
+ *  one unit, named by its key, its status word once and its title; its mark is decorative. */
 async function sidebarIssueLink(label: string, issueKey: string): Promise<HTMLElement> {
   const row = await drawnRow(label);
   const link = row.querySelector<HTMLElement>(`[data-sidebar-issue="${issueKey}"]`);
@@ -4592,8 +4592,8 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, blocks: ["CORE-6"] } },
       before: { issue: { ...issue, blocks: ["CORE-5", "CORE-6"] } },
       // Blocked by and Blocks draw each issue as one unit now - its status mark, its key, its
-      // status word and its title (the design's 11.2) - and the unit's own mark names which
-      // issue it is, where its accessible name begins with the status the mark reads out.
+      // status word and its title (the design's 11.2). The data marker identifies the issue;
+      // its accessible name reads its key, its status word once and its title.
       focused: async () => sidebarIssueLink(PROPERTY_LABELS.blocks, "CORE-5"),
     },
   ],

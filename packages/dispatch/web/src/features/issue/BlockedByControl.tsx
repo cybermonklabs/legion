@@ -94,9 +94,10 @@ export function IssueKeyList({
 }
 
 /** One issue of such a row: its status as the page's one icon, its key, its status word and its
- *  title, whole, as one link to the issue. While its read has not answered it is its key alone.
- *  The sidebar's Parent row draws its own issue with it (`IssueHeaderForms`), so every issue of
- *  the sidebar reads as one unit (the design's Part 5, 21.2 rule 5). */
+ *  title, whole, as one link to the issue. The icon is decorative: the status word names it
+ *  once. While its read has not answered it is its key alone. The sidebar's Parent row draws
+ *  its own issue with it (`IssueHeaderForms`), so every issue of the sidebar reads as one unit
+ *  (the design's Part 5, 21.2 rule 5). */
 export function IssueKeyLine({
   issue,
   issueKey,
@@ -120,7 +121,7 @@ export function IssueKeyLine({
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       {issue === undefined ? null : (
-        <StatusGlyph className="mt-0.5" set="rings" status={issue.status} />
+        <StatusGlyph className="mt-0.5" decorative set="rings" status={issue.status} />
       )}
       <span className="min-w-0" {...page?.authorText}>
         {/* The key is one run and never breaks inside itself: the row drew "INFRA-" over

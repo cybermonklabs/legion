@@ -13404,6 +13404,8 @@ test("row 73: the answer box's hint never stands over its placeholder @phone", a
 // its status mark, key and title, as one link … A pull request is its state mark, repository
 // and number, and title, as one link"; 22.4 fault 3: "A key, a date, a version and a short
 // code chip never break". Both pages draw this sidebar, so the row reads both.
+// SLOW(>=2s): both pages loaded at each width, waiting for network idle and measuring sidebar
+// key and pull request geometry.
 test("row 74: the sidebar draws its parent as one issue, and no key or pull request number breaks inside itself @phone", async ({
   page,
 }) => {

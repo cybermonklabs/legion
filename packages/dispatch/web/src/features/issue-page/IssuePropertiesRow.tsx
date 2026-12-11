@@ -120,7 +120,7 @@ export function IssuePropertiesRow({
           <span data-header-status={status}>
             {isClosed ? (
               <span className={dsGhostTrigger}>
-                <StatusGlyph set="rings" status={status} />
+                <StatusGlyph decorative set="rings" status={status} />
                 <span className="sr-only">{`${PROPERTY_LABELS.status} ${statusText(status)}`}</span>
               </span>
             ) : (
