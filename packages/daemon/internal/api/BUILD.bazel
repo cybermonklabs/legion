@@ -88,6 +88,8 @@ go_library(
         "recordfields.go",
         "release_names.go",
         "requests.go",
+        "route_patterns.go",
+        "route_series.go",
         "server.go",
         "settings.go",
         "shaping.go",
@@ -117,6 +119,7 @@ go_library(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/metrics",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
@@ -250,7 +253,10 @@ go_test(
         "look_id_hidden_test.go",
         "lowest_contract_test.go",
         "main_test.go",
+        "maxbytes_route_test.go",
         "memory_test.go",
+        "metrics_pool_test.go",
+        "metrics_route_test.go",
         "narrowing_test.go",
         "nul_test.go",
         "observed_contract_test.go",
@@ -350,6 +356,7 @@ go_test(
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
+        "//packages/daemon/internal/metrics:testdata/catalogue.txt",  # keep
         "//packages/daemon/internal/projection:project.go",  # keep
         "//packages/daemon/internal/projection:project_test.go",  # keep
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
@@ -378,6 +385,7 @@ go_test(
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/metrics",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",

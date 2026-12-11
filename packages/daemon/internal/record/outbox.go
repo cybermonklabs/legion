@@ -135,6 +135,27 @@ const (
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
 
+// OutboxKinds returns every durable side-effect kind.
+func OutboxKinds() []OutboxKind {
+	return []OutboxKind{
+		OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice,
+		OutboxKindControllerNotice, OutboxKindSupervise, OutboxKindGateSeed,
+		OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove,
+		OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake,
+		OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage,
+		OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk,
+		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish,
+		OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
+		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindPendingBasisSeed,
+		OutboxKindReparentSeed, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot,
+		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward,
+		OutboxKindPlanRecord, OutboxKindCloseRead, OutboxKindCloseWaitPublish,
+		OutboxKindMergeRead, OutboxKindRetroBound, OutboxKindPullRequestLinkRead,
+		OutboxKindPullRequestBranchRead, OutboxKindCapPrompt,
+	}
+}
+
 // OutboxLane is which executor of an issue runs a kind. An issue's rows run on six lanes side by
 // side. The lifecycle lane runs the rows that start, stop and tidy the issue's roles and their
 // resources, one at a time in the order they were queued: each assumes the state its predecessor

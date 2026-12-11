@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -64,6 +65,7 @@ type workflowRuntime struct {
 	// second connection asked for under a held one is refused at that call rather than waited for
 	// (store.ErrNestedAcquire).
 	pool      *store.Pool
+	registry  *metrics.Registry
 	records   record.Store
 	engine    *workflow.Engine
 	admission *admit.Admission
@@ -889,7 +891,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
+		registry: metrics.From(ctx),
+		grants:   credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
@@ -3322,7 +3325,7 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 	// A machine calls this inside its own decision, on its own goroutine and beside its siblings,
 	// so the fact is applied under a hold mark of this call's own (store.ForConcurrentWorker). The
 	// context carries no deadline and no cancellation, for the reasons above.
-	ctx := store.ForConcurrentWorker(context.Background())
+	ctx := store.ForConcurrentWorker(backgroundMetrics(w.registry))
 	if err := w.applyTerminal(ctx, c, state); err != nil {
 		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
 		select {
@@ -3932,7 +3935,7 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(backgroundMetrics(w.registry)), readyReleaseTimeout)
 		defer cancel()
 		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 		id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
@@ -4105,7 +4108,7 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(backgroundMetrics(w.registry)), readyReleaseTimeout)
 		defer cancel()
 		// A read that fails decides nothing: the apply below skips an applied id under the lock.
 		if repeats {
@@ -4163,7 +4166,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
 		// so it owns the commit hook their writes register (projectRecords, store.OnCommit), as
 		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(backgroundMetrics(w.registry)), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if tellsArchitect {

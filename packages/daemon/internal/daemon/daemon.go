@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -272,6 +273,8 @@ type overrides struct {
 	// (supervision.halt), and "release" just before the hold is let go, last of all
 	// (projectHold.release). nil, in production, tells no one. A step waits for it to return.
 	holdStep func(step string)
+	// profilerListen replaces the profiler's loopback listener in tests.
+	profilerListen func(network, address string) (net.Listener, error)
 	// workflowTokens replaces the GitHub App token manager in a workflow integration test. The
 	// production daemon always mints through appauth.New.
 	workflowTokens appauth.Source
@@ -489,6 +492,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	reg := newDaemonMetrics(cfg)
+	ctx = metrics.With(ctx, reg)
+	samplerCtx, stopSampler := context.WithCancel(ctx)
+	defer stopSampler()
+	sampler := &seriesSampler{log: log}
+	go sampler.run(samplerCtx)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow
@@ -594,6 +603,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	defer hold.release(ctx)
+	_, stopProfiler := startConfiguredProfiler(ctx, cfg.ProfilerPort, cfg.WorkerStreamPort, log, o.profilerListen)
+	defer stopProfiler()
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
 	// own, since they run beside each other (store.ForConcurrentWorker).
@@ -2437,6 +2448,7 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 type supervision struct {
 	cfg        config.Config
 	log        *slog.Logger
+	registry   *metrics.Registry
 	plan       plan
 	stream     *stream.Listener
 	runtime    runtime.Runtime
@@ -2790,8 +2802,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	supervising, cancel := context.WithCancel(context.Background())
-	draining, endDrain := context.WithCancel(context.Background())
+	lifecycle := metrics.With(context.Background(), metrics.From(boot))
+	supervising, cancel := context.WithCancel(lifecycle)
+	draining, endDrain := context.WithCancel(lifecycle)
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
@@ -2854,7 +2867,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BranchStarted:             p.branchStarted,
 		MarkBranchStarted:         p.markBranchStarted,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log, metrics.From(boot)),
 		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),
 		Clock:                     p.clock,
 		Log:                       log,
@@ -2904,6 +2917,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// with too; the rest is what runs the claims.
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.registry = metrics.From(boot)
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
@@ -3003,11 +3017,11 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // session nothing beyond the wait it already had: the registration lapses on its own when its
 // record expires (the session bucket's maximum age, 5 minutes by default). With no listener
 // configured nothing is told.
-func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger) func(string) {
+func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger, registry *metrics.Registry) func(string) {
 	if envoyURL == "" {
 		return nil
 	}
-	stop := sessionStop{sessions: credential.publisher(envoyURL), log: log}
+	stop := sessionStop{sessions: credential.publisher(envoyURL), log: log, registry: registry}
 	return func(session string) {
 		goneAt := time.Now()
 		counted := inFlight.start()
@@ -3102,6 +3116,7 @@ func (s *sessionStopsInFlight) wait() {
 type sessionStop struct {
 	sessions *notify.HTTPPublisher
 	log      *slog.Logger
+	registry *metrics.Registry
 	budget   time.Duration
 }
 
@@ -3142,7 +3157,7 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 	if budget == 0 {
 		budget = cleanSessionStopBudget
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(backgroundMetrics(s.registry), budget)
 	defer cancel()
 	registration, err := s.sessions.ReadSessionRegistration(ctx, session)
 	if err != nil {
@@ -3965,6 +3980,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
+		Metrics:            metrics.From(ctx),
 		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:        consumerLag,
 		Intake:             giveUps,

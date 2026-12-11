@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "phase",
-    srcs = ["phase.go"],
+    srcs = [
+        "all_values.go",
+        "phase.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/phase",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/daemon/internal/claim"],
@@ -10,7 +13,10 @@ go_library(
 
 go_test(
     name = "phase_test",
-    srcs = ["phase_test.go"],
+    srcs = [
+        "all_test.go",
+        "phase_test.go",
+    ],
     embed = [":phase"],
     deps = ["//packages/daemon/internal/claim"],
 )

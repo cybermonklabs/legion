@@ -1,0 +1,81 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/metrics"
+)
+
+func TestSamplerKeepsTheLastValueWhenAReadFails(t *testing.T) {
+	t.Parallel()
+	r := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	s := &seriesSampler{}
+	s.add("intake", time.Second, func(context.Context) error {
+		r.SetIntakeLag("dispatch", 7, 3*time.Second)
+		return nil
+	})
+	s.sample(context.Background(), &s.reads[0])
+	failed := false
+	s.reads[0].read = func(context.Context) error { failed = true; return errors.New("read failed") }
+	s.sample(context.Background(), &s.reads[0])
+	if !failed {
+		t.Fatal("the failing read was not called")
+	}
+	w := httptest.NewRecorder()
+	r.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(w.Body.String(), "\n"+`legion_intake_pending{consumer="dispatch",project="TEST"} 7`+"\n") {
+		t.Fatal("a failed sampler read changed the last successful value")
+	}
+	if !strings.Contains(w.Body.String(), "\n"+`legion_intake_oldest_pending_seconds{consumer="dispatch",project="TEST"} 3`+"\n") {
+		t.Fatal("a failed sampler read changed the last successful age")
+	}
+}
+
+func TestSamplerSchedulesBoundedReadsAndStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan time.Duration, 1)
+	exited := make(chan error, 1)
+	s := &seriesSampler{}
+	s.add("blocked", 15*time.Second, func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			entered <- -1
+			return errors.New("no deadline")
+		}
+		entered <- time.Until(deadline)
+		<-ctx.Done()
+		exited <- ctx.Err()
+		return ctx.Err()
+	})
+	done := make(chan struct{})
+	go func() { s.run(ctx); close(done) }()
+	select {
+	case remaining := <-entered:
+		if remaining <= 4*time.Second || remaining > 5*time.Second {
+			t.Errorf("read deadline has %s remaining, want about five seconds", remaining)
+		}
+	case <-time.After(45 * time.Second):
+		t.Fatal("the scheduled read never started")
+	}
+	select {
+	case err := <-exited:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("read ended with %v, want deadline exceeded", err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("the read was not bounded")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the sampler did not stop")
+	}
+}

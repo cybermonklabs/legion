@@ -146,6 +146,7 @@ go_test(
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",
+        "outbox_kinds_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
         "outbox_step_record_test.go",

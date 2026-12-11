@@ -738,7 +738,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, into any, strict bool) (
 	if requestDecoded != nil {
 		requestDecoded(r.Pattern, reflect.TypeOf(into).Elem())
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(innermostWriter(w), r.Body, maxRequestBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -753,6 +753,16 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, into any, strict bool) (
 		return body, errors.New("more than one JSON value")
 	}
 	return body, unstorableJSON(body)
+}
+
+func innermostWriter(w http.ResponseWriter) http.ResponseWriter {
+	for {
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+		w = unwrapper.Unwrap()
+	}
 }
 
 // refuseBadBody is the 400 every undecodable body gets that names no stale caller: the decoder's

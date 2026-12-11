@@ -138,6 +138,8 @@ func (a *completionAnswer) WriteHeader(status int) {
 	a.ResponseWriter.WriteHeader(status)
 }
 
+func (a *completionAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
+
 // noteRefusal is writeFailure telling the answer the code (Failure.Code) of the refusal it writes.
 func (a *completionAnswer) noteRefusal(code string) {
 	a.code = code

@@ -25,6 +25,7 @@ state_dir: ./state                     # the daemon's local state
 bind: 0.0.0.0
 advertise_host: legion-daemon-widgets.legion.svc
 daemon_url: http://legion-daemon-widgets.legion.svc:13370
+# profiler_port: 13372                 # loopback-only profiler; defaults to port + 2
 admission_cap: 4                       # issues holding a slot at once, roots and children alike; an issue in
                                        # accepting, retro or merging holds none
 pod_update_max_open_rounds: 2          # issues holding an open pod-update round at once; a round asks every
