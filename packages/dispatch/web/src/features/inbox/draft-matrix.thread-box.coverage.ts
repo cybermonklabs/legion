@@ -519,7 +519,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('useInboxHandOff | - | form | if (mode === "reading") return …', {
     reason: REASONS[17],
   }),
-  ...answers('useInboxHandOff | - | form | (mode === "columns") ? …', { reason: REASONS[17] }),
+  ...answers(
+    'useInboxHandOff | - | form | (mode === "columns" || listScroller.current?.querySelector(ROW_SELECTOR) === null) ? …',
+    { reason: REASONS[17] }
+  ),
   ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[17] }),
   ...answers("useInboxHandOff | - | form | if (!left) return …", { reason: REASONS[17] }),
   ...answers(
