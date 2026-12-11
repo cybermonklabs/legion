@@ -23,10 +23,10 @@ import (
 // remakeCycles is how many times TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers
 // deletes Dispatch's durable and makes it again on one hub (remakeConsumer); forcedCycle is the one
 // cycle in which no member answers AddConsumer's read of the durable; remakeDecoy is the consumer
-// whose assignment that cycle holds on the meta leader; stepDownWait bounds each step-down request
-// that moves the durable's leadership off the meta leader, as testnats' readWait bounds a read;
-// unansweredWait is the longest the forced cycle's unanswered send may take: testnats' readWait
-// (10 s), which remakeConsumer gives each send, and 5 s for the scheduler.
+// whose assignment the proofs hold on the meta leader or every member; stepDownWait bounds each
+// step-down request that moves the durable's leadership off the meta leader, as testnats' readWait
+// bounds a read; unansweredWait is the longest the forced cycle's unanswered send may take:
+// testnats' readWait (10 s), which remakeConsumer gives each send, and 5 s for the scheduler.
 const (
 	remakeCycles   = 200
 	forcedCycle    = 1
@@ -72,13 +72,7 @@ func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing
 	)
 	copies := revisionsRow(t).Consumers[0].Config.Replicas
 	setup := h.admin
-	conn := testnats.Connect(t, h.cluster.URL())
-	t.Cleanup(conn.Close)
-	trace := &requestTrace{}
-	traced, err := conn.JetStream(testnats.MaxWait(t), nats.ClientTrace{RequestSent: trace.sent, ResponseReceived: trace.answered})
-	if err != nil {
-		t.Fatalf("open the admin's JetStream: %v", err)
-	}
+	conn, traced, trace := tracedAdminOn(t, h.cluster.URL())
 	admin := &unansweredRelease{JetStreamContext: traced, t: t, cluster: h.cluster, trace: trace}
 	h.admin = admin
 
@@ -103,24 +97,48 @@ func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing
 			}
 		}
 		remade := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies)
-		asked := previous.Config
-		change(&asked)
-		got := remade.Config
-		got.Metadata = bus.OwnMetadata(got.Metadata, 0)
-		asked.Metadata = bus.OwnMetadata(asked.Metadata, 0)
-		if !reflect.DeepEqual(got, asked) {
-			t.Fatalf("cycle %d: the remade durable's configuration is %s, want %s", cycle, configJSON(t, got), configJSON(t, asked))
-		}
-		if !remade.Created.After(previous.Created) {
-			t.Fatalf("cycle %d: the remade durable was created at %s, not after the one it replaced, created at %s", cycle, remade.Created, previous.Created)
-		}
-		if remade.Delivered.Consumer != 0 || remade.AckFloor.Consumer != 0 || remade.NumAckPending != 0 || remade.NumRedelivered != 0 || remade.NumPending != 0 {
-			t.Fatalf("cycle %d: the remade durable delivered %d, acknowledged to %d, holds %d awaiting acknowledgement, %d redelivered and %d pending, want a new consumer with none",
-				cycle, remade.Delivered.Consumer, remade.AckFloor.Consumer, remade.NumAckPending, remade.NumRedelivered, remade.NumPending)
+		if err := checkRemadeConsumer(t, previous, remade, change); err != nil {
+			t.Fatalf("cycle %d: %v", cycle, err)
 		}
 		previous = remade
 	}
 	t.Logf("made %s on %s again %d times on one hub; in cycle %d no member answered AddConsumer's read of it", durable, revisions, remakeCycles, forcedCycle)
+}
+
+// tracedAdminOn opens an admin connection to url, closed when t ends, and traces its JetStream
+// requests with the test's own wait.
+func tracedAdminOn(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext, *requestTrace) {
+	t.Helper()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	trace := &requestTrace{}
+	traced, err := conn.JetStream(testnats.MaxWait(t), nats.ClientTrace{RequestSent: trace.sent, ResponseReceived: trace.answered})
+	if err != nil {
+		t.Fatalf("open the admin's JetStream: %v", err)
+	}
+	return conn, traced, trace
+}
+
+// checkRemadeConsumer requires the changed configuration, a later creation time and no delivery
+// or acknowledgement state. It formats a diagnostic only when an invariant fails.
+func checkRemadeConsumer(t *testing.T, previous, remade *nats.ConsumerInfo, change func(*nats.ConsumerConfig)) error {
+	t.Helper()
+	asked := previous.Config
+	change(&asked)
+	got := remade.Config
+	got.Metadata = bus.OwnMetadata(got.Metadata, 0)
+	asked.Metadata = bus.OwnMetadata(asked.Metadata, 0)
+	if !reflect.DeepEqual(got, asked) {
+		return fmt.Errorf("the remade durable's configuration is %s, want %s", configJSON(t, got), configJSON(t, asked))
+	}
+	if !remade.Created.After(previous.Created) {
+		return fmt.Errorf("the remade durable was created at %s, not after the one it replaced, created at %s", remade.Created, previous.Created)
+	}
+	if remade.Delivered.Consumer != 0 || remade.AckFloor.Consumer != 0 || remade.NumAckPending != 0 || remade.NumRedelivered != 0 || remade.NumPending != 0 {
+		return fmt.Errorf("the remade durable delivered %d, acknowledged to %d, holds %d awaiting acknowledgement, %d redelivered and %d pending, want a new consumer with none",
+			remade.Delivered.Consumer, remade.AckFloor.Consumer, remade.NumAckPending, remade.NumRedelivered, remade.NumPending)
+	}
+	return nil
 }
 
 // holdTheMetaLeaderBehindADecoy readies the forced cycle. While the meta leader leads Dispatch's

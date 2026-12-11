@@ -5,13 +5,11 @@ package topology_test
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
@@ -43,22 +41,14 @@ func TestForcedOrderTheRemakeConfirmsAnUnansweredDelete(t *testing.T) {
 	}
 	decoyMade := make(chan error, 1)
 	go func() {
-		decoyMade <- testnats.AwaitReply(t, "make the decoy before the held delete", func(wait time.Duration) error {
-			_, err := setup.AddConsumer(revisions, &nats.ConsumerConfig{Durable: remakeDecoy, AckPolicy: nats.AckExplicitPolicy}, nats.MaxWait(wait))
-			return err
-		})
+		_, err := setup.AddConsumer(revisions, &nats.ConsumerConfig{Durable: remakeDecoy, AckPolicy: nats.AckExplicitPolicy})
+		decoyMade <- err
 	}()
 	for _, hold := range holds {
 		t.Logf("held before the decoy assignment: %s", hold.Reached(t))
 	}
 
-	conn := testnats.Connect(t, h.cluster.URL())
-	t.Cleanup(conn.Close)
-	trace := &requestTrace{}
-	traced, err := conn.JetStream(testnats.MaxWait(t), nats.ClientTrace{RequestSent: trace.sent, ResponseReceived: trace.answered})
-	if err != nil {
-		t.Fatalf("open the admin's JetStream: %v", err)
-	}
+	_, traced, trace := tracedAdminOn(t, h.cluster.URL())
 	admin := &deleteConfirmationRelease{JetStreamContext: traced, t: t, trace: trace, holds: holds, previous: previous}
 	h.admin = admin
 	change := func(c *nats.ConsumerConfig) {
@@ -74,20 +64,8 @@ func TestForcedOrderTheRemakeConfirmsAnUnansweredDelete(t *testing.T) {
 		t.Fatalf("make the decoy %s on %s: %v", remakeDecoy, revisions, err)
 	}
 	remade := testnats.AwaitConsumerCopies(t, setup, revisions, durable, copies)
-	asked := previous.Config
-	change(&asked)
-	got := remade.Config
-	got.Metadata = bus.OwnMetadata(got.Metadata, 0)
-	asked.Metadata = bus.OwnMetadata(asked.Metadata, 0)
-	if !reflect.DeepEqual(got, asked) {
-		t.Fatalf("the remade durable's configuration is %s, want %s", configJSON(t, got), configJSON(t, asked))
-	}
-	if !remade.Created.After(previous.Created) {
-		t.Fatalf("the remade durable was created at %s, not after the one it replaced, created at %s", remade.Created, previous.Created)
-	}
-	if remade.Delivered.Consumer != 0 || remade.AckFloor.Consumer != 0 || remade.NumAckPending != 0 || remade.NumRedelivered != 0 || remade.NumPending != 0 {
-		t.Fatalf("the remade durable delivered %d, acknowledged to %d, holds %d awaiting acknowledgement, %d redelivered and %d pending, want a new consumer with none",
-			remade.Delivered.Consumer, remade.AckFloor.Consumer, remade.NumAckPending, remade.NumRedelivered, remade.NumPending)
+	if err := checkRemadeConsumer(t, previous, remade, change); err != nil {
+		t.Fatal(err)
 	}
 }
 

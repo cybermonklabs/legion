@@ -233,29 +233,26 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 	sends := 0
 	err := testnats.AwaitReply(t, fmt.Sprintf("delete consumer %s on %s", consumer, stream), func(wait time.Duration) error {
 		sends++
-		err := h.admin.DeleteConsumer(stream, consumer, nats.MaxWait(wait))
-		if sends > 1 && errors.Is(err, nats.ErrConsumerNotFound) {
-			// Unlike a successful delete acknowledgement, this answer does not prove the removal
-			// committed. ConsumerInfo prefers the applied assignment over the in-flight tombstone.
-			testwait.Until(t, fmt.Sprintf("consumer %s on %s to be removed after an unanswered delete", consumer, stream), func() (string, bool) {
-				err := testnats.AwaitReply(t, fmt.Sprintf("confirm removal of consumer %s on %s", consumer, stream), func(wait time.Duration) error {
-					_, err := h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
-					return err
-				})
-				if errors.Is(err, nats.ErrConsumerNotFound) {
-					return "consumer not found", true
-				}
-				if err != nil {
-					t.Fatalf("confirm removal of consumer %s on %s: %v", consumer, stream, err)
-				}
-				return "the applied consumer is still present", false
-			})
-			h.cluster.AwaitMetaApplied(t)
-			return nil
-		}
-		return err
+		return h.admin.DeleteConsumer(stream, consumer, nats.MaxWait(wait))
 	})
-	if err != nil {
+	if sends > 1 && errors.Is(err, nats.ErrConsumerNotFound) {
+		// Unlike a successful delete acknowledgement, this answer does not prove the removal
+		// committed. ConsumerInfo prefers the applied assignment over the in-flight tombstone.
+		testwait.Until(t, fmt.Sprintf("consumer %s on %s to be removed after an unanswered delete", consumer, stream), func() (string, bool) {
+			err := testnats.AwaitReply(t, fmt.Sprintf("confirm removal of consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+				_, err := h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
+				return err
+			})
+			if errors.Is(err, nats.ErrConsumerNotFound) {
+				return "consumer not found", true
+			}
+			if err != nil {
+				t.Fatalf("confirm removal of consumer %s on %s: %v", consumer, stream, err)
+			}
+			return "the applied consumer is still present", false
+		})
+		h.cluster.AwaitMetaApplied(t)
+	} else if err != nil {
 		t.Fatalf("delete consumer %s on %s: %v", consumer, stream, err)
 	}
 	change(&config)

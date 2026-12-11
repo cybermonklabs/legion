@@ -10,4 +10,4 @@ body: |-
   Listener fixtures hold route and registry timers together and give agent-store requests their own read wait.
 time: 2026-12-11T16:30:36Z
 custom:
-  Issue: topology-consumer-remake
+  Issue: pr8997
