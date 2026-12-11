@@ -564,8 +564,15 @@ No message the record has not settled leaves it for any floor, no cap drops a me
 A new run of the same relay counts none, so a reconnect to the same listener counts no move.
 
 - `machine`: the session's previous relay ran on another machine.
-  A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a mark, kept by session in `sessionRelays` before the entry's write, since the cache's watch can start the run before the handler answers.
-  The relay's first successful start reads the mark and counts the move, and a registration answered anything but 200 clears a mark no relay read.
+  A mark kept by session in `sessionRelays` (`relayMoveMarks`) says so, and two things set it.
+  A registration (`registerPass`) reads the session's previous entry from this listener's session cache before it writes the new one, and an entry that names consumer delivery on another machine id sets a pending mark before the entry's write, since the cache's watch can start the run before the handler answers; once the write has taken effect, the registration stamps its mark with the process's bind epoch, where no later mark replaced it.
+  This process's session cache, when it applies a change whose previous entry names consumer delivery on another machine id and whose new entry names this machine, sets a mark stamped at once, so the process that relays the session judges its move also where another process of the machine served the registration, as during a rolling deploy; an entry the cache first loads, with no previous entry, sets none.
+  A later mark of a session replaces an earlier one, so one hand-over counts once.
+  The bind epoch starts at 0 and changes only at a bind whose reads of the durable found another process holding the binding; a loss, a first bind and a rebind that read no other holder leave it as it is, and a process stamps with it whether or not it holds the binding.
+  The relay's first successful start takes the mark: a pending mark, or one stamped with the current epoch, counts the move, and any other is dropped, since another process of the machine may have relayed the session since it was stamped.
+  So a mark is kept until a relay start takes it, under a bind of this process none of whose reads found another holder after the mark was made.
+  No relay loop pass that finds the session not this process's to relay retires a mark, since the entry write that brings the session here can still be in flight.
+  A registration answered anything but 200 clears its own mark where no relay took it and no later mark replaced it, and a session whose record leaves the cache drops a stamped mark and keeps a pending one, whose write is still in flight.
   A cache that trails the bucket reads an older entry, and can miss a `machine` move.
 
 - `binding`: the session's previous relay ran in another process of the same machine, whose binding this process took, as each rolling deploy of the in-cluster listener does.

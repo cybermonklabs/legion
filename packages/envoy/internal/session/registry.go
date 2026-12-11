@@ -462,12 +462,12 @@ type SessionRegistry struct {
 
 	// changeMu guards onChange, the functions OnChange registered, by registration number.
 	changeMu   sync.Mutex
-	onChange   map[uint64]func(sessionID string)
+	onChange   map[uint64]func(Change)
 	nextChange uint64
 
-	// changed is every session the work under r.mu changed, which unlockAndNotify reports once
-	// that lock is released. Guarded by r.mu.
-	changed []string
+	// changed is every change the work under r.mu made, which unlockAndNotify reports once that
+	// lock is released. Guarded by r.mu.
+	changed []Change
 
 	// leaderSeam is a test-only, per-session override of the leader read StoredByWriter makes
 	// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing, so
@@ -476,23 +476,40 @@ type SessionRegistry struct {
 	leaderSeam storedByWriterSeam
 }
 
-// OnChange registers changed to be called with a session's id after each change to the session's
-// cached entry: a write (Put, Refresh, or the watcher delivering another listener's write), a delete
-// or purge, an eviction of a malformed value, the cache's reset for a recreated bucket (each id it
-// held), and a lapse. A lapse has no watch event (JetStream MaxAge expiry is not delivered, see
-// cachedSession), so the registry finds it from the entry's own deadline: the expiry timer removes
-// it then (expireDue), and PruneLapsed runs that sweep at once for a caller that must not wait for
-// the timer.
+// Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
+// the cache held for it before the change, nil where it held none (an entry it first loads), and
+// the entry the change left, nil where the change removed it. Both point into rows the cache no
+// longer changes, and are for reading only.
+type Change struct {
+	SessionID string
+	Previous  *SessionEntry
+	Entry     *SessionEntry
+}
+
+// OnChange registers changed to be called with each change to a session's cached entry: a write
+// (Put, Refresh, or the watcher delivering another listener's write), a delete or purge, an
+// eviction of a malformed value, a row of a recreated bucket's first read (each id it held: the new
+// bucket's record replaces the row the copy kept, which is the change's previous entry, and the
+// read's sweep removes the rest), and a lapse. A lapse has no watch event (JetStream MaxAge expiry is
+// not delivered, see cachedSession), so the registry finds it from the entry's own deadline: the
+// expiry timer removes it then (expireDue), and PruneLapsed runs that sweep at once for a caller that
+// must not wait for the timer.
+//
+// The change's previous entry is the one this cache held, which trails the bucket: a value the
+// watcher never delivered, because a newer one replaced it in the bucket first (the bucket keeps one
+// value of each key), or because a new watcher's read of the bucket delivers only each key's newest
+// value, is no change's previous entry.
 //
 // changed runs outside the registry's lock, on the goroutine that made the change: the watcher's,
 // the expiry timer's, or a caller's of Put, Delete, Refresh or PruneLapsed. Calls can therefore run
-// concurrently and out of revision order, so changed reads the session's current state (Get) rather
-// than trusting the order of its calls, and it must not block. stop unregisters it.
-func (r *SessionRegistry) OnChange(changed func(sessionID string)) (stop func()) {
+// concurrently and out of revision order, so a caller that acts on the session's current state reads
+// it (Get) rather than trusting the order of its calls, and changed must not block. stop
+// unregisters it.
+func (r *SessionRegistry) OnChange(changed func(Change)) (stop func()) {
 	r.changeMu.Lock()
 	defer r.changeMu.Unlock()
 	if r.onChange == nil {
-		r.onChange = map[uint64]func(string){}
+		r.onChange = map[uint64]func(Change){}
 	}
 	r.nextChange++
 	id := r.nextChange
@@ -526,13 +543,13 @@ func (r *SessionRegistry) PruneLapsed() {
 		}
 		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
 		r.cache.Remove(sessionID)
-		r.changedLocked(sessionID)
+		r.changedLocked(Change{SessionID: sessionID, Previous: &cs.entry})
 	}
 }
 
-// notifyChanged calls OnChange's functions for each of sessionIDs. Callers must not hold r.mu.
-func (r *SessionRegistry) notifyChanged(sessionIDs ...string) {
-	if len(sessionIDs) == 0 {
+// notifyChanged calls OnChange's functions for each of changes. Callers must not hold r.mu.
+func (r *SessionRegistry) notifyChanged(changes ...Change) {
+	if len(changes) == 0 {
 		return
 	}
 	r.changeMu.Lock()
@@ -540,22 +557,22 @@ func (r *SessionRegistry) notifyChanged(sessionIDs ...string) {
 		r.changeMu.Unlock()
 		return
 	}
-	callbacks := make([]func(string), 0, len(r.onChange))
+	callbacks := make([]func(Change), 0, len(r.onChange))
 	for _, changed := range r.onChange {
 		callbacks = append(callbacks, changed)
 	}
 	r.changeMu.Unlock()
-	for _, sessionID := range sessionIDs {
+	for _, change := range changes {
 		for _, changed := range callbacks {
-			changed(sessionID)
+			changed(change)
 		}
 	}
 }
 
-// changedLocked records sessionID as changed by the work under way, for unlockAndNotify to report
-// once the lock is released. Callers hold r.mu for writing.
-func (r *SessionRegistry) changedLocked(sessionID string) {
-	r.changed = append(r.changed, sessionID)
+// changedLocked records change as made by the work under way, for unlockAndNotify to report once
+// the lock is released. Callers hold r.mu for writing.
+func (r *SessionRegistry) changedLocked(change Change) {
+	r.changed = append(r.changed, change)
 }
 
 // unlockAndNotify releases r.mu and calls OnChange's functions for every session the work under
@@ -1754,17 +1771,22 @@ func sortListEntries(entries []ListEntry) {
 // (departedLocked), which is what its expiry would have recorded, so LastSeen answers the same
 // before and after the removal. Neither walks the whole lastSeen map: a read applies every record
 // of the bucket through them, and each record's own deadline is in the expiry heap, which removes
-// the record for good (expireDue). Each records its session as changed, for OnChange's functions
-// once the caller has released r.mu (unlockAndNotify). Callers hold r.mu for writing.
-func (r *SessionRegistry) storedLocked(sessionID string, stored *cachedSession) {
+// the record for good (expireDue). Each records the change, with the row it replaced or removed as
+// the change's previous entry, for OnChange's functions once the caller has released r.mu
+// (unlockAndNotify). Callers hold r.mu for writing.
+func (r *SessionRegistry) storedLocked(sessionID string, stored, previous *cachedSession, replaced bool) {
 	delete(r.lastSeen, sessionID)
 	r.scheduleLocked(sessionID, expireLive, stored.expiresAt)
-	r.changedLocked(sessionID)
+	change := Change{SessionID: sessionID, Entry: &stored.entry}
+	if replaced {
+		change.Previous = &previous.entry
+	}
+	r.changedLocked(change)
 }
 
 func (r *SessionRegistry) removedLocked(sessionID string, removed *cachedSession) {
 	r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, removed, r.now()))
-	r.changedLocked(sessionID)
+	r.changedLocked(Change{SessionID: sessionID, Previous: &removed.entry})
 }
 
 // retireLocked keeps row's final heartbeat for the retention after the moment that row left the

@@ -334,6 +334,13 @@ type sessionRelays struct {
 	// Publishing the next bind's evidence alone does not change the gain the loop reads.
 	ownedBind *bindEvidence
 	wake      chan struct{}
+	// epoch is the bind epoch the machine marks are stamped with and taken under (relayMoveMarks,
+	// bindEpoch), under eventsMu, whatever ENVOY_RELAY_LOG says. It starts at 0, and only a gain
+	// whose bind read another process holding the binding (bindEvidence.issuesEpoch) moves it to a
+	// new value: a first bind or a rebind that read no other holder keeps it, and a loss leaves it as
+	// it is, so a mark stamped before a loss, or while this process does not hold the binding, still
+	// counts at its next gain unless another process held the binding meanwhile.
+	epoch uint64
 	// beforeOwnershipDrain, when set, runs where the observation build's
 	// listener-before-ownership-drain holds the loop, after a wake and before the loop takes its
 	// events, with no mutex held: a package test holds the loop there while setOwned's callers
@@ -368,8 +375,8 @@ type sessionRelays struct {
 	bindings *bindEvidenceHolder
 	log      *relayLog
 	// moves is each session's machine mark (relayMoveMarks), which a registration sets before its
-	// entry write and the relay's first start takes; the registrations reach it through the
-	// delivery (sessionDelivery.moves).
+	// entry write, or a change of the session cache sets (onChange), and the relay's first start
+	// takes; the registrations reach it through the delivery (sessionDelivery.moves).
 	moves relayMoveMarks
 	// registrations is each session's registrations under way through this listener
 	// (relayRegistrations), which the registrations begin and settle through the delivery
@@ -874,6 +881,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	}
 	m.ctx, m.cancel = context.WithCancelCause(context.Background())
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
+	m.moves.epoch = m.bindEpoch
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
 	delivery.relay = m
 	delivery.outcomes.follow(m)
@@ -900,7 +908,9 @@ func (m *sessionRelays) clk() clock.Clock {
 // one without the other. A change from owned to not owned also sets the loss latch
 // (ownershipLost), which a later true leaves set and a repeated false sets no second time: the loop
 // drains it with stopAll before it reads ownership again or starts a gain's relays, so a loss and
-// a gain that reach the loop together still end every relay of the binding that was lost.
+// a gain that reach the loop together still end every relay of the binding that was lost. A gain
+// whose bind read another process holding the binding moves the bind epoch (epoch) to a new value,
+// and no other change moves it. A repeated true changes nothing.
 func (m *sessionRelays) setOwned(owned bool) {
 	if m == nil {
 		return
@@ -915,10 +925,21 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.ownershipLost = true
 	} else {
 		m.ownedBind = m.bindings.evidence()
+		if m.ownedBind.issuesEpoch() {
+			m.epoch++
+		}
 	}
 	m.eventsMu.Unlock()
 	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
 	m.signal()
+}
+
+// bindEpoch is the bind epoch the relay set's machine marks are stamped with and taken under
+// (epoch).
+func (m *sessionRelays) bindEpoch() uint64 {
+	m.eventsMu.Lock()
+	defer m.eventsMu.Unlock()
+	return m.epoch
 }
 
 // registered implements sessionRelay: the session registered, or at the edge claimed a role through
@@ -936,10 +957,22 @@ func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard ui
 	m.enqueue(sessionID, event, heard, floor)
 }
 
-// onChange hears every change to a session's cached entry.
-func (m *sessionRelays) onChange(sessionID string) {
+// onChange hears every change to a session's cached entry, bound or not. A session the cache then
+// holds no record of has departed, which drops its stamped machine mark (relayMoveMarks.departed);
+// a change whose previous entry names consumer delivery on another machine id and whose new entry
+// names this one has moved the session here, which sets a stamped mark, as this process's own
+// registration would (relayMoveMarks.cacheChanged), whichever process of the machine served the
+// registration. An entry the cache first loads, with no previous entry, sets none. While this
+// process holds the binding, the loop is told of the change.
+func (m *sessionRelays) onChange(change session.Change) {
+	if _, err := m.sessions.Get(change.SessionID); err != nil {
+		m.moves.departed(change.SessionID)
+	} else if previous, entry := change.Previous, change.Entry; previous != nil && entry != nil &&
+		previous.Delivery == session.DeliveryConsumer && previous.MachineID != m.machineID && entry.MachineID == m.machineID {
+		m.moves.cacheChanged(change.SessionID)
+	}
 	if m.owned.Load() {
-		m.enqueue(sessionID, relayCheck, 0, relayConsumerFloor{})
+		m.enqueue(change.SessionID, relayCheck, 0, relayConsumerFloor{})
 	}
 }
 

@@ -19,14 +19,15 @@ import (
 // The barriers of the listener's observation build, as a hold names them (cmd/listener's
 // observation_barriers.go says where each is and which context each waits on).
 const (
-	BarrierRelayBeforeRestart                  = "relay-before-restart"
-	BarrierRelayAfterRestartBeforePull         = "relay-after-restart-before-pull"
-	BarrierRelayBeforePull                     = "relay-before-pull"
-	BarrierRelayBeforeMoveHeard                = "relay-before-move-heard"
-	BarrierListenerBeforeBind                  = "listener-before-bind"
-	BarrierListenerBeforeHealthCheck           = "listener-before-health-check"
-	BarrierListenerBeforeOwnershipDrain        = "listener-before-ownership-drain"
-	BarrierRelayStartAfterJudgmentBeforeRecord = "relay-start-after-judgment-before-record"
+	BarrierRelayBeforeRestart                    = "relay-before-restart"
+	BarrierRelayAfterRestartBeforePull           = "relay-after-restart-before-pull"
+	BarrierRelayBeforePull                       = "relay-before-pull"
+	BarrierRelayBeforeMoveHeard                  = "relay-before-move-heard"
+	BarrierListenerBeforeBind                    = "listener-before-bind"
+	BarrierListenerBeforeHealthCheck             = "listener-before-health-check"
+	BarrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
+	BarrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
+	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
 // Barriers is every barrier, in the order cmd/listener lists them.
@@ -39,6 +40,7 @@ var Barriers = []string{
 	BarrierListenerBeforeHealthCheck,
 	BarrierListenerBeforeOwnershipDrain,
 	BarrierRelayStartAfterJudgmentBeforeRecord,
+	BarrierRegistrationAfterMarkBeforeEntryWrite,
 }
 
 // The kinds of the control stream's events (Event.Kind).

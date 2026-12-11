@@ -349,7 +349,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 	}
 	s.records = kvwatch.NewCopy(kvwatch.Rows[knownRow]{
 		Decode: s.decodeKnownLocked,
-		Stored: func(key string, row knownRow) { s.topics.Set(key, row.Topics) },
+		Stored: func(key string, row, _ knownRow, _ bool) { s.topics.Set(key, row.Topics) },
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)

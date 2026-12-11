@@ -219,6 +219,12 @@ func observeRelayStartBeforeRecord(ctx context.Context, point observationPoint) 
 	listenerObservation.wait(ctx, barrierRelayStartAfterJudgmentBeforeRecord, point, nil)
 }
 
+// observeRegistrationBeforeEntryWrite holds a pass of sessionID's registration at
+// registration-after-mark-before-entry-write, on ctx, the registration's own context.
+func observeRegistrationBeforeEntryWrite(ctx context.Context, sessionID string) {
+	listenerObservation.wait(ctx, barrierRegistrationAfterMarkBeforeEntryWrite, observationPoint{SessionID: sessionID}, nil)
+}
+
 func observeBeforeBind(ctx context.Context) {
 	listenerObservation.wait(ctx, barrierListenerBeforeBind, observationPoint{}, nil)
 }

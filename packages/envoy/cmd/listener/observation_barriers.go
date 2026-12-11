@@ -53,6 +53,11 @@ const (
 	// the bind id the record carries. It waits on the listener's stopping context, never the
 	// run's, so a record delayed here survives its run's cancellation.
 	barrierRelayStartAfterJudgmentBeforeRecord = "relay-start-after-judgment-before-record"
+	// barrierRegistrationAfterMarkBeforeEntryWrite: in each pass of a registration (registerPass),
+	// after the pass set the session's machine mark where its previous entry named another machine
+	// id, and before its entry write, holding the session's registration and consumer locks. A
+	// hold selects it by session. It waits on the registration's own context.
+	barrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
 // observationBarrierNames is every barrier, in the order the docs above list them; processBarrier
@@ -67,6 +72,7 @@ var observationBarrierNames = []string{
 	barrierListenerBeforeHealthCheck,
 	barrierListenerBeforeOwnershipDrain,
 	barrierRelayStartAfterJudgmentBeforeRecord,
+	barrierRegistrationAfterMarkBeforeEntryWrite,
 }
 
 // processBarrier reports whether barrier is one of the listener's process barriers, which

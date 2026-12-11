@@ -2,9 +2,10 @@
 // counts each relay start that takes a session over from another listener, once, by kind. A relay
 // judges its move once, at its first successful consumer start, and keeps the judgment, its inputs
 // and its result, unchanged for its life (relayMoveJudgment). The judgment reads two things: the
-// mark a registration set by session, before its entry write, where the session's previous entry
-// named consumer delivery on another machine id (relayMoveMarks); and the evidence of the bind
-// whose gain started the relay (bindEvidence), which each successful bind publishes into the
+// session's machine mark, which a registration or a change of the session cache sets where the
+// session's previous entry named consumer delivery on another machine id, and which counts only
+// for a start under the bind epoch it was stamped with (relayMoveMarks); and the evidence of the
+// bind whose gain started the relay (bindEvidence), which each successful bind publishes into the
 // listener's holder (bindEvidenceHolder) before it calls setOwned(true), and which the relay loop
 // copies into each relay that gain starts. No move writes a line of its own; under ENVOY_RELAY_LOG
 // the relay log records carry each bind's evidence and each start's judgment (relay_log.go).
@@ -26,8 +27,8 @@ const relayMovesMetric = "envoy_session_relay_moves_total"
 // The kinds envoy_session_relay_moves_total counts a move by, each written at 0 from the start.
 const (
 	// moveMachine: the session's previous relay ran on another machine. The registration that
-	// started this relay found the session's previous entry naming consumer delivery on another
-	// machine id (relayMoveMarks).
+	// started this relay, or the change of the session cache that did, found the session's previous
+	// entry naming consumer delivery on another machine id (relayMoveMarks).
 	moveMachine = "machine"
 	// moveBinding: the session's previous relay ran in another process of this machine, whose
 	// binding this process took, an estimate the bind's evidence judges (bindEvidence.countsMove).
@@ -37,67 +38,154 @@ const (
 // relayMoveKinds is the fixed list of envoy_session_relay_moves_total's kind label.
 var relayMoveKinds = []string{moveMachine, moveBinding}
 
-// relayMoveMarks is, by session, the mark of the latest registration whose previous entry named
-// consumer delivery on another machine id. A registration sets its mark before its entry write,
-// since that write can start the session's relay through the cache's watch before the registration
-// tells the relay (sessionRelays.onChange); the relay's first successful consumer start takes the
-// mark and counts the move (judgeMove), and a registration answered anything but 200 clears its
-// own mark where no relay took it (registrationMove). A nil relayMoveMarks keeps no mark: a
-// delivery with no relay.
+// relayMoveMarks is, by session, the machine mark of the latest registration or cache change whose
+// previous entry named consumer delivery on another machine id. A mark is pending from its making
+// until the entry write that moves the session here has taken effect, and is then stamped with the
+// relay set's bind epoch at that moment (sessionRelays.bindEpoch), whether or not this process
+// holds the binding then. The epoch changes only at a bind whose acquisition read another process
+// holding the binding (bindEvidence.issuesEpoch), so a mark is kept until a relay start takes it
+// under a bind of this process none of whose reads found another holder after the mark was made.
+//
+// A registration sets a pending mark before its entry write (registrationMove.marked), since that
+// write can start the session's relay through the cache's watch before the registration tells the
+// relay (sessionRelays.onChange), and stamps it once the write has taken effect
+// (registrationMove.recorded), where it is still its own. This process's session cache sets a
+// stamped mark when it applies a change whose previous entry names consumer delivery on another
+// machine id and whose new entry names this one (cacheChanged): the change has taken effect, and
+// the process that relays the session judges its move whichever process served the registration.
+// A later mark of the session replaces the earlier, so one hand-over counts once.
+//
+// The relay's first successful consumer start takes the session's mark (take): a pending one, or one
+// stamped with the current epoch, counts the move (judgeMove), and any other is dropped. A mark
+// stamped under an earlier epoch is no move of the relay starting now: a bind since read another
+// process of the machine holding the binding, which may have relayed the session between. No pass
+// that finds the session not this process's to relay retires a mark, since its entry write can
+// still be in flight. A registration answered anything but 200 clears its own mark where no relay
+// took it and no later mark replaced it (registrationMove.refused), and a session whose record
+// leaves the cache drops a stamped mark, keeping a pending one, whose write is still in flight
+// (departed). A nil relayMoveMarks keeps no mark: a delivery with no relay.
 type relayMoveMarks struct {
+	// epoch reads the bind epoch of the relay set that keeps these marks (sessionRelays.bindEpoch);
+	// startSessionRelays sets it before any registration, and nil reads 0.
+	epoch func() uint64
 	mu    sync.Mutex
 	last  uint64
-	marks map[string]uint64
+	marks map[string]relayMoveMark
 }
 
-// set marks sessionID as moved here from another machine, and returns the mark, which only a later
-// registration's mark replaces.
+// relayMoveMark is one session's machine mark: its number, which only a later mark of the session
+// replaces, and, once stamped, the bind epoch it was stamped with.
+type relayMoveMark struct {
+	number  uint64
+	stamped bool
+	epoch   uint64
+}
+
+// bindEpoch is the current bind epoch, 0 for marks of no relay set.
+func (m *relayMoveMarks) bindEpoch() uint64 {
+	if m.epoch == nil {
+		return 0
+	}
+	return m.epoch()
+}
+
+// putLocked makes mark sessionID's, replacing any earlier one, under a new number, which it returns.
+func (m *relayMoveMarks) putLocked(sessionID string, mark relayMoveMark) uint64 {
+	if m.marks == nil {
+		m.marks = map[string]relayMoveMark{}
+	}
+	m.last++
+	mark.number = m.last
+	m.marks[sessionID] = mark
+	return m.last
+}
+
+// set marks sessionID as moved here from another machine, pending its entry write, and returns the
+// mark, which only a later mark of the session replaces.
 func (m *relayMoveMarks) set(sessionID string) uint64 {
 	if m == nil {
 		return 0
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.marks == nil {
-		m.marks = map[string]uint64{}
-	}
-	m.last++
-	m.marks[sessionID] = m.last
-	return m.last
+	return m.putLocked(sessionID, relayMoveMark{})
 }
 
-// clear drops sessionID's mark where it is still mark: no relay took it, and no later registration
-// replaced it.
+// stamp stamps sessionID's pending mark with the current bind epoch where it is still mark: its
+// registration's entry write has taken effect, and no later mark replaced it.
+func (m *relayMoveMarks) stamp(sessionID string, mark uint64) {
+	if m == nil {
+		return
+	}
+	epoch := m.bindEpoch()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current, ok := m.marks[sessionID]; ok && current.number == mark && !current.stamped {
+		m.marks[sessionID] = relayMoveMark{number: mark, stamped: true, epoch: epoch}
+	}
+}
+
+// cacheChanged marks sessionID as moved here from another machine by a change of the session cache
+// that has taken effect: a mark stamped at once with the current bind epoch, which replaces any
+// earlier one.
+func (m *relayMoveMarks) cacheChanged(sessionID string) {
+	if m == nil {
+		return
+	}
+	epoch := m.bindEpoch()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.putLocked(sessionID, relayMoveMark{stamped: true, epoch: epoch})
+}
+
+// clear drops sessionID's mark where it is still mark: no relay took it, and no later mark replaced
+// it.
 func (m *relayMoveMarks) clear(sessionID string, mark uint64) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.marks[sessionID] == mark {
+	if m.marks[sessionID].number == mark {
 		delete(m.marks, sessionID)
 	}
 }
 
-// take drops sessionID's mark and reports whether there was one.
-func (m *relayMoveMarks) take(sessionID string) bool {
+// take drops sessionID's mark, whatever it is, and reports whether it counts for a relay start
+// under epoch, the current bind epoch: a pending mark, whose write is still in flight, or one
+// stamped with epoch.
+func (m *relayMoveMarks) take(sessionID string, epoch uint64) bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, marked := m.marks[sessionID]
+	mark, marked := m.marks[sessionID]
 	delete(m.marks, sessionID)
-	return marked
+	return marked && (!mark.stamped || mark.epoch == epoch)
+}
+
+// departed is sessionID's record leaving this process's session cache: a stamped mark goes, and a
+// pending one stays, since its registration's entry write is still in flight.
+func (m *relayMoveMarks) departed(sessionID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.marks[sessionID].stamped {
+		delete(m.marks, sessionID)
+	}
 }
 
 // registrationMove is one registration's part in its session's machine mark (relayMoveMarks): the
-// mark its pass set before the entry write, which a 200 leaves for the relay's first start to take
-// and any other answer clears where no relay took it. subscribeHandler makes one for each
-// registration and settles it once, as it settles the registration's gap mark (registrationGap):
+// mark its pass set before the entry write, which the pass stamps once that write has taken effect,
+// which a 200 leaves for the relay's first start to take, and which any other answer clears where
+// no relay took it and no later mark replaced it. subscribeHandler makes one for each registration
+// and settles it once, as it settles the registration's gap mark (registrationGap):
 // answerRegistration where it writes the 200, and the handler's deferred settle on every other
-// answer. From its making to its settle the registration is under way for the relay's start
-// causes (relayRegistrations).
+// answer. From its making to its settle the registration is under way for the relay's start causes
+// (relayRegistrations).
 type registrationMove struct {
 	marks         *relayMoveMarks
 	registrations *relayRegistrations
@@ -119,10 +207,19 @@ func (m *sessionDelivery) registrationMove(sessionID string) *registrationMove {
 }
 
 // marked is a pass of the registration whose previous entry named consumer delivery on another
-// machine id, before its entry write.
+// machine id, before its entry write: a pending mark.
 func (r *registrationMove) marked() {
 	if r != nil {
 		r.mark = r.marks.set(r.sessionID)
+	}
+}
+
+// recorded is a pass's entry write, which has taken effect (session.SessionRegistry.PutWithin
+// returned): the mark the registration set is stamped with the bind epoch, where it is still its
+// own.
+func (r *registrationMove) recorded() {
+	if r != nil && r.mark != 0 {
+		r.marks.stamp(r.sessionID, r.mark)
 	}
 }
 
@@ -137,7 +234,7 @@ func (r *registrationMove) answeredOK() {
 }
 
 // refused settles a registration that answered anything but 200: its mark clears, unless a relay
-// took it already, whose start did take the session over.
+// took it already, whose start did take the session over, or a later mark replaced it.
 func (r *registrationMove) refused() {
 	if r == nil || r.settled {
 		return
@@ -227,6 +324,14 @@ func (e *bindEvidence) branch() string {
 		return bindBranchHolder
 	}
 	return bindBranchNone
+}
+
+// issuesEpoch reports whether the bind e issues a new bind epoch (sessionRelays.epoch): its
+// acquisition read another process holding the binding, which may have relayed any session since a
+// mark was stamped. Every other bind, a first bind or a rebind, keeps the epoch, and so does a nil
+// e, a bind with no evidence.
+func (e *bindEvidence) issuesEpoch() bool {
+	return e != nil && e.holder != nil
 }
 
 // countsMove reports whether a relay of the gain e started takes its session over from another
@@ -389,9 +494,9 @@ type relayMoveJudgment struct {
 }
 
 // judgeMove is the move judgment of start, the first successful consumer start of a relay that the
-// gain of bind started (nil for a relay no gain started), marked saying the start took a
-// registration's machine mark of the session. A machine mark comes before the bind's judgment, so
-// one start counts one kind.
+// gain of bind started (nil for a relay no gain started), marked saying the start took a machine
+// mark of the session that counts under the current bind epoch (relayMoveMarks.take). A machine
+// mark comes before the bind's judgment, so one start counts one kind.
 func judgeMove(marked bool, bind *bindEvidence, start bus.SessionConsumerStart) relayMoveJudgment {
 	judgment := relayMoveJudgment{bind: bind, consumerCreated: start.PriorCreated, consumerDelivered: start.PriorSent}
 	switch {
