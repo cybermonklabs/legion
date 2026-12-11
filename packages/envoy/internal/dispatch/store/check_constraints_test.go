@@ -60,16 +60,15 @@ type checkClass struct {
 
 var checkKinds = map[string]checkClass{
 	// Enumerations name the set that governs the stored column, not a reader's similarly named set.
-	"agent_read_tokens.agent_read_tokens_scopes_check": {
+	"agent_read_tokens.agent_read_tokens_scopes_check": reserving(checkClass{
 		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
 		clauseReason: "the mint route selects this table inline when the request includes read",
-	},
-	"agent_tokens.agent_tokens_scopes_check": {
+	}, "This expansion keeps person for earlier builds; the next release's contraction removes it.", "person"),
+	"agent_tokens.agent_tokens_scopes_check": reserving(checkClass{
 		kind: enumeration, reason: "model.Scopes names personal write-token scopes; legion-status and read are stored elsewhere",
-		values: goWords(&model.Scopes), unmirroredClause: "'approve' <> all(scopes) or 'person' = any(scopes)",
-		clauseReason: "api.tokenScopes checks the dependency inline while handling HTTP, with no standalone predicate",
-	},
+		values: goWords(&model.Scopes),
+	}, "This expansion keeps person for earlier builds; the next release's contraction removes it.", "person"),
 	"artifact_reviews.artifact_reviews_kind_check":                             words("docs.ReviewKinds", goWords(&docs.ReviewKinds), false),
 	"artifacts.artifacts_role_check":                                           reserving(words("model.ArtifactRoles", goWords(&model.ArtifactRoles), true), "Earlier builds write decisions documents. Their stored role remains until retirement.", "decisions"), // kept for one release: check-narrowings
 	"ask_rewrites.ask_rewrites_state_check":                                    words("model.RewriteStates", goWords(&model.RewriteStates), false),
