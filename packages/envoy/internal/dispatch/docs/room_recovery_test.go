@@ -320,33 +320,74 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 	}
 }
 
-// failRoom logs a room's failure once, as it happens, with the room and the cause: a failure no
-// later write met otherwise left no line naming it (failRoomLocked).
+// failRoom logs a room's failure once, as it happens, with the room and its cause's class alone: a
+// failure no later write met otherwise left no line naming it, and a cause's message can quote the
+// document, an update or a credential, which no line may hold (failRoomLocked). The room keeps the
+// cause itself, which every refusal of the failed room wraps. Each row fails a document's room of
+// its own with a cause that quotes the marker: one the classifier cannot identify, a known server
+// fault and a document refusal.
 func TestARoomFailureIsLoggedWithItsCause(t *testing.T) {
 	t.Parallel()
+	const marker = "synthetic-document-text synthetic-credential-token-5f2a"
 	logs, logger := testLogger(slog.LevelWarn)
-	service, artifactID := newTestServiceTo(t, logger)
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load live document: %v", err)
+	service, _ := newTestServiceTo(t, logger)
+	for _, row := range []struct {
+		name, class string
+		cause       error
+	}{
+		{"an error the classifier cannot identify", "unclassified", errors.New("a cause quoting " + marker)},
+		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
+		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			artifactID := createDocument(t, service.store, "# First")
+			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				t.Fatalf("load live document: %v", err)
+			}
+			// The eviction waits until the row has read the failed room's record, which it takes
+			// out of the service once it has closed the room (handOverFailedRoomLocked).
+			read := make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(read) }) }
+			testcleanup.Add(t, release)
+			service.beforeFailedEviction = func(string) { <-read }
+			before := logs.Len()
+			service.failRoom(artifactID, row.cause)
+			written := logs.String()[before:]
+			want := fmt.Sprintf(`level=WARN msg="dispatch: a document room failed" room=%s error=%s`, artifactID, row.class)
+			var failures []string
+			for line := range strings.Lines(written) {
+				if strings.Contains(line, "a document room failed") {
+					failures = append(failures, line)
+				}
+			}
+			if len(failures) != 1 {
+				t.Fatalf("the room's failure wrote %d lines naming a room failure, want 1; written:\n%s", len(failures), written)
+			}
+			_, line, timed := strings.Cut(strings.TrimSuffix(failures[0], "\n"), " ")
+			if !timed || !strings.HasPrefix(failures[0], "time=") || line != want {
+				t.Fatalf("the room's failure logged\n%s\nwant, after its time,\n%s", failures[0], want)
+			}
+			if strings.Contains(written, marker) {
+				t.Fatalf("the room's failure logged the text its cause quotes:\n%s", written)
+			}
+			state := service.lockExistingState(artifactID)
+			if state == nil {
+				release()
+				t.Fatal("the failed room's record is gone while its eviction waits")
+			}
+			failed, refusal := state.failed, state.failureLocked()
+			service.unlockState(artifactID, state)
+			release()
+			if failed != row.cause {
+				t.Fatalf("the failed room holds the cause %v, want the one it failed with, %v", failed, row.cause)
+			}
+			if !errors.Is(refusal, row.cause) || !errors.Is(refusal, ErrServiceUnavailable) {
+				t.Fatalf("the failed room refuses with %v, want an ErrServiceUnavailable wrapping its cause", refusal)
+			}
+			awaitRecovered(t, service, artifactID)
+		})
 	}
-	before := logs.Len()
-	service.failRoom(artifactID, errors.New("a cause the log must name"))
-	written := logs.String()[before:]
-	want := fmt.Sprintf(`level=WARN msg="dispatch: a document room failed" room=%s error="a cause the log must name"`, artifactID)
-	var failures []string
-	for line := range strings.Lines(written) {
-		if strings.Contains(line, "a document room failed") {
-			failures = append(failures, line)
-		}
-	}
-	if len(failures) != 1 {
-		t.Fatalf("the room's failure wrote %d lines naming a room failure, want 1; written:\n%s", len(failures), written)
-	}
-	_, line, timed := strings.Cut(strings.TrimSuffix(failures[0], "\n"), " ")
-	if !timed || !strings.HasPrefix(failures[0], "time=") || line != want {
-		t.Fatalf("the room's failure logged\n%s\nwant, after its time,\n%s", failures[0], want)
-	}
-	awaitRecovered(t, service, artifactID)
 }
 
 func indexedAsks(t *testing.T, service *Service, artifactID string) int {

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,9 +12,12 @@ import (
 	"sync/atomic"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const fragmentName = "prosemirror"
@@ -152,6 +156,57 @@ func LoggedError(err error) slog.Value {
 // RefusalClass returns the fixed class of a document refusal, or an empty string for other errors.
 func RefusalClass(err error) string {
 	return pmdoc.RefusalClass(err, refusalClasses...)
+}
+
+// roomFailureClasses name the faults other than document refusals that a room's failure or a
+// room's load can carry, each by fixed words chosen before any error is seen, the most particular
+// first: a class is matched by sentinel, never by an error's message, which can quote a document,
+// an update, a credential or a panic's value.
+var roomFailureClasses = [...]struct {
+	class string
+	err   error
+}{
+	{"panic", errLoadPanic},
+	{"panic", pmdoc.ErrPanic},
+	{"room_behind_head", ErrRoomBehindHead},
+	{"room_reloading", errRoomReloading},
+	{"service_unavailable", ErrServiceUnavailable},
+	{"document_unloadable", ErrDocumentUnloadable},
+	{"document_too_large", ErrDocumentTooLarge},
+	{"too_many_elements", pmdoc.ErrTooManyElements},
+	{"issue_closed", ErrIssueClosed},
+	{"invalid_update", crdt.ErrInvalidUpdate},
+	{"canceled", context.Canceled},
+	{"deadline_exceeded", context.DeadlineExceeded},
+	{"pool_closed", store.ErrPoolClosed},
+	{"nested_acquire", store.ErrNestedAcquire},
+	{"no_rows", pgx.ErrNoRows},
+	{"tx_closed", pgx.ErrTxClosed},
+	{"tx_commit_rollback", pgx.ErrTxCommitRollback},
+}
+
+// roomFailureClass is the bounded class a log names a room's failure or a failed room load by
+// (failRoomLocked, logLoadFailure): a document refusal's fixed class (RefusalClass), else the
+// first of roomFailureClasses err matches, else "postgres" or "postgres_connect" for an error the
+// database or a connection to it answered, else "unclassified". It never reads err's message, so
+// the log holds no text of the document, its updates, a credential or a panic; the error the
+// service passes on keeps its message and its chain.
+func roomFailureClass(err error) string {
+	if class := RefusalClass(err); class != "" {
+		return class
+	}
+	for _, known := range roomFailureClasses {
+		if errors.Is(err, known.err) {
+			return known.class
+		}
+	}
+	if _, answered := errors.AsType[*pgconn.PgError](err); answered {
+		return "postgres"
+	}
+	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
+		return "postgres_connect"
+	}
+	return "unclassified"
 }
 
 // ErrDocumentTooLarge is the refusal of a write that would leave a document larger than the server

@@ -216,12 +216,17 @@ type servicePersistenceAdapter struct {
 // healthy, which left the failure to whichever caller's Apply met it - a caller that cannot tell
 // the load it waited on from the load that began after it, since ygo removes the room before any
 // waiter wakes (server.go:2025-2034). Recovered here, a load's failure is the load's own
-// (sjawhar/legion#2519).
+// (sjawhar/legion#2519). The recovered panic is errLoadPanic, so its message is what it was and
+// a log names it by class without the panic's value.
+//
+// Every unsuccessful return is logged by its class alone, at the stage "load_doc", before ygo
+// receives it (logLoadFailure).
 func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
+	defer a.service.logLoadFailure(room, "load_doc", &err)
 	load := a.service.beginRoomLoad(room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("panic: %v", recovered)
+			err = fmt.Errorf("%w: %v", errLoadPanic, recovered)
 		}
 		if err != nil {
 			a.service.failRoomLoad(room, load, err)
@@ -477,6 +482,25 @@ func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.failRoom(room, cause)
 }
 
+// errLoadPanic is a panic a room's load recovered and returns as its error (LoadDoc,
+// bootstrapLoadedState). Its words are the "panic" those errors already said where they wrap it,
+// so each message reads as it did, and a log names the error by class (roomFailureClass) without
+// the panic's value, which can hold anything the panicking code held.
+var errLoadPanic = errors.New("panic")
+
+// logLoadFailure logs *err, the unsuccessful return of room's load at stage - LoadDoc's
+// "load_doc" or onLoadDocument's "on_load_document" - before ygo receives it, by its class alone
+// (roomFailureClass), and logs nothing for a load that succeeded. ygo answers every caller of a
+// load that failed, a document socket's 500 "room unavailable" among them, and logs nothing of
+// why, and a hook's own refusal fails no room, so no room failure's warning names it
+// (failRoomLocked). It changes nothing of the error ygo receives. Each hook defers it on its named
+// result, so no return of either is missed.
+func (s *Service) logLoadFailure(room, stage string, err *error) {
+	if *err != nil {
+		s.log().Warn("dispatch: a document room's load failed", "room", room, "stage", stage, "error", roomFailureClass(*err))
+	}
+}
+
 // validateUpdate decodes a stored history, or an update about to replace one, as the room will
 // decode it: into a document with maxPending parked items, the caller's own pending queue
 // (Service.maxPendingItems for a rebuild's check of the history its rooms would load,
@@ -517,7 +541,7 @@ func decodeStoredState(doc *crdt.Doc, state []byte) error {
 // does not cancel a cleanup an earlier commit armed, so it is off before the apply starts, and it
 // is never called inside a transaction, which holds the document's lock. The apply runs inside
 // ygo's OnLoadDocument hook, which logs a panic and goes on as if the hook succeeded, so a panic
-// is returned as the decode's error, which fails the room as a refusal does.
+// is returned as the decode's error (errLoadPanic), which fails the room as a refusal does.
 func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte) (err error) {
 	if len(state) == 0 {
 		return nil
@@ -529,7 +553,7 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 	defer doc.SetFormatCleanup(true)
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("decode room %q: panic: %v", room, recovered)
+			err = fmt.Errorf("decode room %q: %w: %v", room, errLoadPanic, recovered)
 		}
 	}()
 	return decodeStoredState(doc, state)
@@ -600,8 +624,11 @@ func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) er
 // error, which it returns to ygo, so the room is not published and its next access loads it
 // afresh. Then it records what the room starts from: its issue's state, the settlement it owes,
 // its ask blocks, its rendering state and its instance, and the update observer that classifies and
-// credits every update the room commits.
+// credits every update the room commits. Every unsuccessful return - an early refusal below that
+// fails no room as well as a decode that does - is logged by its class alone, at the stage
+// "on_load_document", before ygo receives it (logLoadFailure).
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
+	defer s.logLoadFailure(room, "on_load_document", &err)
 	// A refusal of this hook is, but for one, this service's own answer to the load - the
 	// document is being rebuilt, the room has already failed, the store did not answer - and not
 	// one to fail the room for a second time. The load it refuses is failed here, where that

@@ -3681,14 +3681,16 @@ func (s *Service) failRoom(room string, cause error) {
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
-// (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
-// whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
-// and the settlement retry above do.
+// (evictFailed), which closes the room's sockets. It logs the failure once, whichever of its
+// callers made it, naming its cause by class alone (roomFailureClass): a cause's message can quote
+// the document, an update or a credential. The room keeps the cause itself (state.failed), which
+// every refusal of the failed room wraps. Some callers log a cause of their own first, as
+// livewrite.go and the settlement retry above do.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
 	}
-	s.log().Warn("dispatch: a document room failed", "room", room, "error", LoggedError(cause))
+	s.log().Warn("dispatch: a document room failed", "room", room, "error", roomFailureClass(cause))
 	state.failed = cause
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
