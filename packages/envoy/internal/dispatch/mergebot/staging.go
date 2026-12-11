@@ -529,11 +529,9 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 	ended, err := b.Stagings.StagingRefsToDelete(ctx, repo, StagingRefsKeep)
 	pending = errors.Join(pending, err)
 	for _, s := range ended {
-		var refs []string
+		refs := make([]string, 0, len(s.Pushes))
 		for _, push := range s.Pushes {
-			if !push.SentAt.IsZero() {
-				refs = append(refs, push.Ref)
-			}
+			refs = append(refs, push.Ref)
 		}
 		if len(refs) > 0 {
 			token, err := b.Tokens.ContentsWriteToken(ctx, repo)
