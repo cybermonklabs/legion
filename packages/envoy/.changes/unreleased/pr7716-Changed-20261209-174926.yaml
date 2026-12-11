@@ -3,7 +3,9 @@ body: |-
   Dispatch OpenAPI documents are whole build outputs written by `bun run contracts`, not
   committed split entries assembled during installation. Native Go shape tests read rendered
   documents, and the writer test checks that writing preserves the emitter's bytes. Historical
-  comparisons retain the unchanged split assembler.
+  comparisons retain the unchanged split assembler. The R44 row N-7112-4 comparison holds it to
+  the whole-document writer on both recorded documents, the fixed boundary cases and 1,000 more
+  documents generated from seed 6472.
 time: 2026-12-09T17:49:26Z
 custom:
   Issue: pr7716

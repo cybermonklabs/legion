@@ -12,6 +12,8 @@ body: |-
   `packages/pi-legion/src/sameoutput` to `packages/pi-legion/src/comparisondata`, so each
   declaration under that `sameoutput` directory is an old copy its `rows.json` names or the
   comparison test.
+  The R44 row N-7112-4 comparison test of the retained OpenAPI assembler reads the fixed boundary
+  cases and 1,000 more documents generated from seed 6472, the inputs the Go comparison writes.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

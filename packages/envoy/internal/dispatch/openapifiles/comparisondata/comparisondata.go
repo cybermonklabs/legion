@@ -15,7 +15,8 @@ import (
 // Seed is the fixed seed required by R44 row N-7112-4.
 const Seed uint64 = 6472
 
-// GeneratedCount is the number of generated documents required by R44 row N-7112-4.
+// GeneratedCount is the number of seeded random documents required by R44 row N-7112-4, beside
+// the fixed boundary cases that GenerateSpecs puts first.
 const GeneratedCount = 1000
 
 // RecordedMeta holds the openapi version and info extracted from one recorded Dispatch document.
@@ -39,7 +40,8 @@ type GeneratedDocument struct {
 	Files    map[string]string `json:"files"`
 }
 
-// GeneratedCorpus is the shared JSON file of row N-7112-4's 1,000 generated documents.
+// GeneratedCorpus is the shared JSON file of row N-7112-4's fixed boundary cases and 1,000 seeded
+// documents.
 type GeneratedCorpus struct {
 	Comment   string              `json:"//"`
 	Seed      uint64              `json:"seed"`
@@ -55,17 +57,16 @@ func ExtractRecordedMeta(raw []byte) (RecordedMeta, error) {
 	return meta, nil
 }
 
-// GenerateSpecs deterministically constructs count OpenAPI 3.1 specifications from seed using the
-// recorded documents' openapi and info. It covers every edge case named in R44 row N-7112-4:
-// unusual key characters (/, {, }, %, ~, ., spaces, <, >, &, U+2028 and non-ASCII text), numeric
-// response codes beside default, component sections beside schemas, and empty paths and
-// components.
+// GenerateSpecs deterministically constructs the fixed boundary cases, then count OpenAPI 3.1
+// specifications drawn from seed, using the recorded documents' openapi and info. The fixed cases
+// take none of count. Together they cover every edge case named in R44 row N-7112-4: unusual key
+// characters (/, {, }, %, ~, ., spaces, <, >, &, U+2028 and non-ASCII text), numeric response
+// codes beside default, component sections beside schemas, and empty paths and components.
 func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, error) {
 	if len(metas) == 0 {
 		return nil, fmt.Errorf("at least one recorded OpenAPI metadata entry is required")
 	}
 	rng := rand.New(rand.NewPCG(seed, 0))
-	specs := make([]NamedSpec, 0, count)
 
 	pathSegments := []string{
 		"items",
@@ -155,7 +156,7 @@ func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, e
 	}
 
 	// Deterministic boundary cases first so every required edge case is guaranteed present.
-	specs = append(specs,
+	fixed := [...]NamedSpec{
 		NamedSpec{
 			Name: fmt.Sprintf("generated 0 (seed %d): empty paths and empty components", seed),
 			Spec: makeSpec(metas[0], nil, nil),
@@ -236,9 +237,10 @@ func GenerateSpecs(seed uint64, count int, metas []RecordedMeta) ([]NamedSpec, e
 				},
 			}),
 		},
-	)
+	}
 
-	for i := len(specs); i < count; i++ {
+	specs := append(make([]NamedSpec, 0, len(fixed)+count), fixed[:]...)
+	for i := len(fixed); i < len(fixed)+count; i++ {
 		meta := metas[rng.IntN(len(metas))]
 
 		var pathItems map[string]openapi31.PathItem

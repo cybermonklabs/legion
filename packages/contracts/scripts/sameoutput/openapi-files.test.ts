@@ -16,7 +16,8 @@ import {
  * whole-document writer. The sole allowed difference is Go entry order under
  * #b-unicode-document-order and #b-same-output, only for paths and components.<section> maps
  * whose UTF-16 and UTF-8/code-point key orders disagree. All other bytes must match exactly.
- * The Go comparison holds the shared file equal to the 1,000 seed-6472 documents and Split files.
+ * The Go comparison holds the shared file equal to the fixed boundary cases and the 1,000
+ * seed-6472 documents, with their old Split files.
  */
 describe("the old OpenAPI assembly of row N-7112-4", () => {
   test("each allowed difference names the requirement of its row and the inputs it changes", () => {
@@ -42,10 +43,9 @@ describe("the old OpenAPI assembly of row N-7112-4", () => {
     }
   }, 120_000);
 
-  test("matches all 1,000 seed-6472 documents byte for byte except the approved R44 Go entry order", async () => {
+  test("matches the fixed cases and all 1,000 seed-6472 documents byte for byte except the approved R44 Go entry order", async () => {
     const corpus = JSON.parse(readFileSync(CORPUS_PATH, "utf8")) as SharedCorpus;
     expect(corpus.seed).toBe(6472);
-    expect(corpus.documents.length).toBe(1000);
     const failures: string[] = [];
     const counterexamples = [
       "generated 4 (seed 6472): paths U+E000 beside U+10000",

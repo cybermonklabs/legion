@@ -16,9 +16,10 @@ import (
 // TestOldOpenAPIFilesMatchWholeDocumentWriter is the Go side of R44 row N-7112-4: it compares the
 // retained old openapifiles Write+Read path against the actual new whole-document writer
 // (api.RenderOpenAPI, api.EncodeOpenAPI and api.WriteDocument) byte for byte, with no allowed
-// differences, on both recorded route-table documents and 1,000 generated documents from seed
-// 6472. It also holds testdata/generated-documents.json equal to the generated documents and
-// their old Split files so the TypeScript comparison test reads the exact same inputs.
+// differences, on both recorded route-table documents, the fixed boundary cases and 1,000
+// documents generated from seed 6472. It also holds testdata/generated-documents.json equal to the
+// fixed and seeded documents and their old Split files so the TypeScript comparison test reads the
+// exact same inputs.
 func TestOldOpenAPIFilesMatchWholeDocumentWriter(t *testing.T) {
 	recorded, err := api.RenderOpenAPI()
 	if err != nil {
@@ -62,8 +63,13 @@ func TestOldOpenAPIFilesMatchWholeDocumentWriter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateSpecs: %v", err)
 	}
-	if len(specs) < comparisondata.GeneratedCount {
-		t.Fatalf("GenerateSpecs returned %d documents, want at least %d", len(specs), comparisondata.GeneratedCount)
+	// The fixed boundary cases alone: GeneratedCount counts only the seeded documents after them.
+	fixed, err := comparisondata.GenerateSpecs(comparisondata.Seed, 0, metas)
+	if err != nil {
+		t.Fatalf("GenerateSpecs with no seeded documents: %v", err)
+	}
+	if seeded := len(specs) - len(fixed); seeded != comparisondata.GeneratedCount {
+		t.Fatalf("GenerateSpecs returned %d seeded documents after its %d fixed cases, want %d", seeded, len(fixed), comparisondata.GeneratedCount)
 	}
 
 	corpusDocs := make([]comparisondata.GeneratedDocument, 0, len(specs))
@@ -158,7 +164,7 @@ func TestOldOpenAPIFilesMatchWholeDocumentWriter(t *testing.T) {
 	}
 
 	corpus := comparisondata.GeneratedCorpus{
-		Comment:   "Written by `UPDATE_FIXTURES=1 go test ./internal/dispatch/openapifiles/sameoutput` in packages/envoy: the 1,000 generated documents from seed 6472 and their old Split files for R44 row N-7112-4. packages/contracts/scripts/sameoutput/openapi-files.test.ts reads this file.",
+		Comment:   "Written by `UPDATE_FIXTURES=1 go test ./internal/dispatch/openapifiles/sameoutput` in packages/envoy: the fixed boundary cases and the 1,000 documents generated from seed 6472, with their old Split files, for R44 row N-7112-4. packages/contracts/scripts/sameoutput/openapi-files.test.ts reads this file.",
 		Seed:      comparisondata.Seed,
 		Documents: corpusDocs,
 	}
