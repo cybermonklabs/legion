@@ -372,6 +372,50 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		h.requireCounts(t, map[string]int{counted: 0, passkeyAdmin: 0}, map[string]int{counted: 0, uncounted: 0})
 	})
 
+	t.Run("member_kind_writes_keep_the_passkey_count", func(t *testing.T) {
+		h := newPasskeyHarness(t, "workspace.example")
+		const email = "kind-with-passkey@outside.example"
+		invited(t, h, email)
+		h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+		for _, row := range []struct {
+			name, kind string
+			noWrite    bool
+		}{
+			{name: "registers_the_current_kind", kind: "limited"},
+			{name: "changes_the_kind", kind: "full"},
+			{name: "repeats_without_writing", kind: "full", noWrite: true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				version := func() string {
+					t.Helper()
+					var xmin string
+					if err := h.database.Pool.QueryRow(t.Context(), `select xmin::text from people where email = $1`, email).Scan(&xmin); err != nil {
+						t.Fatal(err)
+					}
+					return xmin
+				}
+				before := version()
+				answer := h.write(t, http.MethodPut, "/api/v2/members/"+url.PathEscape(email),
+					map[string]string{"member_kind": row.kind}, http.StatusOK)
+				var member struct {
+					Email      string `json:"email"`
+					MemberKind string `json:"member_kind"`
+					Passkeys   *int   `json:"passkeys"`
+				}
+				if err := json.Unmarshal(answer.body, &member); err != nil {
+					t.Fatal(err)
+				}
+				if member.Email != email || member.MemberKind != row.kind || member.Passkeys == nil || *member.Passkeys != 1 {
+					t.Errorf("the member-kind write answered %s, want %s, kind %s and 1 passkey", answer.body, email, row.kind)
+				}
+				h.requireCounts(t, map[string]int{email: 1}, map[string]int{email: 1})
+				if row.noWrite && version() != before {
+					t.Error("a repeated member-kind write changed the member row")
+				}
+			})
+		}
+	})
+
 	// A deletion advances the generation only where it deleted a passkey or cleared a
 	// confirmation: of an email that holds neither it ends no session.
 	t.Run("a_deletion_that_finds_nothing_ends_no_session", func(t *testing.T) {

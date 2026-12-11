@@ -1477,6 +1477,7 @@ const CLIENT_PLUMBING = new Set([
   "answered",
   "response",
   "json",
+  "passkeyStep",
   "send",
   "post",
   "put",
@@ -1485,10 +1486,15 @@ const CLIENT_PLUMBING = new Set([
   "patch",
 ]);
 
-/** The one write Dispatch's keyed layer does not take, and so the one the page makes outside the
- *  write path: `/auth/logout` is the same however often it is made, ends a session rather than
- *  writing anything a reload should resume, and sits outside the layer. */
-const UNKEYED_POSTS = new Set(["/auth/logout"]);
+/** Session sign-out is idempotent. Passkey ceremonies instead consume their single-use signed
+ *  cookie, never a keyed write: an unauthenticated person has no presser login to send. */
+const UNKEYED_POSTS = new Set([
+  "/auth/logout",
+  "/auth/passkey/register/begin",
+  "/auth/passkey/register/finish",
+  "/auth/passkey/login/begin",
+  "/auth/passkey/login/finish",
+]);
 
 /**
  * The one keyed write path, over every method the client has, found from the client itself rather
@@ -1560,7 +1566,12 @@ test("every write method of the client goes through the one keyed path", async (
   for (const [name, writes] of writers) {
     for (const { key, login, method, path } of writes) {
       const keyed = method === "POST" || method === "PATCH";
-      if (UNKEYED_POSTS.has(path)) continue;
+      if (UNKEYED_POSTS.has(path)) {
+        if (method !== "POST") problems.push(`${name}: ${method} ${path} is no unkeyed POST`);
+        if (key !== null) problems.push(`${name}: ${method} ${path} carries a key`);
+        if (login !== null) problems.push(`${name}: ${method} ${path} carries a Dispatch-Login`);
+        continue;
+      }
       if (!told.includes(`${method} ${path}`)) {
         problems.push(`${name}: ${method} ${path} bypassed send`);
       }

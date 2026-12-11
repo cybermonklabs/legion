@@ -103,6 +103,10 @@ import {
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
+import { Enroll } from "./features/signin/Enroll";
+import { ENROLL_PATH } from "./features/signin/enroll-path";
+import { PasskeySignIn } from "./features/signin/PasskeySignIn";
+import { ShellMessagePage } from "./features/signin/ShellMessagePage";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
@@ -126,7 +130,6 @@ import {
   calloutDangerBorder,
   calloutWarningBorder,
   canvasText,
-  card,
   linkHoverText,
   linkText,
   primaryButtonBg,
@@ -149,7 +152,6 @@ import {
   shellRightRailInset,
   skeletonBg,
   statusConnecting,
-  textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
 } from "./theme/shell-classes";
@@ -252,20 +254,6 @@ function IssueFrameFallback(): ReactNode {
   );
 }
 
-function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
-  return (
-    <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
-      <section className={`w-full max-w-md rounded-2xl p-8 shadow-sm ${card}`}>
-        <p className={`text-sm font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
-          Dispatch
-        </p>
-        <h1 className="mt-3 text-2xl font-semibold">{title}</h1>
-        {children}
-      </section>
-    </main>
-  );
-}
-
 /** The sign-in page. A session that lapsed shows what it keeps for its person (`KeptWrites`), and
  *  its sign-in link asks nothing on leaving: the page comes back to this tab, where every kept
  *  write resumes (`Writes.leavingToSignIn`). */
@@ -276,17 +264,20 @@ function SignInPage(): ReactNode {
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <a
-        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href="/auth/start"
-        onClick={(event) => {
-          // A press that opens the link elsewhere leaves this page in place.
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          writesOf(queryClient).leavingToSignIn();
-        }}
-      >
-        Sign in with Google
-      </a>
+      <div className="mt-8 flex flex-wrap items-center gap-3">
+        <a
+          className={`inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+          href="/auth/start"
+          onClick={(event) => {
+            // A press that opens the link elsewhere leaves this page in place.
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            writesOf(queryClient).leavingToSignIn();
+          }}
+        >
+          Sign in with Google
+        </a>
+        <PasskeySignIn />
+      </div>
       <KeptWrites />
     </ShellMessagePage>
   );
@@ -1453,5 +1444,6 @@ export function AuthGate(): ReactNode {
 }
 
 export function App(): ReactNode {
-  return <AuthGate />;
+  const location = useLocation();
+  return location.pathname === ENROLL_PATH ? <Enroll /> : <AuthGate />;
 }

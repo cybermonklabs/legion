@@ -66,21 +66,24 @@ try {
       },
     });
     await page.goto(`http://localhost:${server.port}`);
-    const captured = await page.evaluate(async ({ creation, request }) => {
-      const made = (await navigator.credentials.create({
-        publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(creation.publicKey),
-      })) as PublicKeyCredential | null;
-      if (made === null) throw new Error("Chromium made no credential");
-      const create = { origin: location.origin, options: creation, answer: made.toJSON() };
-      const used = (await navigator.credentials.get({
-        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(request.publicKey),
-      })) as PublicKeyCredential | null;
-      if (used === null) throw new Error("Chromium used no credential");
-      return {
-        create,
-        get: { origin: location.origin, options: request, answer: used.toJSON() },
-      };
-    }, { creation, request });
+    const captured = await page.evaluate(
+      async ({ creation, request }) => {
+        const made = (await navigator.credentials.create({
+          publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(creation.publicKey),
+        })) as PublicKeyCredential | null;
+        if (made === null) throw new Error("Chromium made no credential");
+        const create = { origin: location.origin, options: creation, answer: made.toJSON() };
+        const used = (await navigator.credentials.get({
+          publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(request.publicKey),
+        })) as PublicKeyCredential | null;
+        if (used === null) throw new Error("Chromium used no credential");
+        return {
+          create,
+          get: { origin: location.origin, options: request, answer: used.toJSON() },
+        };
+      },
+      { creation, request }
+    );
     await mkdir(values.out, { recursive: true });
     for (const [kind, fixture] of Object.entries(captured)) {
       const path = join(values.out, `chromium-passkey-${kind}.json`);

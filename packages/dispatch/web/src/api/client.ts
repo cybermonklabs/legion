@@ -83,6 +83,12 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
+  PasskeyAssertion,
+  PasskeyEnrollmentOptions,
+  PasskeyEnrollmentStart,
+  PasskeyRegistration,
+  PasskeyRequestOptions,
+  PasskeySignedIn,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -1432,6 +1438,16 @@ export class DispatchApiClient {
     return this.put("/api/v1/members/{email}", { email }, input, bounds);
   }
 
+  /** Makes a once-shown enrollment link as an administrator. */
+  createPasskeyLink(email: string, bounds: WriteBounds) {
+    return this.post("/api/v2/members/{email}/passkey-links", { email }, undefined, bounds);
+  }
+
+  /** Deletes the person's passkeys and ends their browser sessions. */
+  deletePasskeys(email: string, bounds: WriteBounds) {
+    return this.remove("/api/v2/members/{email}/passkey-set", { email }, bounds);
+  }
+
   /** Every project with the person it defaults to: each one names somebody, so none is left out.
    *  Needs the `person` scope. */
   listProjectDefaultAssignees() {
@@ -2498,6 +2514,35 @@ export class DispatchApiClient {
     const user = await this.json<AuthenticatedUser>("/auth/whoami");
     setDispatchOrigins(user.origins ?? []);
     return user;
+  }
+
+  /** The ceremonies are plain JSON POSTs, outside the API's keyed-write layer. */
+  private passkeyStep<T>(path: string, body: unknown): Promise<T> {
+    return this.json<T>(
+      `/auth/passkey/${path}`,
+      {
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      },
+      REQUEST_DEADLINE_MS
+    );
+  }
+
+  passkeyEnrollmentOptions(token: string): Promise<PasskeyEnrollmentOptions> {
+    return this.passkeyStep("register/begin", { token } satisfies PasskeyEnrollmentStart);
+  }
+
+  passkeyEnroll(credential: PasskeyRegistration): Promise<PasskeySignedIn> {
+    return this.passkeyStep("register/finish", credential);
+  }
+
+  passkeySignInOptions(): Promise<PasskeyRequestOptions> {
+    return this.passkeyStep("login/begin", {});
+  }
+
+  passkeySignIn(credential: PasskeyAssertion): Promise<PasskeySignedIn> {
+    return this.passkeyStep("login/finish", credential);
   }
 
   /** The caller's membership and credential details, as the API identifies them. */

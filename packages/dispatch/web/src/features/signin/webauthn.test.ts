@@ -65,12 +65,12 @@ test("Chromium's creation options become browser buffers and its answer round-tr
   expect(new Uint8Array(asked.user.id as ArrayBuffer)).toEqual(
     new Uint8Array(bytes(options.publicKey.user.id))
   );
-  expect(asked).toEqual({
+  expect<unknown>(asked).toEqual({
     ...options.publicKey,
     challenge: bytes(options.publicKey.challenge),
     user: { ...options.publicKey.user, id: bytes(options.publicKey.user.id) },
   });
-  expect(body).toEqual(answer);
+  expect<unknown>(body).toEqual(answer);
   expect(get).not.toHaveBeenCalled();
 });
 
@@ -94,8 +94,11 @@ test("Chromium's discoverable request becomes browser buffers and its answer rou
   expect(new Uint8Array(asked.challenge as ArrayBuffer)).toEqual(
     new Uint8Array(bytes(options.publicKey.challenge))
   );
-  expect(asked).toEqual({ ...options.publicKey, challenge: bytes(options.publicKey.challenge) });
+  expect<unknown>(asked).toEqual({
+    ...options.publicKey,
+    challenge: bytes(options.publicKey.challenge),
+  });
   expect(asked.allowCredentials).toBeUndefined();
-  expect(body).toEqual(answer);
+  expect<unknown>(body).toEqual(answer);
   expect(create).not.toHaveBeenCalled();
 });

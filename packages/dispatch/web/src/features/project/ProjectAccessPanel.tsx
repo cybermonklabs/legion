@@ -190,7 +190,7 @@ function GroupChoicesStatus({
   return <p className={`text-sm ${textSecondaryOnCanvas}`}>No other groups to add.</p>;
 }
 
-/** Shows the project's access to every reader, and lets only its current owner change it. */
+/** Shows access to every reader. Person rows group identity and passkey count before actions. */
 export function ProjectAccessPanel({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
   const accessQuery = projectAccessQuery(project);
@@ -253,6 +253,7 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
     owner: currentOwner,
     visibility,
     people,
+    passkeys,
     groups: listedGroups,
     not_signed_in,
   } = access.data;
@@ -332,6 +333,9 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
               <li className={rowClass} key={email}>
                 <div className={`${wrap} text-sm ${textPrimaryOnSurface}`}>
                   <p>{email}</p>
+                  <p className={`text-xs ${textSecondaryOnSurface}`}>
+                    {passkeys?.[email] ?? 0} passkeys
+                  </p>
                   {notSignedIn.has(email) ? (
                     <p className={`text-xs ${textSecondaryOnSurface}`}>Not signed in yet</p>
                   ) : null}

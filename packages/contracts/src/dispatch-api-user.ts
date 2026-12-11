@@ -99,6 +99,9 @@ export interface PasskeyRegistration extends PasskeyCredentialJSON {
   readonly response: {
     readonly clientDataJSON: string;
     readonly attestationObject: string;
+    readonly authenticatorData?: string;
+    readonly publicKey?: string;
+    readonly publicKeyAlgorithm?: number;
     readonly transports?: readonly string[];
   };
 }
