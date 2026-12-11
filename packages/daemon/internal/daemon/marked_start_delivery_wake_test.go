@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,9 +25,10 @@ import (
 )
 
 // A delivery cannot resume the merger ahead of its queued marked start. An unconditional
-// workflow wake stays retryable until that start runs and its marked launch ends. An obsolete
-// marked start can finish without acting, leaving the wake free to resume without a phase fence.
-// These cases run workflow starts and a queued hook delivery, then inspect the runtime launches.
+// workflow wake stays retryable while that start is queued or its marked launch is still owed.
+// An obsolete marked start can finish without acting, leaving the wake free to resume without a
+// phase fence. These cases run workflow starts and a queued hook delivery, then inspect the
+// runtime launches.
 func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 	t.Parallel()
 
@@ -270,12 +272,17 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		})
 	}
 
-	for _, released := range []bool{false, true} {
-		name := "workflow wake waits for a restored uncertain marked launch"
-		if released {
-			name = "workflow wake waits for a restored marked launch released to queued"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, boot := range []struct {
+		name            string
+		released, fails bool
+	}{
+		{name: "workflow wake waits for a restored uncertain marked launch"},
+		{name: "workflow wake waits for a restored marked launch released to queued", released: true},
+		{name: "a failed boot relaunch of a restored marked launch leaves the wake to bring the merger back",
+			released: true, fails: true},
+	} {
+		released := boot.released
+		t.Run(boot.name, func(t *testing.T) {
 			t.Parallel()
 			r := newSignOffWakeRig(t)
 			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
@@ -306,6 +313,12 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.open()
+			var admits *admitFailsOnce
+			if boot.fails {
+				// A machine reads its deps where it is built, so the store goes in before restore.
+				admits = &admitFailsOnce{Store: r.sup.deps.Store, token: token}
+				r.sup.deps.Store = admits
+			}
 			r.rt.fake().InPod = true
 			r.sup.deps.PhaseHolds = (&workflowRuntime{pool: r.pool, records: r.records}).phaseHolds
 			r.runner.notices = &outboxPublisher{}
@@ -358,17 +371,50 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				}
 				launch := &bootRelaunch{token: token, m: m, release: releaseQueued}
 				s.placeRelaunches([]*bootRelaunch{launch})
-				if err := m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Place: launch.place, Unfinished: true}); err != nil {
+				err = m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Place: launch.place, Unfinished: true})
+				if boot.fails && err == nil {
+					t.Fatal("the boot's relaunch of the marked merger succeeded, want its admission to fail")
+				} else if !boot.fails && err != nil {
 					t.Fatalf("relaunch the boot's marked merger: %v", err)
 				}
 			} else if refused := s.launchUnfinished(t.Context(), waitingLaunches(unfinished), recordedDeaths(claims)...); len(refused) != 0 {
 				t.Fatalf("boot relaunches refused: %v", refused)
 			}
-			r.wantWaitingInThePacing(token)
-			launches := r.run(2)
-			r.wantWakeReason(token, "message", signOffReason)
-			r.wantWakeReason(older.Token, "other", "")
-			wantWakeOrder(t, launches, []claim.Token{token, older.Token})
+			if boot.fails {
+				// The admission failed with an error the rule owes, which leaves the claim queued
+				// with its mark, and nothing relaunches it before the next boot. So the wake runs:
+				// it ends the mark and brings the merger back in the queue every other start takes.
+				// Its own task waits behind the marked start's task the claim still holds, so its row
+				// stays to run again.
+				if !admits.failed.Load() {
+					t.Fatal("the store failed no admission of the merger")
+				}
+				if held := m.Claim(); held.State != supervise.StateQueued || held.Locator != nil ||
+					held.LastStartRow != start.ID || !held.SignOffMarked() {
+					t.Fatalf("the failed relaunch left %+v, want the merger queued with no process and its mark standing", held)
+				}
+				if len(r.rt.launches()) != 0 || len(r.rt.fake().CallsOf("Resume")) != 0 {
+					t.Fatal("the failed relaunch launched or resumed the merger")
+				}
+				if err := r.runner.execute(t.Context(), wake); !errors.Is(err, supervise.ErrDeliveryPending) {
+					t.Fatalf("the wake after the failed relaunch returned %v, want it to bring the merger back, its task waiting behind the marked start's (%v)",
+						err, supervise.ErrDeliveryPending)
+				}
+				if held := m.Claim(); held.LastStartRow != wake.ID || held.SignOffMarked() {
+					t.Fatalf("the wake left %+v, want its row the merger's last start and the mark ended", held)
+				}
+				r.wantWaitingInThePacing(token)
+				launches := r.run(2)
+				r.wantWakeReason(token, "other", "")
+				r.wantWakeReason(older.Token, "other", "")
+				wantWakeOrder(t, launches, []claim.Token{older.Token, token})
+			} else {
+				r.wantWaitingInThePacing(token)
+				launches := r.run(2)
+				r.wantWakeReason(token, "message", signOffReason)
+				r.wantWakeReason(older.Token, "other", "")
+				wantWakeOrder(t, launches, []claim.Token{token, older.Token})
+			}
 			r.sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 			readyUpAs(t.Context(), t, m, token, m.Claim().Session)
 			if held := m.Claim(); !supervise.SaidReady(held.State) || !held.LastReady.Equal(r.clock.Now()) ||
@@ -585,4 +631,18 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			t.Fatalf("the cancelled release recorded wake resumes: %+v", records.Resumes)
 		}
 	})
+}
+
+// admitFailsOnce is a claim store whose first admission of token fails with an error the rule owes.
+type admitFailsOnce struct {
+	supervise.Store
+	token  claim.Token
+	failed atomic.Bool
+}
+
+func (s *admitFailsOnce) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if c.Token == s.token && s.failed.CompareAndSwap(false, true) {
+		return supervise.Claim{}, errors.New("the store did not answer the admission")
+	}
+	return s.Store.AdmitClaim(ctx, c)
 }

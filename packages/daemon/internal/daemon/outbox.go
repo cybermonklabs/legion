@@ -3758,9 +3758,10 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 }
 
 // waitForMarkedMergerStart keeps an unconditional merger resume from overtaking a queued marked
-// start or superseding its first launch while that launch is still owed (Claim.SignOffLaunchOwed).
-// That includes a launch the boot restores as launch_uncertain and its release to queued, before
-// the launch takes its place in the pacing. The row stays retryable, with no phase fence of its
+// start or superseding its first launch while that launch is still owed (Machine.SignOffLaunchOwed).
+// That includes a launch the boot restores as launch_uncertain, and its release to queued until the
+// boot's relaunch of it is decided. A relaunch that fails owes nothing, so the row then runs and
+// brings the merger back without the mark. The row stays retryable, with no phase fence of its
 // own: an obsolete marked start can finish without acting and this row still resumes the claim.
 // supervise calls this before every claim mutation, especially StartedBy and step preparation.
 // An older supervise start does not chronologically hold another supervise start
@@ -3779,7 +3780,7 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 		}); err != nil {
 			return err
 		}
-		markedLaunch := found && machine.Published().SignOffLaunchOwed()
+		markedLaunch := found && machine.SignOffLaunchOwed()
 		if queued || markedLaunch {
 			return routineWaiting{err: wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
 				fmt.Sprintf("start row %d of %s waits for the marked merger start to finish its launch", row.ID, issue.Key))}
