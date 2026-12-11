@@ -2175,10 +2175,11 @@ function addressUnder(address: string, owner: string, next: string): boolean {
  *  document's settlement writes with it (`documentAskEvent` in the server's `docs/ask_blocks.go`),
  *  the one that holds its typed block (`block_artifact`), or for an approval request's rewording
  *  the one it asks approval of (`approval_artifact`, which the server's read of the event log
- *  attaches to every ask event carrying `approval`), each the document the ask is on. Three events
+ *  attaches to every ask event carrying `approval`), each the document the ask is on. Four events
  *  carry none, and name the document by its id alone, which no address is written with: a new
- *  version, a comment's edit written before `artifact_slug` existed, and the edit of a question
- *  asked of the document as a whole, with no anchor, no block and no approval. */
+ *  version, a deferred version's first reference index (`artifact.references_indexed`), a
+ *  comment's edit written before `artifact_slug` existed, and the edit of a question asked of the
+ *  document as a whole, with no anchor, no block and no approval. */
 function projectDocumentSlug(event: DispatchEvent): string | undefined {
   switch (event.type) {
     case "artifact.created":

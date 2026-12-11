@@ -329,8 +329,9 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 }
 
 // The two documents the owner-order tests seed, one on each of two issues, whose ids sort the other
-// way round from their owner keys: issue:ACME-1 sorts before issue:CORE-1, and CORE-1's document's
-// id before ACME-1's.
+// way round from the order of their owner locks, by kind then signed hashtext:
+// hashtext('issue:ACME-1') is below hashtext('issue:CORE-1'), and CORE-1's document's id sorts
+// before ACME-1's.
 const (
 	coreDocumentID = "00000000-0000-4000-8000-0000000000d1"
 	acmeDocumentID = "00000000-0000-4000-8000-0000000000d2"
@@ -392,8 +393,8 @@ func TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow(t *testing.T) {
 }
 
 // The two asks the ask batches' owner-order test seeds, one on each of two issues, whose ids sort
-// the other way round from their owner keys, as the two documents above do: issue:ACME-1 sorts
-// before issue:CORE-1, and CORE-1's ask's id before ACME-1's.
+// the other way round from the order of their owner locks, as the two documents above do:
+// issue:ACME-1's lock comes before issue:CORE-1's, and CORE-1's ask's id before ACME-1's.
 const (
 	coreAskID = "00000000-0000-4000-8000-0000000000a1"
 	acmeAskID = "00000000-0000-4000-8000-0000000000a2"
@@ -430,7 +431,7 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 		}
 		return holds
 	}
-	t.Run("writeAskBatch takes both owner locks ascending, then its asks rows", func(t *testing.T) {
+	t.Run("writeAskBatch takes both owner locks by kind then signed hash, then its asks rows", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedAskBatchAsks(t, database)
 		holds := ownerHolds(t, database, "asks", "graph_tuples")
@@ -449,7 +450,7 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 			t.Errorf("the backfill reports %#v for asks, want 2 rows", done)
 		}
 	})
-	t.Run("writeAskFollowerBatch takes both owner locks ascending, then its ask_followers rows", func(t *testing.T) {
+	t.Run("writeAskFollowerBatch takes both owner locks by kind then signed hash, then its ask_followers rows", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedAskBatchAsks(t, database)
 		// The asks are this release's from the first run on; their followers come after it, as rows

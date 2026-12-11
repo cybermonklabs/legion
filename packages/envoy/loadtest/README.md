@@ -2467,7 +2467,7 @@ after every action has returned, before `run-step.sh` stops Dispatch.
 The step directory's `metrics-bracket.json` has `before` and `after`, each with a UTC `at` and a
 `metrics` map of the series the scrape keeps.
 Those are the `dispatch_*` series and the `envoy_dispatch_advisory_lock_*` lock timers; every other `envoy_dispatch_*` series is left out.
-Both scrapes must succeed, so a `--dispatch-commit` must serve `/metrics` on its API port.
+Both scrapes must succeed and each must hold at least one of those series, so a `--dispatch-commit` must serve `/metrics` on its API port.
 On builds with the advisory-lock registry, use these two scrapes, not the 5 s sampler's
 ticks, to subtract the lock-hold histogram counters.
 
@@ -4018,7 +4018,7 @@ stay empty.
   `state.json` from before `pid_ns` is not checked.
 - **The quota.** The copy at the 16-vCPU tier requests 47.25 CPUs, 121.31Gi of memory with
   Dispatch at the default `up --dispatch-memory 32Gi` (89.31Gi besides Dispatch's), 14.5Gi of
-  ephemeral storage, 9 pods, 8 Services, and 4 claims on `--storage-class`: NATS's three of 20Gi
+  ephemeral storage, 9 pods, 7 Services, and 4 claims on `--storage-class`: NATS's three of 20Gi
   (60Gi) and Postgres's data volume, `up --pg-volume` (default `100Gi`), 160Gi in all. The
   namespace's quota allows `requests.storage` 300Gi over 10 claims, so `up` refuses a
   `--pg-volume` above 240Gi. At the

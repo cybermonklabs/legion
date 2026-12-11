@@ -493,8 +493,10 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
     0
   );
   const sizes = documentSizes(shape, roleBlocks);
-  // INFRA-3149's copy's largest, of 5,600 blocks, is above that bound, so its blocks reach the
-  // index through the block index's reconciliation, which `awaitBlockIndexDrained` waits for.
+  // A write does not index a document of more than 2,000 blocks in its own request
+  // (`deferBlockIndexBlocks`, `docs/reference_excerpts.go`). The copy of the issue with the most
+  // parts holds one, of 5,600 blocks, so its blocks reach the index through the block index's
+  // reconciliation, which `awaitBlockIndexDrained` waits for.
   const documents = await tenAtATime(sizes.length, (index) =>
     createIssueArtifact(key, {
       content: generatedDocument(index + 1, sizes[index] ?? SMALL_DOCUMENT_BLOCKS),

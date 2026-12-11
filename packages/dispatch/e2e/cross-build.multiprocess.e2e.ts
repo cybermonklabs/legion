@@ -291,7 +291,7 @@ async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
 /** Why no tab of B can be retired while A serves with the B this run was given, read from the two
  *  web dists' bytes, or undefined where one can: B's dist must differ from A's, and B's page must
  *  name its build on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), which Dispatch retires a page
- *  by and an older page, as the first-rollout build's is, never sends. */
+ *  by and a page of a build before that parameter never sends. */
 function noRetiredTabOfB(): string | undefined {
   const distA = webDistOf("a");
   const dist = webDistOf("b");
@@ -1014,8 +1014,8 @@ function watchReads(page: Page, path: string): { answers: ReadAnswer[]; sent: st
 // over a body the editor did not read. Another session changes the body meanwhile, and both
 // servers still hold that body after the press, with the edit in the editor.
 // SLOW(>=2s): a Conversation page load and two reads of the body, each sent again after each of
-// the rolling-release waits (1, 2 and 4 s, jittered) where B answers no route as `NOT_FOUND`, as
-// the first-rollout build does.
+// the rolling-release waits (1, 2 and 4 s, jittered) where B, a build before the comment body
+// routes, answers no route as `NOT_FOUND`.
 test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b} is answered no route for the comment's body, saves nothing over another session's body, and keeps the edit in the editor`, async ({
   browser,
 }) => {

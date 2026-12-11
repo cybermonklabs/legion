@@ -619,7 +619,7 @@ func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
 // A create naming a GitHub issue Dispatch already tracks answers that issue
 // (respondWithExistingExternalIssue), with its advice, and creates nothing. The answer's own
 // transaction holds no xid: it writes no row, and the issue's owner lock it reads under is the
-// advisory lock alone, which assigns none while no earlier build is in the fleet (store.LockOwner).
+// advisory lock alone, which assigns none (store.LockOwner).
 // The request still holds one xid window on every run, since it records the related-item check it
 // did not make (reason already_exists) in a transaction of its own after that commit
 // (insertRelatedChecks), and the record's insert assigns that transaction its xid.

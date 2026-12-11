@@ -253,10 +253,7 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 // A write of each build on one issue at once, the previous build's committing first, decides as if
 // the two had run one after the other: this build's PATCH conditional on the issue's sequence
 // (expected_sequence) is refused 409 ISSUE_CHANGED once the previous build's PATCH has moved that
-// sequence, and the previous build's label survives this build's labels_add. (A close would be
-// the plainer refusal, but the previous build's close settles the issue's documents first, on the
-// issue's row, before its own transaction, so the row the test holds would queue that settlement
-// rather than the close.)
+// sequence, and the previous build's label survives this build's labels_add.
 //
 // The two builds register the same owner lock protocol. Neither takes the issue's row before
 // its write phase, so both PATCHes wait on its advisory lock, not a row lock.
@@ -381,7 +378,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 			case <-p.Exited:
 				// Registration can still refuse this boot after it has published.
 				if !p.logged("dispatch: register this server process", "server_processes"+protocolZeroRefusal) {
-					t.Fatalf("the protocol-0 build exited without reaching registration:\n%s", p.Output.String())
+					t.Fatalf("the protocol-0 build exited, and its output holds no record of the expected registration refusal:\n%s", p.Output.String())
 				}
 			default:
 			}

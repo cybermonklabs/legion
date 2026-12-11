@@ -354,7 +354,8 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // Two writes of one priority are ordered by the priority_nodes row each wrote before it
 // appended (Append's doc). Different priorities share no row, so the broker adds no wait
 // between them; they wait on each other only where their own writes do, as a create and a rank
-// move both take the order's allocation lock (prioritystore.RankAt).
+// move both take the order's allocation lock (rankorder.Lock): a create through
+// prioritystore.RankAt, and a rank move directly, before prioritystore.Move.
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {

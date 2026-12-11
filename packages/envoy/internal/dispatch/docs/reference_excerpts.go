@@ -478,12 +478,14 @@ func (nodes *CreatedSpecNodes) EventCount() int {
 //   - duration_ms is planning_ms, block_nodes_planning_ms, typed_write_ms and
 //     block_nodes_write_ms together.
 //
-// None of them covers the create's earlier statements of the issue and its spec or its COMMIT. A
-// create that did not commit, or one a clock read of which did not come back in order, reports
-// timing_complete false where it applies and no time but the planning times, never a zero. The
-// version's own index writes the decisions' and readings' nodes and projections and, within the
-// inline bound, the requirement, check and plan task nodes, so none of these times holds them: the
-// pass times its asks' opening, the block nodes it writes past the bound, and its caused writes.
+// None of them covers the create's earlier statements of the issue and its spec or its COMMIT.
+// timing_complete is false only where the clock reads of a segment the pass writes did not come
+// back in order: the segment has no start, finished before it started, or started before the one
+// before it finished. Only a committed create whose timing is complete reports the write times;
+// any other reports no time but the planning times, never a zero. The version's own index writes
+// the decisions' and readings' nodes and projections and, within the inline bound, the
+// requirement, check and plan task nodes, so none of these times holds them: the pass times its
+// asks' opening, the block nodes it writes past the bound, and its caused writes.
 func (nodes *CreatedSpecNodes) Report(status string) {
 	if nodes == nil || nodes.reported {
 		return
