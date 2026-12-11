@@ -1446,7 +1446,7 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	if !ok {
 		return nil, nil, "number is absent or not a pull request number"
 	}
-	if subject != githubRepositoryPrefix(repository)+".pr."+strconv.Itoa(number)+".checks" {
+	if subject != GitHubRepositoryPrefix(repository)+".pr."+strconv.Itoa(number)+".checks" {
 		return nil, nil, fmt.Sprintf("number %d is not the pull request its subject names", number)
 	}
 	headSHA, ok := rawString(raw, "sha")
