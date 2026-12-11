@@ -219,7 +219,7 @@ func (m *acceptanceMintTransport) RoundTrip(r *http.Request) (*http.Response, er
 	if err != nil || !scoped || response.StatusCode != http.StatusCreated || m.scopedMints.Add(1) != 1 {
 		return response, err
 	}
-	// The first scoped token is live but inside the window's renewal margin.
+	// The first scoped token is live but inside GateReader's one-minute renewal margin.
 	body, err := io.ReadAll(response.Body)
 	_ = response.Body.Close()
 	if err != nil {
