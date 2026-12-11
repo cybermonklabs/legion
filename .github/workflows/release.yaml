@@ -45,8 +45,7 @@ on:
       - "skills/**"
       # The two plugins' shared prepack, which stages each one's skills and writes its notices.
       - "scripts/pi-plugin-prepack.sh"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
-      # the Go archives' target list.
+      # The notices each artifact ships (bundles, Go binaries, worker image) and the Go targets list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
