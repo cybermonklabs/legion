@@ -6,18 +6,25 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { setLiveSessions } from "./agents";
-import { devSignInPath, e2eAgentToken, sessionCookieFrom } from "./api";
+import {
+  type ApprovalRequested,
+  devSignInPath,
+  e2eAgentToken,
+  sessionCookieFrom,
+  withOpenedAsk,
+} from "./api";
 import { type BaseServer, baseBuild, baseWebBuild, bootBuild, stackBinary } from "./base-build";
 import { openFilterFields } from "./inbox-filter";
-import { selectRow } from "./inbox-pane";
-import { holdReadMarks, THREAD_SESSION } from "./inbox-threads";
-import { bandHeadings } from "./inbox-view";
+import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { decisionBlock } from "./inbox-reading-pane";
+import { agentRowId, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { drawnIds } from "./inbox-view";
 import { sqlAt } from "./psql";
 import { type Browser, expect, type Page, test } from "./test";
 
 /**
  * The check c-inbox-unchanged: the Inbox renders the same page before and after this
- * work, but for the one label the owner chose.
+ * work, except for the four-entry Type consolidation.
  *
  * The base build (the commit `BASELINE_SHA` names, its server and its dashboard) and this
  * checkout's own build each boot over `ISSUE_UNCHANGED_DATABASE_URL`, a database no other check
@@ -28,16 +35,19 @@ import { type Browser, expect, type Page, test } from "./test";
  *
  * The corpus holds only rows both builds answer: open asks waiting on the reader, replies in
  * threads they wrote in that somebody else wrote in, an agent's reply to their message, and one
- * open ask waiting on somebody else, which the reader's own list draws nothing of. Each
- * row's moment is a minute after the one before, so no two rows tie and no order is the
+ * open ask waiting on somebody else, which the reader's own list draws nothing of. An answered
+ * Question, Decision and Approval each have the reader's write followed by the session's reply.
+ * Each row's moment is a minute after the one before, so no two rows tie and no order is the
  * renderer's choice. The row signs the reader in on each build, opens the Inbox at `/` with the
- * default in force, and captures what each draws: every row in order (its kind, its icon's name,
- * the moment its `datetime` carries and its own text, which holds its title, its issue and, for an
- * Agent row, its sender), the structure of the reading pane for the list's top row, the
- * Type filter's entries in order, the Type bands' headings and every control of the page by its
- * accessible name. The two must be the same but for the one difference this row names and
- * requires: the fourth Type value reads `Reply` on the base build and `Threads` here, in the
- * Filter control, the band heading (`Replies` on the base) and every row icon.
+ * default in force, and captures every row's identity, source kind, icon, shape, content, links
+ * and `datetime`, the reading pane's structure, the Type entries and counts, the Type bands and
+ * their ordered row ids, and every control by its accessible name.
+ *
+ * The base's six Type entries become four: Comment, Message and Agent message fold into Threads
+ * in the filter, the row icons' accessible names and one Type band. Only those fields fold;
+ * source kinds, glyphs, row ids, content and controls compare unchanged. Open and answered asks
+ * keep their root types. Each saved reply, comment, message and agent Type address must select
+ * Threads and exactly the three non-ask conversations, with the Agent conversation intact.
  *
  * The read the Inbox's assignee filter moves to is compared beside the page: for the reader and
  * for the other person, each read as themselves, this head's `GET /api/v1/asks/open?waiting_on=`
@@ -139,26 +149,45 @@ async function nextRow(): Promise<void> {
   await sleep(ROW_GAP_MS);
 }
 
-/** The corpus, written through `server`: two open asks waiting on the reader, a comment thread
- *  and an issue message thread the reader started that somebody else answered, the session's
- *  reply to a message the reader sent it, and one open ask waiting on somebody else, which the
- *  reader's own list draws nothing of; each row's own write a minute after the last. */
-async function seedCorpus(server: BaseServer): Promise<void> {
+interface AskRow {
+  readonly id: string;
+  readonly rootId: string;
+  readonly type: "Question" | "Decision" | "Approval";
+}
+
+interface Corpus {
+  readonly asks: readonly AskRow[];
+  readonly threads: readonly string[];
+  readonly agent: string;
+}
+
+/** Two open asks for the reader, three answered ask threads, three non-ask conversations and
+ *  one open ask for the other person. Each page row's newest write is a minute after the last. */
+async function seedCorpus(server: BaseServer): Promise<Corpus> {
   await setLiveSessions([THREAD_SESSION]);
   const alice = await signedIn(server, reader);
   const bob = await signedIn(server, other);
   await write(server, alice, "POST", "/api/v1/projects", { key: "CORE", name: "Core" });
   const issue = (title: string) =>
-    write<{ key: string }>(server, alice, "POST", "/api/v1/issues", { project: "CORE", title });
+    write<{ key: string; primary_artifact_id: string }>(server, alice, "POST", "/api/v1/issues", {
+      project: "CORE",
+      title,
+    });
   const checklist = await issue("Release checklist");
   const rollout = await issue("Rollout plan");
   for (const { key } of [checklist, rollout]) {
     await write(server, alice, "PATCH", `/api/v1/issues/${key}`, { assignee: reader });
   }
 
-  await write(server, "session", "POST", `/api/v1/issues/${checklist.key}/asks`, {
-    question: "Approve the release window?",
-  });
+  const checklistAsk = await write<{ id: string }>(
+    server,
+    "session",
+    "POST",
+    `/api/v1/issues/${checklist.key}/asks`,
+    {
+      question: "Approve the release window?",
+    }
+  );
   await nextRow();
   const comment = await write<{ id: string }>(
     server,
@@ -172,9 +201,15 @@ async function seedCorpus(server: BaseServer): Promise<void> {
     reply_to: comment.id,
   });
   await nextRow();
-  await write(server, "session", "POST", `/api/v1/issues/${rollout.key}/asks`, {
-    question: "Roll out region by region?",
-  });
+  const rolloutAsk = await write<{ id: string }>(
+    server,
+    "session",
+    "POST",
+    `/api/v1/issues/${rollout.key}/asks`,
+    {
+      question: "Roll out region by region?",
+    }
+  );
   await nextRow();
   const message = await write<{ id: string }>(
     server,
@@ -205,19 +240,137 @@ async function seedCorpus(server: BaseServer): Promise<void> {
   await write(server, "session", "POST", `/api/v1/issues/${capacity.key}/asks`, {
     question: "Add a second runner?",
   });
+
+  await nextRow();
+  const questionIssue = await issue("Mirror window");
+  const question = await write<{ id: string }>(
+    server,
+    "session",
+    "POST",
+    `/api/v1/issues/${questionIssue.key}/asks`,
+    {
+      options: [{ label: "Ship" }, { label: "Hold" }],
+      question: "Which window does the mirror replay?",
+    }
+  );
+  await write(server, alice, "POST", `/api/v1/asks/${question.id}/answer`, {
+    expected_edited_at: null,
+    selected: ["Ship"],
+  });
+  await write(server, alice, "POST", `/api/v1/issues/${questionIssue.key}/comments`, {
+    ask_id: question.id,
+    body: "Use the shipping window.",
+  });
+  await write(server, "session", "POST", `/api/v1/issues/${questionIssue.key}/comments`, {
+    ask_id: question.id,
+    body: "Noted.",
+  });
+
+  await nextRow();
+  const decisionIssue = await issue("Mirror order");
+  await write(server, alice, "POST", `/api/v1/issues/${decisionIssue.key}/artifacts`, {
+    content: decisionBlock("mirror-order", "Which mirror ships first?", ["East", "West"]).join(
+      "\n"
+    ),
+    name: "order.md",
+  });
+  let decisionId: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const open = await read<{ asks: { id: string; block_id: string | null }[] | null }>(
+          server,
+          alice,
+          `/api/v1/asks/open?waiting_on=${reader}&thread=1`
+        );
+        decisionId = (open.asks ?? []).find((ask) => ask.block_id === "mirror-order")?.id;
+        return decisionId !== undefined;
+      },
+      { intervals: [50, 100, 200, 500] }
+    )
+    .toBe(true);
+  if (decisionId === undefined) throw new Error("the decision block opened no ask");
+  await write(server, alice, "POST", `/api/v1/asks/${decisionId}/answer`, {
+    expected_edited_at: null,
+    selected: ["East"],
+  });
+  await write(server, alice, "POST", `/api/v1/issues/${decisionIssue.key}/comments`, {
+    ask_id: decisionId,
+    body: "Start with the eastern mirror.",
+  });
+  await write(server, "session", "POST", `/api/v1/issues/${decisionIssue.key}/comments`, {
+    ask_id: decisionId,
+    body: "East first, then.",
+  });
+
+  await nextRow();
+  const approvalIssue = await issue("Window spec");
+  const { ask: approval } = withOpenedAsk(
+    await write<ApprovalRequested>(
+      server,
+      "session",
+      "POST",
+      `/api/v1/artifacts/${approvalIssue.primary_artifact_id}/approval-requests`,
+      { summary: "The window draft." }
+    )
+  );
+  await write(
+    server,
+    alice,
+    "POST",
+    `/api/v1/artifacts/${approvalIssue.primary_artifact_id}/reviews`,
+    { state: "approved" }
+  );
+  await write(server, alice, "POST", `/api/v1/issues/${approvalIssue.key}/comments`, {
+    ask_id: approval.id,
+    body: "The window is approved.",
+  });
+  await write(server, "session", "POST", `/api/v1/issues/${approvalIssue.key}/comments`, {
+    ask_id: approval.id,
+    body: "Shipping the window.",
+  });
+
+  const agent = agentRowId(direct.id);
+  return {
+    agent,
+    asks: [
+      { id: checklistAsk.id, rootId: checklistAsk.id, type: "Question" },
+      { id: rolloutAsk.id, rootId: rolloutAsk.id, type: "Question" },
+      { id: replyRowId(question.id), rootId: question.id, type: "Question" },
+      { id: replyRowId(decisionId), rootId: decisionId, type: "Decision" },
+      { id: replyRowId(approval.id), rootId: approval.id, type: "Approval" },
+    ],
+    threads: [replyRowId(comment.id), replyRowId(message.id), agent],
+  };
+}
+
+interface DrawnRow {
+  readonly id: string;
+  readonly kind: string;
+  readonly icon: string;
+  readonly glyph: string;
+  readonly moment: string;
+  readonly text: string;
+  readonly links: readonly string[];
+  readonly shape: readonly string[];
+}
+
+interface DrawnBand {
+  readonly heading: string;
+  readonly rows: readonly string[];
 }
 
 /** What one build's Inbox draws, in the parts the check compares. */
 interface Drawn {
-  /** Each row, top to bottom: `kind | icon | moment | text`. */
-  readonly rows: readonly string[];
+  /** Each row's identity, source kind, icon, moment, text, links and shape, top to bottom. */
+  readonly rows: readonly DrawnRow[];
   /** The reading pane of the row the page opens with, as its elements nest: each element's tag,
    *  role and test id, indented by its depth. */
   readonly pane: readonly string[];
   /** The Type filter's entries, in order, by their accessible names. */
   readonly typeEntries: readonly string[];
-  /** The Type bands' headings, top to bottom. */
-  readonly bands: readonly string[];
+  /** The Type bands' headings and each band's row ids, top to bottom. */
+  readonly bands: readonly DrawnBand[];
   /** Every control of the page by its accessible name, in document order. */
   readonly controls: readonly string[];
 }
@@ -256,8 +409,46 @@ function paneStructure(page: Page): Promise<string[]> {
   });
 }
 
+/** The row snapshot keeps raw kinds and content separate from the icon label that may fold. */
+async function drawnRows(page: Page): Promise<DrawnRow[]> {
+  return page.locator("[data-inbox-row]").evaluateAll((nodes) =>
+    nodes.map((row) => {
+      const icon = row.querySelector("[data-inbox-kind]");
+      const text = row.cloneNode(true) as Element;
+      // The rendered age is the clock's, not the row's: the moment is its `datetime`.
+      for (const time of text.querySelectorAll("time")) time.textContent = "";
+      const shape: string[] = [];
+      const walk = (element: Element, depth: number) => {
+        const role = element.getAttribute("role");
+        const testId = element.getAttribute("data-testid");
+        shape.push(
+          `${"  ".repeat(depth)}${element.tagName.toLowerCase()}` +
+            `${role === null ? "" : ` role=${role}`}${testId === null ? "" : ` testid=${testId}`}`
+        );
+        for (const child of element.children) walk(child, depth + 1);
+      };
+      walk(row, 0);
+      return {
+        glyph: icon?.textContent ?? "",
+        icon: icon?.getAttribute("aria-label") ?? "",
+        id: row.getAttribute("data-inbox-row") ?? "",
+        kind: icon?.getAttribute("data-inbox-kind") ?? "",
+        links: [...row.querySelectorAll("a[href]")].map((link) => link.getAttribute("href") ?? ""),
+        moment: row.querySelector("time")?.getAttribute("datetime") ?? "",
+        shape,
+        text: (text.textContent ?? "").replace(/\s+/g, " ").trim(),
+      };
+    })
+  );
+}
+
 /** Signs the reader in on `server` and captures its Inbox as `Drawn` holds it. */
-async function capture(browser: Browser, server: BaseServer): Promise<Drawn> {
+async function capture(
+  browser: Browser,
+  server: BaseServer,
+  corpus: Corpus,
+  side: string
+): Promise<Drawn> {
   const context = await browser.newContext();
   try {
     const signIn = await context.request.get(new URL(devSignInPath(reader), server.url).href, {
@@ -270,7 +461,12 @@ async function capture(browser: Browser, server: BaseServer): Promise<Drawn> {
     await holdReadMarks(page);
     await page.goto(new URL("/", server.url).href);
     const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(5);
+    const ids = [...corpus.asks.map((ask) => ask.id), ...corpus.threads].sort();
+    await expect
+      .poll(async () => (await drawnIds(page)).sort(), {
+        message: `${side}: every seeded row by id`,
+      })
+      .toEqual(ids);
     await expect(page.locator('[data-inbox-selected="true"]')).toHaveCount(1);
     // The page selects its first row as its reads land, and the asks' read and the threads' read
     // land in either order, so the row it opens with is whichever was in first. The pane captured
@@ -293,20 +489,7 @@ async function capture(browser: Browser, server: BaseServer): Promise<Drawn> {
       )
       .toBe(true);
     const pane = last.split("\n");
-    const drawnRows = await rows.evaluateAll((nodes) =>
-      nodes.map((row) => {
-        const icon = row.querySelector("[data-inbox-kind]");
-        const text = row.cloneNode(true) as Element;
-        // The rendered age is the clock's, not the row's: the moment is its `datetime`.
-        for (const time of text.querySelectorAll("time")) time.textContent = "";
-        return [
-          icon?.getAttribute("data-inbox-kind") ?? "",
-          icon?.getAttribute("aria-label") ?? "",
-          row.querySelector("time")?.getAttribute("datetime") ?? "",
-          (text.textContent ?? "").replace(/\s+/g, " ").trim(),
-        ].join(" | ");
-      })
-    );
+    const capturedRows = await drawnRows(page);
     const controls = await page.locator(CONTROLS).evaluateAll((nodes) =>
       nodes.map((node) => {
         const element = node as HTMLElement;
@@ -336,23 +519,116 @@ async function capture(browser: Browser, server: BaseServer): Promise<Drawn> {
     );
     await page.keyboard.press("Escape");
     await page.goto(new URL("/?group=type", server.url).href);
-    await expect(rows).toHaveCount(5);
-    const bands = await bandHeadings(page);
-    return { bands, controls, pane, rows: drawnRows, typeEntries };
+    await expect
+      .poll(async () => (await drawnIds(page)).sort(), { message: `${side}: Type bands' row ids` })
+      .toEqual(ids);
+    const bands = await inboxList(page)
+      .locator("h2 button")
+      .evaluateAll((headings) =>
+        headings.map((heading) => {
+          const ids: string[] = [];
+          let sibling = heading.closest("li")?.nextElementSibling;
+          while (
+            sibling !== null &&
+            sibling !== undefined &&
+            sibling.querySelector("h2") === null
+          ) {
+            const id = sibling.getAttribute("data-inbox-row");
+            if (id !== null) ids.push(id);
+            sibling = sibling.nextElementSibling;
+          }
+          return { heading: (heading.textContent ?? "").trim(), rows: ids };
+        })
+      );
+    return { bands, controls, pane, rows: capturedRows, typeEntries };
   } finally {
     await context.close();
   }
 }
 
-/** What this head must draw, given what the base drew: the base's page with the fourth Type
- *  value's label renamed in its three places, and nothing else. */
-function renamed(base: Drawn): Drawn {
+/** Folds only the three Type labels, filter counts and band membership the contract names.
+ *  The merged band's order comes from the base page's ungrouped row order, not its band order. */
+function consolidated(base: Drawn): Drawn {
+  const threadIds = new Set(base.bands.slice(3).flatMap((band) => band.rows));
+  const threads = base.rows.filter((row) => threadIds.has(row.id));
   return {
     ...base,
-    bands: base.bands.map((band) => band.replace(/^Replies\b/, "Threads")),
-    rows: base.rows.map((row) => row.replace(/^reply \| Reply \|/, "reply | Threads |")),
-    typeEntries: base.typeEntries.map((entry) => entry.replace(/^Reply, /, "Threads, ")),
+    bands: [
+      ...base.bands.slice(0, 3),
+      { heading: `Threads (${threads.length})`, rows: threads.map((row) => row.id) },
+    ],
+    rows: base.rows.map((row) =>
+      row.kind === "comment" || row.kind === "message" || row.kind === "agent"
+        ? { ...row, icon: "Threads" }
+        : row
+    ),
+    typeEntries: [...base.typeEntries.slice(0, 3), `Threads, ${threads.length} rows`],
   };
+}
+
+/** Each historical Type address selects the same three conversations, not any ask thread. */
+async function expectThreadAliases(
+  browser: Browser,
+  server: BaseServer,
+  corpus: Corpus,
+  unfiltered: readonly DrawnRow[]
+): Promise<void> {
+  const context = await browser.newContext();
+  try {
+    const signIn = await context.request.get(new URL(devSignInPath(reader), server.url).href, {
+      maxRedirects: 0,
+    });
+    expect(signIn.status(), `the alias reader's dev sign-in on ${server.url}`).toBe(302);
+    const page = await context.newPage();
+    await holdReadMarks(page);
+    const expected = unfiltered.filter((row) => corpus.threads.includes(row.id));
+    for (const type of ["reply", "comment", "message", "agent"]) {
+      const address = `/?type=${type}`;
+      await page.goto(new URL(address, server.url).href);
+      await expect
+        .poll(() => drawnIds(page), { message: `${address}: exactly the three non-ask row ids` })
+        .toEqual(expected.map((row) => row.id));
+      await expect
+        .poll(() => drawnRows(page), {
+          message: `${address}: content, kinds, glyphs, links and attribution`,
+        })
+        .toEqual(expected);
+      await openFilterFields(page);
+      await page.getByRole("button", { name: "Filter by type" }).click();
+      const selected = page
+        .getByRole("listbox", { name: "Type options" })
+        .getByRole("option", { selected: true });
+      await expect(selected, `${address}: only canonical Threads is selected`).toHaveCount(1);
+      await expect(selected, `${address}: the selected Type`).toHaveAttribute(
+        "aria-label",
+        "Threads, 3 rows"
+      );
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      const agent = inboxRow(page, corpus.agent);
+      await expect(agent, `${address}: the Agent conversation's content`).toContainText(
+        "Please check the staging gate."
+      );
+      await expect(agent, `${address}: the Agent conversation's session`).toContainText(
+        THREAD_SESSION.session_id
+      );
+      await expect(
+        agent.locator("[data-inbox-owner]").first(),
+        `${address}: the Agent conversation's destination`
+      ).toHaveAttribute("href", `/agents/${THREAD_SESSION.session_id}/live`);
+      await selectRow(page, corpus.agent);
+      await expect(
+        inboxPane(page),
+        `${address}: selecting the Agent row opens its conversation`
+      ).toContainText("The staging gate is open.");
+      await expect(
+        inboxPane(page),
+        `${address}: the reply keeps its session attribution`
+      ).toContainText(THREAD_SESSION.title);
+    }
+  } finally {
+    await context.close();
+  }
 }
 
 /** Every way `head` differs from `expected`, each printed with the side it came from: an entry one
@@ -387,16 +663,17 @@ function differences(
   if (found.length === 0 && (at !== -1 || expected.length !== head.length)) {
     const index = at === -1 ? expected.length : at;
     found.push(
-      `${part}: the orders part at ${index + 1}, the base build (with the rename) drawing ` +
+      `${part}: the orders part at ${index + 1}, the base build (with the Type fold) drawing ` +
         `${JSON.stringify(expected[index])} and this head ${JSON.stringify(head[index])}` +
-        `\n  base build (with the rename):\n    ${expected.join("\n    ")}` +
+        `\n  base build (with the Type fold):\n    ${expected.join("\n    ")}` +
         `\n  this head:\n    ${head.join("\n    ")}`
     );
   }
   return found;
 }
 
-test("the inbox renders the same page before and after the one read, but for the Threads label", async ({
+// SLOW(>=2s): builds and boots both releases, then seeds each row a minute after the last.
+test("the inbox renders the same page before and after the one read, but for the four-entry Type consolidation", async ({
   browser,
 }) => {
   // The base build and its dashboard are built once per commit, which the first run pays for,
@@ -425,10 +702,10 @@ test("the inbox renders the same page before and after the one read, but for the
   let base: BaseServer | undefined;
   try {
     head = await bootBuild(stackBinary(), { databaseUrl, webDist: headWebDist });
-    await seedCorpus(head);
+    const corpus = await seedCorpus(head);
     base = await bootBuild(build.binary, { databaseUrl, webDist: web.webDist });
-    const before = await capture(browser, base);
-    const after = await capture(browser, head);
+    const before = await capture(browser, base, corpus, "the base build");
+    const after = await capture(browser, head, corpus, "this head");
     for (const [name, drawn] of [
       ["the base build", before],
       ["this head", after],
@@ -438,30 +715,94 @@ test("the inbox renders the same page before and after the one read, but for the
         contentType: "application/json",
       });
     }
+    // Capture required every ask row by id on BOTH builds before any type comparison.
+    for (const [side, drawn] of [
+      ["the base build", before],
+      ["this head", after],
+    ] as const) {
+      for (const ask of corpus.asks) {
+        const row = drawn.rows.find((candidate) => candidate.id === ask.id);
+        expect(
+          row,
+          `${side}: root ${ask.type} ${ask.rootId}, required row ${ask.id}`
+        ).toBeDefined();
+        expect(row?.icon, `${side}: root ${ask.type} ${ask.rootId}, row ${ask.id}'s Type`).toBe(
+          ask.type
+        );
+        expect(
+          row?.kind,
+          `${side}: root ${ask.type} ${ask.rootId}, row ${ask.id}'s source kind`
+        ).toBe(ask.type.toLowerCase());
+      }
+    }
 
-    // The rename is proved, not permitted: the base draws `Reply` in all three places, and this
-    // head draws `Threads` in each.
-    expect(before.typeEntries[3], "the base's fourth Type entry").toMatch(/^Reply, /);
-    expect(after.typeEntries[3], "this head's fourth Type entry").toMatch(/^Threads, /);
-    expect(before.bands, "the base's Type bands").toContainEqual(expect.stringMatching(/^Replies/));
-    expect(after.bands, "this head's Type bands").toContainEqual(expect.stringMatching(/^Threads/));
-    expect(before.rows, "the base's row icons").toContainEqual(
-      expect.stringMatching(/^reply \| Reply \|/)
+    // Both complete inventories are required, in their exact order and with their counts.
+    expect(before.typeEntries, "the base's exact six Type entries and counts").toEqual([
+      "Question, 3 rows",
+      "Decision, 1 rows",
+      "Approval, 1 rows",
+      "Comment, 1 rows",
+      "Message, 1 rows",
+      "Agent message, 1 rows",
+    ]);
+    expect(after.typeEntries, "this head's exact four Type entries and counts").toEqual([
+      "Question, 3 rows",
+      "Decision, 1 rows",
+      "Approval, 1 rows",
+      "Threads, 3 rows",
+    ]);
+    expect(
+      before.bands.map((band) => band.heading),
+      "the base's six Type bands"
+    ).toEqual([
+      "Questions (3)",
+      "Decisions (1)",
+      "Approvals (1)",
+      "Comments (1)",
+      "Messages (1)",
+      "Agent messages (1)",
+    ]);
+    expect(
+      after.bands.map((band) => band.heading),
+      "this head's four Type bands"
+    ).toEqual(["Questions (3)", "Decisions (1)", "Approvals (1)", "Threads (3)"]);
+    for (const [kind, label, glyph] of [
+      ["comment", "Comment", "❝"],
+      ["message", "Message", "✉\uFE0E"],
+      ["agent", "Agent message", "✦"],
+    ]) {
+      const onBase = before.rows.filter((row) => row.kind === kind);
+      const onHead = after.rows.filter((row) => row.kind === kind);
+      expect(onBase, `the base's ${kind} row`).toHaveLength(1);
+      expect(onHead, `this head's distinct ${kind} row`).toHaveLength(1);
+      expect(onBase[0]?.icon, `the base's ${kind} icon`).toBe(label);
+      expect(onHead[0]?.icon, `this head's ${kind} icon`).toBe("Threads");
+      expect(onBase[0]?.glyph, `the base's ${kind} glyph`).toBe(glyph);
+      expect(onHead[0]?.glyph, `this head's ${kind} glyph`).toBe(glyph);
+    }
+    const baseThreads = before.bands.slice(3).flatMap((band) => band.rows);
+    expect(baseThreads.slice().sort(), "the base's three non-ask bands, each row once").toEqual(
+      corpus.threads.slice().sort()
     );
-    expect(after.rows, "this head's row icons").toContainEqual(
-      expect.stringMatching(/^reply \| Threads \|/)
-    );
-
     // Every other difference fails the run.
-    const expected = renamed(before);
+    const expected = consolidated(before);
     const found = [
-      ...differences("row", expected.rows, after.rows),
+      ...differences(
+        "row",
+        expected.rows.map((row) => JSON.stringify(row)),
+        after.rows.map((row) => JSON.stringify(row))
+      ),
       ...differences("reading pane", expected.pane, after.pane, { ordered: true }),
       ...differences("Type entry", expected.typeEntries, after.typeEntries),
-      ...differences("Type band", expected.bands, after.bands),
+      ...differences(
+        "Type band",
+        expected.bands.map((band) => JSON.stringify(band)),
+        after.bands.map((band) => JSON.stringify(band))
+      ),
       ...differences("control", expected.controls, after.controls),
     ];
     expect(found, found.join("\n")).toEqual([]);
+    await expectThreadAliases(browser, head, corpus, after.rows);
 
     // The read the Inbox's assignee filter moves to: `GET /api/v1/asks/open?waiting_on=` on this
     // head answers each seeded person, read as that person, the ask rows the base's

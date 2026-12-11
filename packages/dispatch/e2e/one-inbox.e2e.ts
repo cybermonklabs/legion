@@ -337,23 +337,29 @@ test("the inbox lists everything that reached a person in one list", async ({ br
     }
     await backToList(page);
 
-    // The page's own Type filter narrows the one list in the browser: Threads holds the two
-    // Reply rows, and Agent message the one Agent row, out of the same list.
+    // The page's own Type filter narrows the one list in the browser: Threads holds the
+    // comment reply, the issue-message reply and the direct Agent reply, but not the open ask.
+    const threads = [rows.comment, rows.message, rows.direct].sort();
     await toggleType(page, "Threads");
     await expect
-      .poll(async () => (await drawnIds(page)).sort())
-      .toEqual([rows.comment, rows.message].sort());
+      .poll(async () => (await drawnIds(page)).sort(), {
+        message: `Threads selects all three non-ask rows, including Agent row ${rows.direct}`,
+      })
+      .toEqual(threads);
+    await expect(
+      inboxRow(page, rows.direct),
+      "the Agent conversation's content under Threads"
+    ).toContainText("Please check the staging gate.");
+    await expect(
+      inboxRow(page, rows.direct),
+      "the Agent conversation's session under Threads"
+    ).toContainText(THREAD_SESSION.session_id);
+    await expect(
+      inboxRow(page, rows.direct).locator("[data-inbox-owner]").first(),
+      "the Agent conversation's destination under Threads"
+    ).toHaveAttribute("href", `/agents/${THREAD_SESSION.session_id}/live`);
     await toggleType(page, "Threads");
-    await toggleType(page, "Agent message");
-    await expect.poll(() => drawnIds(page)).toEqual([rows.direct]);
-    await toggleType(page, "Agent message");
     await expect.poll(async () => (await drawnIds(page)).sort()).toEqual(four);
-
-    // No narrowing reached the server: every read the page sent carries no relation kind.
-    expect(oneReads.length, "the page's reads of the one read").toBeGreaterThan(0);
-    for (const url of oneReads) {
-      expect(url.searchParams.has("kind"), `${url.pathname}${url.search}`).toBe(false);
-    }
 
     // The old Replies address lands on this list, narrowed to its threads, and on no page of its
     // own.
@@ -362,8 +368,32 @@ test("the inbox lists everything that reached a person in one list", async ({ br
       (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
     );
     await expect
-      .poll(async () => (await drawnIds(page)).sort())
-      .toEqual([rows.comment, rows.message].sort());
+      .poll(async () => (await drawnIds(page)).sort(), {
+        message: "/replies selects the same three non-ask rows as Threads",
+      })
+      .toEqual(threads);
+    await expect(inboxRow(page, rows.direct)).toContainText("Please check the staging gate.");
+    await expect(inboxRow(page, rows.direct)).toContainText(THREAD_SESSION.session_id);
+    await expect(
+      inboxRow(page, rows.direct).locator("[data-inbox-owner]").first(),
+      "/replies: the Agent conversation's destination"
+    ).toHaveAttribute("href", `/agents/${THREAD_SESSION.session_id}/live`);
+    await openFilterFields(page);
+    await page.getByRole("button", { name: "Filter by type" }).click();
+    const selected = page
+      .getByRole("listbox", { name: "Type options" })
+      .getByRole("option", { selected: true });
+    await expect(selected, "/replies selects only canonical Threads").toHaveCount(1);
+    await expect(selected, "/replies selected Type").toHaveAttribute(
+      "aria-label",
+      "Threads, 3 rows"
+    );
+
+    // No narrowing reached the server: every read the page sent carries no relation kind.
+    expect(oneReads.length, "the page's reads of the one read").toBeGreaterThan(0);
+    for (const url of oneReads) {
+      expect(url.searchParams.has("kind"), `${url.pathname}${url.search}`).toBe(false);
+    }
   } finally {
     await context.close();
   }
