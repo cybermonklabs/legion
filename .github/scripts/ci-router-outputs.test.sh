@@ -1782,14 +1782,14 @@ check "selected normal shard work retains its three uploads" \
 
 browser_units="fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
 broken=$(copy_with "$work/browser-no-ask-card-producer" dispatch-browser.yaml \
-  "$browser_units['references'] != null || $browser_units['ask-card'] != null" \
-  "$browser_units['references'] != null")
+  "${browser_units}['references'] != null || ${browser_units}['ask-card'] != null" \
+  "${browser_units}['references'] != null")
 got=$(jobs_of "$broken" dispatch-browser-pr --event pull_request --verdicts false \
   --verdict 'bazel_units={"dispatch-browser-pr":{"ask-card":[1]}}')
 check "a dashboard gate missing ask-card loses its producer" "$(is "$(value "$got" dashboard)" false)"
 check "  while ask-card itself is still admitted" "$(is "$(value "$got" ask-card)" true)"
 broken=$(copy_with "$work/browser-merge-without-shard" dispatch-browser.yaml \
-  "(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || $browser_units['shard'] != null))" \
+  "(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || ${browser_units}['shard'] != null))" \
   "needs.shard.result != 'skipped'")
 got=$(jobs_of "$broken" dispatch-browser-pr --event pull_request --verdicts false --verdict "$references_unit")
 check "a merge gate missing shard selection wrongly admits references-only work" "$(is "$(value "$got" merge)" true)"
