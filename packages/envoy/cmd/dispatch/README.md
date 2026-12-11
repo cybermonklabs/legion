@@ -4980,7 +4980,8 @@ From the reader release on, `GET /api/v1/issues/{key}/role-holders`, `GET /api/v
 Both v2 routes compare the whole by-session set for a no-op and derive their answer from it.
 A publication of only a fold that hides a second session removes that session.
 A republication of the complete set that passes the existing proof, project-mark and pair-provenance checks writes nothing only while `issue_role_holders` holds the fold of that set.
-A copy that drifted from the set, as a write of the release before leaves it, makes the republication a change, whose write restores the copy: the architect status-write exception and the `daemon_proven` probe still read it.
+If a previous-release write left the legacy copy out of step with the by-session set, republication writes both tables to repair the copy.
+The current architect status-write exception (`owningArchitectSQL`) and the `daemon_proven` probe still read that copy.
 The reader release adds no migration, and keeps application dual writes, the transaction marker, the mirror trigger and its function, both table schemas and the old primary key unchanged.
 The contracting release carries a later migration:
 once every running Dispatch server runs the reader release and the authorization-reader cleanup release, and every daemon that publishes role holders runs the expansion release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, and drops `issue_role_holders`' own primary key.

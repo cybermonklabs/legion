@@ -21,7 +21,8 @@ import (
 // An issue's role holders are the sessions that hold each of its Legion roles, held by session with
 // the claim each holds its role by (issue_role_session_holders, migration
 // 20261203183106_issue_role_holders_by_session). The v1-shaped routes fold that authoritative set
-// to one session per role. A stored copy of the fold (issue_role_holders) remains for older servers.
+// to one session per role. A stored copy of the fold (issue_role_holders) remains for older servers
+// and for the current architect status-write exception (owningArchitectSQL) and daemon_proven probe.
 // Two sessions can hold one role. The Legion daemon is the one party that gives a session a role.
 // It publishes the set here: when a claim readies, when a claim ends and at each boot. A claim whose idle pod the daemon
 // released, or that a project pause's stop suspended, keeps its session and its role, so its
@@ -322,12 +323,11 @@ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issu
 	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders)}, found, nil
 }
 
-// readLegacyRoleHolders answers the stored copy of the v1 fold, the rows of issue_role_holders, in
-// the order the v1 set is answered (Legion's roles in the order of the default steps, every other
-// role after them by name, then session, each compared by bytes). Only roleHolderSetUnchanged
-// reads it: while a server of the release before or a reader such as owningArchitectSQL still
-// reads that copy, a republication whose copy no longer equals the fold of the by-session set
-// writes, which restores it. Every other read answers the by-session set (readIssueRoleHolders).
+// readLegacyRoleHolders reads the stored copy of the v1 fold in issue_role_holders, ordered as the
+// v1 response: Legion's roles in workflow order, other roles by name, then session, each compared
+// by bytes. roleHolderSetUnchanged checks this copy so a republication repairs drift while older
+// servers and current authorization/provenance checks still read it. Role-holder responses and
+// previous event folds instead come from the by-session set.
 func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]issueRoleHolderRecord, error) {
 	rows, err := q.Query(ctx, `
 		select role, session, recorded_at
@@ -540,11 +540,12 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // its transaction (project_role_holder_marks).
 //
 // When checkUnchanged is set (the /api/v2 routes), roleHolderSetUnchanged is asked of the stored set
-// once the body has passed every check: an unchanged set answers the fold or the set it read and
-// writes nothing, once the proof the write would ask for has been asked too, and only on a project a
-// publication has marked already and where every stored pair's daemon_proven is what this write would
-// write. The /api/v1 route leaves it off and runs the write whatever the stored set is. shape.answer
-// builds the route's response from the set this write stored, the v1 fold or the by-session set.
+// once the body has passed every check. A matching by-session set whose legacy copy matches its
+// fold answers the fold or the set it read and writes nothing, once the proof the write would ask
+// for has been asked too, and only on a project a publication has marked already and where every
+// stored pair's daemon_proven is what this write would write. Otherwise the publication writes both
+// tables, repairing any drifted copy. The /api/v1 route always runs the write. shape.answer builds
+// the route's response from the set this write stored, the v1 fold or the by-session set.
 func putIssueRoleHoldersFrom[A any](
 	s *server, w http.ResponseWriter, r *http.Request,
 	input issueRoleHolderSetInput,

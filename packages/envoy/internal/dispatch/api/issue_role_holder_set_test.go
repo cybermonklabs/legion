@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // publishRoleHolderSessionSet publishes an issue's whole by-session set through PUT
@@ -178,11 +177,10 @@ func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	}
 }
 
-// Every reader uses issue_role_session_holders even when issue_role_holders holds no row for the
-// issue. The three subtests isolate the legacy-shaped GETs, a changing publication's previous
-// event fold, and both v2 routes' no-op comparison: the by-session set decides it and is what it
-// answers, and a copy of the fold that drifted from the set makes the publication a change that
-// repairs the copy, which the architect status-write exception still reads.
+// The role-holder GETs, each publication's previous event fold and both v2 routes' no-op comparison
+// read the complete by-session set. A publication answers that set (or its fold) even when the
+// legacy copy has drifted, and repairs the copy for its remaining consumers. A complete-set
+// republication with an intact copy writes nothing.
 func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 	t.Parallel()
 	t.Run("GET", func(t *testing.T) {
@@ -273,24 +271,12 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				t.Parallel()
 				handler, database, _ := newTestServer(t, testServerOptions{})
 				issue := roleHolderIssue(t, handler)
-				// A pre-expansion writer deletes the winner. Its real mirror removes ses-k from
-				// the session set, but ses-o survives there, with no legacy row for its role.
-				publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
-					{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
+				// Leave the authoritative set in the by-session table alone. The separate mixed-roll
+				// test exercises how an older writer and its mirror can produce this drift.
+				set := publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 					{Role: "architect", Session: "ses-o"},
 				})
-				if _, err := database.Pool.Exec(t.Context(), `
-					delete from issue_role_holders
-					where issue_key = $1
-					  and (role, session) not in (select * from unnest($2::text[], $3::text[]))
-				`, issue, []string{}, []string{}); err != nil {
-					t.Fatalf("the release before's write removing ses-k: %v", err)
-				}
-				requireHeldRole(t, database, issue, "ses-k", "")
-				set := readRoleHolderSessionSet(t, handler, issue)
-				if len(set.Holders) != 1 || set.Holders[0].Session != "ses-o" {
-					t.Fatalf("the by-session set holds %+v after the drift, want ses-o alone", set.Holders)
-				}
+				clearLegacyRoleHolderFold(t, database, issue)
 				if legacy := readStoredRoleHolders(t, database, issue); len(legacy) != 0 {
 					t.Fatalf("the legacy copy holds %+v after the drift, want no rows", legacy)
 				}
@@ -335,6 +321,8 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
 				{Role: "architect", Session: "ses-o"},
 			})
+			legacy := readStoredRoleHolders(t, database, issue)
+			requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "architect", Session: "ses-k"}}, false)
 			beforeEvents := roleHolderEvents(t, handler, issue)
 			if _, err := database.Pool.Exec(t.Context(), `
 				create function role_holder_refuse_write() returns trigger language plpgsql as $$
@@ -359,41 +347,30 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			if answer := decodeStrict[issueRoleHolderSet](t, response); !sameRoleHolderSetAnswer(answer, stored) {
 				t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer, stored)
 			}
+			// A different set must reach the refusal, proving the successful republication
+			// avoided the write path rather than attempting a rewrite.
+			refused := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: "ses-changed"}}, "actor": daemonSessionOf("ACME")})
+			if refused.Code != http.StatusInternalServerError {
+				t.Fatalf("the database did not refuse a changing publication: status=%d body=%s", refused.Code, refused.Body.String())
+			}
+			if read := readRoleHolderSessionSet(t, handler, issue); !sameRoleHolderSetAnswer(read, stored) {
+				t.Errorf("the no-op or refused change altered the by-session set: %+v, want %+v", read, stored)
+			}
+			if read := readStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(read, legacy) {
+				t.Errorf("the no-op or refused change altered the legacy copy: %+v, want %+v", read, legacy)
+			}
 			if changes := roleHolderEvents(t, handler, issue); len(changes) != len(beforeEvents) {
-				t.Errorf("the no-op appended an event: before=%+v after=%+v", beforeEvents, changes)
-			}
-		})
-
-		t.Run("a fold that hides a session removes it through role-holder-set", func(t *testing.T) {
-			t.Parallel()
-			handler, database, _ := newTestServer(t, testServerOptions{})
-			issue := roleHolderIssue(t, handler)
-			publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
-				{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
-				{Role: "architect", Session: "ses-o"},
-			})
-			fold := readRoleHolders(t, handler, issue)
-			response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set",
-				map[string]any{"holders": []issueRoleHolder{{Role: "architect", Session: "ses-k"}}, "actor": daemonSessionOf("ACME")})
-			if response.Code != http.StatusOK {
-				t.Fatalf("role-holder-set of the fold: status=%d body=%s", response.Code, response.Body.String())
-			}
-			if answer := decodeStrict[issueRoleHolders](t, response); !sameRoleHolderAnswer(answer, fold) {
-				t.Errorf("the publication answered %+v, want the unchanged visible fold %+v", answer, fold)
-			}
-			requireHeldRole(t, database, issue, "ses-o", "")
-			if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 1 || set.Holders[0].Session != "ses-k" {
-				t.Errorf("after the publication the by-session set holds %+v, want ses-k alone", set.Holders)
+				t.Errorf("the no-op or refused change appended an event: before=%+v after=%+v", beforeEvents, changes)
 			}
 		})
 	})
 }
 
-// A republication that names the set an issue holds writes nothing only while issue_role_holders
-// holds the fold of that set: the copy drifts when a server of the release before writes it alone,
-// its mirror removing only the winner's session, and the architect status-write exception reads
-// it. Each route repairs the copy. The fold's GET answers the by-session set whatever the copy
-// holds, so the drift is read by SQL.
+// A mixed roll can leave a session in the by-session set with no row in the legacy fold: an older
+// writer deletes the fold's winner, and the mirror removes only that session from the new table.
+// Both v2 routes repair the copy when the remaining set is republished. The legacy assertions read
+// SQL directly, since the v1 GET now answers the by-session fold.
 func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -446,31 +423,6 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 // never through the moved read helpers.
 func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 	t.Parallel()
-	readLegacyFold := func(t *testing.T, database *store.Store, issue string) issueRoleHolders {
-		t.Helper()
-		rows, err := database.Pool.Query(t.Context(), `
-			select role, session, recorded_at
-			from issue_role_holders
-			where issue_key = $1
-			order by array_position($2::text[], role) nulls last, role collate "C", session collate "C"
-		`, issue, legionclaim.Roles)
-		if err != nil {
-			t.Fatalf("read issue_role_holders for %s: %v", issue, err)
-		}
-		defer rows.Close()
-		holders := []issueRoleHolderRecord{}
-		for rows.Next() {
-			var record issueRoleHolderRecord
-			if err := rows.Scan(&record.Role, &record.Session, &record.RecordedAt); err != nil {
-				t.Fatalf("scan issue_role_holders for %s: %v", issue, err)
-			}
-			holders = append(holders, record)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("iterate issue_role_holders for %s: %v", issue, err)
-		}
-		return issueRoleHolders{Issue: issue, Holders: holders}
-	}
 
 	t.Run("v1 PUT", func(t *testing.T) {
 		t.Parallel()
@@ -480,8 +432,15 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 			{Role: "tester", Session: "ses-tester"},
 			{Role: "architect", Session: "ses-arch"},
 		})
-		if got := readLegacyFold(t, database, issue); !sameRoleHolderAnswer(got, published) {
-			t.Fatalf("issue_role_holders holds %+v after v1 PUT, want %+v", got, published)
+		legacy := readStoredRoleHolders(t, database, issue)
+		requireStoredRoleHolders(t, legacy, []issueRoleHolder{
+			{Role: "architect", Session: "ses-arch"},
+			{Role: "tester", Session: "ses-tester"},
+		}, false)
+		for index, holder := range published.Holders {
+			if index >= len(legacy) || !legacy[index].RecordedAt.Equal(holder.RecordedAt) {
+				t.Errorf("issue_role_holders holds %+v after v1 PUT, want the published times %+v", legacy, published.Holders)
+			}
 		}
 	})
 
@@ -502,8 +461,15 @@ func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 			{Role: "architect", Session: "ses-arch", RecordedAt: recordedAt["ses-arch"].RecordedAt},
 			{Role: "tester", Session: "ses-keyed", RecordedAt: recordedAt["ses-keyed"].RecordedAt},
 		}}
-		if got := readLegacyFold(t, database, issue); !sameRoleHolderAnswer(got, want) {
-			t.Fatalf("issue_role_holders holds %+v after v2 session-set PUT, want fold %+v", got, want)
+		legacy := readStoredRoleHolders(t, database, issue)
+		requireStoredRoleHolders(t, legacy, []issueRoleHolder{
+			{Role: "architect", Session: "ses-arch"},
+			{Role: "tester", Session: "ses-keyed"},
+		}, false)
+		for index, holder := range want.Holders {
+			if index >= len(legacy) || !legacy[index].RecordedAt.Equal(holder.RecordedAt) {
+				t.Errorf("issue_role_holders holds %+v after v2 session-set PUT, want the fold's times %+v", legacy, want.Holders)
+			}
 		}
 	})
 }

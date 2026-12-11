@@ -62,17 +62,16 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
 }
 
-// roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing: the
-// body equals the whole authoritative by-session set (putChangesNothing), and the stored copy of
-// the v1 fold in issue_role_holders equals the fold of that set (sameRoleHolders). A publication
-// equal to the fold alone still changes the set if it removes a hidden session, so the set decides
-// the comparison. A copy that drifted from the set, as a write of the release before leaves it,
-// makes the publication a change, whose write restores the copy: the architect status-write
-// exception (owningArchitectSQL) and the daemon_proven probe still read it. The set and the copy
-// are read in one REPEATABLE READ read-only transaction that is only rolled back
-// (readHandoffBodies reads the same way), so they answer one snapshot and no commit hook runs. It
-// answers with shape.answer: the fold for role-holder-set, the set by session for
-// role-holder-session-set.
+// roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing.
+// The body must equal the complete by-session set (putChangesNothing), and the stored legacy copy
+// must name the pairs in that set's fold (sameRoleHolders). Comparing the complete set ensures
+// that a publication of only the fold still removes a session the fold hides. Checking the copy
+// ensures that a republication repairs drift: the architect status-write exception
+// (owningArchitectSQL) and the daemon_proven probe still read it.
+//
+// Both reads share one REPEATABLE READ read-only transaction. It is rolled back without running
+// a commit hook. The answer comes from the by-session set: its fold for role-holder-set, or the
+// complete set for role-holder-session-set (shape.answer).
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
