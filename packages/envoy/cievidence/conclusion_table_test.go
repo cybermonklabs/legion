@@ -38,18 +38,11 @@ var passedOver = map[string]string{
 		"uploaded no report, where a neutral job, of the same class, ran",
 	"internal/dispatch/delivery/containment.go skippedCaller expression *job.Conclusion": "the exact word skipped, not its class: GitHub lists a call of a reusable " +
 		"workflow it skipped under the caller's name alone, where a neutral job, of the same class, ran under its own",
-	"internal/dispatch/delivery/failures.go FailedJobs if chain *job.Conclusion": "the failing-jobs read selects the stored value failure, as the timeline's SQL read " +
-		"of a run's failed jobs does (runJobsFailedForRunsQuery) through the partial index delivery_run_jobs_failed of migration 20261126203311, " +
-		"and FailedJobs must answer from those jobs what it answers from every job (run_jobs_plan_test); a class there needs that index changed",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go seeding.checkRun if chain *jobs[i].Conclusion": "the seed generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/dispatch/delivery/measures/measures.go concluded expression *run.Conclusion": "the stored values success and failure of delivery_runs, whose column takes " +
-		"those and cancelled alone (DeliveryRunConclusions): the deploy attempts the run-success measure counts, as the prototype's dora.ts counts them",
-	"internal/dispatch/delivery/measures/measures.go cancelled expression *run.Conclusion": "the stored value cancelled of delivery_runs, whose column takes success, " +
-		"failure and cancelled alone (DeliveryRunConclusions): a run the measures count as no deploy attempt, as the prototype's dora.ts does",
-	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion": "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list if chain status":     "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list switch status":       "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string":          "the statuses of a workflow run that has not completed, no conclusion",
+	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion":                 "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
+	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list if chain status":                     "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list switch status":                       "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string":                          "the statuses of a workflow run that has not completed, no conclusion",
 	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success, which orders its posts; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
@@ -66,6 +59,10 @@ var namedSites = []string{
 // classUsers are the readers that class a conclusion, each of which must call the table.
 var classUsers = []string{
 	"internal/cistore/render.go classify",
+	"internal/dispatch/delivery/failures.go FailedJobs",
+	"internal/dispatch/delivery/store.go jobConclusionLiterals",
+	"internal/dispatch/delivery/measures/measures.go concluded",
+	"internal/dispatch/delivery/measures/measures.go cancelled",
 	"internal/dispatch/delivery/model.go ProofOfCheckRun",
 	"internal/dispatch/delivery/measures/pipeline.go OutcomeOf",
 	"internal/dispatch/mergewindow/ready.go checkApproval",
