@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -256,28 +257,41 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	ctx := context.Background()
 	profile := readOutboxProductionProfile(t)
 	n := 50000
-	if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
+	projectKey, otherProject := "LEGION", "OTHR"
+	if profile != nil {
+		projectKey = strings.ToUpper(profile.Shape)
+		otherProject = projectKey
+		n = profile.selected().Outbox - 3
+	} else if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
 		var err error
 		n, err = strconv.Atoi(value)
 		if err != nil || n < 50000 {
 			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
 		}
 	}
+	issue, otherIssue := projectKey+"-100", otherProject+"-100"
+	if profile != nil {
+		otherIssue = projectKey + "-101"
+	}
 	template := testpg.Clone(t, "outbox_measure_template")
 	seed, err := pgxpool.New(ctx, template)
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedProject := ""
+	if profile != nil {
+		seedProject = projectKey
+	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select case when (i / 100) % 10 = 0 then 'notice' else 'dispatch_message' end,
-		case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end || '-' || i,
+		case when $2::text <> '' then $2 when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end || '-' || i,
 		'{}'::jsonb, 0, case when (i / 100) % 10 = 0 then now() + interval '1 hour' else now() - interval '1 hour' end,
-		'' from generate_series(1, $1::int) i`, n)
+		'' from generate_series(1, $1::int) i`, n, seedProject)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
-	row, err := NewOutboxRow("LEGION", ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{ID: 1, Consumer: "fixture", Subject: "fixture"}}}, time.Now().UTC())
+	row, err := NewOutboxRow(projectKey, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{ID: 1, Consumer: "fixture", Subject: "fixture"}}}, time.Now().UTC())
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
@@ -289,36 +303,38 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	}
 	var pauseID int64
 	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', now() - interval '1 hour', 'operator', 'fixture') returning id`).Scan(&pauseID); err != nil {
+		values ($1, now() - interval '1 hour', 'operator', 'fixture') returning id`, projectKey).Scan(&pauseID); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', 'LEGION-100', '{"op":"start","role":"implementer"}'::jsonb, 0, now() - interval '1 hour', ''),
-		       ('supervise', 'OTHR-100', '{"op":"start","role":"architect"}'::jsonb, 0, now() - interval '1 hour', '')`)
+		values ('supervise', $1, '{"op":"start","role":"implementer"}'::jsonb, 0, now() - interval '1 hour', ''),
+		       ('supervise', $2, '{"op":"start","role":"architect"}'::jsonb, 0, now() - interval '1 hour', '')`, issue, otherIssue)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-100', 'LEGION-100', 'LEGION', 'fixture', 'implementing', 1, 'in_progress', '000100', 0),
-		       ('OTHR-100', 'OTHR-100', 'OTHR', 'fixture', 'implementing', 1, 'in_progress', '000100', 0);
-		insert into slots (issue, index, admitted_at) values ('LEGION-100', 1, now()), ('OTHR-100', 2, now());
-		analyze outbox; analyze slots; analyze issues; analyze claims; analyze project_pauses`)
+		values ($1, $1, $3, 'fixture', 'implementing', 1, 'in_progress', '000100', 0),
+		       ($2, $2, $4, 'fixture', 'implementing', 1, 'in_progress', '000100', 0)`, issue, otherIssue, projectKey, otherProject)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
+	if _, err := seed.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 1, now()), ($2, 2, now())`, issue, otherIssue); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
 	if profile != nil {
-		if err := profile.seed(ctx, seed, n+3); err != nil {
+		if err := profile.seed(ctx, seed, projectKey, n+3); err != nil {
 			seed.Close()
 			t.Fatal(err)
 		}
-		if _, err := seed.Exec(ctx, `analyze outbox; analyze slots; analyze claims; analyze project_pauses;
-			analyze pod_resumes; analyze pending_task_deliveries; analyze issue_releases`); err != nil {
-			seed.Close()
-			t.Fatal(err)
-		}
+	}
+	if _, err := seed.Exec(ctx, `analyze outbox; analyze slots; analyze issues; analyze claims; analyze project_pauses;
+		analyze pod_resumes; analyze pending_task_deliveries; analyze issue_releases`); err != nil {
+		seed.Close()
+		t.Fatal(err)
 	}
 	var version string
 	if err := seed.QueryRow(ctx, `select version()`).Scan(&version); err != nil {
@@ -337,6 +353,30 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 			t.Fatalf("fixture holds %d outbox rows, want %d", count, capture.rows)
 		}
 		capture.relations = append(capture.relations, outboxRelationCount{name: relation, count: count})
+	}
+	expectedHolders := 1
+	if profile != nil {
+		var outside, heldClaims int
+		err := seed.QueryRow(ctx, `select
+			(select count(*) from outbox where split_part(issue, '-', 1) <> $1) +
+			(select count(*) from issues where project <> $1) +
+			(select count(*) from claims where project <> lower($1)) +
+			(select count(*) from pod_resumes where project <> lower($1)) +
+			(select count(*) from project_pauses where project <> $1) +
+			(select count(*) from issue_releases where project <> lower($1))`, projectKey).Scan(&outside)
+		if err != nil || outside != 0 {
+			seed.Close()
+			t.Fatalf("fixture has %d rows outside %s: %v", outside, projectKey, err)
+		}
+		if err := seed.QueryRow(ctx, `select count(*) from claims where project = lower($1)
+			and issue in (select issue from slots)`, projectKey).Scan(&heldClaims); err != nil {
+			seed.Close()
+			t.Fatal(err)
+		}
+		// The two seeded starts have no matching claim; each adds one start-only result.
+		expectedHolders = heldClaims + 2
+		t.Logf("fixture project=%s outbox=%d outside_project=%d slotted_claims=%d expected_holders=%d",
+			projectKey, capture.rows, outside, heldClaims, expectedHolders)
 	}
 	seed.Close()
 	fixtureDSN := pgplan.Copy(t, template)
@@ -360,45 +400,46 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true}
 	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
 	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
-		claims, err := s.HolderClaims(ctx, tx, "legion", "LEGION")
-		if err == nil && (len(claims) != 1 || claims[0].Issue != "LEGION-100") {
-			return fmt.Errorf("holder claims = %+v, want LEGION-100 alone", claims)
+		claims, err := s.HolderClaims(ctx, tx, strings.ToLower(projectKey), projectKey)
+		if err == nil && (len(claims) != expectedHolders || !slices.ContainsFunc(claims, func(c HolderClaim) bool { return c.Issue == issue })) {
+			return fmt.Errorf("holder claims count=%d includes %s=%t, want %d and true", len(claims), issue,
+				slices.ContainsFunc(claims, func(c HolderClaim) bool { return c.Issue == issue }), expectedHolders)
 		}
 		return err
 	}, []outboxStatementPlan{holderClaimsPlan}}
 	cases := []outboxPlanCase{
 		holder,
 		{"HolderClaimsOfIssue", func(tx pgx.Tx) error {
-			_, e := s.HolderClaimsOfIssue(ctx, tx, "legion", "LEGION", "LEGION-100")
+			_, e := s.HolderClaimsOfIssue(ctx, tx, strings.ToLower(projectKey), projectKey, issue)
 			return e
 		}, []outboxStatementPlan{holderIssue}},
-		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, "LEGION", "", nil, now); return e }, []outboxStatementPlan{dueProject}},
-		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, "LEGION", "LEGION-100", nil, now); return e }, []outboxStatementPlan{dueIssue}},
-		{"QueuedSeedSteps", func(tx pgx.Tx) error { _, e := s.QueuedSeedSteps(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
+		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, "", nil, now); return e }, []outboxStatementPlan{dueProject}},
+		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, issue, nil, now); return e }, []outboxStatementPlan{dueIssue}},
+		{"QueuedSeedSteps", func(tx pgx.Tx) error { _, e := s.QueuedSeedSteps(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"ControllerNoticePending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticePending(ctx, tx, "LEGION", TickNotice, "", "", "")
+			_, e := s.ControllerNoticePending(ctx, tx, projectKey, TickNotice, "", "", "")
 			return e
 		}, []outboxStatementPlan{project}},
 		{"ControllerNoticesPending", func(tx pgx.Tx) error {
-			_, e := s.ControllerNoticesPending(ctx, tx, "LEGION", TickNotice, []string{"LEGION-100"}, "")
+			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
-		{"OwedStarts", func(tx pgx.Tx) error { _, e := s.OwedStarts(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
-		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
-		{"StartsWaitingForPodSince", func(tx pgx.Tx) error { _, e := s.StartsWaitingForPodSince(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
-		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, "LEGION", "", now); return e }, []outboxStatementPlan{dueProject}},
-		{"PauseHeldRows", func(tx pgx.Tx) error { _, e := s.PauseHeldRows(ctx, tx, "LEGION", now); return e }, []outboxStatementPlan{dueProject}},
+		{"OwedStarts", func(tx pgx.Tx) error { _, e := s.OwedStarts(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"UnfinishedLanes", func(tx pgx.Tx) error { _, e := s.UnfinishedLanes(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"StartsWaitingForPodSince", func(tx pgx.Tx) error { _, e := s.StartsWaitingForPodSince(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"HeldRows", func(tx pgx.Tx) error { _, e := s.HeldRows(ctx, tx, projectKey, "", now); return e }, []outboxStatementPlan{dueProject}},
+		{"PauseHeldRows", func(tx pgx.Tx) error { _, e := s.PauseHeldRows(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{dueProject}},
 		{"MarkPauseHeldRows", func(tx pgx.Tx) error {
-			rows, e := s.MarkPauseHeldRows(ctx, tx, "LEGION", pauseID, now)
+			rows, e := s.MarkPauseHeldRows(ctx, tx, projectKey, pauseID, now)
 			if e == nil && len(rows) == 0 {
 				return fmt.Errorf("MarkPauseHeldRows marked no fixture rows")
 			}
 			return e
 		}, []outboxStatementPlan{dueProject}},
-		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, "LEGION", now); return e }, []outboxStatementPlan{project}},
-		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, "LEGION"); return e }, []outboxStatementPlan{project}},
+		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
+		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"countIntakeGiveUp", func(tx pgx.Tx) error {
-			_, e := s.countIntakeGiveUp(ctx, tx, "LEGION", NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
+			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
 			return e
 		}, []outboxStatementPlan{project, primary}},
 	}

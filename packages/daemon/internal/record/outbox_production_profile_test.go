@@ -17,14 +17,12 @@ import (
 // outboxProductionProfile is supplied only to the production-sized measurement. Its two exact
 // count reads and the estimates are kept in the measurement log, not baked into the fixture.
 type outboxProductionProfile struct {
+	Shape          string            `json:"shape"`
 	Query          string            `json:"query"`
 	CountSource    string            `json:"count_source"`
 	EstimateSource string            `json:"estimate_source"`
 	Infra          outboxExactCounts `json:"infra"`
 	Linux          outboxExactCounts `json:"linux"`
-	Slots          int               `json:"slots"`
-	Deliveries     int               `json:"pending_task_deliveries"`
-	Releases       int               `json:"issue_releases"`
 }
 
 type outboxExactCounts struct {
@@ -35,6 +33,9 @@ type outboxExactCounts struct {
 	LiveClaims int    `json:"claims_not_retired"`
 	Resumes    int    `json:"pod_resumes"`
 	Pauses     int    `json:"project_pauses"`
+	Slots      int    `json:"slots"`
+	Deliveries int    `json:"pending_task_deliveries"`
+	Releases   int    `json:"issue_releases"`
 }
 
 func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
@@ -55,6 +56,9 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 	if profile.Query != "SELECT * FROM public.legion_read_counts() ORDER BY relation_name;" || profile.CountSource == "" || profile.EstimateSource == "" {
 		t.Fatal("production profile needs the exact count query and both sources")
 	}
+	if profile.Shape != "infra" && profile.Shape != "linux" {
+		t.Fatal("production profile shape must be infra or linux")
+	}
 	for _, read := range []outboxExactCounts{profile.Infra, profile.Linux} {
 		if _, err := time.Parse(time.RFC3339Nano, read.At); err != nil {
 			t.Fatalf("production count transaction time %q: %v", read.At, err)
@@ -62,60 +66,60 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 		if read.Outbox <= 0 || read.Claims <= 0 || read.Issues <= 0 || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Resumes < 0 || read.Pauses < 1 {
 			t.Fatalf("invalid production counts: %+v", read)
 		}
-	}
-	if profile.Slots < 2 || profile.Deliveries <= 0 || profile.Releases <= 0 {
-		t.Fatal("production profile needs positive estimates for slots, pending deliveries and issue releases")
+		if read.Slots < 2 || read.Deliveries <= 0 || read.Releases <= 0 {
+			t.Fatal("production profile needs positive estimates for slots, pending deliveries and issue releases")
+		}
 	}
 	t.Logf("production profile: %s", raw)
 	return &profile
 }
 
-func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, outboxRows int) error {
-	if outboxRows < max(p.Infra.Outbox, p.Linux.Outbox) {
-		return fmt.Errorf("fixture outbox %d is below the exact production count", outboxRows)
+func (p *outboxProductionProfile) selected() outboxExactCounts {
+	if p.Shape == "infra" {
+		return p.Infra
 	}
-	claims, live := p.Infra.Claims, p.Infra.LiveClaims
-	if p.Linux.Claims > claims {
-		claims, live = p.Linux.Claims, p.Linux.LiveClaims
+	return p.Linux
+}
+
+func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, project string, outboxRows int) error {
+	size := p.selected()
+	if outboxRows != size.Outbox {
+		return fmt.Errorf("fixture outbox %d differs from exact production count %d", outboxRows, size.Outbox)
 	}
-	if p.Deliveries > live {
-		return fmt.Errorf("pending delivery target %d exceeds live claims %d", p.Deliveries, live)
+	if size.Issues <= size.Slots || size.Deliveries > size.LiveClaims || size.Claims > 6*(size.Issues-2) {
+		return fmt.Errorf("production profile cannot construct the requested linked fixture: %+v", size)
 	}
-	resumes := max(p.Infra.Resumes, p.Linux.Resumes)
-	pauses := max(p.Infra.Pauses, p.Linux.Pauses)
-	// Two issues and slots belong to the measured calls. The other slots use issues spread over
-	// the same projects as the outbox; those issues exist to satisfy the slots foreign key.
 	queries := []struct {
 		sql  string
 		args []any
 	}{
 		{`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		 select project || '-' || (100000 + i), project || '-' || (100000 + i),
-		 project, 'fixture', 'implementing', 1, 'in_progress', lpad(i::text, 8, '0'), 0
-		 from (select i, case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100) end as project
-		       from generate_series(1, $1::int) i) fixture`, []any{p.Slots - 2}},
+		 select $2 || '-' || (100000 + i), $2 || '-' || (100000 + i), $2, 'fixture', 'implementing', 1,
+		        'in_progress', lpad(i::text, 8, '0'), 0 from generate_series(1, $1::int) i`, []any{size.Issues - 2, project}},
 		{`insert into slots (issue, index, admitted_at)
-		 select key, row_number() over (order by key) + 2, now() from issues where key not in ('LEGION-100', 'OTHR-100')`, nil},
+		 select key, row_number() over (order by key) + 2, now() from issues
+		 where key not in ($2 || '-100', $2 || '-101') order by key limit $1`, []any{size.Slots - 2, project}},
 		{`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		 select 'legion-' || lower(project) || '-' || lower(project) || '-' || (200000 + i) || '-implementer',
-		 lower(project), project || '-' || (200000 + i), project || '-' || (200000 + i), 'implementer', 1, '', '',
-		 case when i <= $2::int then 'idle' else 'retired' end, 0, 0, 0, 0
-		 from (select i, case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100) end as project
-		       from generate_series(1, $1::int) i) fixture`, []any{claims, live}},
+		 select 'legion-' || lower($4) || '-' || lower(issue) || '-' || role,
+		        lower($4), issue, issue, role, 1, '', '',
+		        case when i * $2::int / $1::int > (i - 1) * $2::int / $1::int then 'idle' else 'retired' end,
+		        0, 0, 0, 0
+		 from (select i, $4 || '-' || (100001 + (i - 1) % $3::int) as issue,
+		              (array['architect','planner','implementer','tester','reviewer','merger'])[((i - 1) / $3::int) + 1] as role
+		       from generate_series(1, $1::int) i) fixture`, []any{size.Claims, size.LiveClaims, size.Issues - 2, project}},
 		{`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
-		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'retired' order by token limit $1`, []any{p.Deliveries}},
+		 select token, 'fixture-' || token, 'fixture', now() from claims where state <> 'retired' order by token limit $1`, []any{size.Deliveries}},
 		{`insert into pod_resumes (release_id, project, issue, role, claim, kind, at, closed_at)
-		 select 0, lower(project), project || '-' || (200000 + i),
-		 'implementer', 'legion-' || lower(project) || '-' || lower(project) || '-' || (200000 + i) || '-implementer',
-		 'checks', now() - interval '1 day', now() from
-		 (select i, case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100) end as project
-		  from generate_series(1, $1::int) i) fixture`, []any{resumes}},
+		 with numbered as (select project, issue, role, token, row_number() over (order by token) as rn from claims)
+		 select 0, c.project, c.issue, c.role, c.token, 'checks', now() - interval '1 day', now()
+		 from generate_series(1, $1::int) i join numbered c on c.rn = ((i - 1) % $2::int) + 1`, []any{size.Resumes, size.Claims}},
 		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-		 select 'OTHER' || i, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
-		 from generate_series(1, $1::int) i`, []any{pauses - 1}},
+		 select $2, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
+		 from generate_series(1, $1::int) i`, []any{size.Pauses - 1, project}},
 		{`insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row)
-		 select 'other' || i, 'OTHER' || i || '-100001', 1, 1, 0, 'implementer', 1, 1 from generate_series(1, $1::int) i`, []any{p.Releases}},
+		 select lower($2), $2 || '-' || (100000 + i), 1, 1, 0, 'implementer', 1, 1 from generate_series(1, $1::int) i`,
+			[]any{size.Releases, project}},
 	}
 	for _, q := range queries {
 		if _, err := db.Exec(ctx, q.sql, q.args...); err != nil {
@@ -126,8 +130,8 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, ou
 	if err := db.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&actual, &active); err != nil {
 		return err
 	}
-	if actual != claims || active != live {
-		return fmt.Errorf("fixture claims=%d live=%d, want %d and %d", actual, active, claims, live)
+	if actual != size.Claims || active != size.LiveClaims {
+		return fmt.Errorf("fixture claims=%d live=%d, want %d and %d", actual, active, size.Claims, size.LiveClaims)
 	}
 	return nil
 }
@@ -136,15 +140,16 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, ou
 // before this run. The input's outbox count is exact; the three small-table sizes are estimates.
 func (p *outboxProductionProfile) requirePlanCensus(t testing.TB, capture *outboxPlanCapture) {
 	t.Helper()
+	selected := p.selected()
 	targets := map[string]int{
-		"outbox":                  max(p.Infra.Outbox, p.Linux.Outbox),
-		"claims":                  max(p.Infra.Claims, p.Linux.Claims),
-		"issues":                  max(p.Infra.Issues, p.Linux.Issues),
-		"pod_resumes":             max(p.Infra.Resumes, p.Linux.Resumes),
-		"project_pauses":          max(p.Infra.Pauses, p.Linux.Pauses),
-		"slots":                   p.Slots,
-		"pending_task_deliveries": p.Deliveries,
-		"issue_releases":          p.Releases,
+		"outbox":                  selected.Outbox,
+		"claims":                  selected.Claims,
+		"issues":                  selected.Issues,
+		"pod_resumes":             selected.Resumes,
+		"project_pauses":          selected.Pauses,
+		"slots":                   selected.Slots,
+		"pending_task_deliveries": selected.Deliveries,
+		"issue_releases":          selected.Releases,
 	}
 	counts := map[string]int64{}
 	for _, relation := range capture.relations {
@@ -173,8 +178,8 @@ func (p *outboxProductionProfile) requirePlanCensus(t testing.TB, capture *outbo
 			t.Errorf("plan relation %s has no production size or fixture count", relation)
 			continue
 		}
-		if actual < int64(target) {
-			t.Errorf("plan relation %s has %d rows, want at least %d", relation, actual, target)
+		if actual != int64(target) {
+			t.Errorf("plan relation %s has %d rows, want %d", relation, actual, target)
 		}
 		t.Logf("plan census relation=%s fixture_rows=%d production_target=%d", relation, actual, target)
 	}

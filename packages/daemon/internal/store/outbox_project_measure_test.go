@@ -22,15 +22,10 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	n := 50000
-	if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
-		var err error
-		n, err = strconv.Atoi(value)
-		if err != nil || n < 50000 {
-			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
-		}
-	}
+	projectKey, seedProject := "LEGION", ""
 	if os.Getenv("LEGION_OUTBOX_REQUIRE_PRODUCTION") == "1" {
 		var evidence struct {
+			Shape       string `json:"shape"`
 			Query       string `json:"query"`
 			CountSource string `json:"count_source"`
 			Infra       struct {
@@ -54,10 +49,25 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 				t.Fatalf("production count transaction time %q: %v", at, err)
 			}
 		}
-		if evidence.Infra.Outbox <= 0 || evidence.Linux.Outbox <= 0 || n+1 < max(evidence.Infra.Outbox, evidence.Linux.Outbox) {
-			t.Fatalf("store fixture outbox %d does not cover the exact production counts", n+1)
+		if evidence.Infra.Outbox <= 0 || evidence.Linux.Outbox <= 0 {
+			t.Fatal("store fixture needs both exact production outbox counts")
 		}
+		switch evidence.Shape {
+		case "infra":
+			projectKey, n = "INFRA", evidence.Infra.Outbox-1
+		case "linux":
+			projectKey, n = "LINUX", evidence.Linux.Outbox-1
+		default:
+			t.Fatal("production profile shape must be infra or linux")
+		}
+		seedProject = projectKey
 		t.Logf("production profile: %s", raw)
+	} else if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
+		var err error
+		n, err = strconv.Atoi(value)
+		if err != nil || n < 50000 {
+			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
+		}
 	}
 	template := migratedStoreTemplate.Clone(t, "outbox_pause_measure")
 	seed, err := pgxpool.New(ctx, template)
@@ -65,23 +75,32 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		select 'dispatch_message', case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end || '-' || i,
-		'{}'::jsonb, 0, now() - interval '1 hour', '' from generate_series(1, $1::int) i`, n)
+		select 'dispatch_message', case when $2::text <> '' then $2 when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end || '-' || i,
+		'{}'::jsonb, 0, now() - interval '1 hour', '' from generate_series(1, $1::int) i`, n, seedProject)
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
 	var pauseID int64
 	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', now() - interval '1 hour', 'operator', 'fixture') returning id`).Scan(&pauseID); err != nil {
+		values ($1, now() - interval '1 hour', 'operator', 'fixture') returning id`, projectKey).Scan(&pauseID); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
 	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', 'LEGION-100', jsonb_build_object('op','pause_stop','pause',$1::bigint,'role','implementer'), 0, now() + interval '1 hour', '')`, pauseID)
+		values ('supervise', $2, jsonb_build_object('op','pause_stop','pause',$1::bigint,'role','implementer'), 0, now() + interval '1 hour', '')`, pauseID, projectKey+"-100")
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
+	}
+	if seedProject != "" {
+		var total, outside int
+		err := seed.QueryRow(ctx, `select count(*), count(*) filter (where split_part(issue, '-', 1) <> $1) from outbox`, projectKey).Scan(&total, &outside)
+		if err != nil || total != n+1 || outside != 0 {
+			seed.Close()
+			t.Fatalf("store fixture project=%s rows=%d outside=%d: %v", projectKey, total, outside, err)
+		}
+		t.Logf("store fixture project=%s outbox=%d outside_project=%d", projectKey, total, outside)
 	}
 	if _, err := seed.Exec(ctx, `analyze outbox; analyze project_pauses; analyze project_pause_stops; analyze pod_resumes`); err != nil {
 		seed.Close()
@@ -109,7 +128,7 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 		allowDueCustom bool
 	}{
 		{"Resume", func(st *Store) error {
-			resumed, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: now})
+			resumed, err := st.Resume(ctx, ResumeRequest{Project: projectKey, By: PauseActor{Kind: PauseByOperator}, At: now})
 			if err == nil && resumed.DeletedStopRows != 1 {
 				return fmt.Errorf("Resume deleted %d fixture stops, want one", resumed.DeletedStopRows)
 			}
@@ -117,9 +136,9 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 		}, false},
 		{"ExpeditePauseStopRowsTx", func(st *Store) error {
 			return Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-				keys, err := ExpeditePauseStopRowsTx(ctx, tx, "LEGION", "LEGION-100", claim.RoleImplementer, now)
-				if err == nil && (len(keys) != 1 || keys[0] != "LEGION-100") {
-					return fmt.Errorf("ExpeditePauseStopRowsTx moved %v, want LEGION-100", keys)
+				keys, err := ExpeditePauseStopRowsTx(ctx, tx, projectKey, projectKey+"-100", claim.RoleImplementer, now)
+				if err == nil && (len(keys) != 1 || keys[0] != projectKey+"-100") {
+					return fmt.Errorf("ExpeditePauseStopRowsTx moved %v, want %s-100", keys, projectKey)
 				}
 				return err
 			})
