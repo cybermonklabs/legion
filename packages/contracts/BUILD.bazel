@@ -116,8 +116,8 @@ filegroup(
         "scripts/sameoutput/**",
     ]) + [
         "scripts/contracts-ajv.test.ts",
-        "//packages/test-fixtures:testdata/cases/integer-bounds-and-null-lists.json",
         "//packages/test-fixtures:contracts_fixture_tests",
+        "//packages/test-fixtures:testdata/cases/integer-bounds-and-null-lists.json",
         "//scripts:contracts_fixture_tests",
     ],
     visibility = ["//visibility:public"],
