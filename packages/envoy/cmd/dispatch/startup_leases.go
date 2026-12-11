@@ -212,6 +212,8 @@ func (startup *startupState) reserveLeases() {
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")
+	// The records job's caller, reserved whether or not this configuration runs it.
+	leases.wordRecords = reserve("word records")
 	// The delivery intakes' six callers - a consumer lease, a hold and the hold's renewal per
 	// durable - whether or not this configuration starts them (delivery.ReserveIntakeLeases).
 	var err error

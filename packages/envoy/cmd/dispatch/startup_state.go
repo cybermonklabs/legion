@@ -139,9 +139,11 @@ type startupLeases struct {
 	textTreeFill            duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
-	intake                  delivery.IntakeLeases
-	legionIntake            delivery.DurableLeases
-	textVersions            *pgxpool.Pool
+	// wordRecords is the records job's one lease caller.
+	wordRecords  duty.Leases
+	intake       delivery.IntakeLeases
+	legionIntake delivery.DurableLeases
+	textVersions *pgxpool.Pool
 }
 
 type startupWakes struct {
