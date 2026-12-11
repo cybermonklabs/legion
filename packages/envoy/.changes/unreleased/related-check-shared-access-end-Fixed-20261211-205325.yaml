@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A document edit's new ask blocks share one read of the caller's access, under the edit's one
+  allowance. When that read ends because the allowance ran out, every block's related-item check
+  is now recorded as `timeout`, with "the read of the caller's access did not answer within" and
+  the allowance, or as `cancelled` when the request went away first. Before, a check that saw the
+  read's error before its own context had taken the allowance's end recorded `search_failed`,
+  which `GET /api/v1/related-checks` does not count as skipped for time.
+time: 2026-12-11T20:53:25Z
+custom:
+    Issue: related-check-shared-access-end

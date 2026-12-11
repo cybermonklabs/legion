@@ -413,20 +413,23 @@ func (s *server) runRelatedCheck(
 		return suggestions, record
 	}
 	timedOut := "the search behind it did not answer within " + allowance.String()
-	// callerGone reports a check stopped by its request going away, not by the allowance: an
-	// ask block's checks run under the edit's one allowance, which ends theirs with the same
-	// cause as their own.
-	callerGone := func() bool {
-		return bounded.Err() != nil && !errors.Is(context.Cause(bounded), errRelatedAllowanceEnded)
+	// callerGone reports that end, a context the check runs under, ended because the request that
+	// ran the check went away, not because the allowance ran out. An ask block's checks run under
+	// the edit's one allowance, which ends theirs with the same cause as their own.
+	callerGone := func(end context.Context) bool {
+		return end.Err() != nil && !errors.Is(context.Cause(end), errRelatedAllowanceEnded)
 	}
-	// ended answers a check whose allowance context is done: timed out (missing says what did not
-	// answer) when the allowance ran out, cancelled when the request went away first.
-	ended := func(missing string) (*model.Suggestions, relatedRecord) {
-		if callerGone() {
+	// endedBy answers a check after end, a context it runs under, has ended: timed out (missing
+	// says what did not answer) when the allowance ran out, cancelled when the request went away
+	// first.
+	endedBy := func(end context.Context, missing string) (*model.Suggestions, relatedRecord) {
+		if callerGone(end) {
 			return notMade(relatedReasonCancelled, relatedCancelledMissing)
 		}
 		return notMade(relatedReasonTimeout, missing)
 	}
+	// ended answers a check whose allowance context is done.
+	ended := func(missing string) (*model.Suggestions, relatedRecord) { return endedBy(bounded, missing) }
 	// searchFailed answers a stage 1 read that failed: ended when the allowance context was done
 	// by then, failed otherwise.
 	searchFailed := func(err error) (*model.Suggestions, relatedRecord) {
@@ -446,6 +449,14 @@ func (s *server) runRelatedCheck(
 	case err != nil && bounded.Err() != nil:
 		slog.Warn("dispatch: related-item check not made", "error", err)
 		return ended(relatedAccessTimedOut + allowance.String())
+	case err != nil && ctx.Err() != nil:
+		// An edit's ask blocks share one read of the caller's access, made under the edit's
+		// allowance (decisionBlockChecks), an ancestor of ctx and so of bounded. The read can
+		// answer that allowance's end before bounded has taken it, since a context ends its
+		// children only after its own Done has closed; ctx has ended by then, and its cause tells
+		// the allowance from the request going away.
+		slog.Warn("dispatch: related-item check not made", "error", err)
+		return endedBy(ctx, relatedAccessTimedOut+allowance.String())
 	case err != nil:
 		slog.Warn("dispatch: related-item check not made", "error", err)
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
@@ -627,7 +638,7 @@ func (s *server) runRelatedCheck(
 	endMeaning()
 	// A meaning stage cut short by the request going away did not time out, and nobody waits on
 	// the keyword stage's answer.
-	if callerGone() {
+	if callerGone(bounded) {
 		return notMade(relatedReasonCancelled, relatedCancelledMissing)
 	}
 	if answered {
