@@ -8,8 +8,10 @@ import (
 
 // Memory is an in-process Source. The e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no bus to take frames from; a test hook publishes into this
-// instead. It is mounted only where Deps.TestHooksEnabled is set, and it holds a session's
-// frames no longer than the session's viewers are attached.
+// instead. It is mounted only where Deps.TestHooksEnabled is set. It keeps no published frame:
+// Publish hands each one to the viewers attached at that moment. The replay, history, responder
+// and interrupt answers a test hook seeds stay until the next browser reset clears them with
+// ResetAnswers; SetResponder(sessionID, false) also clears one session's replay and history.
 type Memory struct {
 	mu            sync.Mutex
 	next          int
