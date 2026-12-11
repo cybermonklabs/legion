@@ -121,6 +121,12 @@ func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State
 	return p.State(ctx, tx)
 }
 
+// Claim is the project's stored claim of token, read through tx from the store State reads the
+// project's claims from.
+func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	return p.st.ClaimOfProjectTx(ctx, tx, testProject, token)
+}
+
 // newLookIDFixture builds a fixture with an open production check carrying hiddenLookID and a
 // pending look task whose Delivery.LookID and Delivery.Task both hold hiddenLookID.
 // When sent is false, the claim is launching with the task queued and unsent (DeliveredAt zero).

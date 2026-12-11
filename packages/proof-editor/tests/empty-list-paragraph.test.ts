@@ -276,9 +276,8 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
 // preset writes it, though no Markdown reads the emptied task back as a task:
 // `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
 // both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
-// first six rows are the six tight documents of compare-writers.ts's
-// `emptied-task-items-before-a-block` entry: three tasks as a task list's second item and three as
-// the first sub-item under words. The last three rows leave the nested task spread, so they also
+// first six rows are tight documents: three tasks as a task list's second item and three as the
+// first sub-item under words. The last three rows leave the nested task spread, so they also
 // fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
 // that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
 // space, and the block starts on the following line.
@@ -336,10 +335,8 @@ for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
 // end it there, so each writer writes the block on its marker line, as Go does, and a list whose
 // item opens with a rule with `-`, since `*` would make that line a rule. Each writer gives the
 // exact Markdown `written` builds, and the engine reads it back as the exact tree, block ids left
-// out, and spread too in a tight row (a blank line before the marker spreads the item). The table
-// is left-aligned: the live editor holds a cell it reads from a Y.Doc without an alignment as
-// left-aligned, whatever list it stands in. pmdoc's sublist_opening_with_a_block_test.go reads the
-// same bytes back in Go.
+// out, and spread too in a tight row (a blank line before the marker spreads the item). pmdoc's
+// sublist_opening_with_a_block_test.go reads the same bytes back in Go.
 const sublistBlocks: readonly (readonly [
   name: string,
   node: string,
@@ -355,8 +352,8 @@ const sublistBlocks: readonly (readonly [
   [
     "table",
     "table",
-    ["| a | b |", "| :- | :- |", "| c | d |"],
-    ["| a  | b  |", "| :- | :- |", "| c  | d  |"],
+    ["| a | b |", "| --- | --- |", "| c | d |"],
+    ["| a | b |", "| - | - |", "| c | d |"],
   ],
   ["callout", "callout", [':::callout{#c1 kind="note" title="T"}', "Body.", ":::"]],
 ];

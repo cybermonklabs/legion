@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -128,7 +128,7 @@ func TestOIDCAccountsLimitTheProjectedTokenBranch(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			authorize := "Bearer " + tc.token
 			apiAuth(listenerAPIAuth{verifier: cluster.verifier, accounts: tc.accounts, logger: logging.NewWithWriter("test-machine", &logged)}, served).
@@ -172,7 +172,7 @@ func TestAListedGoogleIdentityIsAdmitted(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			auth := tc.auth
 			auth.logger = logging.NewWithWriter("test-machine", &logged)
 			recorder := httptest.NewRecorder()
@@ -217,7 +217,7 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 					claims := issuer.Claims("118000000000000000001", listenerGoogleAudience)
 					claims["iss"], claims["email"], claims["email_verified"] = iss, account, true
 					raw := issuer.Mint(t, key, claims)
-					var logged bytes.Buffer
+					var logged logtest.Buffer
 					auth := listenerAPIAuth{google: google, logger: logging.NewWithWriter("test-machine", &logged)}
 					if both {
 						auth.verifier = cluster.verifier
@@ -260,7 +260,7 @@ func TestAnUnlistedGoogleIdentityIsRefused(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			apiAuth(listenerAPIAuth{google: google.identities, logger: logging.NewWithWriter("test-machine", &logged)}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+tc.token))
@@ -427,7 +427,7 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 	const shared = "expected-token"
 	cluster := newClusterIssuer(t)
 	fake := clocktest.New(time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC))
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logger := logging.NewWithWriter("test-machine", &logged)
 	gate := newStartingGate("v1", logger)
 	routes := http.NewServeMux()
@@ -691,7 +691,7 @@ func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 		{name: "a verifier configured for Google still admits it without a Google account list", verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t))), wantStatus: http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			apiAuth(listenerAPIAuth{verifier: tc.verifier, logger: logging.NewWithWriter("test-machine", &logged)}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+raw))
@@ -710,7 +710,7 @@ func TestAdmissionWarningsCountConcurrentAdmissions(t *testing.T) {
 	t.Parallel()
 	clock := time.Unix(0, 0)
 	warnings := newAdmissionWarnings(func() time.Time { return clock })
-	var logged bytes.Buffer
+	var logged markedLog
 	logger := logging.NewWithWriter("test-machine", &logged)
 	request := bearerRequest("/v1/sessions", "")
 	var workers sync.WaitGroup
