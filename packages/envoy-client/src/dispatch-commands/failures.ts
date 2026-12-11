@@ -226,7 +226,7 @@ function nextSteps(
   }
   const others = ISSUE_UPDATE_PATCH_FIELDS.some((field) => written[field] !== undefined);
   const secondCall = fenced
-    ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --blocked-by list from that read's blocked_by), and send that read's last_seq in --expected-sequence."
+    ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --blocked-by list from that read's needs), and send that read's last_seq in --expected-sequence."
     : "";
   const apart = (subject: string): string =>
     others

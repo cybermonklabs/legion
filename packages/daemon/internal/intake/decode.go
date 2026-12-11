@@ -450,8 +450,9 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 		IssueKey string `json:"issue_key"`
 		Seq      int64  `json:"seq"`
 		Payload  struct {
-			Status   string   `json:"status"`
-			Blockers []string `json:"blocked_by"`
+			Status string `json:"status"`
+			// Blockers is the issue's needs, with no fallback to blocked_by.
+			Blockers []string `json:"needs"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(payload, &event); err != nil {
@@ -606,10 +607,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Changed          []string        `json:"changed"`
 			Labels           []string        `json:"labels"`
 			ResolvedRepo     json.RawMessage `json:"resolved_repo"`
-			// An event retained from a Dispatch that did not yet send blocked_by decodes to no
-			// blockers, as an issue waiting on nothing does: unlike a missing repository, which the
-			// consumer fills, nothing reads an absence here.
-			BlockedBy []string `json:"blocked_by"`
+			// An issue's waits are its needs, with no fallback to blocked_by. An event retained
+			// from a Dispatch that sent no needs decodes to no blockers, as an issue waiting on
+			// nothing does: unlike a missing repository, which the consumer fills, nothing reads
+			// an absence here.
+			Needs []string `json:"needs"`
 			// Claim is present on every issue event of a Dispatch that has claims (null for none),
 			// and absent from an event retained from before it did, which says nothing of the claim.
 			Claim json.RawMessage `json:"claim"`
@@ -665,7 +667,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
-			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
+			ResolvedRepoMissing: missing, Blockers: issue.Needs, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {

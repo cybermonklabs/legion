@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Send and read needs alone for issue creates and patches without falling back to blocked_by, while keeping the blocked-by flags.
+time: 2026-12-11T18:30:37Z
+custom:
+    Issue: INFRA-1098

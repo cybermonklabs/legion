@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Read issue dependencies from needs alone in Dispatch issue reads, listings, local and foreign issue events, and tree-waits, without falling back to blocked_by.
+time: 2026-12-11T18:30:37Z
+custom:
+    Issue: INFRA-1098

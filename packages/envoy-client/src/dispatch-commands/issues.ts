@@ -171,7 +171,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       project,
       title,
       ...(parent === undefined ? {} : { parent }),
-      ...(blockedBy === undefined ? {} : { needs: blockedBy, blocked_by: blockedBy }),
+      ...(blockedBy === undefined ? {} : { needs: blockedBy }),
       ...(advances === undefined ? {} : { advances }),
       ...(external === undefined ? {} : { external }),
       ...(force === undefined ? {} : { force }),
@@ -383,7 +383,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
       // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
-      ...(blockedBy === undefined ? {} : { needs: blockedBy, blocked_by: blockedBy }),
+      ...(blockedBy === undefined ? {} : { needs: blockedBy }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
@@ -483,9 +483,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ...(blockedBy === undefined
       ? []
       : [
-          (after.blocked_by ?? []).length === 0
+          (after.needs ?? []).length === 0
             ? "blocked_by cleared"
-            : `blocked by ${(after.blocked_by ?? []).join(", ")}`,
+            : `blocked by ${(after.needs ?? []).join(", ")}`,
         ]),
     ...(advances === undefined
       ? []

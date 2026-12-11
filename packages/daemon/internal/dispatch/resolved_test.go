@@ -89,7 +89,7 @@ func servedFields(t *testing.T, body []byte) Issue {
 		Labels       []string `json:"labels"`
 		LastSeq      int64    `json:"last_seq"`
 		ResolvedRepo string   `json:"resolved_repo"`
-		BlockedBy    []string `json:"blocked_by"`
+		BlockedBy    []string `json:"needs"`
 		Claim        any      `json:"claim"`
 	}
 	if err := json.Unmarshal(body, &served); err != nil {

@@ -49,6 +49,7 @@ const ISSUE = {
   status: "todo",
   parent: null,
   blocked_by: [] as string[],
+  needs: [] as string[],
   last_seq: 9,
 };
 
@@ -176,7 +177,8 @@ const server = Bun.serve({
         const sent = Object.entries((body ?? {}) as Record<string, unknown>).filter(
           ([field]) => field in ISSUE
         );
-        return Response.json(routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...Object.fromEntries(sent) }));
+        const written = { ...ISSUE, ...Object.fromEntries(sent) };
+        return Response.json(routeAnswer(ISSUE_ROUTE, { ...written, blocked_by: written.needs }));
       }
       if (pathname === "/api/v1/issues/ACME-1/messages" && request.method === "POST") {
         return Response.json(
@@ -259,7 +261,8 @@ describe("issue-update --expected-sequence", () => {
     expect(code, stdout).toBe(0);
     expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.blocked_by).toEqual(["ACME-2", "ACME-3"]);
+    expect(patch.needs).toEqual(["ACME-2", "ACME-3"]);
+    expect(patch).not.toHaveProperty("blocked_by");
     expect(patch.expected_sequence).toBe(7);
   });
 
@@ -278,7 +281,8 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.blocked_by).toEqual(["ACME-2", "ACME-3"]);
+    expect(patch.needs).toEqual(["ACME-2", "ACME-3"]);
+    expect(patch).not.toHaveProperty("blocked_by");
     expect(Object.keys(patch)).not.toContain("expected_sequence");
   });
 
@@ -287,7 +291,8 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.blocked_by).toEqual([]);
+    expect(patch.needs).toEqual([]);
+    expect(patch).not.toHaveProperty("blocked_by");
     expect(patch.expected_sequence).toBe(7);
   });
 

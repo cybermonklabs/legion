@@ -118,7 +118,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		seedTickMirror(t, pool, blocker, "in_progress", 1)
 
 		applyCopyFact(t, w, "dispatch", "blocked-by", capturedDispatchEvent(t, waiter, 4,
-			eventEdit{`"labels":[]`, `"blocked_by":` + jsonOf(t, []string{blocker}) + `,"labels":["legion"]`}))
+			eventEdit{`"labels":[]`, `"needs":` + jsonOf(t, []string{blocker}) + `,"labels":["legion"]`}))
 
 		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
 			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the event's 4", waiter, got.blockers, got.blockersSeq, blocker)
@@ -338,7 +338,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 // project's one repository.
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
-		"blocked_by": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}
+		"needs": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}
 }
 
 // boardIssue is key as Dispatch's read of one issue, and its answer to a write, serve it
@@ -357,7 +357,7 @@ type eventEdit struct{ from, to string }
 // Dispatch's event log serves it, made the event of key at seq on the project's one repository,
 // with each of edits written into its own JSON text, and decoded by the daemon's own decoder. The
 // captured project is this daemon's, and the captured issue is in todo, carries no label and no
-// parent, waits on nothing (the payload has no blocked_by) and is ranked UUU.
+// parent, waits on nothing (the payload has no needs) and is ranked UUU.
 func capturedDispatchEvent(t *testing.T, key string, seq int64, edits ...eventEdit) intake.Fact {
 	t.Helper()
 	captured, err := os.ReadFile("../intake/testdata/dispatch/issue-updated.json")

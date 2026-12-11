@@ -1,7 +1,9 @@
-Dispatch's answers to the reads HTTPClient.IssueRow makes of one issue, each body as Dispatch
-served it, formatted by the repository's Biome (biome.json), which changes the whitespace and
-no JSON value. TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt (internal/dispatch's
-client_test.go) serves them to the client, which decodes them and reads no raw byte of them.
+Dispatch's answers to the reads HTTPClient.IssueRow makes of one issue, formatted by the
+repository's Biome (biome.json), which changes the whitespace and no JSON value.
+The three successful issue answers have an added needs member equal to blocked_by, matching
+the dependency members Dispatch now serves; every other value is as captured below.
+TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt (internal/dispatch's client_test.go)
+serves them to the client, which decodes them and reads no raw byte of them.
 TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute (marked_status_write_test.go) reads
 no-route-status-writes-v2.json, issue-not-found.json and not-found-v1.json the same way.
 

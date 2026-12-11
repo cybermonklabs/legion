@@ -44,7 +44,7 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 
 func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	t.Parallel()
-	const payload = `{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":["CAPTURE-3"],"labels":123,"resolved_repo":false}}`
+	const payload = `{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","needs":["CAPTURE-3"],"labels":123,"resolved_repo":false}}`
 	data := envelopeJSON(t, "dispatch-301", "dispatch", payload)
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
 	for _, watched := range []bool{false, true} {
@@ -77,6 +77,34 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	}
 }
 
+func TestForeignIssueEventReadsNeedsWithoutBlockedByFallback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, members string
+		want          []string
+	}{
+		{"needs alone", `"needs":["CAPTURE-3"]`, []string{"CAPTURE-3"}},
+		{"blocked_by alone", `"blocked_by":["CAPTURE-3"]`, nil},
+		{"both, naming different issues", `"needs":["CAPTURE-3"],"blocked_by":["CAPTURE-9"]`, []string{"CAPTURE-3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"id":301,"issue_key":"OTHER-7","seq":31,"type":"issue.updated","payload":{"status":"todo",%s}}`, tc.members)
+			calls := 0
+			got, err := decodeForeignIssueEvent("OTHER-7", []byte(payload), func(key string, blockers []string) bool {
+				calls++
+				if key != "OTHER-7" || !reflect.DeepEqual(blockers, tc.want) {
+					t.Errorf("watch = %q, %#v, want OTHER-7 and %#v", key, blockers, tc.want)
+				}
+				return true
+			})
+			want := ForeignIssue{Key: "OTHER-7", Seq: 31, Status: "todo", Blockers: tc.want}
+			if err != nil || calls != 1 || !reflect.DeepEqual(got.fact, want) {
+				t.Fatalf("decoded %+v, calls %d, error %v; want %+v and one watch call", got, calls, err, want)
+			}
+		})
+	}
+}
+
 // A project's update and another project's watched issue event are applied by every daemon that
 // hears them, and the processed events of the daemons of one database share one table, so each
 // daemon's fact is recorded under an id of its own: the first daemon to apply the event does not
@@ -103,7 +131,7 @@ func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 			}
 			r.requireRankReads(t, []feedRead{{"ACME", 5}}, []feedRead{pair.asked()})
 			want := []Fact{ProjectUpdated{Project: "ACME", Seq: 2},
-				ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: []string{}}}
+				ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: nil}}
 			read, applied := r.facts.handed()
 			if !reflect.DeepEqual(read, want) || !reflect.DeepEqual(applied, want) {
 				t.Errorf("%s read %v and applied %v, want each cue once: %v", r.run.spec.Project, read, applied, want)

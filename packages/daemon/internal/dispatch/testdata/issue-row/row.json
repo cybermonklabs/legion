@@ -11,6 +11,7 @@
   "labels": ["backend"],
   "parent": "ACME-2",
   "blocked_by": ["ACME-3"],
+  "needs": ["ACME-3"],
   "advances": [],
   "advances_revision": 0,
   "assignee": "alice",
