@@ -44,6 +44,11 @@ const (
 	searchStepKeys = "keys"
 	// searchStepNumnode is the check that the query holds a lexeme, for a query naming no key.
 	searchStepNumnode = "numnode"
+	// searchStepMeaningSlot is an interactive search's wait for a meaning slot, listed only where
+	// every slot was held when it came (meaningSlots.waitInteractive): ok where a slot came free
+	// within its wait (meaningSlotWaitBound), timed_out where none did and the search ran its
+	// keyword statement alone (runKeywordBusy), canceled where its own context ended first.
+	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
 	searchStepEmbed = "embed"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
@@ -54,10 +59,6 @@ const (
 	// (searchKeywordFallbackOutcome) whatever it found. On a server that hedges
 	// (runHedgedMeaningSearch) it is the read the hedge started, from the meaning statement's end.
 	searchStepKeywordFallback = "keyword_fallback"
-	// searchStepRarestWords and searchStepBroadenedStatement are the broadened second run of a
-	// query that matched nothing (searchRarestWords, then the statement over those words).
-	searchStepRarestWords        = "rarest_words"
-	searchStepBroadenedStatement = "broadened_statement"
 	// searchStepPostMarks is the read of the edit and delete marks of the page's posts
 	// (stampSearchPostMarks).
 	searchStepPostMarks = "post_marks"
@@ -90,7 +91,10 @@ var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, search
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
 // last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
-// the answer name it alike.
+// the answer name it alike. An interactive search that found no meaning slot free within its wait
+// answers by keywords too (runKeywordBusy), and its record holds no reason: search_records checks
+// this column against these five, and the record names that fallback by its shape alone
+// (searchShapeKeywordBusy) and its timed_out meaning_slot step.
 const (
 	searchFallbackNoEmbedder     = "no_embedder"
 	searchFallbackEmbedTimeout   = "embed_timeout"
@@ -228,13 +232,12 @@ type searchTrace struct {
 	textVersion int
 	embedUS     *int64
 	// resultKinds and resultIDs are each result the search answered, its kind and its id in rank
-	// order, the two arrays the record stores; with total and broadened they are what the search
-	// answered, and stay empty where it failed. The two are never nil, a failed search's included
+	// order, the two arrays the record stores; with total they are what the search answered, and
+	// stay empty where it failed. The two are never nil, a failed search's included
 	// (newSearchTrace): pgx sends a nil slice as NULL, which their not-null columns refuse.
 	resultKinds []string
 	resultIDs   []string
 	total       *int
-	broadened   bool
 	status      string
 	totalUS     int64
 	// httpStatus is the status a route's handler wrote (searchRouteRecord.finish), nil for an
@@ -388,7 +391,7 @@ func (c searchStepClock) endEmbedding(reason string) {
 }
 
 // noteShape records the shape of the statement the search chose (noteShape's), the last one
-// noted, which a broadened second run notes followed by searchShapeBroadened.
+// noted.
 func (t *searchTrace) noteShape(shape string) {
 	if t != nil {
 		t.shape = shape
@@ -421,7 +424,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 }
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
-// kind and id, the total and whether it broadened.
+// kind and id and the total.
 func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -429,7 +432,7 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 	t.status = searchOutcome(ctx, err)
 	if err == nil {
 		total := response.Total
-		t.total, t.broadened = &total, response.Query.Broadened
+		t.total = &total
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
@@ -507,6 +510,11 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 	}
 }
 
+// searchRecordBroadened is what a record stores in search_records.broadened: false, since a search
+// runs no second, broadened statement (runSearch). The column holds true in the records that older
+// builds stored of searches that ran one.
+const searchRecordBroadened = false
+
 // searchRecordInsert stores one record, its results among its columns, in one statement. The
 // results are two parallel arrays, each result's kind and id in rank order, which keeps the worst
 // row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
@@ -581,7 +589,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	origin := trace.origin
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
-		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
+		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, searchRecordBroadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
 		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
 	return err
