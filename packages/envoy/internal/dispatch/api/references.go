@@ -119,6 +119,15 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, who model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
+	history := referenceHistoryVariant(w, r)
+	if history || ref.Pin != 0 {
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return graphReferencesRead{}, false
+		}
+		who = caller
+	}
 	var err error
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
@@ -139,7 +148,7 @@ func (s *server) readReferences(
 		if ref.Item != "" {
 			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
 		} else {
-			node, err = s.blockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.blockReferenceNode(r.Context(), who, query, ref, history)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -800,7 +809,7 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // any, from the record the index holds of the version it pins: a pin at the owed version itself,
 // which the index has not recorded, is its 404 of a version with no record of its blocks until an
 // index pass records that version.
-func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
+func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref, history bool) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
 	document, found, err := documentAtAddress(ctx, pool, who, documentKey)
@@ -811,6 +820,13 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
 	if ref.Pin != 0 {
+		readable, err := refs.CanReadBlockHistory(ctx, pool, who, document.ID, query.ID)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if !readable {
+			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+		}
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 		if err != nil {
 			return model.GraphNode{}, err
@@ -820,6 +836,16 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	node, current, err := s.blockWithText(ctx, who, query.ID)
 	if err != nil || current {
 		return node, err
+	}
+	if history {
+		historicalDocument, version, err := s.documentBlockHistory(ctx, who, ref)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if version != 0 {
+			ref.Pin = version
+			return pinnedBlockNode(ctx, pool, who, historicalDocument, node, false, query.ID, ref)
+		}
 	}
 	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }

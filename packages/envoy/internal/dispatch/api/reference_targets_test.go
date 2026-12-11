@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -186,7 +188,7 @@ func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
 // answer that now names the issue differently or draws it under another status.
 func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockIndexHandler(t)
+	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n")
 	other := createReferenceAPIIssue(t, handler, "CORE")
@@ -242,6 +244,56 @@ func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	if len(targets) != 2 || targets[1].Name != "Reference issue, renamed" || targets[1].Status != "in_progress" {
 		t.Errorf("the set whose issue moved status answered %#v, want the same title under the status in_progress", targets)
 	}
+
+	// The variants may have the same bytes while the block stands, but never the same tag.
+	historyTags := make(map[string]string)
+	for _, route := range referenceTargetsRoutes {
+		plain := historyTargetsRequest(t, handler, route, set, "alice", "", "", false)
+		opted := historyTargetsRequest(t, handler, route, set, "alice", "1", "", false)
+		historyTargets(t, route, plain)
+		historyTargets(t, route, opted)
+		if !bytes.Equal(plain.Body.Bytes(), opted.Body.Bytes()) || plain.Header().Get("ETag") == opted.Header().Get("ETag") {
+			t.Errorf("%s: a standing block's variants must have identical bytes and distinct ETags", route.path)
+		}
+		for _, variant := range []struct{ header, tag string }{
+			{"", plain.Header().Get("ETag")}, {"1", opted.Header().Get("ETag")},
+		} {
+			unchanged := historyTargetsRequest(t, handler, route, set, "alice", variant.header, variant.tag, false)
+			requireNotModified(t, unchanged, variant.tag, route.path+" unchanged variant")
+			requireReferenceHistoryVary(t, unchanged)
+		}
+		for _, variant := range []struct{ header, tag string }{
+			{"1", plain.Header().Get("ETag")}, {"", opted.Header().Get("ETag")},
+		} {
+			crossed := historyTargetsRequest(t, handler, route, set, "alice", variant.header, variant.tag, false)
+			historyTargets(t, route, crossed)
+			requireReferenceHistoryVary(t, crossed)
+		}
+		historyTags[route.path] = opted.Header().Get("ETag")
+	}
+	editSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "find": "First paragraph."}})
+	defaults := make(map[string]*httptest.ResponseRecorder)
+	for _, route := range referenceTargetsRoutes {
+		opted := historyTargetsRequest(t, handler, route, set, "alice", "1", historyTags[route.path], false)
+		members := historyTargets(t, route, opted)
+		requireGoneHistoryTarget(t, members[0], set[0], set[0]+"@v1")
+		if opted.Header().Get("ETag") == historyTags[route.path] {
+			t.Errorf("%s: deleting a block kept the history tag", route.path)
+		}
+		historyTags[route.path] = opted.Header().Get("ETag")
+		defaults[route.path] = historyTargetsRequest(t, handler, route, set, "alice", "", "", false)
+		requireGoneHistoryTarget(t, historyTargets(t, route, defaults[route.path])[0], set[0], "")
+	}
+	// Losing the readable index changes the opted-in answer alone, not the deployed bytes/tag.
+	seedExec(t, database, "remove the readable history index", `delete from document_indexed_versions where artifact_id = $1 and version = 1`, issue.PrimaryArtifactID)
+	for _, route := range referenceTargetsRoutes {
+		opted := historyTargetsRequest(t, handler, route, set, "alice", "1", historyTags[route.path], false)
+		requireGoneHistoryTarget(t, historyTargets(t, route, opted)[0], set[0], "")
+		plain := historyTargetsRequest(t, handler, route, set, "alice", "", "", false)
+		if !bytes.Equal(plain.Body.Bytes(), defaults[route.path].Body.Bytes()) || plain.Header().Get("ETag") != defaults[route.path].Header().Get("ETag") {
+			t.Errorf("%s: unavailable history changed the default answer", route.path)
+		}
+	}
 }
 
 // The tag hashes each member's status: two answers that differ in an issue's status alone are
@@ -251,7 +303,7 @@ func TestTheReferenceTargetsETagHashesAMembersStatus(t *testing.T) {
 	triaged := displaymodel.ReferenceTarget{Ref: "dispatch://CORE-1", Kind: "issue", Name: "An issue", Status: "triage"}
 	started := triaged
 	started.Status = "in_progress"
-	if referenceTargetsETag([]displaymodel.ReferenceTarget{triaged}) == referenceTargetsETag([]displaymodel.ReferenceTarget{started}) {
+	if referenceTargetsETag([]displaymodel.ReferenceTarget{triaged}, false, model.Actor{}) == referenceTargetsETag([]displaymodel.ReferenceTarget{started}, false, model.Actor{}) {
 		t.Errorf("an answer whose issue is %q and one whose issue is %q share a tag", triaged.Status, started.Status)
 	}
 }
@@ -422,6 +474,10 @@ func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testin
 	if _, carried := keys[1]["ambiguous"]; carried {
 		t.Errorf("the other member is %v, want no key ambiguous", keys[1])
 	}
+	opted := historyTargetsRequest(t, handler, referenceTargetsRoutes[0], []string{short, reference}, "alice", "1", "", false)
+	if got := historyTargets(t, referenceTargetsRoutes[0], opted); !reflect.DeepEqual(got, wanted) {
+		t.Errorf("an opted-in ambiguous target answered %#v, want %#v with no guessed history", got, wanted)
+	}
 
 	ambiguousTag := answered.Header().Get("ETag")
 	uploadDocument(t, handler, "/api/v1/issues/"+shared.Key, "spec.md", ":::requirement{#cafe-one}\nThe only requirement.\n:::\n")
@@ -470,6 +526,16 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the set (trees %t): status=%d body=%s", trees, response.Code, response.Body.String())
 		}
+		opted := historyTargetsRequest(t, handler, referenceTargetsRoutes[0], set, "alice", "1", "", trees)
+		historyTargets(t, referenceTargetsRoutes[0], opted)
+		if !bytes.Equal(response.Body.Bytes(), opted.Body.Bytes()) || strings.Contains(opted.Body.String(), `"last_held"`) {
+			t.Errorf("post targets (trees %t) changed bytes or exposed history under the opt-in:\n%s\n%s", trees, response.Body.String(), opted.Body.String())
+		}
+		if response.Header().Get("ETag") == opted.Header().Get("ETag") {
+			t.Errorf("post targets (trees %t) share their default and opted-in ETag", trees)
+		}
+		requireReferenceHistoryVary(t, response)
+		requireReferenceHistoryVary(t, opted)
 		members := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
 		if len(members) != len(set) {
 			t.Fatalf("the set (trees %t) answered %#v, want one member per reference", trees, members)

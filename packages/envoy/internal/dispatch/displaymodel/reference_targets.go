@@ -53,6 +53,10 @@ type ReferenceTarget struct {
 	Name   string `json:"name"`
 	Gone   bool   `json:"gone"`
 	Status string `json:"status,omitempty" description:"the issue's status, for a member naming an issue that is not gone"`
+	// LastHeld is the canonical pinned address of the newest indexed version that held a
+	// deleted document block. Only a caller that sent Dispatch-Reference-History: 1 and may
+	// read that version and see that block receives it; all other answers omit the key.
+	LastHeld string `json:"last_held,omitempty"`
 	// Ambiguous is true for a reference whose short id two or more items carry in the scope
 	// that the reference names. Such a member is gone, with the name "", and every other
 	// member of the read is answered. The key is left out otherwise.

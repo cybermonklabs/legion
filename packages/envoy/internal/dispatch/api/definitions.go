@@ -581,7 +581,7 @@ func (s *server) referenceNames(ctx context.Context, person model.Actor, shown [
 	if len(written) == 0 {
 		return nil, nil
 	}
-	targets, err := s.referenceTargets(ctx, person, written, nil)
+	targets, err := s.referenceTargets(ctx, person, written, nil, false)
 	if err != nil {
 		return nil, err
 	}

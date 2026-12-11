@@ -7,6 +7,7 @@ go_library(
         "ask_blocks.go",
         "backlink_counts.go",
         "block_containers.go",
+        "block_history.go",
         "block_nodes.go",
         "block_stand.go",
         "block_texts.go",
@@ -51,6 +52,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/itemblocks",

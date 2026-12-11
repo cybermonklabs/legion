@@ -45,7 +45,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
 			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
-			"edges: GET /api/v2/references reads one node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
+			"edges: GET /api/v2/references reads one node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax) + referenceHistoryDescription,
 		Handler:  s.listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: kindCollection,
 		Query:    referenceTargetsV2Query{},

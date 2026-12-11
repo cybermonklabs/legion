@@ -99,18 +99,20 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
 // block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
+	history := referenceHistoryVariant(w, r)
+	who, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees)
+	targets, err := s.referenceTargets(r.Context(), who, r.URL.Query()["ref"], trees, history)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
-	etag := referenceTargetsETag(targets)
+	etag := referenceTargetsETag(targets, history, who)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -137,7 +139,8 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
-func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
+// history enables authorized links for deleted document blocks; false reads no history.
+func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader, history bool) ([]displaymodel.ReferenceTarget, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
@@ -185,6 +188,11 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		return nil, err
 	}
 	referenceTargetNameTrees(answers, trees != nil)
+	if history {
+		if err := s.referenceTargetHistory(ctx, who, parsed, answers); err != nil {
+			return nil, err
+		}
+	}
 	return answers, nil
 }
 
@@ -687,9 +695,12 @@ func withoutBlankEnds(lines string) string {
 // short id that stops being ambiguous, or starts to be, changes the tag too. A caller given trees
 // and one given none are answered different bodies wherever a block or a node of nameTreeKinds is
 // named, and different tags with them.
-func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {
+// Opted-in history additionally binds its variant, reader and authorized links
+// (hashReferenceHistory); a default request keeps the deployed hash unchanged.
+func referenceTargetsETag(targets []displaymodel.ReferenceTarget, history bool, who model.Actor) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
+	hashReferenceHistory(hash, targets, history, who)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 

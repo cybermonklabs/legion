@@ -29,6 +29,13 @@ func wantsDisplayTrees(r *http.Request) bool {
 	return r.Header.Get(displayTreesHeader) == "1"
 }
 
+// referenceHistoryHeader opts a reader into authorized history links. No other value enables it.
+const referenceHistoryHeader = "Dispatch-Reference-History"
+
+func wantsReferenceHistory(r *http.Request) bool {
+	return r.Header.Get(referenceHistoryHeader) == "1"
+}
+
 // varyOnDisplayTrees tells every cache between the browser and Dispatch that the body depends on
 // the request's Dispatch-Trees header, so an answer given to the dashboard is never handed to the
 // command-line tool or the other way round. Register wraps every mounted route in it rather than

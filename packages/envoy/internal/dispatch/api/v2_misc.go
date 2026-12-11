@@ -206,19 +206,25 @@ type referenceTargetsV2Query struct {
 // an ETag of its own. The trees are resolved before the tag is made, as the v1 read resolves them,
 // because the tag hashes them.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
+	history := referenceHistoryVariant(w, r)
 	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	who, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), s.requestReader(r), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), who, query.Ref, trees, history)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees.resolve()
 	answer := pageOf(targets, query.pageQuery)
-	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
+	if answerNotModified(w, r, referenceTargetsV2ETag(answer, history, who)) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -227,10 +233,11 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 // referenceTargetsV2ETag is GET /api/v2/reference-targets's validator: the page's members, hashed
 // as the v1 read hashes its whole answer (hashReferenceTargets), after the version and the
 // page's bounds, so a page and the v1 answer of the same set never share a tag.
-func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
+func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget], history bool, who model.Actor) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ntotal=%d\nlimit=%d\noffset=%d\n", answer.Total, answer.Limit, answer.Offset)
 	hashReferenceTargets(hash, answer.Items)
+	hashReferenceHistory(hash, answer.Items, history, who)
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
