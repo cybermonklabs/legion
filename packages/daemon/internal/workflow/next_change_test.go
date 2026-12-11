@@ -42,8 +42,8 @@ func failingAt(id, merge, result string) dispatch.CheckBlock {
 	return block
 }
 
-// readAt is the outbox's read of issue's checks queued at generation coming back, begun a minute
-// after the clock stood.
+// readAt is the outbox's read of issue's checks coming back, begun while the issue stood at
+// generation, a minute after the clock stood.
 func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckReadAnswer) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
