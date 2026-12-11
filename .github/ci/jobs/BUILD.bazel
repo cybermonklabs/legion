@@ -1122,8 +1122,8 @@ job_steps_test(
         "//:.github/workflows/ci-job-pi-legion.yaml",
         "//.github/scripts:pi-legion-runtime-inputs.sh",
         "//packages/daemon:go.mod",
-        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
         "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
     ],
 )
 
