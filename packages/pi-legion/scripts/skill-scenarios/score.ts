@@ -249,8 +249,8 @@ const TEST_HANDOFF_KEYS = {
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
  * `failures` in it would reach testerProof unchecked), and a plain object drops it. Each own key
  * outside TEST_HANDOFF_KEYS, `__proto__` and inherited names such as `constructor` included, is one
- * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name and
- * which the tests read. The pipe runs the object schema only when the check refuses no key. So a
+ * issue at that key, `a test handoff holds no <key>`, which `z.prettifyError` prints by name.
+ * The pipe runs the object schema only when the check refuses no key. So a
  * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
  * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
  * that refusal is what the negative control of INFRA-4942's `d-scenario` check reads.
