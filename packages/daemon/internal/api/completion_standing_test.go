@@ -17,6 +17,7 @@ import (
 )
 
 func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	const token claim.Token = "legion-legion-legion-208-implementer"
 	// A stored claim of another issue of the same project whose token ends in the same agent as
@@ -106,6 +107,7 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 }
 
 func TestTheClaimedRecordRefusesIncompleteSnapshots(t *testing.T) {
+	t.Parallel()
 	for _, failed := range []string{"source", "claim", "issue", "rows", "plan", "retro", "commit"} {
 		t.Run(failed, func(t *testing.T) {
 			c := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Issue: "LEGION-208", Role: claim.RoleTester}
@@ -137,6 +139,7 @@ func TestTheClaimedRecordRefusesIncompleteSnapshots(t *testing.T) {
 }
 
 func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
+	t.Parallel()
 	c := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Issue: "LEGION-209", Role: claim.RoleTester}
 	records := &completionRecords{issues: map[string]record.Issue{"LEGION-209": {Key: "LEGION-209", Phase: phase.Testing}}}
 	opts := completionRecordOptions(phase.Testing, c, records)

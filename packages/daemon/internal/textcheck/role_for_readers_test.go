@@ -151,6 +151,7 @@ var roleForReaders = map[readerSite]roleForReader{
 // daemon's packages are parsed from the module root (walkDaemonSources); test files are left out of
 // the reader list and read for the test names the list points at.
 func TestEveryReaderOfRoleForLeavesTheArchitectUnchanged(t *testing.T) {
+	t.Parallel()
 	found := map[readerSite]int{}
 	declared := walkDaemonSources(t, func(site readerSite, node ast.Node) {
 		ast.Inspect(node, func(node ast.Node) bool {

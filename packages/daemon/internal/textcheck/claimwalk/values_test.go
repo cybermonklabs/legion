@@ -9,6 +9,7 @@ import (
 )
 
 func TestSSAValueCoreReadsConstantsPhisAndReturns(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const source = `package main
 
@@ -59,6 +60,7 @@ func main() {}
 }
 
 func TestSSAValueCoreExecutesFiniteSliceBuilders(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const source = `package main
 import "strings"
@@ -92,6 +94,7 @@ func main() {}
 }
 
 func TestSSAOrdinaryTextParametersUseTheCompleteCallerSet(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"unreferenced", "static", "escaped"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()

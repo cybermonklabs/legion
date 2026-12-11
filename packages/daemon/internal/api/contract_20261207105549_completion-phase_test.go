@@ -204,6 +204,7 @@ func completionRecordOptions(at phase.Phase, c supervise.Claim, records *complet
 // Every expected row is literal. In particular, architect fallback is not an
 // authorization assertion, and held-from-merging is held, not an inferred retro.
 func TestTheClaimedRecordDescribesTheLegacyRolePhaseMatrix(t *testing.T) {
+	t.Parallel()
 	matrix := []struct {
 		role claim.Role
 		want []string
@@ -234,6 +235,7 @@ func TestTheClaimedRecordDescribesTheLegacyRolePhaseMatrix(t *testing.T) {
 }
 
 func TestTheClaimedRecordUsesStoredIdentityIncludingRetiredClaims(t *testing.T) {
+	t.Parallel()
 	base := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Issue: "LEGION-208", Tree: "LEGION-208", Role: claim.RoleTester}
 	for _, row := range []struct {
 		name          string
@@ -292,6 +294,7 @@ func TestTheClaimedRecordUsesStoredIdentityIncludingRetiredClaims(t *testing.T) 
 }
 
 func TestTheCompletionFieldIsNarrowedWholeForEveryLegacyValue(t *testing.T) {
+	t.Parallel()
 	before := entryNumber(completionPhaseContract) - 1
 	for _, at := range legacyCompletionPhases {
 		t.Run(string(at), func(t *testing.T) {

@@ -79,6 +79,7 @@ func closeWaitOf(t *testing.T, issue map[string]json.RawMessage) servedCloseWait
 // so, which reads as a close that waits for nothing, and a body below the entry that carries
 // `closeWait.pullRequests`, which that reader refuses whole.
 func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T) {
+	t.Parallel()
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")

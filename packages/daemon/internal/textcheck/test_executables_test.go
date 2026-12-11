@@ -10,5 +10,6 @@ import (
 // under the fork lock (docs/testing.md, "A file a test runs"). testexec.RequireGuarded says what
 // it reads and how it fails.
 func TestEveryProgramFileIsWrittenUnderTheForkLock(t *testing.T) {
+	t.Parallel()
 	testexec.RequireGuarded(t, "../..")
 }

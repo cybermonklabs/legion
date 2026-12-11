@@ -778,6 +778,7 @@ var plantedMark = regexp.MustCompile(`// (L[0-9]+) reported: (R[0-9])`)
 // transaction, a context the body derived, a nested body's own context, a nested literal that
 // passes the body's own context or a hook.
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
+	t.Parallel()
 	dir := moduleDir(t)
 	overlay := map[string][]byte{}
 	var want []string
@@ -818,6 +819,7 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 // A guard that loaded nothing has not passed: given a loader that answers no package and no
 // error, it refuses with UNKNOWN before it compares anything.
 func TestTheBoundaryGuardRefusesALoadOfNoPackage(t *testing.T) {
+	t.Parallel()
 	g := newBoundaryGuard(moduleDir(t))
 	g.load = func(*packages.Config, ...string) ([]*packages.Package, error) { return nil, nil }
 	expected, err := g.expected()

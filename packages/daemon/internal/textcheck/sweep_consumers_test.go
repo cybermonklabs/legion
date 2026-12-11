@@ -166,6 +166,7 @@ func paramAt(fn *ast.FuncDecl, i int) string {
 // of its own from a read of claims. The consumers found, with their depths, are the list this test
 // names, so a new consumer is a decision written here.
 func TestEverySweepConsumerTakesTheSweepsList(t *testing.T) {
+	t.Parallel()
 	walk := walkSweep(t, "../daemon", "reconcileOrphans")
 	for _, anew := range walk.anew {
 		t.Error(anew)
@@ -178,6 +179,7 @@ func TestEverySweepConsumerTakesTheSweepsList(t *testing.T) {
 // The walk of the sweep fails a sweep that hands a consumer the live read alone, a consumer that
 // hands another a list read anew, and a consumer the list does not name.
 func TestTheSweepWalkFailsAConsumerThatReadsItsOwnList(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	planted := `package daemon
 

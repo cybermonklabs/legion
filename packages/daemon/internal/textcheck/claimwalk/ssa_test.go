@@ -17,6 +17,7 @@ import (
 // main gives send's dynamic and opaquePrepared's raw the fields of unstored,
 // which no input code stores, so neither of them resolves.
 func TestSourceProgramFindsTypedSends(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod": "module example\n\ngo 1.27.3\n",
@@ -86,6 +87,7 @@ func main() {
 }
 
 func TestSourceProgramLoadsOnlyMainImportBodies(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":               "module example\n\ngo 1.27.3\n\nrequire example.test/dep v0.0.0\n\nreplace example.test/dep => ./dependency\n",
@@ -128,6 +130,7 @@ func TestSourceProgramLoadsOnlyMainImportBodies(t *testing.T) {
 }
 
 func TestSourceProgramDoesNotInventAnAliasCycle(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const source = `package main
 type querier interface { Query(any, string, ...any) }
@@ -173,6 +176,7 @@ func main() {}
 }
 
 func TestSourceProgramTargetsRefuseAnUnreadBuildConstraint(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	files := map[string]string{
 		"go.mod":          "module example\n\ngo 1.27.3\n",
@@ -232,6 +236,7 @@ func main() {}
 }
 
 func TestNonStatementMethodsDoNotExcludeOtherSendSignatures(t *testing.T) {
+	t.Parallel()
 	for _, anotherSend := range []bool{false, true} {
 		t.Run(fmt.Sprintf("another send=%t", anotherSend), func(t *testing.T) {
 			pkg := types.NewPackage("github.com/jackc/pgx/v5/pgconn", "pgconn")
