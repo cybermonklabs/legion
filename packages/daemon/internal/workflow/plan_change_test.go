@@ -50,6 +50,121 @@ func planID(key string, generation uint64, version int) string {
 	return fmt.Sprintf("plan:%s:%d:%s:%d", key, generation, planArtifact, version)
 }
 
+// seedGivenVersion writes fact's version as planGiven writes and starts a version it takes
+// (givenRows, record.NameAgents, writeVersion and afterVersion), without judging it
+// (versionRefusal): the rows of a version no register_plan delivers in this release, since its
+// checks of a plan (plan.Refusals) refuse it, written where a test reaches the state such a
+// version leaves, as a run of an earlier release holds it. Each task the version changes, adds or
+// removes over the plan in force (plan.ChangedTasks) is written anew, and every other task keeps
+// its stored steps and their names. The issue must be recorded.
+func seedGivenVersion(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.PlanGiven) {
+	t.Helper()
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, fact.Issue)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("%s is not recorded", fact.Issue)
+		}
+		given := givenVersion{issue: issue, recorded: fact.Generation != 0, changed: []string{}, source: record.PlanSourceOwner}
+		if given.stored, err = engine.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
+			return err
+		}
+		if given.stored != nil {
+			given.changed = plan.ChangedTasks(heldPlan(given.stored, fact.Held), fact.Plan)
+		}
+		given.version, given.tasks, given.steps = givenRows(fact, given, engine.cfg.DefaultSteps, engine.cfg.Deployment, engine.now())
+		earlier, err := engine.store.PlanStepsOf(ctx, tx, fact.Issue)
+		if err != nil {
+			return err
+		}
+		held, err := engine.store.KeyNames(ctx, tx, fact.Issue)
+		if err != nil {
+			return err
+		}
+		claims, err := engine.nameClaims(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		named := record.NameAgents(earlier, held, claims, given.steps)
+		for i := range named {
+			if !given.writesAnew(named[i].Task) {
+				named[i].Agent = given.steps[i].Agent
+			}
+		}
+		given.steps = named
+		written, err := engine.writeVersion(ctx, tx, fact, given)
+		if err != nil || !given.recorded {
+			return err
+		}
+		return engine.afterVersion(ctx, tx, fact, given, written)
+	})
+}
+
+// The workflow runs Supported and Validate on every version register_plan left to it, as the
+// route's own read of the version in force, which the fact carries (intake.PlanGiven.Held), says
+// (routeDeferred), whatever this transaction reads: the version in force given again, which this
+// transaction passes over as only earlier owners' and so judges as a first plan, and a later
+// version whose version in force moved on after the route's read. A version the route read as one
+// of another document, and a first plan, it judged itself, so the workflow runs no second
+// Supported on them (plan.Standing.RouteChecked). The control is routeDeferred reading a later
+// version alone (`<` for `<=`), under which the version in force given again and passed over is
+// read as one the route checked.
+func TestAVersionTheRouteLeftToTheWorkflowIsJudgedWhole(t *testing.T) {
+	t.Parallel()
+	const other = "c3d0a6b2-0f4e-4c1d-9a7e-2b5f8e1d4c90"
+	given := func(version int, held intake.HeldPlan) intake.PlanGiven {
+		return intake.PlanGiven{Plan: plan.Plan{ArtifactID: planArtifact, Version: version}, Held: held}
+	}
+	for _, tc := range []struct {
+		name    string
+		read    givenVersion
+		fact    intake.PlanGiven
+		checked bool
+	}{
+		{"the version in force given again, which the transaction passes over",
+			givenVersion{passedOver: &record.PlanVersion{ArtifactID: planArtifact, Version: 2}}, given(2, intake.HeldPlan{ArtifactID: planArtifact, Version: 2}), false},
+		{"a later version, whose version in force moved on after the route's read",
+			givenVersion{stored: &record.StoredPlan{Version: record.PlanVersion{ArtifactID: planArtifact, Version: 3}}}, given(2, intake.HeldPlan{ArtifactID: planArtifact, Version: 1}), false},
+		{"a version of another document", givenVersion{}, given(1, intake.HeldPlan{ArtifactID: other, Version: 4}), true},
+		{"a first plan", givenVersion{}, given(1, intake.HeldPlan{}), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.read.standing(tc.fact, record.Assignment{}).RouteChecked; got != tc.checked {
+				t.Fatalf("RouteChecked of %s = %t, want %t", tc.name, got, tc.checked)
+			}
+		})
+	}
+}
+
+// The workflow judges a later version under the fact lock with Supported, since register_plan
+// leaves that check of a later version to it (plan.Refusals, Standing.Later). Version 1 is task a,
+// `implementer tester`, which waits at admitted; version 2 keeps a and adds z, whose only step is
+// acceptance:owner and which needs a. The workflow refuses version 2 for z with the reason that
+// this release does not carry it out yet, and the refusal changes no plan, task, issue or outbox
+// row. The control is stepReasons without its acceptance-only refusal, under which version 2 is
+// taken.
+func TestTheWorkflowRefusesALaterVersionThatAddsAnAcceptanceOnlyTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	built := givenTask(t, "Build the widget.", "implementer", "tester")
+	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, built)))
+	before := planStandingOf(t, pool, engine, key, gen)
+	acceptance := givenTask(t, "Accept the widget.", "acceptance:owner")
+	acceptance.ID, acceptance.Needs = "z", []string{"a"}
+	later := ownersPlan(t, key, gen, 2, built, acceptance)
+	id := planID(key, gen, 2)
+	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, later), intake.PlanRefused([]plan.Refusal{
+		{Task: "z", Reason: "task z has acceptance:owner as its only step, so its acceptance has no step before it to accept. This release of Legion does not carry it out yet."},
+	}), before)
+}
+
 // mustTake fails unless result, what applied what names, is taken: spent, with no refusal, and no
 // duplicate of a fact applied before.
 func mustTake(t *testing.T, what string, result intake.Result) {
@@ -831,5 +946,44 @@ func TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps(t *te
 	if kept := planStandingOf(t, pool, engine, key, gen).task(t); kept.State != record.TaskRunning || kept.BlockText != "Build the widget, and its manual." ||
 		!kept.Merges {
 		t.Fatalf("task a after version 2 = %+v, want it running with version 2's text and its merges", kept)
+	}
+}
+
+// A version's attests reaches the rows of the plan it is given to (givenRows), as its needs do:
+// task t, which needs a and b, stores the attests its block names, b, and a later version that
+// attests a in its place while t waits stores a. A version that names no attests stores none, so
+// t then attests every task it needs. The control is givenRows without attests: t then stores none
+// after each version.
+func TestAVersionsAttestsReachTheStoredPlan(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-500"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	steps := func(words string) []plan.Step {
+		parsed, err := plan.ParseSteps(words)
+		if err != nil {
+			t.Fatalf("the steps %q: %v", words, err)
+		}
+		return parsed
+	}
+	version := func(n int, attests ...string) intake.PlanGiven {
+		return ownersPlan(t, child, 0, n,
+			plan.Task{ID: "a", Steps: steps("implementer reviewer"), Text: "Build a."},
+			plan.Task{ID: "b", Steps: steps("implementer reviewer"), Text: "Build b."},
+			plan.Task{ID: "t", Needs: []string{"a", "b"}, Attests: attests, Steps: steps("tester"), Text: "Test what a and b built."})
+	}
+	for _, tc := range []struct {
+		version int
+		attests []string
+	}{{1, []string{"b"}}, {2, []string{"a"}}, {3, nil}} {
+		mustTake(t, fmt.Sprintf("version %d", tc.version), apply(planID(child, 0, tc.version), version(tc.version, tc.attests...)))
+		stored := planStandingOf(t, pool, engine, child, 0).plan
+		task, ok := stored.TaskOf("t")
+		if !ok || task.PlanVersion != tc.version || task.State != record.TaskWaiting || !reflect.DeepEqual(task.Attests, tc.attests) ||
+			!reflect.DeepEqual(task.Needs, []string{"a", "b"}) {
+			t.Fatalf("task t after version %d = %+v (held %t), want it waiting at that version, needing a and b and attesting %v",
+				tc.version, task, ok, tc.attests)
+		}
 	}
 }

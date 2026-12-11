@@ -71,6 +71,9 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 // legion/LEGION-208.b.2, a branch the generation gave to no task before. GitHub's close of #2,
 // which the row asked for, finds no row, before b's implementer opens #3 there and after it: it
 // moves no task, and writes no row of b and no outbox row; and once #3 is open, b's row holds #3.
+// The plan's task a, a tester that needs no task, is one this release refuses (plan.Supported), so
+// no register_plan delivers a version that keeps it: each version is written and started as the
+// workflow does for one it takes (seedGivenVersion).
 //
 // The fault it catches is a removed task's pull request left open on GitHub with its row in the
 // record (its control: writeVersion without closeRemovedPullRequests, so no row closes #2 and #2's
@@ -102,8 +105,9 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"tester:a"})
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		aBlock, keyed(t, "z", "", []string{"reviewer:z"}, "a"))))
+	seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
+		aBlock, keyed(t, "z", "", []string{"reviewer:z"}, "a")))
+	joinsEndAll(t, pool, engine)
 	want := record.TaskPullRequestsClose{Generation: root.Generation, Numbers: []int{2}, Comment: "Task b was removed from the plan."}
 	if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, []record.TaskPullRequestsClose{want}) {
 		t.Fatalf("the rows that close pull requests after version 2 removed b = %+v, want the one %+v", closes, want)
@@ -112,8 +116,9 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 		t.Fatalf("the record holds %d rows of b's pull request #2 after version 2 removed b, want none", rows)
 	}
 
-	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		aBlock, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))))
+	seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 3,
+		aBlock, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b")))
+	joinsEndAll(t, pool, engine)
 	closeOf2 := func(id string, at time.Time, standing *record.PullRequest) {
 		t.Helper()
 		tasks, rows := tasksOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key)
@@ -150,7 +155,9 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 // closed, and stopped at its implementer's step; b runs its tester's step on legion/LEGION-208.b;
 // z, the task that merges, waits on both, with no branch yet. Version 2 removes a: #42's row goes,
 // so neither z's pull request nor the issue's merge reads #42, and the open #42 alone is closed,
-// with the comment `Task a was removed from the plan.`.
+// with the comment `Task a was removed from the plan.`. Task b, a tester that needs no task, is one
+// this release refuses (plan.Supported), so no register_plan delivers a version that keeps it: the
+// version is written and started as the workflow does for one it takes (seedGivenVersion).
 //
 // The fault it catches is a removed task's row on the issue's branch read as the pull request of a
 // task that waits, since a task with no branch of its own holds the issue's branch while no task's
@@ -180,10 +187,10 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
 			seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
-			apply := applyFacts(t, pool, engine)
 
-			mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-				keyed(t, "b", "", []string{"tester:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
+			seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
+				keyed(t, "b", "", []string{"tester:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b")))
+			joinsEndAll(t, pool, engine)
 			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, tc.closes) {
 				t.Fatalf("the rows that close pull requests after version 2 removed a = %+v, want %+v", closes, tc.closes)
 			}
@@ -209,7 +216,7 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 // request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, runs on
 // legion/LEGION-208, the branch its start gave it as the one task of a plan of one
 // (record.Store.AssignTaskBranch), with its open pull request #42 there; its owner stops it, and
-// version 2 gives task y in its place. No row closes #42, #42's row stands, y starts on
+// version 2 gives task y, `implementer:y reviewer`, in its place. No row closes #42, #42's row stands, y starts on
 // legion/LEGION-208, and #42 is y's pull request and the issue's merge: the issue goes on on its
 // branch and its pull request, as an issue of one task does whose version replaces its task.
 //
@@ -238,7 +245,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
 	}
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "reviewer"}))))
 	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
 		t.Fatalf("the rows that close pull requests after version 2 replaced the one task x = %+v, want none", closes)
 	}

@@ -1786,9 +1786,13 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row)
-			if err != nil || !ready {
+			outcome, failures, err := e.rejectedAttestation(ctx, tx, s, row)
+			if err != nil || outcome == rejectionWaits {
 				return false, err
+			}
+			// A rejection that fails done tasks alone counts as a pass of its step (R7).
+			if outcome == rejectionPasses {
+				return e.passReviewOfDoneWork(ctx, tx, s, row, pulls.own, failures, by)
 			}
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
@@ -2135,6 +2139,15 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	return classify.ConflictReadsHeadChecks(at, hold, s.walk.Line, reviewer, pr)
 }
 
+func (e *Engine) countPass(ctx context.Context, tx pgx.Tx, s TaskScope) (record.ReturnCounts, error) {
+	counts, err := e.store.ReturnCounts(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task)
+	if err != nil {
+		return record.ReturnCounts{}, err
+	}
+	counts.Pass++
+	return counts, nil
+}
+
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which
 // every move back to an earlier step of the task opens (Walk.MovesBack), counts the move itself
 // under its own pair,
@@ -2163,11 +2176,10 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	waiting bool,
 ) error {
 	issue, task := s.issue, s.walk.Task
-	counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task)
+	counts, err := e.countPass(ctx, tx, s)
 	if err != nil {
 		return err
 	}
-	counts.Pass++
 	if openMergeForHead(pr) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
@@ -2184,7 +2196,8 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 	return e.fireWorkBackHooks(ctx, tx, s, from, to, counts.BackwardMoves, pr)
 }
 
-// An open, unwithdrawn request at the current head excuses the move from both counters.
+// openMergeForHead excuses the backward pair and the cap's review round, but not Pass,
+// for an open, unwithdrawn merge-forward request at the current head.
 func openMergeForHead(pr *record.PullRequest) bool {
 	if pr == nil {
 		return false

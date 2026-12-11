@@ -397,6 +397,7 @@ func (r *tasksRig) bootBranchless() {
 	o := fakeRuntime(branchlessPod{r.pod}, r.built)
 	o.clock = nil
 	o.outboxSweep = time.Second
+	o.podLoadSettle = time.Second
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add

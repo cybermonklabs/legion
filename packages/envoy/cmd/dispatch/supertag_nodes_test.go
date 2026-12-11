@@ -258,6 +258,39 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
+const (
+	// attestsTypeMigration adds plan_task's attests and moves every block type to version 16, and
+	// the creatable_since of plan_role and of check's ci_repo to 17.
+	attestsTypeMigration = 20261209231808
+	// releaseBeforeAttests is a baseline containing the prior version-15 and ask type migrations.
+	releaseBeforeAttests = 20261207134734
+)
+
+// TestTheAttestsTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
+// 20261209231808_graph_supertags_plan_task_attests over a backfilled store that the runner migrated
+// through releaseBeforeAttests, a baseline containing the prior version-15 and ask type migrations.
+// The runner applies the pending migrations, including attestsTypeMigration, and the store must
+// build the file's schema, version 16 with plan_task's attests, and keep what the backfill wrote.
+// Without the migration, schemaDrift names plan_task/attests and the version.
+func TestTheAttestsTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforeAttests); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAttests, err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", attestsTypeMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
 const backfillComments = 20

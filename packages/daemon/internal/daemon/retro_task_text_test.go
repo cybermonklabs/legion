@@ -90,8 +90,10 @@ func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 	return held
 }
 
-// Check s1-text. Issue A runs its owner's task a, `implementer acceptance:owner`, with the text
-// "Text one". The implementer completes and ends its turn, and the idle release takes the pod
+// Check s1-text. Issue A runs its owner's task a, `implementer tester acceptance:owner`, with the
+// text "Text one": the tester is the step that attests the implementation, since Legion refuses an
+// implementation task that no step attests (plan.Refusals). The implementer completes and ends its
+// turn, the tester passes, and the idle release takes the implementer's pod
 // (releaseIdlePod). The owner's sign-off then moves A into merging, which starts the merger and
 // gives the implementer the retro beside the merge, a task of no phase: its start resumes the
 // released claim, and the task, composed with "Text one", waits for the ready of the process that
@@ -107,7 +109,7 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	const one, two = "Text one", "Text two"
-	plan := r.document("plan.md", textPlan("a", "implementer acceptance:owner", one))
+	plan := r.document("plan.md", textPlan("a", "implementer tester acceptance:owner", one))
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
 	}
@@ -117,7 +119,8 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	if !r.github.opened(r.number) {
 		r.github.open("legion/"+r.key, r.number)
 	}
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Accepting)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	r.runStep("tester", answerPass, phase.Accepting)
 	r.releaseIdlePod(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {

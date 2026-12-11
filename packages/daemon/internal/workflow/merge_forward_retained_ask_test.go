@@ -17,8 +17,13 @@ import (
 // step. Restarting a at its new reviewer step must withdraw a's ask from its previous implementer,
 // even though b has the implementer's newer row. A child-held restart tells that same worker the
 // ask was dropped. The new line still cannot make a fresh ask.
-// The child-held case starts from the state the owner migration leaves, because no register_plan
-// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
+// No register_plan reaches either case: a version whose task a has the step reviewer and needs no
+// task is one this release refuses (plan.Supported). The case with no child writes and starts
+// version 2, a with the step reviewer, b implementing freely, and c still needing a and b, as
+// planGiven does for a version it takes (seedGivenVersion: givenRows, record.NameAgents,
+// writeVersion and afterVersion), so the stopped a restarts at its new first step by the path a
+// version's change of a stopped task takes, with a's earlier rows and its implementer's ended run
+// as that path reads them. The child-held case starts from the state the owner migration leaves.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -79,7 +84,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				assertRuns(t, tasksOf(t, pool, engine, key), "b", stepPlace(1))
 				assertTask(t, tasksOf(t, pool, engine, key), "c", record.TaskWaiting, record.TaskPlace{})
 			} else {
-				applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
+				seedGivenVersion(t, pool, engine, laterVersion(t, key, 1, 2,
 					keyed(t, "a", "", []string{"reviewer"}),
 					keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
 					keyed(t, "c", "", []string{"implementer"}, "a", "b")))

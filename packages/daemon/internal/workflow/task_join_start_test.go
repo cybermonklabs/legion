@@ -125,16 +125,17 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 
 // Each start of a task joins its needs at the one place that starts a step (Engine.start): the
 // move of a task into running from waiting or stopped writes that its step waits for its join
-// (Engine.moveTask, record.Store.WaitForJoin) where its branch is not the issue's own or it needs
-// other tasks, and the start queues the task's task_branch row and keeps the wait, so nothing of
-// the step starts until the end of the join (intake.TaskJoined) starts it. A task that holds the
-// issue's own branch and needs none queues no row, and its step starts at once, as the one task of
-// a plan of one does (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
+// (Engine.moveTask, Engine.waitForJoin) where its branch is not the issue's own or it needs
+// other tasks, and the start queues the task's task_branch row and keeps the wait
+// (prepareTaskBranch), so nothing of the step starts until the end of the join (intake.TaskJoined)
+// starts it. A task that holds the issue's own branch and needs none queues no row, and its step
+// starts at once, as the one task of a plan of one does
+// (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
 //
 // The fault it catches is a first step whose entry is raised before the join of its needs ended
-// (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
+// (its control: Engine.moveTask without its waitForJoin call, so d's step starts at once
 // and the assertion that it waits fails), and a step that waits for a join where it joins nothing:
-// a move back (its control: Engine.moveTask writing the wait on every move into running), or the
+// a move back (its control: Engine.moveTask calling waitForJoin on every move into running), or the
 // start of the task that holds the issue's branch and needs none (its control: joinsNeeds answering
 // true). Under either control that step queues a task_branch row, starts nothing and waits, and
 // each of the three assertions of its case fails: the two cases end no join after their act
@@ -192,8 +193,11 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
-		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""))))
+		// No register_plan delivers this version: a reviewer and a tester that need no task, which
+		// it keeps running and done, are what this release refuses (plan.Supported), so it is
+		// written and started as the workflow does for a version it takes (seedGivenVersion).
+		seedGivenVersion(t, pool, engine, laterVersion(t, root.Key, root.Generation, 2,
+			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", "")))
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"c at 1"}) {
 			t.Fatalf("the task_branch rows of %s after version 2 = %v, want c's one", root.Key, rows)

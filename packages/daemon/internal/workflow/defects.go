@@ -94,35 +94,68 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 			}
 		}
 	}
+	if refusal := defectLimitRefusal(issue, open, 1); refusal != nil {
+		return intake.Result{Refusal: refusal}, nil
+	}
+	ids, err := e.putDefects(ctx, tx, issue, []record.Defect{{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
+		Text: strings.TrimSpace(fact.Text), Role: fact.Role, Head: fact.Head, Check: fact.Check}})
+	if err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{Defect: &intake.DefectAnswer{Defect: ids[0], State: intake.DefectRecorded, NextChange: issue.Generation + 1}}, nil
+}
+
+// defectLimitRefusal is DEFECT_LIMIT_REACHED where adding more reported defects to issue, whose
+// open defects are open, would pass maxOpenDefects, and nil where the bound has room for them.
+// Every recording of a reported defect is held to it: a role's report_defect (defectReport) and
+// the failure of a done task that Legion records (recordDoneFailures).
+func defectLimitRefusal(issue record.Issue, open []record.Defect, adding int) *intake.Refusal {
 	reported := 0
 	for _, defect := range open {
 		if defect.Kind == record.DefectKindDefect {
 			reported++
 		}
 	}
-	if reported >= maxOpenDefects {
-		return refused("DEFECT_LIMIT_REACHED", fmt.Sprintf(
-			"%s holds %d open reported defects, the most an issue holds: withdraw one that is no defect, or fold this one into one that stands. This report recorded nothing.",
-			issue.Key, reported)), nil
+	if reported+adding <= maxOpenDefects {
+		return nil
 	}
-	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
-		Text: strings.TrimSpace(fact.Text), Role: fact.Role, Head: fact.Head, Check: fact.Check, ReportedAt: e.now()})
-	if err != nil {
-		return intake.Result{}, err
+	held := fmt.Sprintf("%s holds %d open reported defects, the most an issue holds", issue.Key, reported)
+	if reported < maxOpenDefects {
+		held = fmt.Sprintf("%s holds %d open reported defects, and the %d this report adds would pass %d, the most an issue holds",
+			issue.Key, reported, adding, maxOpenDefects)
+	}
+	return refused("DEFECT_LIMIT_REACHED", held+": withdraw one that is no defect, or fold this one into one that stands. This report recorded nothing.").Refusal
+}
+
+// putDefects records defects, reported defects of issue that no open defect says and that the
+// bound has room for (defectLimitRefusal), at the moment of the call, and answers their ids in
+// order. It writes them into the stored wait that close-wait.md renders (waitNamesDefects), and
+// tells the owning architect of each that another role reported (defect-reported).
+func (e *Engine) putDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, defects []record.Defect) ([]int64, error) {
+	ids := make([]int64, len(defects))
+	for i := range defects {
+		defects[i].ReportedAt = e.now()
+		id, err := e.store.PutDefect(ctx, tx, defects[i])
+		if err != nil {
+			return nil, err
+		}
+		ids[i] = id
 	}
 	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
-		return intake.Result{}, err
+		return nil, err
 	}
-	if fact.Role != claim.RoleArchitect {
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
-			fact.Role, id, issue.Key, fact.Head, issue.Key)}); err != nil {
-			return intake.Result{}, err
+	for i, defect := range defects {
+		if defect.Role != claim.RoleArchitect {
+			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+				"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
+				defect.Role, ids[i], issue.Key, defect.Head, issue.Key)}); err != nil {
+				return nil, err
+			}
 		}
+		e.logOnCommit(ctx, "workflow: a defect of the change was reported", "issue", issue.Key, "defect", ids[i], "role", defect.Role,
+			"phase", issue.Phase, "generation", issue.Generation)
 	}
-	e.logOnCommit(ctx, "workflow: a defect of the change was reported", "issue", issue.Key, "defect", id, "role", fact.Role,
-		"phase", issue.Phase, "generation", issue.Generation)
-	return intake.Result{Defect: &intake.DefectAnswer{Defect: id, State: intake.DefectRecorded, NextChange: issue.Generation + 1}}, nil
+	return ids, nil
 }
 
 // defectWithdrawal applies the owning architect's withdraw_defect (intake.DefectWithdrawal, D8).

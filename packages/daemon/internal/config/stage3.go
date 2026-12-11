@@ -385,8 +385,11 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 // refusal quotes the word: a token pasted where a step goes is no word of the grammar. A step
 // whose role and key fit the role grammar (roleWordShape) fits the plan's word for each (plan's
 // nameWord), so the entry is the one step it names. The loader then holds the list to the checks
-// a plan of the one task `default` with those steps passes against Legion's own roles
-// (plan.Refusals), so the steps a task with none runs are steps this release carries out. A list
+// a plan of the one task `default` with those steps passes against Legion's own roles as a first
+// plan (plan.Refusals with the zero plan.Standing), the refusals that R24 of the root brings among
+// them, so the steps a task with none runs are steps this release carries out, and hold a step that
+// attests their implementation whose key is not the implementer's: the plan's checks read a task
+// that names no steps as one that implements and attests itself (plan.Attested). A list
 // that is no list of non-empty strings, or that names no step, is refused naming the key
 // (readStrings, then the empty list); an entry of white space alone, one of more than one step, or
 // one whose role or key is no word of the role grammar, is refused by its place alone, with the
@@ -413,7 +416,7 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 		steps = append(steps, plan.Step{Role: role, Key: stepKey})
 	}
 	task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()})
+	refusals := plan.Refusals(task, plan.Deployment{Roles: plan.BuiltinRoles()}, plan.Standing{})
 	if len(refusals) > 0 {
 		reasons := make([]string, len(refusals))
 		for i, refusal := range refusals {

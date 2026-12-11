@@ -83,7 +83,7 @@ func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generatio
 			task.Steps = record.NamedSteps(stored.Steps[row.Task])
 			given.Tasks = append(given.Tasks, task)
 		}
-		if refusals := plan.Refusals(given, record.BuiltinDeployment); len(refusals) != 0 {
+		if refusals := plan.Refusals(given, record.BuiltinDeployment, plan.Standing{}); len(refusals) != 0 {
 			t.Fatalf("the plan of %s is not one Legion takes: %+v", key, refusals)
 		}
 		return nil

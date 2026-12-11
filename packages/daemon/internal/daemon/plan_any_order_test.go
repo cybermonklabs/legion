@@ -119,16 +119,18 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 
 // A step that reads the implementer's pull request waits for an implementer step before it:
 // register_plan of `tester implementer` is refused (testerFirstRefused). register_plan of
-// `implementer planner` answers 200, and the issue walks it: no planner starts while the
+// `implementer planner tester` answers 200, and the issue walks it: no planner starts while the
 // implementer works, GitHub lists the pull request from the implementer's completion on, the
-// planner starts after that completion with the pull request recorded open, and its pass moves the
-// issue to merging with the retro beside the merge; the retro and the merge end the walk at done.
+// planner starts after that completion with the pull request recorded open, and its pass starts the
+// tester, the step that attests the implementation (plan.Refusals refuses a task that no step
+// attests), whose pass moves the issue to merging with the retro beside the merge; the retro and
+// the merge end the walk at done.
 func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.testerFirstRefused()
 
-	r.givePlan("implementer", "planner")
+	r.givePlan("implementer", "planner", "tester")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -145,7 +147,8 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 		pr := r.pullRequest()
 		return pr != nil && pr.Number == r.number && pr.State == record.PullRequestOpen
 	})
-	r.runStep("planner", answerPass, phase.Merging)
+	r.runStep("planner", answerPass, phase.Testing)
+	r.runStep("tester", answerPass, phase.Merging)
 	r.retro()
 	r.merge()
 }

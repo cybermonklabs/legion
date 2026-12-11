@@ -1,11 +1,12 @@
 // Package plan is the plan the owner of an issue gives Legion: its tasks, the steps of each task,
-// the roles those steps name, and the two checks a plan passes before Legion takes it — Validate,
-// what Legion cannot carry out in any release, and Supported, what this release does not carry
-// out yet. It reads the blocks of one version of the plan document, each task block in its place
-// and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
-// judges a later version's change of a running task (RunningChange), and judges whether the one
-// that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
-// calls nothing.
+// the roles those steps name, and the checks a plan passes before Legion takes it (Refusals) —
+// Validate, what Legion cannot carry out in any release, Supported, what this release does not
+// carry out yet, and the refusals that R24 of the root brings beside the refusal of waits that form
+// a cycle, which read which tasks each step attests (Attested) and the plan in force. It reads the
+// blocks of one version of the plan document, each task block in its place and each need as the
+// task it names (FromBlocks, Places), compares two versions (ChangedTasks), judges a later
+// version's change of a running task (RunningChange), and judges whether the one that gives a
+// version writes each task it changes (OwnershipRefusals); it holds no store and calls nothing.
 //
 // It imports no package that imports the configuration loader or the workflow, so both the
 // configuration loader, which reads a project's default steps with this grammar and these checks,
@@ -132,6 +133,17 @@ type Task struct {
 	// its own plan, and an issue waits for another issue by a link between the two issues.
 	// Validate refuses each one.
 	OutsideIssue []string
+	// Attests are the tasks the testing and review steps of this task attest where its block names
+	// them in `attests`, each by its id, in the order the block writes them, each once: FromBlocks
+	// reads each `attests` word as it reads a `needs` word (resolved), and keeps each word that
+	// names no task of the plan, a reference into another issue among them, in UnresolvedAttests.
+	// None where the block names none: then the steps attest what the task's needs resolve to
+	// (record.StoredPlan.AttestedInputs).
+	Attests []string
+	// UnresolvedAttests are the `attests` words that name no task of the plan, in the block's order,
+	// each once, then those that are references into another issue, as FromBlocks leaves them;
+	// Validate refuses each one.
+	UnresolvedAttests []string
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
@@ -370,10 +382,12 @@ func Line(steps []Step, merges bool) []phase.Phase {
 }
 
 // CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task of Legion's own roles that Supported and Validate take,
-// since a task moves back from a phase of its line to any phase before it (workflow's
-// backwardRows). The set is read off those two checks, over every order of every choice of
+// before from on the Line of some task of Legion's own roles that Refusals takes as a first plan
+// (Standing's zero value), since a task moves back from a phase of its line to any phase before it
+// (workflow's backwardRows). The set is read off those checks, over every order of every choice of
 // Legion's five roles, so a later release whose checks take another line moves the set with them.
+// A line those checks refuse only for want of a step that attests (unattestedReasons) moves back
+// as the same line with a tester after its last step does, so that refusal moves no pair.
 // In this release it holds 28 of the 57 pairs of phase.MovePairs, each a pair of two different
 // phases of today's line. Of the other 29, 14 are a move back of no line: each step phase to retro
 // or to merging, and retro to merging, since the retro and the merge end every line that holds
@@ -425,7 +439,7 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
+		if len(steps) > 0 && len(Refusals(p, d, Standing{})) == 0 {
 			// The plan's one task is the one no task needs, so it merges, and its line ends with
 			// the retro and the merge; a task another task needs walks the same line without them.
 			line := Line(steps, true)

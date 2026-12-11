@@ -5939,6 +5939,10 @@ It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role
 Migration `20261201193844` requires `20261201081635` to be applied first, for the order of the versions: it moves every block type from 14 to 15, the version `pmdoc/schema/blocks.json` declares, writing on each type node the attributes `20261201081635` left on it but the values it moves, in the same bounded shape.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at the 15 that `20261201081635` set, so from this release a build creates them: this release writes them.
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
+Migration `20261209231808` requires `20261201193844` and `20261203111020` to be applied first: it writes on each block type's node the attributes those migrations left on it, with the version moved from 15 to 16, the version `pmdoc/schema/blocks.json` declares, in the same bounded shape.
+It adds `plan_task`'s `attests` attribute node, a `block[]` whose targets are `plan_task` blocks of the task's own document, read from version 15 and created from version 16, so from this release a build creates it and a build at version 15 reads it once it installs the migrated store.
+It moves `creatable_since` from 16 to 17 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither.
+`TestTheAttestsTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it over a backfilled store of the release before, where it is the one pending type migration.
 
 ### The view over the store
 

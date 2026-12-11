@@ -47,7 +47,7 @@ const waitsAtGateLine = "supervise: the launch waits for its issue pod's start"
 // any machine is made, since a machine takes the deps it is made with.
 func podGated(sup *supervisor) *testlog.Buffer {
 	logs := &testlog.Buffer{}
-	sup.deps.PodStarts = supervise.NewPodStarts(sup.deps.Clock)
+	sup.deps.PodStarts = supervise.NewPodStarts(sup.deps.Clock, 0)
 	sup.deps.Log = slog.New(slog.NewJSONHandler(logs, nil))
 	return logs
 }

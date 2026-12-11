@@ -72,7 +72,7 @@ func newBoundRig(t *testing.T, n int, opts boundRigOptions) *boundRig {
 	if opts.withPods {
 		tunes = append(tunes, func(d *Deps) {
 			clock := d.Clock.(*fakeClock)
-			pods := NewPodStarts(clock)
+			pods := NewPodStarts(clock, 0)
 			pods.post = clock.whenStill
 			d.PodStarts = pods
 		})

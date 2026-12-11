@@ -11,22 +11,83 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// The two checks a plan passes before Legion takes it. Both run on every plan (Refusals), and each
-// gives a reason for each cause it finds, up to the bound of its kind, so a plan with two causes
-// gets two reasons, and the owner reads every cause at once rather than one for each try. Each
-// reason names its task where it has one. One refusal names at most MostReasons causes of each
-// kind and counts the rest (reasons), and each reason quotes the plan within a bound of bytes: a
-// task id of at most steprecord.TaskIDMax (FromBlocks refuses one outside Dispatch's task form), a
-// word of at most MostQuotedBytes (quoted), a list of at most MostReasons ids (listed) and a chain
-// of at most MostReasons needs, of two ids each (chainOf).
+// The checks a plan passes before Legion takes it (Refusals). Each gives a reason for each cause it
+// finds, up to the bound of its kind, so a plan with two causes gets two reasons, and the owner
+// reads every cause at once rather than one for each try. Each reason names its task where it has
+// one. One refusal names at most MostReasons causes of each kind and counts the rest (reasons), and
+// each reason quotes the plan within a bound of bytes: a task id of at most steprecord.TaskIDMax
+// (FromBlocks refuses one outside Dispatch's task form), a word of at most MostQuotedBytes
+// (quoted), a list of at most MostReasons ids (listed) and a chain of at most MostReasons needs, of
+// two ids each (chainOf), or of waits, of one id each (waitChain).
 
-// Refusals is every reason Legion does not take p: Supported's, what this release does not carry
-// out yet, then Validate's, what no release can. Each check bounds its own kinds (reasons), and the
-// two share none, so joining their reasons bounds each kind of the refusal. Every caller that takes
-// or refuses a plan reads it here: register_plan, the configuration loader's check of a project's
-// default steps, and CanMoveBack.
-func Refusals(p Plan, d Deployment) []Refusal {
-	return append(Supported(p, d), Validate(p, d)...)
+// Standing is where a version of a plan is given, which says which of its checks Refusals runs.
+// Before is the read of register_plan, before the fact; Later says the route read the version as
+// one of the document of the plan in force at no lower number (api's comparedUnderTheLock), a
+// later version or the version in force given again, which the route judges only for what the
+// workflow cannot compare and leaves the rest to the workflow. RouteChecked says register_plan
+// already ran Supported and Validate on this version before the fact, as it does on every version
+// but those, so the workflow runs them no second time. Held is the plan in force as the workflow
+// compares the version with it (workflow's heldPlan), nil for a first plan, and Done the ids of its
+// tasks whose stored state is done, which only the workflow's transaction reads. TextOnly says the
+// version changes nothing of the plan in force but the text of tasks that run (workflow's
+// retextsAlone). OwnerAlone says the issue's experiment drew it into the third group, the owner
+// doing the whole issue itself, as its persisted assignment records it (workflow's ownerAlone).
+// Runs is the steps each task of the version runs, by its id, as the workflow stores the version
+// (workflow's givenRows): its stored steps for a task the version keeps, and for one it writes anew
+// the steps its block names or, for a block that names none, the project's default steps, each with
+// the type of its role. HeldRuns is the steps each task of Held runs, as stored. A task neither
+// holds runs the steps its block names. The zero Standing is a first plan judged by every check,
+// as the configuration loader judges a project's default steps and CanMoveBack reads its set of
+// moves.
+type Standing struct {
+	Before       bool
+	Later        bool
+	RouteChecked bool
+	Held         *Plan
+	Done         []string
+	TextOnly     bool
+	OwnerAlone   bool
+	Runs         map[string][]RunStep
+	HeldRuns     map[string][]RunStep
+}
+
+// Refusals is every reason Legion does not take p, given where s says, in d. Each check bounds its
+// own kinds (reasons), and no two share one, so joining their reasons bounds each kind of the
+// refusal. Every caller that takes or refuses a plan reads it here: register_plan (Before), the
+// workflow's judgement of a version under the fact lock, the configuration loader's check of a
+// project's default steps, and CanMoveBack.
+//
+//   - A version that changes only the text of tasks that run (TextOnly), and a version of the
+//     document in force at no lower number as register_plan reads it before the fact (Before and
+//     Later), get the reasons ChangedTasks cannot compare, the role blocks Supported refuses
+//     (roleBlockReasons), and Validate's, what no release can carry out. A text-only version's
+//     task blocks equal those of the plan in force but for their text, which the release that took
+//     that plan judged, so a task that runs at a release keeps the steps it runs (R6); the
+//     workflow answers the version in force given again taken, as its first registration was, and
+//     judges every other later version against the plan in force before it judges the rest.
+//   - A version the route judged with Supported and Validate before the fact (RouteChecked) gets
+//     the reasons that R24 of the root brings and the refusal of waits that form a cycle
+//     (attestationRefusals) alone, which read the plan in force and its tasks that are done, the
+//     issue's experiment group and the types of the steps the write stores, as the workflow's
+//     transaction reads them. The reach of each `attests` word is among them: it reads those types,
+//     so neither the route before the fact nor a text-only version judges it, whose blocks,
+//     `attests` among them, equal those of the plan in force but for their text (sameBesideText).
+//   - Every other version gets Supported's reasons, what this release does not carry out yet, then
+//     Validate's; and, but before the fact, the reasons of attestationRefusals.
+func Refusals(p Plan, d Deployment, s Standing) []Refusal {
+	switch {
+	case s.TextOnly || s.Before && s.Later:
+		var found reasons
+		roleBlockReasons(p, &found)
+		return append(found.refusals(), Validate(p, d)...)
+	case s.RouteChecked:
+		return attestationRefusals(p, d, s)
+	}
+	refusals := append(Supported(p, d), Validate(p, d)...)
+	if s.Before {
+		return refusals
+	}
+	return append(refusals, attestationRefusals(p, d, s)...)
 }
 
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
@@ -89,8 +150,9 @@ const noTask = "the plan has no task block, so it gives Legion no work."
 // notYet ends each reason of Supported: what a later release carries out.
 const notYet = " This release of Legion does not carry it out yet."
 
-// cause is the kind of a cause of a refusal, one for each reason Supported and Validate write.
-// reasons bounds each kind apart, so no kind of cause pushes another out of the answer.
+// cause is the kind of a cause of a refusal, one for each reason Supported, Validate and the
+// refusals that R24 of the root brings (attestationRefusals) write. reasons bounds each kind apart,
+// so no kind of cause pushes another out of the answer.
 type cause int
 
 // The kinds, in the order the checks find them. Some give one reason in a plan at most (its tasks
@@ -103,6 +165,7 @@ const (
 	taskPartOf
 	acceptanceNoKey
 	stepKey
+	acceptanceOnly
 	roleTwice
 	noImplementer
 	readsBeforeImplementer
@@ -114,9 +177,16 @@ const (
 	elementNeed
 	unresolvedNeed
 	outsideIssueNeed
+	unresolvedAttest
+	unreachedAttest
 	undefinedRole
 	longKey
 	needsItself
+	unattestedTask
+	attesterKey
+	mergeWait
+	attestsDone
+	waitCycle
 	causes // how many kinds there are
 )
 
@@ -129,6 +199,7 @@ var causeWords = [causes]string{
 	taskPartOf:             "tasks that are a part of another task",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
+	acceptanceOnly:         "tasks whose only step is acceptance:owner",
 	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
@@ -140,9 +211,16 @@ var causeWords = [causes]string{
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
+	unresolvedAttest:       "attests that name no task of this plan",
+	unreachedAttest:        "attests that name a task the task does not reach through its needs",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
 	needsItself:            "sets of tasks that need each other",
+	unattestedTask:         "implementation tasks that no step attests",
+	attesterKey:            "steps that attest work whose implementation step names their key",
+	mergeWait:              "steps that attest a task that merges by itself while their task needs a task that waits for that merge",
+	attestsDone:            "steps a later version adds that attest a task that is done",
+	waitCycle:              "sets of events that wait for each other",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -208,15 +286,19 @@ func (r *reasons) refusals() []Refusal {
 // does not carry out an element; for each task, each `needs` word that names an element
 // (Task.ElementNeeds), then each `needs` word that names no task of the plan (Task.Unresolved),
 // then each `needs` word that is a reference into another issue (Task.OutsideIssue), naming that
-// issue, each in the block's order, as FromBlocks fills them, then, in step order, each step whose
-// key is longer than MostKeyBytes and each step that names a role neither d nor the plan's own role
-// blocks define, refused once for each role at the first step that names it; then one cycle of each
+// issue, then each `attests` word that names no task of the plan (Task.UnresolvedAttests), each in
+// the block's order, as FromBlocks fills them; then, in step order, each step whose key is longer
+// than MostKeyBytes and each step that names a role neither d nor the plan's own role blocks
+// define, refused once for each role at the first step that names it; then one cycle of each
 // set of tasks that need each other (cycles), named by its first task in id order with the chain
 // from that task. It refuses no plan for a step the plan lacks. A role block's name is judged here
 // although Supported refuses every role block in this release, so that no release takes such a
 // name. The other refusals of a plan no release carries out need an attribute or a block that
-// Supported refuses in this release, so the release that lifts that refusal adds them here. Its
-// reasons are bounded as reasons bounds each kind.
+// Supported refuses in this release, so the release that lifts that refusal adds them here. An
+// `attests` word that names no task would be stored and never read, so its refusal holds for
+// every version, a text-only one among them; whether a task reaches the task a word names reads
+// the types of the steps the version stores, so attestationRefusals judges it (attestsReasons).
+// Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -268,6 +350,11 @@ func Validate(p Plan, d Deployment) []Refusal {
 			found.add(outsideIssueNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two.", task.ID, quoted(word), quoted(issueOf(word)))
+			})
+		}
+		for _, word := range task.UnresolvedAttests {
+			found.add(unresolvedAttest, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names no task of this plan.", task.ID, quoted(word))
 			})
 		}
 		refused := map[string]bool{}
@@ -380,18 +467,7 @@ func chainOf(cycle []string) string {
 // so the searches follow each need at most once; TestTheCheckOfCyclesTakesTimeLinearInThePlan
 // holds the check to its thread's CPU time on a ring of 40,000 tasks.
 func cycles(tasks []Task) (found [][]string) {
-	at := make(map[string]int, len(tasks))
-	for i, task := range tasks {
-		at[task.ID] = i
-	}
-	needs := make([][]int, len(tasks))
-	for i, task := range tasks {
-		for _, id := range task.Needs {
-			if needed, ok := at[id]; ok {
-				needs[i] = append(needs[i], needed)
-			}
-		}
-	}
+	_, needs := taskNeeds(tasks)
 	component, count := components(needs)
 	// Each component's first task in id order, and whether it holds a cycle.
 	first := make([]int, count)
@@ -424,9 +500,30 @@ func cycles(tasks []Task) (found [][]string) {
 	return found
 }
 
-// components numbers the strongly connected components of the graph in which task i needs each
-// task of needs[i], by Tarjan's algorithm kept on explicit stacks, so a chain of 10,000 needs
-// costs no call stack: component[i] is task i's component, of count in all.
+// taskNeeds is the needs of tasks by place: at is the place of each task by its id, and needs[i]
+// the place of each task that task i needs, in the order its block writes them. A need is a task id
+// (FromBlocks); one that names no task of tasks is left out. The check of cycles and the refusals
+// of R24 (attestationsOf) read the needs here.
+func taskNeeds(tasks []Task) (at map[string]int, needs [][]int) {
+	at = make(map[string]int, len(tasks))
+	for i, task := range tasks {
+		at[task.ID] = i
+	}
+	needs = make([][]int, len(tasks))
+	for i, task := range tasks {
+		for _, id := range task.Needs {
+			if needed, ok := at[id]; ok {
+				needs[i] = append(needs[i], needed)
+			}
+		}
+	}
+	return at, needs
+}
+
+// components numbers the strongly connected components of the graph in which node i, a task or an
+// event of the waits (waitsOf), leads to each node of needs[i], by Tarjan's algorithm kept on
+// explicit stacks, so a chain of 10,000 needs costs no call stack: component[i] is node i's
+// component, of count in all.
 func components(needs [][]int) (component []int, count int) {
 	const unvisited = -1
 	// order is the order each task was first reached in, and low the earliest order reached from
@@ -496,7 +593,8 @@ func components(needs [][]int) (component []int, count int) {
 // task to the last before it again, each needing the next, found breadth first with each task's
 // needs in the order its block writes them. parent holds -1 for each task of the component;
 // cycleFrom marks the tasks it reaches there, and no later call reads those marks, since each
-// component is searched once.
+// component is searched once. It reads the waits of a plan (waitCycles) the same way, each node of
+// the waits for a task and each wait for a need.
 func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	parent[task] = task
 	queue := []int{task}
@@ -527,11 +625,12 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // Supported is what this release does not carry out yet: more than one task that no task needs
 // (Sinks), more than one task that merges (Merging), a role block, and, for each task, `owner`, a
 // task that is a part of another (Places), the key owner on a role but acceptance, acceptance with
-// a key but owner or with none, a role named at two steps, no implementer in a task that needs no
-// task or that has a step of the type implementation, each step of a role that reads a
-// pull request before its task's implementer step, and each step after the implementer's whose role
-// d gives the type implementation, since Legion's retro of a task with an implementer is done by
-// the implementer. A plan of several tasks, and a task's `needs`, are taken: each task starts once
+// a key but owner or with none, a task whose only step is acceptance:owner, a role named at two
+// steps, no implementer in any other task that needs no task or that has a step of the type
+// implementation, each step of a role that reads a pull request before its task's implementer
+// step, and each step after the implementer's whose role d gives the type implementation, since
+// Legion's retro of a task with an implementer is done by the implementer. A plan of several
+// tasks, and a task's `needs`, are taken: each task starts once
 // the tasks it needs have passed their own steps, before attestation. Tasks that do not need each
 // other run at one time. The work of the one task that no task needs merges as the issue's.
 // Any other key is taken: it names the agent of its steps (AgentOf).
@@ -542,8 +641,10 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // where it has no step of the type implementation at all: its tester, reviewer and acceptance read
 // the pull request Legion opens for it (readsPullRequest), and its owner does its retro.
 // A task that names no steps runs the project's default steps, which the configuration loader holds
-// to these same checks, so none of its step causes apply. Its reasons are bounded as reasons bounds
-// each kind.
+// to these same checks, so none of its step causes apply. Refusals reads only its causes of role
+// blocks (roleBlockReasons) for a version that changes only the text of running tasks, and for a
+// later version that register_plan reads before the fact, which the workflow judges whole against
+// the plan in force. Its reasons are bounded as reasons bounds each kind.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
@@ -556,13 +657,20 @@ func Supported(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
-	for _, role := range p.RoleBlocks {
-		found.yet(roleBlock, "", func() string { return "the plan defines the role " + quoted(role) + "." })
-	}
+	roleBlockReasons(p, &found)
 	for _, task := range p.Tasks {
 		taskReasons(task, d, &found)
 	}
 	return found.refusals()
+}
+
+// roleBlockReasons adds Supported's cause of each role block of p to found, in the document's
+// order: this release carries out no role a plan defines. ChangedTasks compares tasks alone, so
+// a version whose tasks change only their text still gets these (Refusals).
+func roleBlockReasons(p Plan, found *reasons) {
+	for _, role := range p.RoleBlocks {
+		found.yet(roleBlock, "", func() string { return "the plan defines the role " + quoted(role) + "." })
+	}
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
@@ -593,18 +701,27 @@ func taskReasons(t Task, d Deployment, found *reasons) {
 // it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
-// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer in a task that needs
-// no task or that has a step of the type implementation, named by its first such step; each
-// step of a role that reads a pull request before the task's implementer step, in step order, named
-// by its word as the plan writes it; and each step after the implementer's whose role d gives the
-// type implementation, in step order. A task with no implementer that needs other tasks and has no
-// step of the type implementation has none of the last three causes: its steps read the pull
-// request Legion opens for
-// it (readsPullRequest). The owner does the accepting step in this release, so a key on it but
+// stepReasons adds Supported's causes in the steps of t to found, in this order: a task whose only
+// step is acceptance:owner, which has no other cause; each step that names the key owner on a role
+// but acceptance, or acceptance with a key but owner or with none, in step order; each role named
+// at two steps, at its first two; no implementer in a task that needs no task or that has a step of
+// the type implementation, named by its first such step; each step of a role that reads a pull
+// request before the task's implementer step, in step order, named by its word as the plan writes
+// it; and each step after the implementer's whose role d gives the type implementation, in step
+// order. A task with no implementer that needs other tasks and has no step of the type
+// implementation has none of the last three causes: its steps read the pull request Legion opens
+// for it (readsPullRequest). The owner does the accepting step in this release, so a key on it but
 // owner would name an agent Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
+	// One kind, acceptanceOnly, refuses a task whose only step is acceptance:owner whether it needs
+	// other tasks or none: the owner's sign-off refuses an acceptance with no step before it
+	// (workflow's acceptedRoleOn), and such a task gets no reason of no implementer beside this one.
+	if len(t.Steps) == 1 && t.Steps[0].Role == "acceptance" && t.Steps[0].Key == "owner" {
+		found.yet(acceptanceOnly, t.ID, func() string {
+			return fmt.Sprintf("task %s has acceptance:owner as its only step, so its acceptance has no step before it to accept.", t.ID)
+		})
+		return
+	}
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
 	secondAt := map[string]int{}

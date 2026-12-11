@@ -19,11 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A plan whose steps share a key is taken through register_plan, and a later version in which a
-// fresh step would take a name a key holds is taken too: the key keeps its name, and the fresh step
-// gets a name of its own, the role with the first free number from 2 (record.NameAgents). Version 1
-// names key a implementer; version 2 gives the role implementer to a fresh step 1 beside key a, so
-// key a keeps implementer at its step and the fresh step takes implementer-2.
+// A plan whose implementer step has a key is taken through register_plan, and a later version in
+// which a fresh step would take a name a key holds is taken too: the key keeps its name, and the
+// fresh step gets a name of its own, the role with the first free number from 2 (record.NameAgents).
+// Version 1 names key a implementer; version 2 gives the role implementer to a fresh step 1 and key a
+// to the tester, so key a keeps implementer at its step and the fresh step takes implementer-2. Both
+// versions are plans the validator takes: no step's agent attests implementation work it made.
 func TestARegisteredVersionThatWouldRenameAKeyTakesItAndNumbersTheOtherAgent(t *testing.T) {
 	h := newHarness(t)
 	records := record.NewStore()
@@ -41,7 +42,7 @@ func TestARegisteredVersionThatWouldRenameAKeyTakesItAndNumbersTheOtherAgent(t *
 	}).Handler
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester:a reviewer"))
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a reviewer"))
 	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer tester:a reviewer"))
 
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); recorder.Code != http.StatusOK {

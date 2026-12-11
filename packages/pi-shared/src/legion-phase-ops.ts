@@ -461,12 +461,33 @@ export function legionToolDescription(host: {
     "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
     "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
+    "to; without it, the task goes back to the last implementation step before the step that failed, if one exists. Only a completion with the verdict " +
     "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
+    "On task-attestation runs, an implementing task's own testing or review step with no implementation step before it returns nothing when it fails in its place: " +
+    "the task goes on to its next step with that report, and the failed step keeps no pass. " +
+    "Once the task's last step passed, the failed step runs again in its own session at the task's current head, earliest failed step first. " +
+    "A failure in that run counts one return and goes on with its report; where it held an external failure with an implementation target, " +
+    "the task instead returns once to that target with both reports. Ordinary failures with no applicable return target still stop the task. " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
-    "(FAILED_TASKS_REQUIRED). Legion returns only those inputs to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "(FAILED_TASKS_REQUIRED). Legion takes the report at the head this step read, even where an input moved or returned since. " +
+    "It returns only the failed inputs that are not done to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "An input whose earlier return's rework has not passed its last implementation step again returns no second time: " +
+    "the agent doing that rework gets this report on its role topic. Where a step of a failed input runs again for a stale pass at the head " +
+    "this step read and its agent has started that run, Legion returns the input once, after that run reported, with every report; " +
+    "where a return of the input at another head ends that run first, this report shares that return's rework, and the agent doing it gets " +
+    "this report on its role topic. " +
+    "A failed input that is done does not return: it keeps the verdicts it was done with, Legion records the failure as a reported defect of the issue, " +
+    "and a report that fails only done inputs counts as a pass of its step. " +
+    "When a step of a task with no implementer reads its inputs again, its task names each input that moved since its last read, from the head it read to the head it stands at now. " +
+    "A step whose pass a later commit of its task's work made stale runs again in its own session once the task's last step has passed: " +
+    "its task names the head its pass read and the head to read up to, and a run that only reads what changed pushes no commit. " +
+    "When the task returns while such a run, an own step's run again after a failure, or any run of a step whose pass a rework's commit made stale, has not reported, " +
+    "Legion ends that run as a stop ends a step: your session stays, " +
+    "Legion tells you on your role topic that the run ended and why, takes no report of it, and your step keeps any earlier pass (a failed step keeps none) " +
+    "and runs again at the head that holds the rework: where the return lands before your step, in its place once the rework passes " +
+    "the implementation step before it; where it lands after your step, once the task's last step has passed again. " +
     "Before completing a planning, implementing, testing or reviewing phase, write a handoff record on the " +
     "Dispatch issue with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>`. " +
     "This call reads from Dispatch the newest record your session wrote of the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
@@ -513,7 +534,15 @@ export function legionToolDescription(host: {
     "complete again; when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a handoff that names it; one naming a closed pull request is the architect's to " +
-    "decide). " +
+    "decide), " +
+    "DEFECT_LIMIT_REACHED (the report fails a done input while the issue holds twenty open reported defects: nothing was recorded, and the same " +
+    "report applies once the architect withdraws one), DEFECT_HEAD_REQUIRED (the report fails a done input and its `commit` is not the full " +
+    "40-character lower-case commit it read: complete again naming it), RERUN_COMMIT_PUSHED (the pass of a step's run again names a head other " +
+    "than the one its task named to read up to: nothing was recorded; complete at that head, or report a failure where the work needs a " +
+    "change), RERUN_ENDED (a return of its task ended this run of an own step that ran again after a failure or for a stale pass: nothing was recorded, " +
+    "the handoff record it names counts as used, and the step runs again in your session, with a handoff of its own, in its place once the " +
+    "rework passes the implementation step before it where the return landed before the step, or once the task's last step has passed " +
+    "again where it landed after it). " +
     "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
     "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +

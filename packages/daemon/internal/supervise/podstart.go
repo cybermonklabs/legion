@@ -15,12 +15,12 @@ package supervise
 // and no role ahead of it in the order waits. A machine asks right before it asks the runtime for
 // the process (launchTries, askPod), holds the pod from the grant until its process starts
 // (podStartFailed ends a hold whose start failed), and from that start until its load ends,
-// which is podLoadSettle after its agent's registration (register moves the claim out of
-// booting, and a timer of the gate's own ends the load: PodStarts.settle), or an end of the
-// process before that: a death, a relaunch at a new generation, a failure, a suspension or a
-// retirement. Every decision of a machine ends by reading which (Machine.unlock, endPodLoad),
-// so a path added later keeps the rule by ending its decision, as the refresh lane's credit is
-// kept (endRefreshLane).
+// which is the gate's settle (podLoadSettle unless its builder gave another) after its agent's
+// registration (register moves the claim out of booting, and a timer of the gate's own ends the
+// load: PodStarts.settle), or an end of the process before that: a death, a relaunch at a new
+// generation, a failure, a suspension or a retirement. Every decision of a machine ends by
+// reading which (Machine.unlock, endPodLoad), so a path added later keeps the rule by ending its
+// decision, as the refresh lane's credit is kept (endRefreshLane).
 //
 // No start waits under its machine's lock. A start the gate cannot grant where it asks parks on
 // the machine, as the wake pacing parks a launch (askPod, wake.park): the claim stays written
@@ -85,6 +85,7 @@ package supervise
 // record (podStartedLine, podLoadEndedLine).
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -97,9 +98,9 @@ import (
 
 // podLoadBound is how long a role's session load holds its pod's start while its agent has not
 // registered, counted from the moment its process started: past it the next start goes all the
-// same. A registration inside it stops it (settle), and the load holds the pod until its settle
-// ends (podLoadSettle): a load that registers late is the one whose peak is late. In the
-// measured resume of #5153 the process started at 00:21:34.85Z, its agent registered at +90.7 s
+// same. A registration inside it stops it (settle), and the load holds the pod until the gate's
+// settle ends: a load that registers late is the one whose peak is late. In the measured resume
+// of #5153 the process started at 00:21:34.85Z, its agent registered at +90.7 s
 // and the pod's memory peaked at +119.9 s: a bound that ran on past the registration, counted
 // from the process's start, would have released the next role at +120.0 s, 0.1 s after the peak,
 // where the settle ends that load at +120.7 s. It is the spec's decision, from the measured peak
@@ -109,8 +110,8 @@ import (
 // the hung process. It is a constant: no setting names it.
 const podLoadBound = 2 * time.Minute
 
-// podLoadSettle is how long after its agent's registration a role's session load ends: the end
-// of a load the daemon keeps itself (dispatch://INFRA-5297/spec R2), because the registration
+// podLoadSettle is the production wait after an agent's registration until its role's session load
+// ends: the daemon keeps that end itself (dispatch://INFRA-5297/spec R2), because the registration
 // comes before the load's peak. The plugin registers inside Oh My Pi's session_start (pi-legion's
 // claim-session.ts), and in two resumes read every 0.5 s in an issue pod, of a 4.7 MB and a 75 MB
 // transcript, the process's memory kept rising after it and peaked 6.7 s and 16.4 s later. So a
@@ -118,6 +119,7 @@ const podLoadBound = 2 * time.Minute
 // The registration stops the bound (podLoadBound), so the settle runs whole whenever the agent
 // registered; one that registers after the bound released the pod ends its load at its settle
 // all the same, and the load's own line is written then.
+// NewPodStarts uses that settle unless its builder gives another.
 const podLoadSettle = 30 * time.Second
 
 // The two lines the gate's record is read from (dispatch://INFRA-5297 R4 and R6): every process
@@ -139,8 +141,8 @@ const podLaunchCutShortLine = "supervise: launch cut short while it waited for i
 type podHoldEnd string
 
 const (
-	// podLoadEnded is the holder's load settled: podLoadSettle passed after its agent registered
-	// (register, PodStarts.settle), and its load is over.
+	// podLoadEnded is the holder's load settled: the gate's settle passed after its agent
+	// registered (register, PodStarts.settle), and its load is over.
 	podLoadEnded podHoldEnd = "load end"
 	// podFailedLaunch is the holder's start failing before its process started (podStartFailed),
 	// or a start granted and taken out of the gate before its machine ran it while its claim
@@ -175,6 +177,9 @@ type PodStarts struct {
 	// clock is the machines' clock (Deps.Clock): it stamps each ask, each load's start and its
 	// registration, and it arms each load's bound and settle.
 	clock Clock
+	// loadSettle is the wait after registration until a load ends (settle): podLoadSettle unless
+	// NewPodStarts was given another settle.
+	loadSettle time.Duration
 	// post runs a grant's notify on a goroutine of its own, outside the gate's lock (grant):
 	// `go notify()`, which NewPodStarts sets. The package's test harness replaces it (podHarness).
 	post func(notify func())
@@ -244,9 +249,9 @@ type podHold struct {
 	bound           Cancel
 	releasedByBound bool
 	// registeredAt is when the hold's agent registered, zero before (settle); settle is the timer
-	// that ends the load podLoadSettle after it, nil before. ended is whether the hold has ended:
-	// its load, by its settle or by its machine (finish), or the start itself, taken out of the
-	// gate before it ran (cancel). So a load ends once and writes one line.
+	// that ends the load after the gate's settle from then, nil before. ended is whether the hold
+	// has ended: its load, by its settle or by its machine (finish), or the start itself, taken out
+	// of the gate before it ran (cancel). So a load ends once and writes one line.
 	registeredAt time.Time
 	settle       Cancel
 	ended        bool
@@ -315,8 +320,9 @@ type podAsk struct {
 
 // NewPodStarts builds the gate of a daemon whose roles run in issue pods, on the machines' clock
 // (internal/daemon's openSupervision, under the Kubernetes runtime alone).
-func NewPodStarts(clock Clock) *PodStarts {
-	return &PodStarts{clock: clock, post: func(notify func()) { go notify() }, pods: map[string]*podQueue{}}
+// A zero settle uses the production podLoadSettle.
+func NewPodStarts(clock Clock, settle time.Duration) *PodStarts {
+	return &PodStarts{clock: clock, loadSettle: cmp.Or(settle, podLoadSettle), post: func(notify func()) { go notify() }, pods: map[string]*podQueue{}}
 }
 
 // ask asks for the pod's start of one try of a launch, and never waits: it answers the hold, and
@@ -383,7 +389,7 @@ func (g *PodStarts) started(h *podHold, line podLoadLine) {
 	}
 }
 
-// settle is h's agent registered: its load ends podLoadSettle from now (settled), unless an end
+// settle is h's agent registered: its load ends after the gate's settle (settled), unless an end
 // of its process, its suspension or its retirement comes first (end), and a settle already under
 // way is left as it is. The registration stops the bound, which holds a load only until its agent
 // registers (podLoadBound): the pod is held until the settle ends. It answers whether the load
@@ -396,7 +402,7 @@ func (g *PodStarts) settle(h *podHold) (ended bool) {
 	}
 	if h.settle == nil {
 		h.registeredAt = g.clock.Now()
-		h.settle = g.clock.AfterFunc(podLoadSettle, func() { g.settled(h) })
+		h.settle = g.clock.AfterFunc(g.loadSettle, func() { g.settled(h) })
 		if h.bound != nil {
 			h.bound.Stop()
 		}
@@ -815,9 +821,9 @@ func (m *Machine) podStartFailed(hold *podHold) {
 
 // endPodLoad reads, once its decision has left the claim, what became of the load this machine
 // records. A claim still booting with that load's process is loading still. One registered or
-// later with it settles: its load ends podLoadSettle after the registration, at a timer of the
-// gate's own (PodStarts.settle), and the record is dropped once the gate says that settle ended
-// it, which writes nothing here. Anything else ends the load now: a claim suspended or retired,
+// later with it settles: its load ends after the gate's settle from registration, on the gate's
+// own timer (PodStarts.settle). The record is dropped once the gate says that settle ended it,
+// which writes nothing here. Anything else ends the load now: a claim suspended or retired,
 // or one whose process ended — it died, its claim failed, or a relaunch moved the claim past it —
 // during its load or its settle alike. A process the runtime has reported gone ended its load
 // whatever state the claim still reads (processGone): a relaunch the wake pacing parks keeps the

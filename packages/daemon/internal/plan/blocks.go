@@ -42,7 +42,9 @@ type Block struct {
 // stands at the top with that id in Task.MissingParent, which Validate refuses. A `needs` word
 // that names an element of document moves to Task.ElementNeeds (elementNeeds), and each other
 // need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word;
-// a reference into another issue than document's names none and moves to Task.OutsideIssue.
+// a reference into another issue than document's names none and moves to Task.OutsideIssue. An
+// `attests` word is read the same way (resolveNeeds): each word that names a task is that task's
+// id in Task.Attests, and each other word stays in Task.UnresolvedAttests.
 // A document with no task block is read as a plan with no task, which Validate refuses. It answers
 // an error only for a block it cannot read at all: a task or a role with no id, one id on two such
 // blocks, a task block whose id is outside Dispatch's task form (steprecord.TaskIDHolds), whose
@@ -117,14 +119,17 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	return resolveNeeds(elementNeeds(p, document), document), nil
 }
 
-// taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
-// words, each kept whole; `parent` is kept whole as ParentRef; `merges` is read by its presence,
-// and only the word false says the task does not merge.
+// taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` and
+// `attests` are its words, each kept whole; `parent` is kept whole as ParentRef; `merges` is read by
+// its presence, and only the word false says the task does not merge.
 func taskOf(block Block) (Task, error) {
 	attributes := block.Attributes
 	task := Task{ID: block.ID, Owner: attributes["owner"], ParentRef: strings.TrimSpace(attributes["parent"]), Text: block.Text}
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
+	}
+	if attests := strings.Fields(attributes["attests"]); len(attests) > 0 {
+		task.Attests = attests
 	}
 	if merges, ok := attributes["merges"]; ok && merges != "false" {
 		task.Merges = true
@@ -200,7 +205,9 @@ func elementNeeds(p Plan, document string) Plan {
 // reference into an issue other than document's (issueOf) stays in Task.OutsideIssue, and any
 // other word that names no task of p in Task.Unresolved, each once however often the block writes
 // it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
-// element is never one of them.
+// element is never one of them. Each task's Attests are read by the same rule (resolved), and
+// each word of them that names no task of p, a word that names an element or a reference into
+// another issue among them, stays in Task.UnresolvedAttests, which Validate refuses.
 func resolveNeeds(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
@@ -210,6 +217,11 @@ func resolveNeeds(p Plan, document string) Plan {
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
 		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
+		var unresolved, outside []string
+		task.Attests, unresolved, outside = resolved(task.Attests, ids, document, issue)
+		if left := append(unresolved, outside...); len(left) > 0 {
+			task.UnresolvedAttests = left
+		}
 		tasks[i] = task
 	}
 	p.Tasks = tasks
@@ -311,12 +323,12 @@ func neededID(word string) string {
 }
 
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
-// task whose block says anything else (its steps, its text, `needs`, `owner`, `merges`, the block
-// its `parent` names, or the task it is a part of, which its `parent` gives), each task held has and
-// next does not, and each task next adds. A change of the prose outside the task blocks changes no
-// task, and neither does a change of `serves`, which says what a task is for and nothing Legion
-// carries out, nor a change of an element, which is no task (Places), nor a pin added to or taken
-// from the same parent (sameParent). The answer is never nil.
+// task whose block says anything else (its steps, its text, `needs`, `attests`, `owner`, `merges`,
+// the block its `parent` names, or the task it is a part of, which its `parent` gives), each task
+// held has and next does not, and each task next adds. A change of the prose outside the task
+// blocks changes no task, and neither does a change of `serves`, which says what a task is for and
+// nothing Legion carries out, nor a change of an element, which is no task (Places), nor a pin added
+// to or taken from the same parent (sameParent). The answer is never nil.
 //
 // It compares the tasks as the blocks write them, so a held plan is read from the blocks of the
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
@@ -424,19 +436,22 @@ func sameBlock(a, b Task) bool {
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner` and `merges`, the same task they are a part of, and the same parent
-// (sameParent). It is the one rule of a change that is only text: the change a running task takes
-// (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
-// (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
-// a word that names none of these (Unresolved). register_plan's Validate refuses a version that
-// holds a word of the last three before the workflow compares it, and a held plan, whose needs are
-// read from stored rows and whose part, parent and owner alone from the blocks of its version
-// (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
-// of RunningChange on two versions FromBlocks read sees all four.
+// steps, `needs`, `attests`, `owner` and `merges`, the same task they are a part of, and the same
+// parent (sameParent). It is the one rule of a change that is only text: the change a running task
+// takes (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it
+// names (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue),
+// and a word that names none of these (Unresolved); and every `attests` word, as the task it names
+// (Attests) or as a word that names none (UnresolvedAttests). register_plan's Validate refuses a
+// version that holds a word of the needs' last three or of UnresolvedAttests before the workflow
+// compares it, and a held plan, whose needs and attests are read from stored rows and whose part,
+// parent and owner alone from the blocks of its version (the workflow's heldPlan), holds none, so
+// in Legion those compare empty with empty; a caller of RunningChange on two versions FromBlocks
+// read sees them all.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
-		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
+		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) &&
+		slices.Equal(a.Attests, b.Attests) && slices.Equal(a.UnresolvedAttests, b.UnresolvedAttests) && slices.Equal(a.Steps, b.Steps)
 }
 
 // sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one

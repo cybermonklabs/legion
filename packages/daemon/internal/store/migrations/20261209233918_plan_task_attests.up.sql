@@ -1,0 +1,43 @@
+-- 20261209233918_plan_task_attests.up.sql — the tasks each task of a plan attests, as its owner
+-- gave them (record's plan.go).
+--
+-- plan_tasks.attests is record.PlanTask.Attests: the ids of the tasks of the plan that the task's
+-- block names in `attests`, in the block's order, each once (plan.Task.Attests), stored as needs
+-- is, a text[] that holds none as '{}'. The testing and review steps of a task with no
+-- implementation step attest those tasks' work (record.StoredPlan.AttestedInputs); a task whose
+-- block names none attests every implementation input its needs resolve to, as every task did
+-- before this column. The daemon writes it with the task's block (record.Postgres.PutPlan), reads
+-- it with the task (planTaskColumns), carries it with the plan to a later generation (CarryPlan),
+-- and compares a later version's attests with it, as it compares needs (workflow's heldPlan).
+--
+-- It back-fills nothing. Every row the upgrade finds takes the default, '{}', so each task stored
+-- before it attests what its needs resolve to, as it did, and a later version whose block names no
+-- attests compares equal to it.
+--
+-- The column is added with a constant default, which Postgres keeps in the catalog without
+-- rewriting plan_tasks; the statement takes ACCESS EXCLUSIVE on plan_tasks for that catalog change
+-- alone. A daemon of the release before names each column of plan_tasks in every statement it runs
+-- (its record's PutPlan, CarryPlan and planTaskColumns), so it boots beside this column and reads
+-- none of it: each task it adds takes the default, and its upsert of a task leaves the column as it
+-- stands.
+--
+-- The way back is the transaction that ends this header (migrations.WayBack), run with every daemon
+-- on the database stopped, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1,
+-- using a password-free URL, in a rollback to a release that does not hold this migration, where
+-- the store recorded it. The ways back of each
+-- release after this one that the target release does not hold run first, newest release first, as
+-- each one's own rollback section orders them, then that of 20261210084029_plan_task_reruns; this
+-- one runs next, before every remaining way back the target release needs, whatever its migration
+-- stamp, 20261117034837_issue_plans's among them. It drops the column and
+-- deletes this migration's version row, so the roll forward adds the column again. A task whose
+-- block named attests then reads none after the roll forward and attests every input its needs
+-- resolve to, and a later version that names the same attests changes that task, as a change of
+-- its attests: where the task runs, its owner gives the version once the task has stopped. Each
+-- statement runs again with no error, also once the way back of 20261117034837 has dropped
+-- plan_tasks, so a second way back before any roll forward leaves the store as the first left it.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists attests;
+-- delete from schema_version where version = 20261209233918;
+-- commit;
+alter table plan_tasks add column attests text[] not null default '{}';

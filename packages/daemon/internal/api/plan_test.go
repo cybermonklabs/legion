@@ -103,8 +103,9 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // (plan.Supported) and a role nobody defines with plan.Validate's: both checks run, so a plan
 // with a cause of each kind is answered both, and none of them records anything. A plan of two
 // tasks that no task needs is refused for that reason, beside the reason of their two merges; a
-// plan of two tasks where b needs a, whose one task that no task needs is b, is taken. A plan both
-// checks take is recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
+// plan of two tasks where b needs a, whose one task that no task needs is b, is taken. A task whose
+// only step is acceptance:owner is refused, with or without needs. A plan both checks take is
+// recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
 // its tasks, each with its needs, and the tasks the version added as the store recorded them,
 // none here. No id decides whether a registration given again is the one taken (intake.ApplyFact
 // applies every PlanGiven), so each registration reaches this handler, which stores nothing, under
@@ -124,6 +125,8 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	statuses.givePlan(planDoc, 5, taskBlock("a", ""))
 	statuses.givePlan(planDoc, 6, taskBlock(plan.DefaultTask, ""), taskBlock("a", "implementer reviewer"))
 	statuses.givePlan(planDoc, 7, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
+	statuses.givePlan(planDoc, 8, taskBlock("a", "implementer tester"), needing(taskBlock("z", "acceptance:owner"), "a"))
+	statuses.givePlan(planDoc, 9, taskBlock("z", "acceptance:owner"))
 
 	refused(t, registerPlan(h, worker.grant(t), "LEGION-208", planDoc, 4), http.StatusForbidden, "ARCHITECT_REQUIRED")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
@@ -141,6 +144,10 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
 		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and this release allows only one such task. This release of Legion does not carry it out yet."},
 		PlanReason{Reason: "the plan has 2 tasks that merge (a, default), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
+	for _, version := range []int{8, 9} {
+		assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, version),
+			PlanReason{Task: "z", Reason: "task z has acceptance:owner as its only step, so its acceptance has no step before it to accept. This release of Legion does not carry it out yet."})
+	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
 	}
@@ -236,7 +243,7 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 
 // planReadFailing is the record store whose read of an issue's plan fails, as a database that
 // refuses the read would: before, while set, each read before a fact (register_plan's read of the
-// plan in force, heldAt), and after, while set, each read after one (its read of where the tasks
+// plan in force, versionInForce), and after, while set, each read after one (its read of where the tasks
 // stand, runningAt). A read is after a fact where facts, the handler's record, holds a fact more
 // than it held at the read before it. Every other read and write is the store's own.
 type planReadFailing struct {
@@ -266,8 +273,8 @@ func planReadFailingServer(h *harness, facts *factRecorder, statuses *statusReco
 	}).Handler
 }
 
-// register_plan reads the plan in force before its fact (heldAt), which a later version is compared
-// with under the fact lock. When that read fails, the registration is answered 500
+// register_plan reads the plan in force before its fact (versionInForce), which a later version is
+// compared with under the fact lock and which says whether the version is a later one. When that read fails, the registration is answered 500
 // RECORD_UNAVAILABLE and records nothing: no fact reaches the handler. The fault is a registration
 // that skips that read and records its fact with no read of the plan in force, which the workflow
 // would refuse as one whose plan in force changed, or compare with nothing (its control: heldAt

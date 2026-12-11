@@ -41,7 +41,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step waits for its inputs or its gate and accepts no completion; nothing was recorded")
 		return nil, false
 	}
-	inputs, ready := p.plan.CompletionInputs(p.task, p.at.Position)
+	inputs, ready := p.plan.CompletionInputs(p.task, p.at.Position, p.rows)
 	if !ready {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
 		return nil, false

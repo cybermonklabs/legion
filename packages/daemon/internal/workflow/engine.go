@@ -1590,11 +1590,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
 	// later call under that key is judged by the fence again. The row read here, on the walk of the
 	// completion's scope (completionScope), is the one pastCompletion reads below, and that scope is
-	// the one pastCompletion and returnToOf read, since nothing is written before them.
-	row, err := e.phaseRowOn(ctx, tx, *issue, s.walk, fact.Role)
+	// the one pastCompletion and returnToOf read, since nothing is written before them. The issue's
+	// rows it is read from are the ones the attestation read takes (completionAttestations), where a
+	// step between two implementation steps reads the head of the one before it.
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	row := phaseRowIn(rows, *issue, s.walk, fact.Role)
 	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
@@ -1640,8 +1643,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	current := reported == at && s.stepIsOf(fact.Role)
-	var late *intake.Refusal
-	if !current {
+	// The report of a run that ran again for a stale pass until a return of its task ended it is
+	// refused, whatever step the task stands at now (rerunEndedRefusal), as a stopped task's late
+	// report is (lateReport): Legion takes no report of that run (R24).
+	late, err := e.rerunEndedRefusal(ctx, tx, s, fact, ref)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !current && late == nil {
 		var now *intake.Refusal
 		if now, late, err = e.pastCompletion(ctx, tx, s, row, entry, fact, reported); err != nil || now != nil {
 			return intake.Result{Refusal: now}, err
@@ -1685,7 +1694,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, entry, fact.Commit)
 	correctedAttestation := current && intake.CorrectedAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact)
-	attestations, attestationRefusal := completionAttestations(s, row, entry, fact, current)
+	read, attestationRefusal := completionAttestations(s, row, rows, entry, fact, current)
 	if attestationRefusal != nil {
 		return intake.Result{Refusal: attestationRefusal, Unspent: true}, nil
 	}
@@ -1725,17 +1734,35 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	found := e.reviewRound(at, row, pulls)
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
-	if current && e.technicalReviewReadOwed(*issue, at, row, pr) {
+	if current && !read.passes() && e.technicalReviewReadOwed(*issue, at, row, pr) {
 		decision := reviewDecisionCopy(row.Decision)
 		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,
 			HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion}
 		row.Decision = &decision
 	}
+	// A read that failed a done task leaves that task its verdicts and records the failure as a
+	// defect of the issue (R7), before it writes anything else. Where that record is refused (a
+	// commit that is no full one, DEFECT_HEAD_REQUIRED, or the issue's bound of open reported
+	// defects, DEFECT_LIMIT_REACHED), the completion records nothing and stays unspent, so the same
+	// report applies once it names the full commit or there is room. The record can write the issue
+	// (putDefects), which the moves below then read.
+	if len(read.doneFailed) > 0 {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		failures := doneFailures(*issue, s.plan, task, fact.Role, entry, fact.Commit, read.doneFailed, row)
+		refusal, err := e.recordDoneFailures(ctx, tx, &s, failures)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if refusal != nil {
+			return intake.Result{Refusal: refusal, Unspent: true}, nil
+		}
+		view = s.issue
+	}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return intake.Result{}, err
 	}
 	if current && s.walk.TaskAttestations {
-		if err := e.keepCompletionAttestations(ctx, tx, s, fact, attestations); err != nil {
+		if err := e.keepCompletionAttestations(ctx, tx, s, fact, read.evidence); err != nil {
 			return intake.Result{}, err
 		}
 		if s.plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
@@ -1776,6 +1803,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	if lateAttestation {
 		return intake.Result{}, e.deliverLateAttestationReport(ctx, tx, s, row, ref)
+	}
+	// A report that failed done tasks alone counts as a pass of its step (R7), a review's as its
+	// round's approval would, though no review approved it: the row keeps the report's own verdict
+	// and decision, no task returns, and the next step's start says why the step passed
+	// (doneOnlyPassReason).
+	if read.passes() {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		return intake.Result{}, e.transition(ctx, tx, s, passTrigger(s.walk), record.TaskPlace{}, row, pr,
+			doneOnlyPassReason(task, fact.Role, read.doneFailed))
 	}
 	switch at {
 	case phase.Planning:
@@ -4082,27 +4118,35 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		snapshot.CloseWaits = !view.wait.Done()
 	}
 	row, ok := w.row(at, trigger, target, snapshot)
-	// A failed step of a task with plan rows that names no step to return to returns its work to
-	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf). A step with no step before it has no row of its fail at all, and stops the same
-	// way (returnsUnnamed).
+	// The first step has no backward row, but an unnamed failure is still judged
+	// against the recorded step types (returnOf).
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	// An attesting task has no implementation step of its own. Return only the inputs its
-	// report failed, before the ordinary same-task return can stop it.
+	// A task with no implementation step returns only the inputs its report failed.
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) &&
 		len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0 {
-		return e.returnAttested(ctx, tx, s, trigger, handoff)
+		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		run, err := e.entryRunOn(ctx, tx, issue, w, w.endingRole(s.workPhase()))
+		if err != nil {
+			return err
+		}
+		return e.returnAttested(ctx, tx, s, trigger, handoff, run.Entry.Entry, evidence)
 	}
 	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
 		return err
 	}
 	if stops {
+		if w.TaskAttestations && s.plan.BeforeImplementation(w.Task, w.Place.Position) {
+			return e.continueUnreturned(ctx, tx, s, trigger, handoff, pr, reason, snapshot)
+		}
 		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
@@ -4114,6 +4158,34 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return err
 		}
 	}
+	// A step before the task's last that ran again for a stale pass (rerunStale) and passed takes its
+	// task back to its last step, which passed before the rerun, and not on to the step after it,
+	// whose pass still stands (rerunPassed). The last step's own run passes as that step does, and
+	// the move past it ends the mark. A move back is no pass: a failure's return, which goes back to
+	// an earlier step (returnOf), and a worker's backward move go back as they would from any run.
+	// A no-target own failure continues separately above (continueUnreturned).
+	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Place.Position < len(w.Steps) && !movedBack {
+		if task, _ := s.plan.TaskOf(w.Task); task.RerunsStale {
+			return e.rerunPassed(ctx, tx, s, trigger, handoff, pr)
+		}
+	}
+	// The failure of a step that ran again for a stale pass returns its task once for every report
+	// its run held (heldReturnReports, R24): the reports of the other tasks' steps that failed the
+	// task at the head the rerun read go with this return, to the earliest step any of them names.
+	if w.TaskAttestations && movedBack && returnsWork(trigger) {
+		if task, _ := s.plan.TaskOf(w.Task); task.RerunsStale {
+			held, err := e.heldReturnReports(ctx, tx, s)
+			if err != nil {
+				return err
+			}
+			if held != "" {
+				if reason != "" {
+					reason += " "
+				}
+				reason += "The return carries the reports that this step's run held: " + held
+			}
+		}
+	}
 	// A move into the step of a role the deployment no longer defines starts no role: the task
 	// stops where it stands, naming the step (stopLostRole), and the step it stood at ends as the
 	// move would have ended it. A move to done moves into no step: the last step of a line with no
@@ -4121,12 +4193,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
-	// A step's pass is the task's implementation pass only at its last step of the type
-	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
-	// A step of that type before it, such as a deployment's coder before the implementer, passes
-	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
-	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
-	// into done, whose place is no step, rewrites neither head.
+	// Intervening attesters need each earlier implementation's reported head on its own step row,
+	// rather than the task's final implementation head.
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position
@@ -4161,7 +4229,28 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			return err
 		}
 		if !ready {
-			return e.waitAttestation(ctx, tx, s, trigger, handoff)
+			return e.waitAttestation(ctx, tx, &s, trigger, handoff)
+		}
+	}
+	// A task that does not merge passes its last step only once the pass of each of its steps stands:
+	// while one is stale it waits at that step's gate, as a task that merges waits for its merge
+	// (mergeAttested), and the fact's settle runs the stale step again first (settleAttestations,
+	// rerunStale). A task that implements has passed its own steps all the same
+	// (record.StoredPlan.PassedOwnSteps), so each task that needs it starts now, beside that rerun,
+	// on the record as the wait wrote it (R24); a task that implements none starts its dependents
+	// only at its pass, since its later steps' commits change the work they take.
+	if w.TaskAttestations && !w.Merges && row.To == phase.Done && !movedBack {
+		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if task, _ := s.plan.TaskOf(w.Task); task.State != record.TaskDone {
+			if _, stale := staleStepPass(s.plan, task, evidence); stale {
+				if err := e.waitAttestation(ctx, tx, &s, trigger, handoff); err != nil || !s.plan.Implements(w.Task) {
+					return err
+				}
+				return e.startReady(ctx, tx, s.issue, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
+			}
 		}
 	}
 	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
@@ -4636,8 +4725,18 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 				s.plan.RetroBesideMerge = run.RetroBesideMerge
 			}
 			if run != nil {
+				wasAttesting := w.TaskAttestations
 				w.TaskAttestations = run.TaskAttestations
 				s.plan.TaskAttestations = run.TaskAttestations
+				// moveTask judged the first start before this run's mode existed.
+				// Initialize the new own-attester head read now that the mode is known,
+				// without replacing a join that moveTask already arranged. waitForJoin
+				// keeps putScopeAt's plan snapshot current for startReady and the plan record.
+				if !wasAttesting && run.TaskAttestations && w.Wait == record.StepWaitNone && joinsNeeds(*w, issue.Key) {
+					if err := e.waitForJoin(ctx, tx, s); err != nil {
+						return "", record.Issue{}, err
+					}
+				}
 			}
 		}
 	}
@@ -4793,6 +4892,10 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // row a move writes is empty, so without that reason the architect reads a completion with no
 // summary and no verdict and cannot tell it from a worker that finished its phase.
 //
+// The move back to a step of the task whose pass went stale (TriggerStalePass, rerunStale) says in
+// its reason which step runs again and why, which an open child that holds that start names as the
+// start's cause (holdForChildren, heldCause); no worker finished a phase there.
+//
 // ended is the role whose step the move ends, read on the moved task's walk before the move
 // (Walk.endingRole).
 func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
@@ -4805,6 +4908,8 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
+	case TriggerStalePass:
+		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Reason: reason}
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
 	}
