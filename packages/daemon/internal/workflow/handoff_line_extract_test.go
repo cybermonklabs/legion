@@ -35,7 +35,7 @@ func TestTheHandoffLineExtractIsTheSentenceTheTaskWrites(t *testing.T) {
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-7", HandoffVersion: 7}
 	filled := strings.NewReplacer("{word}", handoffWord(handoff.Role), "{version}", strconv.Itoa(handoff.HandoffVersion), "{issue}", issue.Key).Replace(sentence)
 	at := WorkingCopy(issue, nil)
-	if got, want := task(issue, at, handoff, nil, ""), taskOpening(issue, at)+" "+filled; got != want {
+	if got, want := composedTask(t, issue, at, handoff, nil, ""), taskOpening(issue, at)+" "+filled; got != want {
 		t.Errorf("task writes\n%q\nand %s, filled, is\n%q\nchange the two in one commit", got, handoffLineExtract, want)
 	}
 }
