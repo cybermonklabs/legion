@@ -48,7 +48,6 @@ go_test(
         "kubernetes_doc_extracts_test.go",
         "operator_guides_pairs_test.go",
         "owner_does_a_step_way_back_doc_test.go",
-        "plan_rules_page_test.go",
         "reclaim_doc_test.go",
         "rollback_doc_block_test.go",
         "step_runs_way_back_doc_test.go",

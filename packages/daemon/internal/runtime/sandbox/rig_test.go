@@ -398,9 +398,13 @@ func (s *fakeStore) claimsReads() []string {
 }
 
 // issueClaimsOf is the claims of project's issues in claims, in their order.
+// A fixture may omit Project when its agent token already names it.
 func issueClaimsOf(claims []supervise.Claim, project string, issues ...string) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range claims {
+		if c.Project == "" {
+			c.Project, _ = c.Token.Project()
+		}
 		if c.Project == project && slices.Contains(issues, c.Issue) {
 			of = append(of, c)
 		}

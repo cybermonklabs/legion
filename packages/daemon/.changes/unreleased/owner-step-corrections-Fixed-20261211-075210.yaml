@@ -18,6 +18,10 @@ body: |-
   selection by the claim's stored run, generation and task. The independent retro-report
   descriptor and whole-field narrowing for older readers remain unchanged.
   The merged completion-phase entry 20261207105549 retains its original meaning.
+
+  Sandbox fixture reads derive an omitted claim project from its agent token while keeping
+  project and issue filters. Text checks declare the deployment, Bun and rollback guides
+  they read. The Kubernetes experiment guide keeps one sentence per line.
 time: 2026-12-11T07:52:10Z
 custom:
   Issue: INFRA-4382

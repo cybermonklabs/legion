@@ -149,6 +149,12 @@ filegroup(
         # guide_and_skill_texts_test.go reads the example; operator_guides_code_test.go reads the README.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
+        # Operator text and rollback checks read these exact guides.
+        "docs/deployment.md",
+        "docs/rollbacks/20261130141605_deployment_roles.md",
+        "docs/rollbacks/20261207052831_step_runs.md",
+        "docs/rollbacks/sections/rolling-back-the-release-whose-owner-does-a-step-of-any-role.md",
+        "docs/testing/bun-tests.md",
     ],
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )

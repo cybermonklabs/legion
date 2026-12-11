@@ -11158,13 +11158,15 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner` takes its owner's `register_plan`, and `default` runs the project's `default_steps`.
-  `owner-alone` runs one task `default` on `implementer:owner`. Its own architect does the step and its retro.
+  `owner-alone` runs one task `default` on `implementer:owner`.
+  Its own architect does the step and its retro.
   Legion's merger handles its pull request, with the retro beside it.
   Both no-plan groups accept only a version changing the text of their running task `default`.
   Once the daemon records an issue in either group, every other `register_plan` and every `stop_task` answers `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at the issue's first step and told in a `plan-not-taken` notice.
   An experiment naming `plan` in one arm must name it in every arm and use `unit: issue`.
-  At most one experiment of a project sets it. `experiments.memory` cannot.
+  At most one experiment of a project sets it.
+  `experiments.memory` cannot.
   The loader refuses missing plan words beside named ones, `unit: tree`, a second such experiment, and any other plan word.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
 
