@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -60,8 +61,8 @@ const artifactRowText = "Each artifact is one row: its own fields " +
 	"(kind doc, image or file), latest_version, the number of its newest " +
 	"version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each " +
 	"null for an artifact with no version, and the size null for a version that records none), version_count, how " +
-	"many versions it holds, and a document's approval; " +
-	"its versions are GET /api/v2/artifacts/{id}/versions."
+	"many versions it holds, and a document's approval. A retired document carries retired: true. " +
+	"A standing artifact omits retired. Its versions are GET /api/v2/artifacts/{id}/versions."
 
 // artifactIncludeText is what a description of a read of documents says include= adds.
 const artifactIncludeText = "include=text adds to each document its canonical markdown, its whole-document token, " +
@@ -83,9 +84,10 @@ var artifactIncludeRead = readNoHistoryNoted("include=text or blocks reads live 
 // artifactSlugText is what the description of an issue's artifact list says of slug=, which
 // answers for the /api/v1 read by slug (J7); a project's list, which holds several owners, says
 // its own.
-const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that slug and the documents of that exact " +
+const artifactSlugText = "Retired documents are excluded unless slug= names their exact slug. " +
+	"slug=<slug or file name> keeps the artifacts at that slug and the standing documents of that exact " +
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
-	"another's slug or documents share a file name."
+	"another's slug or standing documents share a file name."
 
 // artifactUploadText is what the descriptions of the uploads say alike of the body and the
 // name, before what each says of a precondition and the refusals of a body
@@ -215,6 +217,8 @@ type artifactV2 struct {
 	Role      string      `json:"role,omitempty"`
 	CreatedBy model.Actor `json:"created_by"`
 	CreatedAt time.Time   `json:"created_at"`
+	// Retired is true only for a retired document. Standing artifacts omit the member.
+	Retired bool `json:"retired,omitempty"`
 	// LatestVersion, LatestVersionAt and LatestVersionSize are the number of the artifact's newest
 	// version, when it was written and how many bytes it stores (model.Version's Size), each null
 	// for an artifact with none and the size null for a version that records none; VersionCount
@@ -231,9 +235,9 @@ type artifactV2 struct {
 	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
 	Markdown *string `json:"markdown,omitempty"`
 	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string           `json:"token,omitempty"`
-	Version      *int              `json:"version,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        *string                  `json:"token,omitempty"`
+	Version      *int                     `json:"version,omitempty"`
 	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
 	// no stored version's markdown: the document holds edits no version holds yet (a room's
 	// unsettled typing), or its newest version was rendered by an older build; Version is then the
@@ -269,7 +273,7 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
 		Primary: artifact.Primary, Role: artifact.Role, CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
-		VersionCount: len(artifact.Versions),
+		Retired: artifact.Retired, VersionCount: len(artifact.Versions),
 	}
 	for index := range artifact.Versions {
 		version := &artifact.Versions[index]
@@ -350,7 +354,7 @@ type artifactReadV2Query struct {
 // artifactListV2Query is GET /api/v2/issues/{key}/artifacts's query.
 type artifactListV2Query struct {
 	pageQuery
-	// Slug keeps the artifacts at this slug and the documents of this exact file name.
+	// Slug keeps the artifacts at this slug and the standing documents of this exact file name.
 	Slug string `query:"slug"`
 	// Include adds each document's text (text) and its blocks (blocks), each of which renders
 	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
@@ -400,17 +404,17 @@ func (list *artifactList) where(condition string) {
 	list.conditions = append(list.conditions, condition)
 }
 
-// bySlugOrStanding keeps the artifacts at slug and the documents whose file name it is, the
-// steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter, and with no
-// slug the artifacts that stand: a retired document is in no list of its owner's documents, as
-// the /api/v1 lists leave it out (issueArtifactsStatement), while its slug still reads it.
+// bySlugOrStanding keeps the artifacts at slug and the standing documents whose file name it is,
+// the steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter. With no
+// slug it keeps only standing artifacts, as the /api/v1 owner lists do (issueArtifactsStatement).
 func (list *artifactList) bySlugOrStanding(slug string) {
+	const standing = "not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)"
 	if slug == "" {
-		list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+		list.where(standing)
 		return
 	}
 	placeholder := list.argument(slug)
-	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
+	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + " and " + standing + "))")
 }
 
 // answerArtifactList answers one page of the artifacts list holds, oldest first, as artifact rows
@@ -576,6 +580,9 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	if rows[0].Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+	}
 	WriteJSON(w, http.StatusOK, rows[0])
 }
 

@@ -21,7 +21,8 @@
         "no_pull_request",
         "no_repository",
         "repository_unreadable",
-        "read_failed"
+        "read_failed",
+        "not_merged"
       ],
       "type": "string"
     },

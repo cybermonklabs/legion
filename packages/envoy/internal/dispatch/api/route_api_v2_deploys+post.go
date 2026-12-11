@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -23,13 +25,24 @@ var _ = declareRow(func(s *server) routeRow {
 			"DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the " +
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
 			"current one, a new generation among them, or a generation below the program's newest. A deploy is a " +
-			"deployment-wide fact, so a credential scoped to one project is refused it.",
+			"deployment-wide fact, so a credential scoped to one project is refused it. " +
+			"Dispatch lowercases repo and applies known repository renames. A failed GitHub read does not prove the commit absent. " +
+			"recorded_by comes from the credential, never the body. An unbound personal token records its proved account and token ID, name and scopes in act. " +
+			"A credential proving a nonempty session keeps that session as writer. This audit attribution grants no person scope. " +
+			"A generation is keyed within its repository and program. The record takes only that repository/program advisory lock, not an issue-owner lock. " +
+			"The Delivery intake and reconcile record production delivery under the same lock, after the configured production job succeeds. " +
+			"A workflow run's conclusion alone does not prove that job succeeded. " +
+			"Every new deploy recorded here owes one deploy.recorded event per affected open issue, including a config-only roll at a new generation. " +
+			"Delivery-recorded deploys owe these events when their commit differs from the current deploy, except its first pass, which records earlier deploy runs together. " +
+			fmt.Sprintf("The worker appends these events after commit in batches of %d issues, under each batch's issue-owner locks. ", delivery.DeployFanOutBatch) +
+			"Recipients include the recording issue and check owner of each unretracted stored production or graph result in that repository, for this program or no named program. " +
+			"The payload is {repo, program, commit, deployed_at, source}. It gives no check verdict. The v2 response is the deploy itself, not a deploy wrapper.",
 		Handler:  s.createDeployV2,
 		Resource: "deploys", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: deployInput{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: model.Deploy{},
-			Also: []routeAnswer{{Status: http.StatusOK, Body: model.Deploy{}}},
+			Status: http.StatusCreated, Response: displaymodel.Deploy{},
+			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
 		Scope: scopeDeployment,
 		Refusals: []apicode.Refusal{

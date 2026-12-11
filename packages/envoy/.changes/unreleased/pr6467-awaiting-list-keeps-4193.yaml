@@ -3,11 +3,13 @@ body: |-
   The list of `/api/v1` routes that wait for their `/api/v2` route
   (`testdata/v1-awaiting-v2-routes.txt`) now holds only the eleven routes of `main`'s #4193: the
   lenses, risks, constraints, proposed nodes, a node's findings, pointers, `settle` and `state`,
-  and `premortem-convert`. Each of the ten other rows it held names its `/api/v2` route,
-  `GET /api/v1/merge-window/repos/{owner}/{name}/tail` among them, whose successor is
-  `GET /api/v2/repositories/{owner}/{repo}/merge-window-tail`, and each answer of those ten rows
-  carries `Deprecation` and a `Link` to that route, not to `</api/v2>`. An answer of the eleven
-  routes still links `</api/v2>`. Each `/api/v1` answer keeps its status and its body.
+  and `premortem-convert`. Each of the twelve other rows it held names its `/api/v2` route,
+  including `GET /api/v1/merge-window/repos/{owner}/{name}/tail` (`GET
+  /api/v2/repositories/{owner}/{repo}/merge-window-tail`), `GET /api/v1/people` (`GET
+  /api/v2/people`), and `GET /api/v1/me/reviews` (`GET /api/v2/me/reviews`), and each answer of
+  those twelve rows carries `Deprecation` and a `Link` to its successor route rather than
+  `</api/v2>`. An answer of the eleven retained routes still links `</api/v2>`. Each `/api/v1`
+  answer keeps its status and its body.
 time: 2026-11-30T20:25:20Z
 custom:
     Issue: pr6467

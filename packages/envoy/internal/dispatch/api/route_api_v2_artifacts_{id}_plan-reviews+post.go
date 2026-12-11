@@ -14,8 +14,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"an issue's plan.md alone, and only while it is a document (409 NOT_PLAN_DOCUMENT otherwise; for a plan an " +
 			"upload stored as a file or an image, the refusal names its kind, and a Markdown upload under its name makes " +
 			"it a document): version is any settled version from 1 to the latest (400 INVALID_REVIEW otherwise). A plan " +
-			"is never sent to a person for approval, so POST /api/v2/artifacts/{id}/approval-requests refuses it; a " +
-			"later plan version makes this approval stale, as a spec's goes stale. Answers 201 " +
+			"is never sent to a person for approval, so POST /api/v2/artifacts/{id}/approval-requests refuses it " +
+			"409 PLAN_APPROVED_BY_REVIEW. The document must belong to an issue and have the plan role, or no " +
+			"stored role and slug plan-md. A project document named plan.md does not qualify. Dispatch writes " +
+			"an approved review of kind plan_review and emits artifact.approved. The plan is approved when " +
+			"this is its latest review and names its current version. A later version makes it stale unless " +
+			"the approval carries. A carried review keeps its original kind, including when an eligible " +
+			"version restores approved text: it remains plan_review, not a person's review. Answers 201 " +
 			"the review. 409 NO_VERSION, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.createArtifactPlanReviewV2,
 		Resource: "plan-reviews", Kind: kindCollection, Key: "{id}",

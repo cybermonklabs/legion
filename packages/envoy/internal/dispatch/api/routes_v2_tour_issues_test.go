@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -119,6 +120,10 @@ func issuesTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
@@ -502,7 +507,7 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[model.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -558,7 +563,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 		t.Errorf("the /api/v1 results read answers %+v, want the one check reading %q", checks, check)
 	}
 	for _, version := range []string{"v1", "v2"} {
-		coverage := decodeAnswer[model.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
+		coverage := decodeAnswer[displaymodel.IssueCoverage](t, get("/api/"+version+"/issues/"+issue.Key+"/coverage"))
 		if len(coverage.Requirements) != 1 || coverage.Requirements[0].Text != requirement {
 			t.Errorf("the /api/%s coverage report answers %+v, want the one requirement reading %q", version, coverage.Requirements, requirement)
 		}
@@ -577,7 +582,7 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	body := resultBody("k1", "pass", headCommit, map[string]any{"observed": issue.Key + "'s guard held on every row."})
 	events := issueEventTypes(t, tour.handler, issue.Key)
 	// alice is a person, and a person's result is stored with no role (#6082), under both versions.
-	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. guard held on every row."
+	want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded with no role of the issue. … guard held on every row."
 	for _, version := range []string{"v1", "v2"} {
 		dry := dispatchRequest(t, tour.handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/results/dry-run", body, "alice")
 		if dry.Code != http.StatusOK {
@@ -663,7 +668,9 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 // issue resolves to a repository Dispatch can read and holds no pull request, and no_repository
 // for one whose issue resolves to no repository, where GET /api/v1/issues/{key}/results keeps the
 // one reason no_pull_request_or_branch for both, which the deployed dispatch command keys a
-// record by.
+// record by. An after_merge check of an issue in a readable repository with no merge is
+// not_merged on both versions. Each answer holds to the schema the committed /api/v2 document
+// declares for the read, so a reason the server answers and the document leaves out fails here.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
@@ -671,6 +678,8 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)
 	inNone := createInteractionIssue(t, handler, "CMPN", "In no repository", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+inNone.Key, "verification.md", twoChecks)
+	contract := newTourContract(t)
+	checksRead := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/issues/{key}/checks"}}
 
 	type check struct {
 		BlockID         string `json:"block_id"`
@@ -682,6 +691,7 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/issues/%s/checks: %d %s", key, response.Code, response.Body.String())
 		}
+		contract.hold(t, checksRead, response)
 		for _, read := range decodeBody[page[check]](t, response).Items {
 			if read.BlockID == blockID {
 				return read.ComparedNothing
@@ -691,18 +701,19 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 		return ""
 	}
 	for _, row := range []struct {
-		name, key, blockID, v2 string
+		name, key, blockID, v2, v1 string
 	}{
-		{"a before_merge check of an issue holding no pull request", inRepository.Key, "k1", reasonNoPullRequest},
-		{"a before_merge check of an issue in no repository", inNone.Key, "k1", reasonNoRepository},
-		{"an after_merge check of an issue in no repository", inNone.Key, "k2", reasonNoRepository},
+		{"a before_merge check of an issue holding no pull request", inRepository.Key, "k1", reasonNoPullRequest, model.ReasonNoPullRequestOrBranch},
+		{"an after_merge check of an issue in a readable repository with no merge", inRepository.Key, "k2", model.ReasonNotMerged, model.ReasonNotMerged},
+		{"a before_merge check of an issue in no repository", inNone.Key, "k1", reasonNoRepository, model.ReasonNoPullRequestOrBranch},
+		{"an after_merge check of an issue in no repository", inNone.Key, "k2", reasonNoRepository, model.ReasonNoPullRequestOrBranch},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := v2Reason(t, row.key, row.blockID); got != row.v2 {
 				t.Errorf("/api/v2 names compared_nothing %q, want %q", got, row.v2)
 			}
-			if got := checkOf(t, readResults(t, handler, row.key), row.blockID).ComparedNothing; got != model.ReasonNoPullRequestOrBranch {
-				t.Errorf("/api/v1 names compared_nothing %q, want %q", got, model.ReasonNoPullRequestOrBranch)
+			if got := checkOf(t, readResults(t, handler, row.key), row.blockID).ComparedNothing; got != row.v1 {
+				t.Errorf("/api/v1 names compared_nothing %q, want %q", got, row.v1)
 			}
 		})
 	}

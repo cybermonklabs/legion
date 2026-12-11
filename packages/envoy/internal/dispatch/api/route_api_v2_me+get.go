@@ -50,7 +50,22 @@ var _ = declareRow(func(s *server) routeRow {
 			"origins is the origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names " +
 			"them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and " +
 			"each former address (DISPATCH_FORMER_ORIGINS), the list GET /api/v1/whoami names, for every credential; " +
-			"it is absent where the server is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS.",
+			"it is absent where the server is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS. " +
+			"Where a broker is configured, this route also accepts its DPoP access tokens. A job's service identity " +
+			"is system:serviceaccount:<namespace>:<name> for a pod, <repository>/<workflow path>@<ref> for a workflow, " +
+			"or the Google account's address. If the CLI cannot read origins, or origins is absent, it recognizes " +
+			"dashboard links only at its configured address. Older builds can omit sign_in_required. " +
+			"A browser session's scopes are [\"person\", \"approve\", \"p0\"]. A personal token returns its stored " +
+			"scopes. A confirmed box sign-in returns [\"person\", \"approve\"], in that order. An ordinary broker " +
+			"token acting for a person without approve returns [\"person\"]. A Dispatch sign-in returns its " +
+			"approved scopes in sorted order: [\"p0\", \"person\"], [\"person\"], [\"p0\"] or []. The shared and " +
+			"service-account tokens return []. Other admitted broker tokens return [], except for the daemon's " +
+			"legion-status scope and a read-only token's added read. An approve-only token is refused with " +
+			"403 APPROVE_ONLY_TOKEN. A read-only token may call read routes and marked caller-introspection routes " +
+			"only. This route reports its cut, not historical data. Historical reads use that cut. " +
+			"Marked caller-introspection routes answer without a cut. Other reads refuse a cut token with " +
+			"403 AS_OF_TOKEN_NOT_SERVED. A write records proven: true only for the actor its credential proved: " +
+			"the browser's person or the broker token's session, never an unproved session named in the request.",
 		Handler:  s.getMeV2,
 		Resource: "me", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: meV2{}},

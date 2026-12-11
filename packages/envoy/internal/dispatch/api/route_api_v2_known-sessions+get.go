@@ -22,7 +22,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"offset; {items, total, limit, offset}, total the sessions found. No id, more than %d, a value that is "+
 			"no session id, or one longer than %d bytes, the longest session id a reference in text names, is 400 "+
 			"INVALID_QUERY naming the parameter. It admits the callers GET "+
-			"/api/v2/agents/{session_id}/messages admits.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
+			"/api/v2/agents/{session_id}/messages admits. The page queries it for agent references absent from "+
+			"GET /api/v2/agents and links only sessions this answer includes. id selects the sessions to look up. "+
+			"The separate session query identifies the session the request acts for, not a lookup target. "+
+			"A credential that proves another session receives 403 ACTOR_SESSION_MISMATCH.",
+			contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
 		Handler:  s.listKnownSessionsV2,
 		Resource: "known-sessions", Kind: kindCollection,

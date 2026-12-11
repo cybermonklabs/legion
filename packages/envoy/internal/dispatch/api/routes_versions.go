@@ -295,17 +295,20 @@ var (
 	fileRoundTripBodyLimit     = routeBodyLimit{fileRoundTripLimit, errFileRoundTripTooLarge}
 )
 
-// requestPart is the part of a request an authority rule reads.
+// requestPart is the location an authority rule or command binding names an input by.
 type requestPart string
 
 const (
-	// partBody is a member of the decoded body.
+	// partBody is a member of the request body.
 	partBody requestPart = "body"
-	// partQuery is a key of the decoded query.
+	// partPath is a wildcard in the operation's mounted path.
+	partPath requestPart = "path"
+	// partQuery is a key of the request query.
 	partQuery requestPart = "query"
 )
 
-// authorityWhere is the member of a body or the key of a query an authority rule reads.
+// authorityWhere is the member of the decoded body or the key of the decoded query an authority
+// rule reads.
 type authorityWhere struct {
 	In   requestPart
 	Name string
@@ -410,8 +413,8 @@ type routeRow struct {
 	// Position is the field a log's after and before read (R5); zero for every route that is no
 	// log.
 	Position positionField
-	// CrossProject is a read across projects: a top-level collection that takes a repeatable
-	// `project` filter and has no default project (R1.3).
+	// CrossProject is a collection with a repeatable project filter and no default
+	// project (R1.3). Caller answer and review history keep their fixed me namespace.
 	CrossProject bool
 
 	// Query is a zero value of the struct the route's query is decoded into, each field tagged
@@ -466,6 +469,22 @@ type routeRow struct {
 	// /delivery/pipeline and /delivery/timeline write theirs as a readEntry literal, a read that
 	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
 	Read readEntry
+	// CallerIntrospection marks a caller-introspection route, which every credential class reaches:
+	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
+	// and a cut token past it, and the document names none of their refusals
+	// (openAPIOperationCodes). It changes neither the route's Auth nor its resource Kind, and only
+	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
+	// applies the credential's own limits inside its answer.
+	CallerIntrospection bool
+
+	// CLI lists the commands that call this operation, with the inputs that select and fill
+	// each command. Only /api/v2 publishes these bindings.
+	CLI []cliBinding
+	// NoCommand says why the operation has no command, instead of declaring CLI bindings.
+	NoCommand string
+	// DataChecks names the checks the handler makes on the data, for clients that explain
+	// what can still refuse a call after the caller meets its authority requirements.
+	DataChecks []dataCheck
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a
 	// JSON body's own bound; zero takes the bound of its Body (routeRow.bodyLimit). On an
@@ -524,19 +543,19 @@ type apiRoute struct {
 	// header names (linkSuccessor): a route file's Successor, the /api/v2 mount of a routeRow served
 	// in both versions, a test hook's /api/v2/_test path. Zero on every /api/v2 route.
 	Successor successor
-	// ResultsScope is true on the routes a results token may call: the /api/v1 route files whose
-	// declaration states it (routeDecl.ResultsScope) and the /api/v2 route each of them has as its
-	// Successor, which applyResultsPolicy stamps as the table is built (results_policy.go), and no
-	// other. The limited-token gate reads it (refuseLimitedToken), so such a token is refused on
-	// every other route of both versions before the route does anything, and register wraps a
-	// /api/v2 row that states it in the check that holds every other credential off it
-	// (gateResultsScope).
+	// ResultsScope is true on the routes a results token may call beside the caller-introspection
+	// routes: the /api/v1 route files whose declaration states it (routeDecl.ResultsScope) and the
+	// /api/v2 route each of them has as its Successor, which applyResultsPolicy stamps as the table
+	// is built (results_policy.go), and no other. The limited-token gate (refuseLimitedToken)
+	// refuses such a token on every route of both versions that states neither ResultsScope nor
+	// CallerIntrospection, before the route does anything, and register wraps a /api/v2 row that
+	// states ResultsScope in the check that holds every other credential off it (gateResultsScope).
 	ResultsScope bool
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
-	// the /api/v2 route each of them has as its Successor, and on no other: the limited-token gate
-	// reads it (refuseLimitedToken), so an approve-only token is refused on every other route of
-	// both versions before the route does anything. applyApprovePolicy stamps it, with the
-	// fields below, as the table is built.
+	// the /api/v2 route each of them has as its Successor, and on no other. The limited-token gate
+	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
+	// but the caller-introspection routes, before the route does anything. applyApprovePolicy
+	// stamps it, with the fields below, as the table is built.
 	ApproveOnly bool
 	// ApproveStates is, on an /api/v2 route that takes several operations by the body's `state`,
 	// the states an approve-only token may send it, and nil on every other route: the token gets

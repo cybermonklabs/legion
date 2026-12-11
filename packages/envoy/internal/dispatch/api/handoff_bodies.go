@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // handoffBodies is what GET /api/v1/issues/{key}/handoffs/bodies and GET
@@ -31,9 +31,9 @@ type handoffBodies struct {
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
 // and nil where they would take the answer past its limit (serveHandoffBodies).
 type handoffBody struct {
-	ID         string                       `json:"id"`
-	Body       *string                      `json:"body"`
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	ID         string                              `json:"id"`
+	Body       *string                             `json:"body"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // handoffBodiesReadText is the description of version's read of an issue's handoff bodies. Each
@@ -56,7 +56,11 @@ func handoffBodiesReadText(version apiVersion) string {
 		"answered, whatever its size. With Dispatch-Trees: 1 each entry also carries field_trees, the tree of each text its "+
 		"card draws, as GET %[3]s/handoffs/{id} carries them, counted beside its body; a first entry whose body and trees "+
 		"together pass the limit is sent with its body and no trees. Refusals, in this order: %[4]s. A closed issue's read "+
-		"too. The route writes nothing, and reads the issue and the bodies in one read-only transaction.",
+		"too. The route writes nothing, and reads the issue and the bodies in one read-only transaction."+
+		"\n\n"+
+		"With Dispatch-Trees: 1, entries can include field_trees as a single handoff read does. The trees "+
+		"count toward the response limit. If the first entry's body and trees exceed it, Dispatch sends the "+
+		"body without trees for the client to parse.",
 		contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, versionPrefix(version), refusals)
 }
 

@@ -3,8 +3,8 @@ package api
 // results_policy.go is what a results token may do. A results token is the token the secrets
 // broker mints for one GitHub Actions run of one project, which holds the scope results alone
 // beside the project scope results and names a person, that project and the run
-// (model.Credential.ResultsOnly). It writes the result of a check of the spec files and does
-// nothing else.
+// (model.Credential.ResultsOnly). It writes the result of a check of the spec files and can read
+// caller-introspection routes.
 //
 // The results list (resultsList: the /api/v1 route files that state ResultsScope) is compiled
 // against the route table once, as the table is built (applyResultsPolicy), and the rows carry
@@ -16,9 +16,9 @@ package api
 // it or replay what it holds:
 //
 //   - the route, in the limited-token gate inside decideBrokerToken, which resolves the
-//     credential it reads (refuseLimitedToken): a route the list does not name, on either
-//     version, is 403 RESULTS_ONLY_TOKEN (resultsOnlyRefusalFor, server.resultsRefusal) before the
-//     route's own scopes, the sign-in check and the Idempotency-Key;
+//     credential it reads (refuseLimitedToken): a route that states neither ResultsScope nor
+//     CallerIntrospection is 403 RESULTS_ONLY_TOKEN before the route's own scopes, the sign-in
+//     check and the Idempotency-Key;
 //   - the credential, on a /api/v2 route the list names, between the project check and the body
 //     (gateResultsScope): no credential is 401, a project that does not exist 404
 //     PROJECT_NOT_FOUND, and a credential that is no results token 403 RESULTS_SCOPE_REQUIRED,
@@ -35,10 +35,10 @@ import (
 
 // resultsList is the results list: every /api/v1 route a results token may call, each route file
 // whose declaration states ResultsScope, as "<method> <pattern>", in the order declared walks
-// them. Every other route of the table, both versions', and GET /ws/live beside them, answers the
+// them. Every other route without CallerIntrospection, and GET /ws/live beside them, answers the
 // token 403 RESULTS_ONLY_TOKEN (refuseLimitedToken), so a route added later stays closed to it
-// until its file states ResultsScope. The token may call, on /api/v2, the route each entry has as
-// its Successor and no other, so the two versions cannot drift.
+// until its declaration admits it. Each listed /api/v1 route's Successor receives ResultsScope
+// from the same policy builder, so the two versions cannot drift.
 //
 // routes refuses a table this list does not map onto (applyResultsPolicy).
 func resultsList(declared []routeDecl) []string {
@@ -88,8 +88,8 @@ func applyResultsPolicy(table []apiRoute, list []string) []string {
 
 // resultsOnlyRefusalFor is the message of a 403 RESULTS_ONLY_TOKEN the route check answers
 // (refuseLimitedToken, server.resultsRefusal): the results list in words, the /api/v1 routes it
-// names and the /api/v2 routes each has as its successor, each version's sorted by name. It
-// reads the rows applyResultsPolicy stamped and derives nothing, so it names exactly the routes
+// names and the /api/v2 routes each has as its successor, each version's sorted by name, followed
+// by caller-introspection routes. It reads the stamped rows, so it names exactly the routes
 // the running server serves the token.
 func resultsOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
@@ -107,7 +107,7 @@ func resultsOnlyRefusalFor(routes []apiRoute) string {
 	slices.Sort(v1)
 	slices.Sort(v2)
 	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (on /api/v1: " +
-		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + "): nothing ran"
+		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // gateResultsScope is the credential check of a /api/v2 route the results list names

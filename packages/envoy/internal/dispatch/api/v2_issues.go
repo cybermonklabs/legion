@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -176,8 +178,31 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
-	"offset; total counting every issue the filters match.",
-	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
+	"offset; total counting every issue the filters match. "+
+	"Without status, or with only blank status values, every status matches. "+
+	"A malformed or repeated limit or offset is 400 INVALID_QUERY. Invalid priority values are 400 INVALID_PRIORITY. "+
+	"An unknown or non-live advances ID matches nothing. A blank advances value is 400 INVALID_ADVANCES. "+
+	"Use advances=none with in_progress, testing, needs_review and retro for the full first priorities fault list. "+
+	"Use advances=any&own=true with backlog and icebox for the full second list. "+
+	"moved_at and moved_by are absent outside backlog or icebox, or when no recorded event shows the move. "+
+	"Without moved=true, the list reads no events for either member. "+
+	"The issue lists and include=reach on the issue read share the listener's GET /v1/sessions copy stored in route_roster. "+
+	"A successful roster serves for up to %d seconds. Concurrent reads in one process share a fetch, bounded to %d seconds. "+
+	"A failed fetch serves unknown for %d seconds before another attempt, never an older successful answer. "+
+	"A live, holder_unresponsive or no_holder filter requires a listener answer when matching issues have routes. "+
+	"A refilling roster then gives 503 ENVOY_REFILLING with Retry-After. No listener answer gives 503 ENVOY_UNAVAILABLE. "+
+	"route_status is live when a live session receives the route, holder_unresponsive when that session missed heartbeats, "+
+	"no_holder when no listed session holds it, unknown without a listener list, and null without a route. "+
+	"route_holder identifies the session for live and holder_unresponsive. "+
+	"route_status_reason is refilling while the listener rebuilds its list, or unreachable when unconfigured, timed out or otherwise failed. "+
+	"It is null unless route_status is unknown. Refilling never means no_holder. "+
+	"Both resolved priority fields are always present. The parent walk crosses projects for up to %d links. "+
+	"If it finds no priority within that bound, resolved_priority is null and the read succeeds. "+
+	"Offset pages can repeat or miss rows if their membership or order changes between reads. "+
+	"These lists accept no opaque cursor. GET /api/v2/issues supports a cut for a stable historical page.",
+	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit,
+	wholeDurationUnits(routeRosterTTL, time.Second), wholeDurationUnits(routeRosterTimeout, time.Second),
+	wholeDurationUnits(routeRosterSilenceTTL, time.Second), refs.IssueDepthCap)
 
 // issueClaimText is what the claim routes' descriptions say of their answer.
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
@@ -296,7 +321,7 @@ type issueReadV2 struct {
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
-	ComponentsReasonTree model.DisplayTree `json:"components_reason_tree,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
@@ -407,7 +432,7 @@ type issueDecisionsV2Query struct {
 // address of the issue's decisions document beside it while one an earlier release stored still
 // stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
-	page[model.Decision]
+	page[displaymodel.Decision]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
@@ -437,8 +462,8 @@ type issueReferencesV2Query struct {
 // sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
 type referenceRowV2 struct {
 	model.ReferenceLink
-	Artifact *artifactV2       `json:"artifact"`
-	NameTree model.DisplayTree `json:"name_tree,omitempty"`
+	Artifact *artifactV2              `json:"artifact"`
+	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
@@ -553,7 +578,7 @@ type issueChecksV2Query struct {
 	AsOf string `query:"as_of"`
 }
 
-// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: model.CheckBlock, its
+// checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: displaymodel.CheckBlock, its
 // compared_nothing naming which of the kinds of nothing stopped a check that compared with
 // nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
 // /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
@@ -561,17 +586,17 @@ type issueChecksV2Query struct {
 // (newCheckV2), so a cut, which reads no GitHub and no undated block index, leaves them out; what
 // it is compared with is never nil at the present (comparison.bases).
 type checkV2 struct {
-	model.CheckBlock
-	ComparedNothing string                 `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
-	Version         *int                   `json:"version,omitempty"`
-	SHA256          *string                `json:"sha256,omitempty"`
-	ComparedWith    []model.CheckBasis     `json:"compared_with,omitzero"`
-	PassStands      *model.CheckPassStands `json:"pass_stands,omitempty"`
+	displaymodel.CheckBlock
+	ComparedNothing string                        `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged"`
+	Version         *int                          `json:"version,omitempty"`
+	SHA256          *string                       `json:"sha256,omitempty"`
+	ComparedWith    []model.CheckBasis            `json:"compared_with,omitzero"`
+	PassStands      *displaymodel.CheckPassStands `json:"pass_stands,omitempty"`
 }
 
 // newCheckV2 is check as GET /api/v2/issues/{key}/checks answers it, compared with nothing for
 // comparedNothing.
-func newCheckV2(check model.CheckBlock, comparedNothing string) checkV2 {
+func newCheckV2(check displaymodel.CheckBlock, comparedNothing string) checkV2 {
 	version, digest, passStands := check.Version, check.SHA256, check.PassStands
 	return checkV2{
 		CheckBlock: check, ComparedNothing: comparedNothing, Version: &version, SHA256: &digest,
@@ -980,7 +1005,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 // listIssueDecisionsV2 answers GET /api/v2/issues/{key}/decisions: one page of the decisions GET
 // /api/v1/issues/{key}/decisions answers in its decisions member, read from the store
 // (decisionEntries), its document member beside them (standingDecisionsDocument), and with
-// include=open_questions the spec's open asks as ask rows. The page is of model.Decision, which
+// include=open_questions the spec's open asks as ask rows. The page is of displaymodel.Decision, which
 // the /api/v1 read keeps for one release (compat-objects): that read's removal of it leaves this
 // route its reader.
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
@@ -1168,7 +1193,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 // issue that resolves to one and holds no pull request. Which it is the reader that compared the
 // check already holds (comparisonReader.repositoryOf, read once per issue), so the parting reads
 // nothing more.
-func comparedNothingV2(ctx context.Context, reader *comparisonReader, check model.CheckBlock) string {
+func comparedNothingV2(ctx context.Context, reader *comparisonReader, check displaymodel.CheckBlock) string {
 	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
 		return check.ComparedNothing
 	}

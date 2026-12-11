@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The spec sources of a project: the repositories whose approved spec the project holds, one row
@@ -48,14 +50,14 @@ type putSpecSourceInput struct {
 // specSourceColumns selects one spec_sources row in the order scanSpecSource reads it.
 const specSourceColumns = `project_key, repo, branch, enabled, created_by, created_at, updated_at`
 
-func scanSpecSource(row pgx.Row) (model.SpecSource, error) {
-	var source model.SpecSource
+func scanSpecSource(row pgx.Row) (specsource.SpecSource, error) {
+	var source specsource.SpecSource
 	var createdBy []byte
 	if err := row.Scan(&source.Project, &source.Repo, &source.Branch, &source.Enabled, &createdBy, &source.CreatedAt, &source.UpdatedAt); err != nil {
-		return model.SpecSource{}, err
+		return specsource.SpecSource{}, err
 	}
 	if err := json.Unmarshal(createdBy, &source.CreatedBy); err != nil {
-		return model.SpecSource{}, fmt.Errorf("decode the writer of a spec source: %w", err)
+		return specsource.SpecSource{}, fmt.Errorf("decode the writer of a spec source: %w", err)
 	}
 	return source, nil
 }
@@ -84,7 +86,7 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 // input as this save holds it, its branch trimmed: where it answers true, the source is answered
 // as it stands and nothing is written - no access check, no event. /api/v1 passes nil, and saves
 // the source again.
-func (s *server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input putSpecSourceInput, unchanged func(stored model.SpecSource, input putSpecSourceInput) bool) {
+func (s *server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input putSpecSourceInput, unchanged func(stored specsource.SpecSource, input putSpecSourceInput) bool) {
 	key := r.PathValue("key")
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -187,19 +189,19 @@ func (s *server) putSpecSourceV2(w http.ResponseWriter, r *http.Request) {
 // the stored source exactly as it stands: an enabled source of the same branch. A source records
 // who named it and not who set its branch, so the save that changes nothing answers the source as
 // it stands whoever sends it (noSetterRecorded).
-func specSourceSaveChangesNothing(stored model.SpecSource, input putSpecSourceInput) bool {
+func specSourceSaveChangesNothing(stored specsource.SpecSource, input putSpecSourceInput) bool {
 	return stored.Enabled &&
 		putChangesNothing(input, putSpecSourceInput{Branch: stored.Branch, Actor: input.Actor}, noSetterRecorded, "")
 }
 
 // querySpecSources reads the spec sources of the project key names by repository, the rows both
 // versions' lists answer.
-func querySpecSources(ctx context.Context, q queryer, key string) ([]model.SpecSource, error) {
+func querySpecSources(ctx context.Context, q store.Queryer, key string) ([]specsource.SpecSource, error) {
 	rows, err := q.Query(ctx, `select `+specSourceColumns+` from spec_sources where project_key = $1 order by repo`, key)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) { return scanSpecSource(row) })
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (specsource.SpecSource, error) { return scanSpecSource(row) })
 }
 
 // listProjectSpecSources answers GET /api/v1/projects/{key}/spec-sources: the project's spec

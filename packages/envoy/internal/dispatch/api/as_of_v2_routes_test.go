@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -137,6 +138,9 @@ var theV2RoutesThatKeepTheirKind = map[string]asOfKind{
 	"GET /api/v2/artifacts/{id}/spec-form":                      asOfNoHistory,
 	"GET /api/v2/projects/{key}/spec-check-results":             asOfNoHistory,
 	"GET /api/v2/repositories/{owner}/{repo}/merge-window-tail": asOfNoHistory,
+	"GET /api/v2/people":                                        asOfNoHistory,
+	"GET /api/v2/me/answers":                                    asOfNoHistory,
+	"GET /api/v2/me/reviews":                                    asOfNoHistory,
 }
 
 // v2GETRows is every /api/v2 GET row of the table, by its mounted name ("GET /api/v2/..."), as its
@@ -1260,7 +1264,7 @@ func TestAV2SearchAtACutAnswersOneProjectAndRefusesSeveralAndAWindowEnd(t *testi
 		query["project"] = projects
 		response := search(query)
 		var page struct {
-			Items []model.SearchResult `json:"items"`
+			Items []displaymodel.SearchResult `json:"items"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK {
 			t.Errorf("GET /api/v2/search-results?%s as of the cut answered %d %s (%v), want 200", query.Encode(), response.Code, response.Body.String(), err)

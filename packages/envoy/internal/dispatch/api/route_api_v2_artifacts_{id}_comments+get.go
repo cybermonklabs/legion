@@ -8,8 +8,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Auth: authAny, Versions: onlyV2,
 		Read: answersAtACut(declaredRead("GET /api/v1/artifacts/{id}/comments"), asOfCommentListV2AtACut+" "+asOfRemovedDocumentAtACut),
-		Description: "List a project document's comments, every comment and reply, oldest first, each as the issue " +
-			"comment list answers it. limit 1 to 200 (default 50) and offset. The answer " +
+		Description: "List a project document's comments, including suggestions and every reply, oldest first, " +
+			"each as the issue comment list answers it. limit 1 to 200 (default 50) and offset. The answer " +
 			"carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event " +
 			"included, and for every page; If-None-Match answers 304. An issue's document is 400 ARTIFACT_LINKED, its " +
 			"comments being its issue's, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 " +

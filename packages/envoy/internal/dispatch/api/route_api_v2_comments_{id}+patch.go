@@ -1,7 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -14,11 +17,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"editor also sends blocks (from in UTF-16 code units into the new body) and base_revision, " +
 			"the revision GET /api/v2/comments/{id}?include=blocks gave, so each block keeps its id; without them the " +
 			"ids follow the text. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. " +
-			"Answers the comment and appends comment.edited. 400 INVALID_COMMENT for an empty body, blocks without " +
-			"base_revision, or, where base_revision is the comment's current revision, blocks naming an id the comment " +
-			"does not hold, naming one twice, or giving a from outside the body, inside a character or out of order " +
-			"(blocks sent at another base_revision are not checked, and the ids follow the text), 400 CAP_EXCEEDED " +
-			"past a bound, 404 COMMENT_NOT_FOUND.",
+			"PATCH /api/v2/comments/{id} holds the edit to no revision and overwrites whatever the comment holds; " +
+			"it is not the conditional body editor (PUT /api/v2/comments/{id}/body holds the edit to the body the " +
+			"editor read). Answers the comment and appends comment.edited. " +
+			fmt.Sprintf("An edit that increases a margin record past %s or the entire document margin past %s ",
+				docs.MaxMarginRecordSizeText(), docs.MaxMarginSizeText()) +
+			"returns 413 CAP_EXCEEDED. 400 INVALID_COMMENT for an empty body, blocks without base_revision, or, " +
+			"where base_revision is the comment's current revision, blocks naming a nonexistent or repeated block " +
+			"ID, or giving a from outside the body, inside a character or out of order. The refusal names the " +
+			"field. If base_revision is stale or blocks is absent, block IDs follow the text instead. 400 CAP_EXCEEDED past " +
+			"a body bound, 404 COMMENT_NOT_FOUND.",
 		Handler:  s.editCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editCommentInput{}},

@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.putSpecSourceV2,
 		Resource: "spec-sources", Kind: kindItem, Key: "{owner}/{repo}",
 		Body:  requestBody{Kind: bodyJSON, Type: putSpecSourceInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.SpecSource{}},
+		Shape: routeShape{Status: http.StatusOK, Response: specsource.SpecSource{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, sourceUnreadableRefusal, specSourceMoveRefusal,

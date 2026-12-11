@@ -82,9 +82,8 @@ func TestTheResultsPolicyRefusesARowWithNoV2Successor(t *testing.T) {
 }
 
 // TestTheResultsOnlyRefusalNamesBothVersions: the 403 RESULTS_ONLY_TOKEN message is built from
-// the rows the policy stamped, so it names the admitted route of each version - on the table
-// Dispatch serves, POST /api/v1/projects/{key}/results and POST
-// /api/v2/projects/{key}/spec-check-results - and names no route the token may not call.
+// the rows the policy stamped, so it names the admitted route of each version and the mounted
+// caller-introspection routes, and names no protected route the token may not call.
 func TestTheResultsOnlyRefusalNamesBothVersions(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
@@ -104,6 +103,12 @@ func TestTheResultsOnlyRefusalNamesBothVersions(t *testing.T) {
 			admitted++
 			continue
 		}
+		if route.CallerIntrospection {
+			if !strings.Contains(refusal, name) {
+				t.Errorf("the refusal omits admitted caller-introspection route %s: %q", name, refusal)
+			}
+			continue
+		}
 		if strings.Contains(refusal, name+",") || strings.Contains(refusal, name+";") || strings.Contains(refusal, name+")") {
 			t.Errorf("the refusal names %s, which states no ResultsScope: %q", name, refusal)
 		}
@@ -112,13 +117,12 @@ func TestTheResultsOnlyRefusalNamesBothVersions(t *testing.T) {
 		t.Fatalf("%d rows of the table state ResultsScope, want the /api/v1 route and its /api/v2 successor", admitted)
 	}
 
-	// The message is the table's, not the route file's: a table whose rows the policy did not
-	// stamp names no route at all.
+	// An unstamped table names no results-write route; caller-introspection admission stays.
 	unstamped := slices.Clone(routes)
 	for index := range unstamped {
 		unstamped[index].ResultsScope = false
 	}
 	if bare := resultsOnlyRefusalFor(unstamped); strings.Contains(bare, "/api/v1/projects") || strings.Contains(bare, "/api/v2/projects") {
-		t.Errorf("a table with no stamped row is refused with %q, want a message naming no route", bare)
+		t.Errorf("a table with no stamped row is refused with %q, want no results-write route", bare)
 	}
 }

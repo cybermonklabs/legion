@@ -210,6 +210,7 @@ go_test(
         "unpromptedturn_test.go",
         "view_test.go",
         "wake_cause_test.go",
+        "wake_kept_test.go",
         "wake_test.go",
         "working_copy_test.go",
         "writefirst_test.go",

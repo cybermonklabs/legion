@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listProjectSpecSourcesV2,
 		Resource: "spec-sources", Kind: kindCollection, Key: "{owner}/{repo}",
 		Query:    specSourcesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.SpecSource]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[specsource.SpecSource]{}},
 		Refusals: listRefusals(projectMissingRefusal),
 	}
 })

@@ -3,11 +3,13 @@ body: |-
   Dispatch's `/api/v2` carries more of what `main` added to `/api/v1` after the `/api/v2` freeze.
   New routes: `GET /api/v2/issues/{key}/handoffs/bodies`, `GET /api/v2/artifacts/{id}/spec-form`,
   `PUT` and `DELETE /api/v2/comments/{id}/followers/{session_id}` (the `PUT` answers `200
-  {session_id, since}`), `POST` and `GET /api/v2/projects/{key}/spec-check-results`, and `GET
-  /api/v2/repositories/{owner}/{repo}/merge-window-tail`, each from the code its `/api/v1` route
-  runs; the merge-window tail sends no `ETag`, since its `made_at` is the time of each read. A CI
-  run's results token reaches `POST /api/v2/projects/{key}/spec-check-results` and no other
-  `/api/v2` route, from the one `ResultsScope` statement of the `/api/v1` route file. Before it
+  {session_id, since}`), `POST` and `GET /api/v2/projects/{key}/spec-check-results`, `GET
+  /api/v2/repositories/{owner}/{repo}/merge-window-tail`, `GET /api/v2/people`, and `GET
+  /api/v2/me/reviews`, each sharing its `/api/v1` core; the merge-window tail sends no `ETag`,
+  since its `made_at` is the time of each read, and uses the effective queue cap from recorded
+  required checks. A CI run's results token reaches `POST /api/v2/projects/{key}/spec-check-results`
+  and mounted caller-introspection routes (`GET /api/v2/openapi`), and no other `/api/v2` route,
+  from the one `ResultsScope` statement of the `/api/v1` route file. Before it
   reads the body, that write refuses a read-only token `403 READ_ONLY_TOKEN`; a results token on
   any project but its own, and any other token scoped to one project on a missing project or a
   private project it does not name, `403 PROJECT_SCOPE`; any other caller on a missing project
@@ -17,14 +19,20 @@ body: |-
   /api/v2/artifacts/{id}/approval-requests` answers `spec_form`. The 24 `/api/v2` reads whose
   `/api/v1` rows answer `as_of` answer it too, with `Dispatch-As-Of` and `Dispatch-As-Of-Absent`,
   and both versions answer `400 INVALID_AS_OF` and `409 AS_OF_SEARCH_NOT_FILLED`. A `GET
-  /api/v2/search-results` line in the access log names `search_key` and `search_shape`. The
-  descriptions of `GET /api/v2/reference-targets`, `GET /api/v2/issues/{key}/coverage`, `DELETE
-  /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/decisions`, `GET /api/v2/nodes` and `POST
-  /api/v2/issues/{key}/comments` say what `main`'s #4193 added to their `/api/v1` descriptions. At
-  a cut, `GET /api/v2/artifacts/{id}`, the issue and project artifact lists with `include=blocks`,
-  and `GET /api/v2/issues/{key}/checks` say that a newest version that stores no markdown, no
-  bytes and no hash is refused `500 FILE_MISSING`, or `503 FILE_STORE_UNCONFIGURED` where no file
-  store is configured, as `main`'s #7718 says on `/api/v1`. These post-freeze changes come to
+  /api/v2/search-results` line in the access log names `search_key` and `search_shape`.
+  `GET /api/v2/me/answers` and `GET /api/v2/me/reviews` share decoded caller-history filters
+  (repeatable `project`, `root`, `through_token`, `token_name`, inclusive `from` and exclusive `to`)
+  and carry optional `project` and `root` context with exact filtered totals. `/api/v2` document
+  reads carry retired-document state: optional `retired: true` on the artifact row (omitted for
+  standing documents), `Dispatch-Document-Retired: ?1` on retired `GET /api/v2/artifacts/{id}`
+  reads (including `304` and historical cuts), and default exclusion of retired documents from
+  issue and project artifact lists while exact `slug=` matches retired documents and filename
+  matches select only standing documents. Shared `/api/v2` route descriptions carry the newly
+  stated `/api/v1` behavior facts in native `/api/v2` form, including `#4193` descriptions and
+  `#7718` byteless-version refusals (`500 FILE_MISSING` or `503 FILE_STORE_UNCONFIGURED`) at a
+  cut. The v2 checks schema declares the existing `not_merged` answer for an after-merge check
+  with no attributed or linked merge; this corrects the schema without changing the wire values.
+  These post-freeze changes come to
   `/api/v2` in a later change: the last-activity thread pages, the `scopes` member of an approval,
   `exclude_types` on the two event logs, `pull_request` on `GET /api/v2/issues/{key}`, `run_reads`
   on `GET /api/v1/projects/{key}/results`, `envoy_stored_at` and `plugin_receipt_to_accept_ms` on

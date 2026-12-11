@@ -18,7 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"OAUTH_SCOPE_REQUIRED: only a credential that holds p0 names p0 in a set, also for a token that holds it " +
 			"already, since the set sent is the whole set. Answers the token, with no plaintext. Needs the person and " +
 			"approve scopes. " +
-			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
+			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them. " +
+			"A confirmed box sign-in token is refused with 403 BROWSER_SIGN_IN_REQUIRED.",
 		Handler:  s.updateAgentTokenV2,
 		Resource: "agent-tokens", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: updateAgentTokenScopesInput{}},

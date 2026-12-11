@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -20,9 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential that names none may, but a project that does not exist and a private project the "+
 			"credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, "+
 			"the parent's assignee when the parent is of the issue's own project, or the project's default "+
-			"assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day "+
-			"in the past is taken; any other value is 400 DUE_DATE_INPUT). A title over %d "+
-			"characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue "+
+			"assignee. unassigned true creates the issue with a null assignee; it cannot be combined with a non-null assignee. "+
+			"due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day "+
+			"in the past is taken; any other value is 400 DUE_DATE_INPUT). A trimmed title over %d "+
+			"UTF-16 units is 400 CAP_EXCEEDED, measured before the duplicate check. An unforced create, not an import, that is a near copy of an issue "+
 			"of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the "+
 			"candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an "+
 			"external ref already imported. After the write commits, a related-item check searches the project by "+
@@ -54,7 +56,30 @@ var _ = declareRow(func(s *server) routeRow {
 			"and writes nothing. A parent that does not exist, or one of a private project that the credential "+
 			"does not name, gets the normal parent refusal. A create with no priority needs no p0 scope if it has no "+
 			"parent or its parent does not resolve to P0. A create from a ref that Dispatch already imported "+
-			"answers that issue and sets no priority.", contracts.IssueTitleMax),
+			"answers that issue and sets no priority. "+
+			"The primary document starts at version 1, empty when spec is missing or blank. "+
+			"repo sets the issue's own repository independently of the project default. A value other than owner/name is 400 INVALID_ISSUE. "+
+			"A parent may belong to another project. A missing parent or a private parent outside the credential's project is 400 PARENT_INPUT. "+
+			"A chain beyond %d parent links, counted across projects, is 409 PARENT_TOO_DEEP. "+
+			"Cross-project parents pass down no repository, components, architecture owner, legion label or assignee. "+
+			"Without an explicit or inherited repository, resolved_repo uses the new issue's project default. "+
+			"A same-project child takes the rank immediately after its parent's lowest-ranked open descendant in that project. "+
+			"Open means any status except done. The walk continues through done descendants to find open descendants below them. "+
+			"With none, the child follows the parent. With no parent or a cross-project parent, it follows its project's last issue. "+
+			"Existing ranks and manual board moves remain unchanged. "+
+			"An unknown assignee is 400 ASSIGNEE_NOT_ALLOWED. Omitting unassigned or sending false preserves the default-assignee rule. "+
+			"Dispatch refuses a near copy only after confirming its near_copy_checks row. If confirmation fails, creation proceeds and advice.suggestions.near_copy_check reports the candidate. "+
+			"A forced create records bypassed candidates in forced.past on issue.created. "+
+			"advances accepts at most %d priority IDs before deduplication. Unknown or gone priorities are 400 ADVANCES_INPUT and create nothing. "+
+			"A create needs no advances_revision. "+
+			"An ask block requires one or more paragraphs and at most one final bullet list, otherwise 400 INVALID_ASK_BLOCK. "+
+			"A check block breaking ci_check or ci_repo rules is 400 INVALID_CI_CHECK. "+
+			"Markdown exceeding %s weighted elements is 413 REQUEST_TOO_LARGE, naming the first excess line. "+
+			"The stored Markdown must also fit %d MiB, otherwise 413 REQUEST_TOO_LARGE. "+
+			"With DISPATCH_PARENT_STATUS_RULE on, creation below a done parent is 409 PARENT_STATUS_CONFLICT with the conflicting issues. "+
+			"Creation under a parent and closing that parent lock the same parent row. The operation reaching it second is refused.",
+			contracts.IssueTitleMax, parentDepthCap, contracts.MaxIssueAdvances,
+			routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20),
 		// A new child is checked against its parent's status under the same lock as /api/v1.
 		Handler:  s.createIssueV2,
 		Resource: "issues", Kind: kindCollection, Key: "{key}",

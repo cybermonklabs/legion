@@ -1,25 +1,21 @@
 package api
 
-// spec_results.go is the route a CI job writes the result of a check of the spec files with, POST
-// /api/v1/projects/{key}/results and its /api/v2 successor POST
-// /api/v2/projects/{key}/spec-check-results, and the read beside each of them (R12 of the spec).
-// The job holds a results token the secrets broker
-// minted for its run (ciphertoken.Caller.ResultsOnly), and those two routes are the two routes
-// that token reaches, one per version, from the one statement its /api/v1 route file makes
-// (routeDecl.ResultsScope, results_policy.go). Dispatch takes who wrote the
-// result and what it is for from that token, from GitHub and from the spec files at the run's
-// commit; the body says only what the job observed. The recorder of a result is the run, and no
-// person: the broker's result entry names a person, whom nobody authenticated for this write and
-// who ran no test, so that person stays inside the server. The reads of GitHub the route judges a
-// result by, and the one writer of its row, are package specresults', which every recorder of a
-// result shares. Each result is a new row of spec_check_results, which nothing updates or deletes.
+// spec_results.go holds POST /api/v1/projects/{key}/results, its /api/v2 successor POST
+// /api/v2/projects/{key}/spec-check-results, and the read beside each write. A CI job uses a
+// results token the secrets broker minted for its run (ciphertoken.Caller.ResultsOnly). The token
+// reaches those writes, from one routeDecl.ResultsScope statement (results_policy.go), and
+// caller-introspection routes. Dispatch takes who wrote the result and what it is for from that
+// token, from GitHub and from the spec files at the run's commit; the body says only what the job
+// observed. The recorder is the run, not the person the broker's result entry names: nobody
+// authenticated that person for this write, so the person stays inside the server. Package
+// specresults owns the GitHub reads and the one writer of the result row. Nothing updates or
+// deletes a stored result.
 //
-// Each version has a front of its own and shares the write both make once the body is read
-// (writeSpecCheckResult), and the read both make, package specresults' (specresults.Results):
-// /api/v1 reads every row, /api/v2 a page of them. /api/v1 refuses a body member beyond the four
-// (undeclaredResultInput) and names the GitHub read that did not answer; /api/v2 ignores such a
-// member, as every /api/v2 write does, and answers one code for a read of GitHub that did not
-// answer (specCheckReadCodes).
+// Each version decodes its own request and shares the write after decoding (writeSpecCheckResult)
+// and the stored-results read (specresults.Results). /api/v1 reads every row, /api/v2 a page.
+// /api/v1 refuses undeclared body members (undeclaredResultInput) and names an unreadable GitHub
+// resource; /api/v2 ignores undeclared members and maps an unreadable GitHub resource to one code
+// (specCheckReadCodes).
 
 import (
 	"context"
@@ -372,8 +368,8 @@ func answerV2(row specresults.StoredResult) specCheckResultV2 {
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
 // at ?commit=, of ?check= alone when it is given, both read from the raw query, newest first by
 // record number, and every read Dispatch recorded of a CI-results run of the project at that
-// commit, whatever ?check= says (readSpecCheckResults). A results token never reaches it
-// (refuseLimitedToken): it writes results and reads nothing.
+// commit, whatever ?check= says (readSpecCheckResults). A results token never reaches this read
+// (refuseLimitedToken): it is neither a results write nor a caller-introspection route.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

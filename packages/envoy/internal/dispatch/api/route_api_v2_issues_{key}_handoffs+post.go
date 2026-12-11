@@ -22,7 +22,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"neither a JSON string nor null 400 INVALID_JSON. The record is the phase's next version, from 1; a "+
 			"closed issue is 409 ISSUE_CLOSED. Answers 201 "+
 			"and appends handoff.recorded, "+
-			"which never carries the body. 404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
+			"which never carries the body. The phase's next version is assigned under the issue-owner lock. "+
+			"The handoff and one handoff.recorded event commit in the same transaction. "+
+			"The quiet event carries {handoff_id, phase, version} and notifies nobody. An over-limit refusal names the body limit. "+
+			"Repeating the request with the same Idempotency-Key replays its original 201 without creating another version. "+
+			"404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
 		Handler:  s.createIssueHandoffV2,
 		Resource: "handoffs", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createHandoffV2Input{}},

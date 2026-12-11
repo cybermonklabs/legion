@@ -47,11 +47,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -346,7 +348,7 @@ func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
+		node, found, err := graphstore.ReadAnyNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}
@@ -1003,7 +1005,7 @@ func newAsOfListener(t *testing.T) string {
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 
@@ -1357,13 +1359,14 @@ func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAns
 		return ""
 	}
 	var page struct {
-		Results []model.SearchResult `json:"results"`
-		Items   []model.SearchResult `json:"items"`
+		Results []displaymodel.SearchResult `json:"results"`
+		Items   []displaymodel.SearchResult `json:"items"`
 	}
 	if err := json.Unmarshal(answer.body, &page); answer.status != http.StatusOK || err != nil {
 		return fmt.Sprintf("the search answered %d %s (%v), want 200 with a page of hits", answer.status, abbreviateAnswer(answer.body), err)
 	}
-	shown := slices.ContainsFunc(slices.Concat(page.Results, page.Items), func(hit model.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden })
+	isHidden := func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden }
+	shown := slices.ContainsFunc(page.Results, isHidden) || slices.ContainsFunc(page.Items, isHidden)
 	switch author := caller.login == brokerTestPerson; {
 	case author && !shown:
 		return fmt.Sprintf("the answer lacks the comment %s, which %s keeps to herself and this caller, %s, may see: %s",
@@ -1401,14 +1404,19 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 		return ""
 	}
 	var page struct {
-		Results []model.SearchResult `json:"results"`
-		Items   []model.SearchResult `json:"items"`
+		Results []displaymodel.SearchResult `json:"results"`
+		Items   []displaymodel.SearchResult `json:"items"`
 	}
 	if err := json.Unmarshal(answer.body, &page); err != nil {
 		return fmt.Sprintf("the search answered %s (%v), want a page of hits", abbreviateAnswer(answer.body), err)
 	}
-	hits := slices.Concat(page.Results, page.Items)
-	index := slices.IndexFunc(hits, func(hit model.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })
+	isResolved := func(hit displaymodel.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved }
+	hits := page.Results
+	index := slices.IndexFunc(hits, isResolved)
+	if index < 0 {
+		hits = page.Items
+		index = slices.IndexFunc(hits, isResolved)
+	}
 	if index < 0 {
 		return fmt.Sprintf("the answer lacks the ask %s, whose question holds %q: %s", w.resolved, asOfResolvedQuestionWord, abbreviateAnswer(answer.body))
 	}

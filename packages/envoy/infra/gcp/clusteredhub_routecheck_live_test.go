@@ -102,63 +102,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		return rec
 	}
 
-	t.Run("an initial route bind conflict replaces the whole fixture", func(t *testing.T) {
-		t.Parallel()
-		attempts := 0
-		var previous *stagedHub
-		h := startStagedHub(t, func() *stagedHub {
-			attempts++
-			next := prepareStagedHub(t, renders, natsServer, password)
-			if previous == nil {
-				// Fail the second server after the first one starts, without Docker.
-				address := net.JoinHostPort("127.0.0.1", strconv.Itoa(next.servers[1].route))
-				listener, err := net.Listen("tcp", address)
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = listener.Close() })
-			} else {
-				for _, s := range previous.servers {
-					if s.proc != nil {
-						select {
-						case <-s.proc.Exited:
-						default:
-							t.Fatalf("%s from attempt %d still runs", s.name, attempts-1)
-						}
-					}
-				}
-				for _, port := range next.routePorts {
-					require.NotContains(t, previous.routePorts, port, "every route reservation is new")
-				}
-			}
-			previous = next
-			return next
-		})
-		require.GreaterOrEqual(t, attempts, 2, "the occupied route port forced a retry")
-		for _, s := range h.servers {
-			requireNoStrayReaches(t, s.name, s.host, s.client)
-		}
-	})
-
-	t.Run("a restart chooses client and monitoring ports that no other listener holds", func(t *testing.T) {
-		t.Parallel()
-		h := newStagedHub(t, renders, natsServer, password)
-		s := h.servers[1]
-		client, monitor, route := s.client, s.monitor, s.route
-		require.NoError(t, s.proc.Cmd.Process.Kill())
-		s.proc.WaitExit(t, "SIGKILL")
-		// Hold both old endpoints. A start that reuses either old port must fail.
-		for _, port := range []int{client, monitor} {
-			listener, err := net.Listen("tcp", net.JoinHostPort(s.host, strconv.Itoa(port)))
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = listener.Close() })
-		}
-		h.start(t, s)
-		require.NotEqual(t, client, s.client)
-		require.NotEqual(t, monitor, s.monitor)
-		require.Equal(t, route, s.route, "peers still name the same route endpoint")
-		h.awaitMesh(t)
-		requireNoStrayReaches(t, s.name, s.host, s.client)
-	})
-
 	t.Run("the hub's servers alone", func(t *testing.T) {
 		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)

@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Dir is the directory of a repository that holds its spec files.
@@ -643,11 +644,6 @@ func runeOffset(text string, n int) int {
 	return len(text)
 }
 
-// RowQueryer is what Insert writes a row through: a transaction (pgx.Tx) or a pool.
-type RowQueryer interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 // Row is one row of spec_check_results before it is written: what the request or Dispatch's read
 // of the run and the spec files gave, the run read whole (oauthwire.Run), from which the row's
 // repository, commit, check run, run and attempt columns and the attestation's subject and run are
@@ -666,7 +662,7 @@ type Row struct {
 // every reader decodes one instant the same way), and answers the stored row as a
 // model.SpecCheckResult, without the commit and the check that the results read answers beside it
 // (StoredResult). Nothing updates or deletes a row.
-func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, error) {
+func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResult, error) {
 	run := row.Run
 	statement := model.SpecCheckAttestation{
 		Type: inTotoStatementType,
@@ -726,7 +722,7 @@ func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, 
 // and Dispatch stores the default lowercased, so both sides are compared lowercased, as every
 // comparison of a repository is (defaultRepositoryIs). The results route asks it of the run its
 // token names; Dispatch's read of a CI-results run asks DefaultRepositoryProjects, by the same test.
-func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, renames refs.Renames, project, repository string) (bool, error) {
+func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, renames refs.Renames, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs(renames, "$2")+`)`,
@@ -743,7 +739,7 @@ func IsProjectsDefaultRepository(ctx context.Context, q RowQueryer, renames refs
 // is given every such project rather than one: Dispatch's intake and its CI reconcile pass ask it
 // which project a CI-results run of the repository is read for, and the read refuses a run of a
 // repository two projects default to.
-func DefaultRepositoryProjects(ctx context.Context, q Queryer, renames refs.Renames, repository string) ([]string, error) {
+func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, renames refs.Renames, repository string) ([]string, error) {
 	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs(renames, "$1")+` order by key`, repository)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
@@ -761,12 +757,6 @@ func DefaultRepositoryProjects(ctx context.Context, q Queryer, renames refs.Rena
 // lowercased (IsProjectsDefaultRepository).
 func defaultRepositoryIs(renames refs.Renames, repository string) string {
 	return `lower(` + refs.CanonicalRepoSQL(renames, "default_repo") + `) = lower(` + repository + `)`
-}
-
-// Queryer is what Results, ReadsAt and DefaultRepositoryProjects read rows through: a transaction
-// (pgx.Tx) or a pool.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
 // StoredResult is one stored result as the results read reads it: the row as Insert answered it
@@ -788,7 +778,7 @@ const resultsOf = `from spec_check_results
 // from offset where limit is 1 or more and every one of them where it is 0. GET
 // /api/v1/projects/{key}/results reads every one of them; GET
 // /api/v2/projects/{key}/spec-check-results reads a page.
-func Results(ctx context.Context, q Queryer, project, commit, check string, limit, offset int) ([]StoredResult, error) {
+func Results(ctx context.Context, q store.Queryer, project, commit, check string, limit, offset int) ([]StoredResult, error) {
 	rows, err := q.Query(ctx, `select id::text, seq, commit_sha, check_id, attestation `+resultsOf+`
  order by seq desc
  limit nullif($4::int, 0) offset $5`, project, commit, check, limit, offset)
@@ -817,7 +807,7 @@ func Results(ctx context.Context, q Queryer, project, commit, check string, limi
 // ResultsCount is how many rows Results reads of project at commit, of check alone where check is
 // not empty, with no limit and no offset: the total GET /api/v2/projects/{key}/spec-check-results
 // carries.
-func ResultsCount(ctx context.Context, q RowQueryer, project, commit, check string) (int, error) {
+func ResultsCount(ctx context.Context, q store.Queryer, project, commit, check string) (int, error) {
 	var total int
 	if err := q.QueryRow(ctx, `select count(*) `+resultsOf, project, commit, check).Scan(&total); err != nil {
 		return 0, fmt.Errorf("count spec check results: %w", err)

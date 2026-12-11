@@ -19,8 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
 			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
-			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person the " +
-			"question was handed to, then the issue's assignee, then the project's default assignee (an email nobody has " +
+			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
+			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
 			"author_session=<session> keeps one session's own asks. " +
 			"from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, " +
@@ -29,7 +29,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text " +
 			"names, of every state where no state is given; the document's id is beside the page as document, a source on " +
 			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
-			"INVALID_QUERY). " + askRowText + " sort=priority (the default, in every state: by the priority the ask's " +
+			"INVALID_QUERY). For artifact sources the document is the source itself. For ask or comment sources, " +
+			"it is their document or anchored document. An issue message uses its issue's spec. A question block " +
+			"with no settled ask is absent. A document with no question blocks answers an empty page. A whole " +
+			"artifact UUID that is missing or hidden also answers an empty page, with that document id. " +
+			"The source form answers no ETag and no 304, including for a whole source id. It does not use " +
+			"the legacy question-map cache headers. " + askRowText + " sort=priority (the default, in every state: by the priority the ask's " +
 			"issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose " +
 			"turn it is (the person's before the agent's), then by the latest activity, newest first) or created_at " +
 			"(oldest first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +

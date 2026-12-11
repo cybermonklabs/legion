@@ -36,12 +36,29 @@ var _ = declareRow(func(s *server) routeRow {
 			"referenced_by_count, how many references to it stand; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
-			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
-			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
+			"daemon, state is null where the daemon does not record the issue. state carries phase, phase_since, phase_start_seen, roles, slot, waiting_line, blocked_by and waiting_on. " +
+			"phase_since is when Dispatch stored the phase, and phase_start_seen is false for the first phase it recorded. " +
+			"roles lists {role, state} for each role with a claim, or []. slot is its slot index or null. " +
+			"waiting_line is {place, length}, with place starting at 1, or null if the issue is absent from that line. " +
+			"blocked_by lists blockers in the daemon's order, or []. In awaiting_children these are the daemon's open child issues, not blocker links. " +
+			"waiting_on is {kind, ask, artifact_id, gate_version, since, answered_at, answered_by}. " +
+			"All but kind are omitted when the daemon supplied none, and no other member is included. " +
+			"It is null without a wait, or when the stored object cannot decode or names no kind. Invalid objects log the issue key. " +
+			"read is the newest read of the daemon " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
-			"that does not exist.",
+			"that does not exist." +
+			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
+			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
+			"handler batches two statements in one round trip: the issue row and its external links. This read " +
+			"does not query documents, versions, asks, comments, events or children. If Dispatch-Trees: 1 is set " +
+			"and the components attachment has mode none, the response also has the stored reason tree in " +
+			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. " +
+			"At a cut the slim read answers the historical issue row too, or 404 ISSUE_NOT_FOUND if the issue " +
+			"was made after the cut; include=legion is refused 400 AS_OF_NOT_SERVED. Undeclared query keys " +
+			"are refused 400 QUERY_KEY_UNKNOWN before any issue lookup. A server that predates exclude names " +
+			"that key in the refusal.",
 		Handler:  s.getIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Query:    issueReadV2Query{},

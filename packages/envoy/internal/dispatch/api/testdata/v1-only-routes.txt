@@ -183,6 +183,7 @@ POST /api/v1/me/inbox/dismiss
 POST /api/v1/me/inbox/read
 PUT /api/v1/me/issues/{key}/state
 GET /api/v1/me/replies
+GET /api/v1/me/reviews # #8447, filtered direct document reviews (post-freeze; /api/v2 by INFRA-6278)
 GET /api/v1/me/state
 PUT /api/v1/me/threads/{id}/read
 GET /api/v1/merge-window/repos/{owner}/{name}/tail # #7274, the merge window's queue cap and its one tail removal (post-freeze; /api/v2 by INFRA-6278)
@@ -196,6 +197,7 @@ GET /api/v1/messages/{id}/history # #3512, the author of a comment or an issue m
 POST /api/v1/messages/{id}/reply
 GET /api/v1/near-copy-checks # #4103, merged after c8a44f97
 GET /api/v1/near-copy-checks/{id} # #4103, merged after c8a44f97
+GET /api/v1/people # #7085, people directory (post-freeze; /api/v2 by INFRA-6278)
 GET /api/v1/people/{login}/nodes # #3178, a person's page read from the graph of nodes and tuples
 GET /api/v1/priorities
 POST /api/v1/priorities

@@ -15,6 +15,7 @@ package api
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -49,17 +50,17 @@ func newAnchorV2(anchor *model.Anchor) *anchorV2 {
 // replyBlockV2 is the block a reply answers (replyBlockRead) as /api/v2 answers it: its text and
 // whether it was removed are left out where a cut does not give them.
 type replyBlockV2 struct {
-	Node       string            `json:"node"`
-	Ref        string            `json:"ref,omitempty"`
-	BlockID    string            `json:"block_id"`
-	Text       *string           `json:"text,omitempty"`
-	Removed    *bool             `json:"removed,omitempty"`
-	EditedAt   *time.Time        `json:"edited_at,omitempty"`
-	DeletedAt  *time.Time        `json:"deleted_at,omitempty"`
-	DeletedBy  *model.Actor      `json:"deleted_by,omitempty"`
-	Quote      *string           `json:"quote,omitempty"`
-	Occurrence *int              `json:"occurrence,omitempty"`
-	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
+	Node       string                   `json:"node"`
+	Ref        string                   `json:"ref,omitempty"`
+	BlockID    string                   `json:"block_id"`
+	Text       *string                  `json:"text,omitempty"`
+	Removed    *bool                    `json:"removed,omitempty"`
+	EditedAt   *time.Time               `json:"edited_at,omitempty"`
+	DeletedAt  *time.Time               `json:"deleted_at,omitempty"`
+	DeletedBy  *model.Actor             `json:"deleted_by,omitempty"`
+	Quote      *string                  `json:"quote,omitempty"`
+	Occurrence *int                     `json:"occurrence,omitempty"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 }
 
 // newReplyBlockV2 is block as /api/v2 answers it, nil for none. Its tree is the one the request's
@@ -254,10 +255,10 @@ func newMessageV2(message shapedMessage) messageV2 {
 // replies as a /api/v2 read answers a comment, and the reach of its route left out where a cut
 // does not give it.
 type askThreadV2 struct {
-	Replies   []commentV2               `json:"replies"`
-	Edits     []askEditRead             `json:"edits"`
-	Answers   []model.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower       `json:"followers"`
+	Replies   []commentV2                      `json:"replies"`
+	Edits     []askEditRead                    `json:"edits"`
+	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
+	Followers []model.AskFollower              `json:"followers"`
 	askReachV2
 }
 
@@ -443,16 +444,16 @@ func newBlockTableV2(table *model.BlockTable) *blockTableV2 {
 	return answered
 }
 
-// searchResultV2 is one hit of a search (model.SearchResult) as GET /api/v2/search-results answers
+// searchResultV2 is one hit of a search (displaymodel.SearchResult) as GET /api/v2/search-results answers
 // it: an ask hit's link and snippet are left out where a cut does not give them.
 type searchResultV2 struct {
-	model.SearchResult
+	displaymodel.SearchResult
 	Snippet *string `json:"snippet,omitempty"`
 	Href    *string `json:"href,omitempty"`
 }
 
 // newSearchResultsV2 is results as GET /api/v2/search-results answers them.
-func newSearchResultsV2(results []model.SearchResult) []searchResultV2 {
+func newSearchResultsV2(results []displaymodel.SearchResult) []searchResultV2 {
 	if results == nil {
 		return nil
 	}

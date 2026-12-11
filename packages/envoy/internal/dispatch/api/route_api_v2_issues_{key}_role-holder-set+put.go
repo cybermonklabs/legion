@@ -30,8 +30,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"/api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker "+
 			"token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Each stored pair "+
 			"records whether a daemon's own token wrote it, the issue's own daemon's or another project's daemon's, a "+
-			"pair the write keeps unchanged included, and only "+
-			"such a pair names an architect whose write R26 lets through. The body is the "+
+			"pair the write keeps unchanged included. With DISPATCH_LEGION_STATUS_SCOPE on, only a marked pair "+
+			"can identify an architect for the exception that permits a status write on a Legion issue. The pair "+
+			"must name the architect's proved session on an ancestor in the same project. The body is the "+
 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
 			"not name holds no role of the issue, two writes at once store the set of the one that finishes last, "+
 			"and a pair that did not change keeps its recorded_at. A write that changes the fold appends one "+
@@ -55,7 +56,27 @@ var _ = declareRow(func(s *server) routeRow {
 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+
 			"400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the "+
 			"daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for "+
-			"an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
+			"an issue that does not exist. "+
+			"A new pair's recorded_at is read after acquiring the issue-owner lock, not at transaction start. "+
+			"Concurrent publications therefore timestamp new pairs in the order their sets are stored. "+
+			"The replacement set, project_role_holder_marks entry and change event commit together, including an accepted empty set. A refusal marks no project. "+
+			"The response omits daemon_proven. A session ID may contain no whitespace, control character, backtick or /?#<>\"'[]|. "+
+			"The quiet event wakes nobody, and the daemon intake takes no action on it. Its actor is the publishing daemon and created_at is the write time. "+
+			"The daemon queues one role_holders_publish outbox row per issue. The issue lane sends publications in sequence. "+
+			"A claim change during a leased publication schedules another run with the live set immediately after normal completion. Failed writes retry with backoff. "+
+			"Publication is queued at boot, when a claim becomes ready and when a claim write changes a role's session. "+
+			"This includes registration, replacement, removal, retirement, failure and suspension other than idle release. "+
+			"An idle-released or project-paused claim keeps its session, phase, task and role, and resuming it does not change the set. "+
+			"After another suspension, the same session appears again when its first queued or launching claim write commits, possibly before registration. "+
+			"That claim write and queued publication commit together. "+
+			"A retryable claim-end store error retries at the next decision. No publication follows before that end commits. "+
+			"A permanently refused end does not take effect. The daemon reloads the live claim and rebuilds its state from it. "+
+			"This applies to suspension, stop, failure and ask retirement on stop. It logs the refusal at Error, waits one probe interval and tells the architect and controller once per refusal. "+
+			"An ended session remains a holder until publication succeeds, and a process not yet stopped can still use its bearer meanwhile. "+
+			"Boot republishes issues with a role-holding claim or a claim updated in the last seven days, repairing recent unpublished changes. "+
+			"A coded 400 ends that publication and logs its issue and code at Error. A later ready, end or holder change can queue a new complete set. "+
+			"An invalid holder session ID can keep causing refusals until it leaves the set.",
+			maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  s.putIssueRoleHoldersV2,
 		Resource: "role-holder-set", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHoldersInput{}},

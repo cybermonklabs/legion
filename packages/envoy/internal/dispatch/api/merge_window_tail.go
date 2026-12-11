@@ -27,11 +27,12 @@ func (s *server) getMergeWindowTailV2(w http.ResponseWriter, r *http.Request) {
 
 // answerMergeWindowTail answers the one removal of the tail of owner/name's merge queue that comes
 // when a queue cap first applies to it, the plan `envoy-dispatch merge-window-tail` prints, from
-// the one read both make (delivery.ReadWindowTail) at the repository's cap in this process
-// (Deps.MergeWindowQueueCaps) and at Clock's now. owner/name is read in lower case. A plan that
-// lists nothing is still a 200, its refused saying why. A repository the window does not serve in
-// this process (Deps.MergeWindowRepos) is 404 NOT_FOUND, naming it, and reads nothing
-// (mergeWindowRepositoryNotServedRefusal). It writes nothing.
+// the one read both make (delivery.ReadWindowTail) at the repository's effective cap from
+// Deps.MergeWindowQueueCaps and the recorded base-branch required checks, and at Clock's now.
+// The effective cap is 0 unless those checks require merge-window. owner/name is read in lower
+// case. A plan that lists nothing is still a 200, its refused saying why. A repository the window
+// does not serve in this process (Deps.MergeWindowRepos) is 404 NOT_FOUND, naming it, and reads
+// nothing (mergeWindowRepositoryNotServedRefusal). It writes nothing.
 func (s *server) answerMergeWindowTail(w http.ResponseWriter, r *http.Request, owner, name string) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -59,18 +60,20 @@ func (s *server) answerMergeWindowTail(w http.ResponseWriter, r *http.Request, o
 func mergeWindowTailDescription(path string) string {
 	return "The one removal of the tail of a repository's merge queue that comes when a queue cap first " +
 		"applies to it, the plan `envoy-dispatch merge-window-tail <owner/name>` prints: made from " +
-		"one read of the merge window's facts, in one read-only transaction, at the repository's cap " +
-		"in this process (DISPATCH_MERGE_WINDOW_QUEUE_CAPS). " + path +
+		"one read of the merge window's facts, in one read-only transaction, at the repository's effective cap " +
+		"from this process's setting (DISPATCH_MERGE_WINDOW_QUEUE_CAPS) and the recorded base-branch " +
+		"required checks. " + path +
 		" is read in lower case. It answers repo; queue_read_at, when the read of the merge queue the " +
 		"plan was made from began, and github_read_at, when the last complete read of the repository " +
 		"from GitHub began, each null where none is recorded; made_at, when the plan was made; " +
-		"queue_entries, how many entries the recorded queue holds; queue_cap, the repository's cap, 0 " +
-		"where it has none; building, each entry whose merge group GitHub is building, front first; " +
+		"queue_entries, how many entries the recorded queue holds; queue_cap, the repository's effective " +
+		"cap, 0 when no cap is configured or the recorded base-branch required checks do not include the " +
+		"exact name `merge-window`; building, each entry whose merge group GitHub is building, front first; " +
 		"and remove, each entry to take out of the queue, tail first, the order to dequeue them in. " +
 		"Each entry carries its place in the queue (1 at the front), its pull request's number (0 for " +
 		"an entry GitHub names no pull request for), head, group, state and against_held, whether it " +
 		"was put in against a held verdict. A plan that lists nothing is still 200, with refused " +
-		"saying why (no cap, GitHub not read within 15 minutes, the queue not read, an entry whose " +
+		"saying why (no effective cap, GitHub not read within 15 minutes, the queue not read, an entry whose " +
 		"state was not recorded, or a recorded order that is not GitHub's positions) and [] for both " +
 		"lists; refused is \"\" where the plan lists. A repository the merge window does not serve in " +
 		"this process is 404 NOT_FOUND, naming it. The read writes nothing and dequeues nothing, so " +

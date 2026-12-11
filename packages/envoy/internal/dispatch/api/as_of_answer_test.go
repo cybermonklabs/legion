@@ -175,16 +175,16 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 // The handler's body holds the present value of /route_status, which the records at a cut do not
 // give. Each answer below names a member it may not leave out, and each is refused 500 INTERNAL
 // with none of the handler's body, with no Dispatch-As-Of and no Dispatch-As-Of-Absent, and with
-// no ETag of the refused answer: a member that AbsentFields does not hold for the route
-// (asof.WriteHeaders), a body that the members cannot be taken out of (asof.OmitAbsent), and a
-// member named after the status was decided, while the status is held. A /api/v2 route's answer
-// that names a member AbsentFields does not hold for that route, the /api/v1 pointer of a member
-// the /api/v2 answer holds elsewhere, is refused alike: 500 INTERNAL with none of the handler's
-// body. INTERNAL's refusal is the same bytes under either version, so that row checks the /api/v2
-// route against its own entry of AbsentFields, not which version the refusal is written under. A
-// member named after the status went out cannot be answered 500: the writer sends none of the
-// body written after it, and aborts the response (http.ErrAbortHandler), so that net/http drops
-// the connection.
+// no ETag and no Dispatch-Document-Retired of the refused answer: a member that AbsentFields does
+// not hold for the route (asof.WriteHeaders), a body that the members cannot be taken out of
+// (asof.OmitAbsent), and a member named after the status was decided, while the status is held. A
+// /api/v2 route's answer that names a member AbsentFields does not hold for that route, the
+// /api/v1 pointer of a member the /api/v2 answer holds elsewhere, is refused alike: 500 INTERNAL
+// with none of the handler's body. INTERNAL's refusal is the same bytes under either version, so
+// that row checks the /api/v2 route against its own entry of AbsentFields, not which version the
+// refusal is written under. A member named after the status went out cannot be answered 500: the
+// writer sends none of the body written after it, and aborts the response (http.ErrAbortHandler),
+// so that net/http drops the connection.
 func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -213,6 +213,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	writeHeaders := func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("ETag", `"the present answer"`)
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
 		w.WriteHeader(http.StatusOK)
 	}
 	for _, row := range []struct {
@@ -282,7 +283,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			if response.Code != http.StatusInternalServerError || response.Body.String() != internal {
 				t.Errorf("the answer is %d %q, want 500 %q with none of the handler's body", response.Code, response.Body.String(), internal)
 			}
-			for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader, "ETag"} {
+			for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader, "ETag", contracts.DispatchDocumentRetiredHeader} {
 				if value := response.Header().Get(header); value != "" {
 					t.Errorf("the 500 carries %s %q, which describes the refused answer", header, value)
 				}
@@ -332,7 +333,7 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	if _, drawn := valueAt(t, answer, "0.body_tree"); !drawn {
 		t.Fatalf("GET %s as of the cut with Dispatch-Trees draws no tree: %s", target, answer.Body.String())
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	if strings.Contains(logs.String(), "store display trees failed") {
 		t.Errorf("the read at the cut tried to store its display trees:\n%s", logs.String())
 	}

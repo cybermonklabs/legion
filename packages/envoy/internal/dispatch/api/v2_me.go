@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -235,31 +236,54 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.updateAgentTokenScopesFrom(w, r, actor, v2Body[updateAgentTokenScopesInput](r))
 }
 
-// myAnswersV2Query is GET /api/v2/me/answers's query: one page.
-type myAnswersV2Query struct {
-	pageQuery
-}
-
-// listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// listMyAnswersV2 retains the shared rows, including project and whole-tree root.
+// An empty page reads its exact filtered total from the same selection's first row.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset)
+	query := v2Query[historyV2Query](r)
+	filters, err := query.filters()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, filters)
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first model.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0)
+		var first displaymodel.MyAnswersResponse
+		first, err = s.readMyAnswers(r, caller, 1, 0, filters)
 		answers.Total = first.Total
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query))
+	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query.pageQuery))
+}
+
+func (s *server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
+	caller, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	query := v2Query[historyV2Query](r)
+	filters, err := query.filters()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reviews, err := s.readMyReviews(r, caller, query.Limit, query.Offset, filters)
+	if err == nil && len(reviews.Rows) == 0 && query.Offset > 0 {
+		var first model.MyReviewsResponse
+		first, err = s.readMyReviews(r, caller, 1, 0, filters)
+		reviews.Total = first.Total
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(reviews.Rows, reviews.Total, query.pageQuery))
 }
 
 // markV2 is one mark of the caller's (the route map's section (e)): its kind, its target's id, and

@@ -2,15 +2,40 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-results", Auth: authAny, Versions: onlyV2,
-		Read:        answersAtACut(declaredRead("GET /api/v1/search/results"), asOfSearchV2AtACut, "project twice", "to"),
-		Description: searchResultsV2Description,
-		Handler:     s.searchResultsV2,
-		Resource:    "search-results", Kind: kindCollection,
+		Read: answersAtACut(declaredRead("GET /api/v1/search/results"), asOfSearchV2AtACut, "project twice", "to"),
+		Description: searchResultsV2Description + " " +
+			routeDescriptionNumbers.Sprintf("q is measured after trimming, with a maximum of %d UTF-16 code units "+
+				"because it travels in the URL. A query containing only stop words succeeds with an empty items "+
+				"page. Present-time hits carry snippets with <mark> highlights and dashboard href links. "+
+				"An ask hit's ask member records its search-time state. Open gives {state: \"open\"}. "+
+				"Answered gives {state: \"answered\", answer}, with the latest answer. Resolved gives "+
+				"{state: \"resolved\", resolution, answer?}, omitting answer if nobody answered. Its excerpt "+
+				"comes from indexed text. A meaning hit may name block_id for its highest-ranking message block "+
+				"or ask question, option or answer part. At a cut it may also identify a document or comment block. "+
+				"Issue hits and keyword-only hits omit block_id. reachable draws from each leg's best candidates "+
+				"per kind. search_id identifies the search record used to report an opened hit. Older builds can "+
+				"omit it. At a cut, the following timing bounds replace the regular statement bound. ",
+				contracts.SearchQueryMax) +
+			searchTimingDescription() +
+			"For present-time searches, DISPATCH_SEARCH_HEDGE_AFTER can start the keyword query beside the " +
+			"meaning query. A nonempty keyword fallback after a meaning timeout carries degraded: \"meaning_timeout\". " +
+			"Otherwise a statement timeout gives 503 SEARCH_TIMEOUT. The web app and CLI do not automatically " +
+			"retry that refusal. The web app does not repeat a search merely because degraded says meaning_timeout. " +
+			routeDescriptionNumbers.Sprintf("A simultaneous meaning search beyond %d slots gives 503 SEARCH_BUSY "+
+				"with Retry-After: %d. The web app waits that long before retrying. The CLI searches once and tells "+
+				"the agent to continue without it. Keyword-only searches take no meaning slot. Related-item "+
+				"checks use at most %d of these %d slots. ",
+				meaningSearchLimit, searchBusyRetryAfterSeconds, meaningSearchLimit-1, meaningSearchLimit) +
+			"If full indexed text would exceed PostgreSQL's search-vector size limit, the keyword index uses its opening part.",
+		Handler:  s.searchResultsV2,
+		Resource: "search-results", Kind: kindCollection,
 		TimeFields: []string{"written_at"}, CrossProject: true,
 		Query: searchResultsV2Query{},
 		Shape: routeShape{

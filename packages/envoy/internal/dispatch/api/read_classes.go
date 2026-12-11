@@ -13,9 +13,10 @@ import (
 )
 
 // readWrites is what one GET row of the table writes when it serves a request: whether it is a
-// read, which a read-only token may call, or a GET that writes, which no read-only token may
-// call. A read-only token is any credential that holds read: a token the secrets broker minted
-// from a read entry or narrowed on request, and a personal token minted with read.
+// read, which a read-only token may call, or a GET that writes, which the limited-token gate
+// refuses to that token unless marked for caller introspection. A read-only token is any
+// credential that holds read: a token the secrets broker minted from a read entry or narrowed on
+// request, and a personal token minted with read.
 type readWrites int
 
 const (
@@ -39,8 +40,8 @@ const (
 	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
-	// other GET route is a GET that writes (readWritesState), which no read-only credential may
-	// call.
+	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark
+	// admits a read-only credential on such a route.
 	readWritesNothing
 	// readWritesState is a GET that writes: anything a read may not, wherever it runs. Its
 	// WriteNote names what it writes.
@@ -63,8 +64,9 @@ const (
 	asOfAnswers
 	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
 	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
-	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded), and refuses a read-only
-	// token that carries a cut 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken).
+	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded). On a read of this
+	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
+	// AS_OF_TOKEN_NOT_SERVED, unless the route is marked for caller introspection.
 	asOfNoHistory
 	// asOfCaller is GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me alone
 	// (asOfCallerRows): each describes the caller now, the cut its token carries included, and
@@ -86,6 +88,19 @@ const asOfCallerV2Row = "GET /api/v2/me"
 // asOfCaller: GET /api/v1/whoami and GET /api/v2/me.
 func asOfCallerRows(name string) bool {
 	return name == asOfCallerRow || name == asOfCallerV2Row
+}
+
+// callerIntrospectionRoutes reports whether the route name, "<method> <pattern>" as mounted, may
+// state CallerIntrospection (readClassRefusals): only the routes that tell a caller what its own
+// credential may do, which every credential class must reach. They are the OpenAPI document,
+// the capability checks and the invocation read; a route of the three that is not mounted yet
+// is no fault.
+func callerIntrospectionRoutes(name string) bool {
+	switch name {
+	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks", "GET /api/v2/me/invocations/{id}":
+		return true
+	}
+	return false
 }
 
 // readEntry is the read class of one GET row of the table: what the row writes, the note that
@@ -192,13 +207,15 @@ func asOfAbsentDescription(name string) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// asOfCallerDescription is what GET /api/v1/whoami (asOfCaller) says of as_of and of a read-only
-// token that carries a cut (asOfGate, refuseLimitedToken).
+// asOfCallerDescription is what the two reads of kind asOfCaller say of as_of and of a
+// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
 	"A route that answers as_of answers such a token as of its cut. " +
-	"Every other read of the read class, and GET /ws/live, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
+	"Other GET routes that do not write or serve history refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
+	"GET /ws/live also returns that refusal."
 
 // asOfNoHistoryDescription is what a read (readWritesNothing) that holds no history
 // (asOfNoHistory) says of as_of and of a read-only token that carries a cut (asOfGate,
@@ -253,8 +270,14 @@ const asOfRemovedDocumentAtACut = "A document made after the cut, or removed aft
 const asOfRemovedDocumentNotListed = "A document removed after the cut is not listed: a removal keeps no row of the document."
 
 // asOfDocumentAtACut is what a read of one document answers at a cut.
-const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. " +
-	asOfRemovedDocumentAtACut
+const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then, its approval at the cut, and " +
+	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + asOfRemovedDocumentAtACut
+
+// documentRetiredText is what a read of one document answers for a retired one (getArtifact), on
+// each route that reads one document.
+const documentRetiredText = "A retired document answers as any other, with " + contracts.DispatchDocumentRetiredHeader + ": " +
+	contracts.DispatchDocumentRetiredValue + " beside the same body, read from its retirement record: no list of its owner's documents names it, " +
+	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
 
 // asOfTypelessVersionAtACut is the published text of versionAtTheCut's refusal.
 const asOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +
@@ -341,9 +364,11 @@ func readNoHistoryNoted(note string) readEntry {
 // /api/v1/whoami does), and asOfNoHistory for every other. A /api/v2 row that answers at a cut says
 // so itself (answersAtACut), with what it answers at a cut in its own words and the elements of its
 // own query it refuses, and routes() refuses a row whose kind differs from what the /api/v1 rows
-// give it (applyAsOfPolicy). It is the zero entry, which classes nothing, where no route file
-// declares name: a routeRow that names a route nobody declares is then a GET with no class, which
-// register refuses (readClassRefusals).
+// give it (applyAsOfPolicy). A /api/v2 read of kind asOfNoHistory refuses a read-only token that
+// carries a cut 403 AS_OF_TOKEN_NOT_SERVED unless it states CallerIntrospection, in which case it
+// answers with no cut (refuseLimitedToken). It is the zero entry, which classes nothing, where no
+// route file declares name: a routeRow that names a route nobody declares is then a GET with no
+// class, which register refuses (readClassRefusals).
 func declaredRead(name string) readEntry {
 	route, declared := declaredRoute(name)
 	if !declared {

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 var _ = declareRoute(routeDecl{
@@ -15,6 +15,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPut, "/projects/{key}/spec-sources/{owner}/{repo}"),
 	WriteClass:  scopeProject,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.SpecSource{}, Request: putSpecSourceInput{},
+		Status: http.StatusOK, Response: specsource.SpecSource{}, Request: putSpecSourceInput{},
 	},
 })

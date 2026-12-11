@@ -25,8 +25,17 @@ var _ = declareRow(func(s *server) routeRow {
 			markWriteText + " Needs the person scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
-			"written. The filter form names no session, so with kind agent it marks the agent replies of every " +
-			"session, as POST /api/v1/me/inbox/read does.",
+			"written. The filter form names no session, so with kind agent it marks agent replies across sessions. " +
+			"Reading a thread or marking it read does not remove it from the Inbox. Dismissal also marks it read, " +
+			"so a dismissed thread counts as unread nowhere. A person's own answer or reply also dismisses the " +
+			"Inbox thread at the write's timestamp, in that same transaction. A later reply from another person " +
+			"or session returns the thread unread. The person's own reply leaves it dismissed. " +
+			"A named thread dismissal uses its non-negative version, not the request time. Another person's or " +
+			"session's write advances that version. A named message dismissal uses newest_reply and unread_replies, " +
+			"the UUIDs the page drew, with an empty unread_replies array allowed. That agent thread has no " +
+			"user_threads version. Its dismissal marks those individual replies read, not the entire session. " +
+			"A restore clears dismissal marks without comparing displayed replies. The filter form reads " +
+			"the rows itself rather than taking displayed-reply checks from the caller.",
 		Handler:  s.patchMarksV2,
 		Resource: "marks", Kind: kindCollection, Key: "{kind}/{id}",
 		Body: requestBody{Kind: bodyJSON, Type: marksPatchV2Input{}},

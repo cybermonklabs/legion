@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -51,7 +51,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"carries taken off each line after the first, as GET /api/v2/issues/{key}/coverage and /checks take it, and "+
 			"any other block is given the tree of its stored text as it stands. A block of a comment, a message or an ask "+
 			"whose closing fence stands four spaces or a tab in is given the tree of its whole stored text, its opening "+
-			"line included, since that fence closes nothing in its text. No ref is 400 INVALID_REFERENCE, as is a "+
+			"line included, since that fence closes nothing in its text. A member naming an interaction, a lens, a "+
+			"risk, a constraint or a lens kind that is not gone is also given name_tree, its name as the tree a reader is "+
+			"shown. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
 			"session or a role), which the grammar reads but the reference graph holds no node for; any other "+
 			"reference that reads but names nothing is answered gone, never refused. Every target is resolved for the "+
@@ -71,7 +73,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "reference-targets", Kind: kindCollection,
 		Query:    referenceTargetsV2Query{},
 		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.ReferenceTarget]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
 		Refusals: listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
 	}
 })

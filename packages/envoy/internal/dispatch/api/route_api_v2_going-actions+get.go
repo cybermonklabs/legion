@@ -21,7 +21,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"/api/v2/asks/{id}/state; an argument that picks between two routes of one action "+
 			"is sent to neither. "+
 			"It leaves them out on purpose: %s. The actions are on one page unless the "+
-			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}. "+
+			"The catalogue reads packages/contracts/src/dispatch-tools.ts. total counts its actions. "+
+			"The server refuses to mount a catalogue naming an unknown route, a non-write route or an unbound path placeholder. "+
+			"It also refuses bindings to nonexistent placeholders or tool arguments, unknown selector arguments, fixed body members that duplicate arguments, and unknown tools. "+
+			"A relation must be a structural edge kind or a block[] attribute. "+
+			"The catalogue test reports writes that no action performs, but uncovered writes do not prevent mounting. "+
+			"The excluded tools' writes and the document header's review route are intentionally absent. "+
+			"An absent action cannot be performed through the catalogue. Model choice quality as the list grows is unmeasured.",
 			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
 		Handler:  s.listGoingActionsV2,
 		Resource: "going-actions", Kind: kindCollection,

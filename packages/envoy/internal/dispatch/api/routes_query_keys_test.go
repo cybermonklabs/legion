@@ -63,6 +63,9 @@ var queryKeysReadThroughAHelper = []string{
 	`artifacts.go: FormValue(field)`,
 	`delivery.go: Get(name)`,
 	`delivery.go: Has(name)`,
+	// The v1 history parser's dynamic bound names are since and until, declared by
+	// myHistoryQuery. V2 history reads only its decoded historyV2Query.
+	`history_filters.go: query[name]`,
 	`server.go: query[field]`,
 	`server.go: query[field]`,
 	`issue_as_of.go: Has(parameter)`,
