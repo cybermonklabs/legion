@@ -434,8 +434,8 @@ instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
 selects every job there.
-A dispatch of any other branch selects what `bazel/affected.sh` reaches from that branch's merge
-base with main, as a merge group does, unless `every-job` is set
+A dispatch of any other branch, for the few results no run of a pull request or of a merge group gives,
+selects what `bazel/affected.sh` reaches from that branch's merge base with main, as a merge group does, unless `every-job` is set
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
@@ -445,8 +445,8 @@ naming the release before that one, and that run selects the two-build job alone
 `schedule` starts one run a day at main's tip that selects every job a merge group can run,
 with no Bazel selection: the audit of Bazel selection
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
-The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`
-and `formal-models-models` inputs belong to a dispatch.
+The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`,
+`formal-models-models` and `round-trips` inputs belong to a dispatch.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -576,6 +576,22 @@ tested, and the push's range, not one diff, is what it must cover.
 
 The `every-job` input (default off) makes a dispatched run select every job whole, as a dispatch
 of `refs/heads/main` or a scheduled run does.
+
+A dispatch of a branch is for a result that no run of the pull request or of the merge group gives:
+
+- A measurement that sets an input only a dispatch takes, such as the `round-trips` choice below, or a full run of a branch to compare against main's.
+
+- A check that a suite still passes on the branch's tree after a change outside that suite's declared reads, which no run of the change selects.
+  The missing read in that suite's Bazel targets is a fix to make in the same change; once a target names the path, the change's own runs select the job.
+
+- A run of the formal models at depth `deep`, started with `formal-models-deep=true`, which selects the `formal-models` job alone among the reached jobs (#a-dispatch-can-run-the-formal-models-at-deep-depth).
+  A pull request and a merge group run that job at depth `ci` only.
+
+- A run of the two-build job alone beside a previous build the dispatch names, started with `two-builds-previous` (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+
+For the first two cases, `gh workflow run ci.yaml --ref <branch> -f every-job=true` sets `every-job`; the scope step refuses it beside `formal-models-deep` or `two-builds-previous`.
+The bypass check's run at main and release_publish's run at a release's tag are dispatches their workflows start.
+A person starts one of them by hand in place of a run its workflow could not give: release_publish's step names the command when its dispatch is refused (.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed), and envoy-go-build's migration-base step says how to dispatch the bypass check's run again when the push's base cannot be fetched.
 
 The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
 It does not select jobs; use `every-job` when the branch's diff reaches no envoy-go target.
