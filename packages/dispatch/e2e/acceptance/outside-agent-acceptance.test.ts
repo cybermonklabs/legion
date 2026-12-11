@@ -414,17 +414,39 @@ while IFS= read -r value; do whole_seconds "$value" 900; done <"$values"
  * starts the Oh My Pi peer with `env -i` in a detached tmux session, which leaves the process tree,
  * so only that token leads the stop to the tmux server and the peer. The row stops peer_start at
  * the `peerStartOnPurpose` bound while it waits for the pane, with the host's tmux on a socket in
- * a directory made where its path fits (`peerBoundDirectory`), and a stand-in omp whose leaf is a
- * `sleep` of a number no other process runs. The stop's failure names each process it found, so
- * the row holds that it found the session: the tmux server and, below it, that leaf. A start that
- * never ran a session, as one on a socket path tmux refuses, lists neither, and fails the row.
- * The row skips where `/proc` is missing, because the stop's failure names each process from it.
- * The stop does not wait for the processes it kills to end, so the row then waits until neither
- * that sleep nor a tmux server on the row's socket is left: a process the stop missed keeps that
- * wait going to its deadline, which ends before the row's guard. Whatever the last look found,
- * the row stops by its pid and by that socket. */
-const skipsBoundStop =
-  skipWithout("bash", "tmux", "sleep", "pgrep") || !existsSync("/proc/self/stat");
+ * a directory made where its path fits (`peerBoundDirectory`), and a stand-in omp that writes its
+ * own pid as its first act and then becomes a `sleep` of a number no other process runs. The stop's
+ * failure names each process it found, so the row holds that it found the session: the tmux
+ * server and, below it, that leaf. A start that never ran a session, as one on a socket path tmux
+ * refuses, lists neither, and fails the row. The row skips where `/proc` is missing, because the
+ * stop's failure names each process from it. The stop does not wait for the processes it kills to
+ * end, so the row then waits until neither that stand-in, read by its pid from `/proc`, nor a tmux
+ * server on the row's socket is left: a process the stop missed keeps that wait going to its
+ * deadline, which ends before the row's guard. Whatever the last look found, the row stops by its
+ * pid and by that socket. */
+const skipsBoundStop = skipWithout("bash", "tmux", "sleep") || !existsSync("/proc/self/stat");
+
+/** The stand-in omp's pid, as a one-element list, while the process that wrote PID_FILE still runs
+ *  as that stand-in: its shell before the `exec`, or the `sleep` of LEAF after it. An empty list
+ *  where it wrote no pid yet, where `/proc` holds no such process, where the process has exited
+ *  and only waits to be reaped (state `Z`), or where another program now holds that pid. */
+function standInLeft(pidFile: string, standIn: string, leaf: string): string[] {
+  const pid = existsSync(pidFile) ? readFileSync(pidFile, "utf8").trim() : "";
+  if (!/^[1-9][0-9]*$/.test(pid)) return [];
+  let stat: string;
+  let cmdline: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+  } catch {
+    return [];
+  }
+  // The state is the first field after the command name, which ends at the last ")".
+  if (stat[stat.lastIndexOf(")") + 2] === "Z") return [];
+  const words = cmdline.split("\0");
+  return words.includes(leaf) || words.includes(standIn) ? [pid] : [];
+}
+
 describe.skipIf(skipsBoundStop)("a leg that its bound stops", () => {
   test(
     "the stop at the bound reaches the detached tmux session that peer_start started with env -i",
@@ -434,12 +456,12 @@ describe.skipIf(skipsBoundStop)("a leg that its bound stops", () => {
         .padStart(6, "0")}8`;
       const sleep = hostTool("sleep") as string;
       const tmux = hostTool("tmux") as string;
-      const pgrep = hostTool("pgrep") as string;
       const bin = textToolPath(scratch);
       const work = peerBoundDirectory();
       const socket = join(work, "peer-tmux.sock");
+      const pidFile = join(work, "omp.pid");
       script(join(bin, "tmux"), `#!/bin/sh\nexec '${tmux}' "$@"\n`);
-      script(join(bin, "omp"), `#!/bin/sh\nexec '${sleep}' ${leaf}\n`);
+      script(join(bin, "omp"), `#!/bin/sh\necho $$ >'${pidFile}'\nexec '${sleep}' ${leaf}\n`);
       const failure = await runBounded({
         argv: [
           "bash",
@@ -471,10 +493,7 @@ peer_start
       let left: { peer: string[]; server: boolean } = { peer: [], server: false };
       const look = () => {
         left = {
-          peer: Bun.spawnSync([pgrep, "-f", `^${sleep} ${leaf}$`])
-            .stdout.toString()
-            .split("\n")
-            .filter((pid) => pid !== ""),
+          peer: standInLeft(pidFile, join(bin, "omp"), leaf),
           server:
             Bun.spawnSync([tmux, "-S", socket, "list-sessions"], {
               stderr: "ignore",
