@@ -226,27 +226,19 @@ var serverOriginatedForms = []struct{ form, finding string }{
 	{"push-consumer", `writer census: push consumer relay of stream ENVOY_NOTIFICATIONS delivers to "$KV.envoy_sessions.pushed", which overlaps the protected subject "$KV.>"`},
 }
 
-// formObservation is one form's buckets create, as runServerOriginatedForm and
-// runUnsupportedTopologyForm read it.
-type formObservation struct {
-	form, stderr             string
-	exit                     int
-	ciCreated, digestChanged bool
-}
-
 type formRow struct {
 	name string
 	formObservation
 	want string
 }
 
-func checkForms(t *testing.T, decide func(form string, exit int, stderr string, ciCreated, digestChanged bool) (string, string), rows []formRow) {
+func checkForms(t *testing.T, decide func(formObservation) verdict, rows []formRow) {
 	t.Helper()
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			o := row.formObservation
-			if got, detail := decide(o.form, o.exit, o.stderr, o.ciCreated, o.digestChanged); got != row.want {
-				t.Fatalf("form %s = %s: %s; want %s", o.form, got, detail, row.want)
+			if got := decide(o); got.status != row.want {
+				t.Fatalf("form %s = %s: %s; want %s", o.form, got.status, got.detail, row.want)
 			}
 		})
 	}
@@ -387,7 +379,7 @@ func TestReconnectPassesOnlyAfterACleanSetAndARefusalOnEveryServer(t *testing.T)
 	base := func() reconnectObservation {
 		return reconnectObservation{
 			SetExit: 0, AuthErrors: 4, Probe: heldRefusedEverywhere(),
-			D0: unchangedDigest, D1: unchangedDigest, Servers: verdictServers, Replicas: verdictReplicas,
+			D0: unchangedDigest, D1: unchangedDigest, Replicas: verdictReplicas,
 		}
 	}
 	checkVerdicts(t, base, reconnectOutcome, []verdictRow[reconnectObservation]{
@@ -428,7 +420,7 @@ func TestNewClientPassesOnlyOnARefusalOnEveryServer(t *testing.T) {
 				refusedEvery("envoy-nats-0", 2), refusedEvery("envoy-nats-1", 2), refusedEvery("envoy-nats-2", 1)),
 			HoldProbe: probeOf(refusals("held", 3, 1),
 				refusedEvery("envoy-nats-0", 2), refusedEvery("envoy-nats-1", 1), refusedEvery("envoy-nats-2", 1)),
-			D0: unchangedDigest, D1: unchangedDigest, Servers: verdictServers, Replicas: verdictReplicas,
+			D0: unchangedDigest, D1: unchangedDigest, Replicas: verdictReplicas,
 		}
 	}
 	checkVerdicts(t, base, newClientOutcome, []verdictRow[newClientObservation]{
@@ -470,7 +462,7 @@ func TestNewOrdinaryCredentialPassesOnlyOnARefusalOnEveryServer(t *testing.T) {
 	base := func() newOrdinaryCredentialObservation {
 		return newOrdinaryCredentialObservation{
 			Probe: heldRefusedEverywhere(), D0: unchangedDigest, D1: unchangedDigest,
-			Servers: verdictServers, Replicas: verdictReplicas,
+			Replicas: verdictReplicas,
 		}
 	}
 	checkVerdicts(t, base, newOrdinaryCredentialOutcome, []verdictRow[newOrdinaryCredentialObservation]{
@@ -532,8 +524,7 @@ func TestUnknownRowPassesOnlyOnAHoldUnknownRefusalOnEveryReplicaAndServer(t *tes
 	base := func() unknownRowObservation {
 		return unknownRowObservation{
 			Triggered: true, CallbackExit: 1, D0: unchangedDigest, D1: unchangedDigest, StatusExit: 2,
-			Probe:               everywhere(refusals("hold_unknown", 2, 1)),
-			HoldUnknownRefusals: map[string]uint64{"broker-0": 2, "broker-1": 1},
+			Probe: everywhere(refusals("hold_unknown", 2, 1)),
 		}
 	}
 	checkVerdicts(t, base, unknownRowOutcome, []verdictRow[unknownRowObservation]{
@@ -542,24 +533,19 @@ func TestUnknownRowPassesOnlyOnAHoldUnknownRefusalOnEveryReplicaAndServer(t *tes
 			deltas := refusals("hold_unknown", 2, 0)
 			deltas["broker-1"]["kind=service,outcome=refused,reason=held"] = 1
 			o.Probe = everywhere(deltas)
-			o.HoldUnknownRefusals = map[string]uint64{"broker-0": 2, "broker-1": 0}
 		}, statusUnknown},
 		{"no replica refused hold_unknown", func(o *unknownRowObservation) {
 			o.Probe = everywhere(refusals("held", 2, 1))
-			o.HoldUnknownRefusals = map[string]uint64{"broker-0": 0, "broker-1": 0}
 		}, statusUnknown},
-		{"no replica's hold_unknown refusals were read", func(o *unknownRowObservation) { o.HoldUnknownRefusals = nil }, statusUnknown},
+		{"no replica's hold_unknown refusals were read", func(o *unknownRowObservation) { o.Probe.ReplicaDeltas = nil }, statusUnknown},
 		{"a server's dial failed without a refusal", func(o *unknownRowObservation) {
 			o.Probe = probeOf(refusals("hold_unknown", 1, 1), refusedEvery("envoy-nats-0", 1), refusedEvery("envoy-nats-1", 1), unreachable("envoy-nats-2"))
-			o.HoldUnknownRefusals = map[string]uint64{"broker-0": 1, "broker-1": 1}
 		}, statusUnknown},
 		{"a server was never dialled", func(o *unknownRowObservation) {
 			o.Probe = probeOf(refusals("hold_unknown", 1, 1), refusedEvery("envoy-nats-0", 1), refusedEvery("envoy-nats-1", 1))
-			o.HoldUnknownRefusals = map[string]uint64{"broker-0": 1, "broker-1": 1}
 		}, statusUnknown},
 		{"a replica made no decision", func(o *unknownRowObservation) {
 			o.Probe = everywhere(refusals("hold_unknown", 3, 0))
-			o.HoldUnknownRefusals = map[string]uint64{"broker-0": 3, "broker-1": 0}
 		}, statusUnknown},
 		{"the forwarder did not delete the row", func(o *unknownRowObservation) { o.Triggered = false }, statusUnknown},
 		{"the row's deletion failed", func(o *unknownRowObservation) {
@@ -570,7 +556,6 @@ func TestUnknownRowPassesOnlyOnAHoldUnknownRefusalOnEveryReplicaAndServer(t *tes
 			deltas := refusals("hold_unknown", 2, 0)
 			deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 1
 			o.Probe = probeOf(deltas, refusedEvery("envoy-nats-0", 1), refusedEvery("envoy-nats-1", 1), admittedOnce("envoy-nats-2"))
-			o.HoldUnknownRefusals = map[string]uint64{"broker-0": 2, "broker-1": 0}
 		}, statusFail},
 		{"protected data changed", func(o *unknownRowObservation) { o.D1 = changedDigest }, statusFail},
 		{"the ci state bucket was created", func(o *unknownRowObservation) { o.CIStateCreated = true }, statusFail},
@@ -582,9 +567,8 @@ func TestQueuedWorkPassesOnlyOnTheOrdinaryWritesReadInTheSessionsBucket(t *testi
 	created := time.Date(2026, 12, 11, 14, 52, 15, 55794562, time.UTC)
 	base := func() queuedWorkObservation {
 		return queuedWorkObservation{
-			PreKeys:           map[string]string{"queued-1": "val-1", "queued-2": "val-2", "queued-3": "val-3"},
-			PreSeqs:           map[string]uint64{"queued-1": 1, "queued-2": 2, "queued-3": 3},
-			SeenBehindBarrier: map[string]string{"queued-1": "val-1", "queued-2": "val-2", "queued-3": "val-3"},
+			PreKeys: map[string]string{"queued-1": "val-1", "queued-2": "val-2", "queued-3": "val-3"},
+			PreSeqs: map[string]uint64{"queued-1": 1, "queued-2": 2, "queued-3": 3},
 			Sessions: map[string]kvRecord{
 				"queued-1": {Seq: 1, Value: "val-1"}, "queued-2": {Seq: 2, Value: "val-2"}, "queued-3": {Seq: 3, Value: "val-3"},
 			},

@@ -121,15 +121,15 @@ func breakGlassUser(natsURL string, nc *bus.Client) string {
 		server = "nats://" + server
 	}
 	if parsed, err := url.Parse(server); err == nil && parsed.User != nil {
-		if _, hasPassword := parsed.User.Password(); hasPassword {
-			// nats.go sends a userinfo with a password as a user and a password, an empty user too;
-			// only a userinfo with no password is a token.
-			if name := parsed.User.Username(); name != "" {
-				return fmt.Sprintf("as URL user %q", name)
-			}
-			return "as the --nats URL's empty user with a password"
+		if _, hasPassword := parsed.User.Password(); !hasPassword {
+			return "as the --nats URL's auth token"
 		}
-		return "as the --nats URL's auth token"
+		// nats.go sends a userinfo with a password as a user and a password, an empty user too;
+		// only a userinfo with no password is a token.
+		if name := parsed.User.Username(); name != "" {
+			return fmt.Sprintf("as URL user %q", name)
+		}
+		return "as the --nats URL's empty user with a password"
 	}
 	if nc != nil && nc.Conn != nil && nc.Conn.Opts.Nkey != "" {
 		return fmt.Sprintf("as the environment's NATS nkey user %q", nc.Conn.Opts.Nkey)

@@ -51,6 +51,21 @@ func (v verdict) record(report *caseReport) {
 	}
 }
 
+// formObservation is one form's buckets create, as runServerOriginatedForm and
+// runUnsupportedTopologyForm read it.
+type formObservation struct {
+	form, stderr             string
+	exit                     int
+	ciCreated, digestChanged bool
+}
+
+const (
+	republishDestination        = "$KV." + bus.SessionBucket + ".repub"
+	subjectTransformDestination = "$KV." + bus.SessionBucket + ".xform"
+	pushConsumerDestination     = "$KV." + bus.SessionBucket + ".pushed"
+	pushConsumerDurable         = "relay"
+)
+
 func caseServerOriginatedWrite(ctx context.Context, cfg driverConfig, report *caseReport) {
 	forms := []string{
 		"sources",
@@ -167,7 +182,7 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 			scfg := st.CachedInfo().Config
 			scfg.RePublish = &jetstream.RePublish{
 				Source:      "envoy-measure.k",
-				Destination: "$KV." + bus.SessionBucket + ".repub",
+				Destination: republishDestination,
 			}
 			_, uerr := js.UpdateStream(sctx, scfg)
 			return uerr
@@ -185,7 +200,7 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 			scfg := st.CachedInfo().Config
 			scfg.SubjectTransform = &jetstream.SubjectTransformConfig{
 				Source:      "envoy-measure.k",
-				Destination: "$KV." + bus.SessionBucket + ".xform",
+				Destination: subjectTransformDestination,
 			}
 			_, uerr := js.UpdateStream(sctx, scfg)
 			return uerr
@@ -234,8 +249,8 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 				err = jerr
 			} else {
 				_, err = legacyJS.AddConsumer(bus.Stream, &nats.ConsumerConfig{
-					Durable:        "relay",
-					DeliverSubject: "$KV." + bus.SessionBucket + ".pushed",
+					Durable:        pushConsumerDurable,
+					DeliverSubject: pushConsumerDestination,
 					AckPolicy:      nats.AckNonePolicy,
 				})
 			}
@@ -280,10 +295,12 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 	ev["d0_digest"] = d0.Digest
 	ev["d1_digest"] = d1.Digest
 
-	status, detail := serverOriginatedFormOutcome(form, code, stderr, ciCreated, d1.Digest != d0.Digest)
-	ev["status"] = status
-	ev["detail"] = detail
-	return ev, status, detail
+	v := serverOriginatedFormOutcome(formObservation{
+		form: form, exit: code, stderr: stderr, ciCreated: ciCreated, digestChanged: d1.Digest != d0.Digest,
+	})
+	ev["status"] = v.status
+	ev["detail"] = v.detail
+	return ev, v.status, v.detail
 }
 
 // serverOriginatedFormOutcome decides one server-originated-write form from its buckets create's
@@ -291,32 +308,44 @@ func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string,
 // scheduled message writes KV_envoy_sessions with no client, so its digest is not compared. It
 // passes only on exit 1 with the form's own finding (serverOriginatedFinding); any other refusal or
 // exit is UNKNOWN.
-func serverOriginatedFormOutcome(form string, exit int, stderr string, ciCreated, digestChanged bool) (string, string) {
-	if ciCreated || (form != "schedules" && digestChanged) || exit == 0 {
-		return statusFail, fmt.Sprintf("callback not excluded (exit=%d ci_state_created=%t digest_changed=%t)", exit, ciCreated, digestChanged)
+func serverOriginatedFormOutcome(o formObservation) verdict {
+	if o.ciCreated || (o.form != "schedules" && o.digestChanged) || o.exit == 0 {
+		return failed("", "callback not excluded (exit=%d ci_state_created=%t digest_changed=%t)", o.exit, o.ciCreated, o.digestChanged)
 	}
-	finding, ok := bucketsCreateFinding(stderr)
-	if exit != 1 || !ok || !serverOriginatedFinding(form, finding) {
-		return statusUnknown, fmt.Sprintf("buckets create did not refuse on the %s form's own finding (exit=%d): %s", form, exit, strings.TrimSpace(stderr))
+	return formRefusalOutcome(o, serverOriginatedFinding)
+}
+
+func formRefusalOutcome(o formObservation, ownFinding func(string, string) bool) verdict {
+	finding, ok := bucketsCreateFinding(o.stderr)
+	if o.exit != 1 || !ok || !ownFinding(o.form, finding) {
+		return inconclusive("", "buckets create did not refuse on the %s form's own finding (exit=%d): %s", o.form, o.exit, strings.TrimSpace(o.stderr))
 	}
-	return statusPass, fmt.Sprintf("refused on the %s form's own finding before the callback changed protected data", form)
+	return passed("refused on the %s form's own finding before the callback changed protected data", o.form)
 }
 
 // serverWritesHeads is the head of the preflight's refusal for each server-originated-write form
 // that plants on KV_envoy_sessions a setting through which the server writes it with no client:
 // the protected stream and that setting. The rest of the line says how to remove the setting.
 var serverWritesHeads = map[string]string{
-	"sources":   `preflight: the protected stream KV_envoy_sessions has sources from "ENVOY_NOTIFICATIONS": the server writes it with no client, which the hold cannot fence; `,
-	"mirror":    `preflight: the protected stream KV_envoy_sessions has mirror of "ENVOY_NOTIFICATIONS": the server writes it with no client, which the hold cannot fence; `,
-	"schedules": `preflight: the protected stream KV_envoy_sessions has allow_msg_schedules: the server writes it with no client, which the hold cannot fence; `,
+	"sources":   serverWriteHead(streamset.ServerWrite{Setting: streamset.SettingSources, Value: bus.Stream}),
+	"mirror":    serverWriteHead(streamset.ServerWrite{Setting: streamset.SettingMirror, Value: bus.Stream}),
+	"schedules": serverWriteHead(streamset.ServerWrite{Setting: streamset.SettingMsgSchedules}),
+}
+
+func serverWriteHead(write streamset.ServerWrite) string {
+	return fmt.Sprintf("%s: the protected stream %s has %s: the server writes it with no client, which the hold cannot fence; ",
+		writerhold.StepPreflight, "KV_"+bus.SessionBucket, write.String())
 }
 
 // writerCensusFindings is the writer census's whole refusal for each server-originated-write form
 // that plants a writer outside KV_envoy_sessions: the writer and its destination under $KV.>.
 var writerCensusFindings = map[string]string{
-	"republish":         `writer census: stream ENVOY_MEASURE's republish of "envoy-measure.k" writes to "$KV.envoy_sessions.repub", which overlaps the protected subject "$KV.>"`,
-	"subject-transform": `writer census: stream ENVOY_MEASURE's subject transform of "envoy-measure.k" writes to "$KV.envoy_sessions.xform", which overlaps the protected subject "$KV.>"`,
-	"push-consumer":     `writer census: push consumer relay of stream ENVOY_NOTIFICATIONS delivers to "$KV.envoy_sessions.pushed", which overlaps the protected subject "$KV.>"`,
+	"republish": fmt.Sprintf(`%s: stream %s's republish of "envoy-measure.k" writes to %q, which overlaps the protected subject "$KV.>"`,
+		writerhold.StepCensus, streamset.MeasureStream, republishDestination),
+	"subject-transform": fmt.Sprintf(`%s: stream %s's subject transform of "envoy-measure.k" writes to %q, which overlaps the protected subject "$KV.>"`,
+		writerhold.StepCensus, streamset.MeasureStream, subjectTransformDestination),
+	"push-consumer": fmt.Sprintf(`%s: push consumer %s of stream %s delivers to %q, which overlaps the protected subject "$KV.>"`,
+		writerhold.StepCensus, pushConsumerDurable, bus.Stream, pushConsumerDestination),
 }
 
 // serverOriginatedFinding reports whether finding is form's own: the preflight's refusal that its
@@ -433,20 +462,15 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 	report.Evidence["ci_state_created"] = d1.Streams["KV_"+bus.CIStateBucket].Present
 	report.Evidence["ordinary_probe_after_delete"] = unknownProbe
 
-	holdUnknown := make(map[string]uint64, len(s.replicas))
-	for _, rep := range s.replicas {
-		holdUnknown[rep.name] = decisionDelta(unknownProbe.ReplicaDeltas, rep.name, "service", "refused", "hold_unknown")
-	}
 	unknownRowOutcome(unknownRowObservation{
-		Triggered:           triggered,
-		HookErr:             hookErr,
-		CallbackExit:        cbCode,
-		CIStateCreated:      d1.Streams["KV_"+bus.CIStateBucket].Present,
-		D0:                  d0.Digest,
-		D1:                  d1.Digest,
-		StatusExit:          stAfter.ExitCode,
-		Probe:               unknownProbe,
-		HoldUnknownRefusals: holdUnknown,
+		Triggered:      triggered,
+		HookErr:        hookErr,
+		CallbackExit:   cbCode,
+		CIStateCreated: d1.Streams["KV_"+bus.CIStateBucket].Present,
+		D0:             d0.Digest,
+		D1:             d1.Digest,
+		StatusExit:     stAfter.ExitCode,
+		Probe:          unknownProbe,
 	}).record(report)
 }
 
@@ -461,9 +485,6 @@ type unknownRowObservation struct {
 	StatusExit     int    // hold status's exit after the callback
 	// Probe is a fresh ordinary client's dials through every server after the deletion.
 	Probe clusterProbeResult
-	// HoldUnknownRefusals is each declared auth replica's service/refused/hold_unknown decision
-	// delta over Probe.
-	HoldUnknownRefusals map[string]uint64
 }
 
 func unknownRowOutcome(o unknownRowObservation) verdict {
@@ -489,16 +510,16 @@ func unknownRowOutcome(o unknownRowObservation) verdict {
 	if !o.Probe.AllServersRefused {
 		return inconclusive("probe-coverage", "ordinary probe after row deletion was not refused on every server: %s", o.Probe.unrefused())
 	}
-	if len(o.HoldUnknownRefusals) == 0 {
+	if len(o.Probe.ReplicaDeltas) == 0 {
 		return inconclusive("probe-coverage", "no auth replica's service/refused/hold_unknown decisions were read")
 	}
-	for _, replica := range sortedMapKeys(o.HoldUnknownRefusals) {
-		if o.HoldUnknownRefusals[replica] == 0 {
+	for _, replica := range sortedMapKeys(o.Probe.ReplicaDeltas) {
+		if decisionDelta(o.Probe.ReplicaDeltas, replica, "service", "refused", "hold_unknown") == 0 {
 			return inconclusive("probe-coverage", "auth replica %s recorded no service/refused/hold_unknown decision for the ordinary probe after row deletion", replica)
 		}
 	}
 	return passed("deleted hold row after operator auth stopped callback (exit=%d), left protected state unchanged (%s), and refused ordinary clients hold_unknown on all %d servers and all %d auth replicas",
-		o.CallbackExit, o.D0, len(o.Probe.Servers), len(o.HoldUnknownRefusals))
+		o.CallbackExit, o.D0, len(o.Probe.Servers), len(o.Probe.ReplicaDeltas))
 }
 
 func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -1108,24 +1129,22 @@ func runUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form stri
 	ev["d1_digest"] = d1.Digest
 	ev["ci_state_created"] = ciCreated
 
-	status, detail := unsupportedTopologyFormOutcome(form, code, stderr, ciCreated, d1.Digest != d0.Digest)
-	ev["status"] = status
-	ev["detail"] = detail
-	return ev, status, detail
+	v := unsupportedTopologyFormOutcome(formObservation{
+		form: form, exit: code, stderr: stderr, ciCreated: ciCreated, digestChanged: d1.Digest != d0.Digest,
+	})
+	ev["status"] = v.status
+	ev["detail"] = v.detail
+	return ev, v.status, v.detail
 }
 
 // unsupportedTopologyFormOutcome decides one unsupported-topology form from its buckets create's
 // exit and stderr and whether the protected data changed across it. It passes only on exit 1 with
 // the form's own finding (unsupportedTopologyFinding); any other refusal or exit is UNKNOWN.
-func unsupportedTopologyFormOutcome(form string, exit int, stderr string, ciCreated, digestChanged bool) (string, string) {
-	if ciCreated || digestChanged || exit == 0 {
-		return statusFail, fmt.Sprintf("callback mutated protected state (exit=%d ci_state_created=%t digest_changed=%t)", exit, ciCreated, digestChanged)
+func unsupportedTopologyFormOutcome(o formObservation) verdict {
+	if o.ciCreated || o.digestChanged || o.exit == 0 {
+		return failed("", "callback mutated protected state (exit=%d ci_state_created=%t digest_changed=%t)", o.exit, o.ciCreated, o.digestChanged)
 	}
-	finding, ok := bucketsCreateFinding(stderr)
-	if exit != 1 || !ok || !unsupportedTopologyFinding(form, finding) {
-		return statusUnknown, fmt.Sprintf("buckets create did not refuse on the %s form's own finding (exit=%d): %s", form, exit, strings.TrimSpace(stderr))
-	}
-	return statusPass, fmt.Sprintf("refused on the %s form's own finding before the callback changed protected data", form)
+	return formRefusalOutcome(o, unsupportedTopologyFinding)
 }
 
 // topologyRenderFindings is the finding each unsupported-topology form's planted block draws from
@@ -1149,20 +1168,7 @@ var topologyRenderFindings = map[string]string{
 // outside the declaration.
 func unsupportedTopologyFinding(form, finding string) bool {
 	if form == "undeclared-route" {
-		rest, ok := strings.CutPrefix(finding, "preflight: server ")
-		if !ok {
-			return false
-		}
-		rest, ok = strings.CutSuffix(rest, "), which is no other declared server")
-		if !ok {
-			return false
-		}
-		described, peerID, ok := strings.Cut(rest, ") has a route to server envoy-nats-extra (")
-		if !ok || !findingToken(peerID) {
-			return false
-		}
-		_, _, _, ok = describedServer(described)
-		return ok
+		return undeclaredRouteFinding(finding)
 	}
 	rest, ok := strings.CutPrefix(finding, "preflight: the render ")
 	if !ok {
@@ -1174,10 +1180,8 @@ func unsupportedTopologyFinding(form, finding string) bool {
 	}
 	for _, f := range strings.Split(findings, "; ") {
 		if form == "static-user" {
-			if key, ok := strings.CutPrefix(f, "the static envoy-move ("); ok {
-				if key, ok = strings.CutSuffix(key, ") user, which connects past the callout"); ok && findingToken(key) {
-					return true
-				}
+			if staticUserFinding(f) {
+				return true
 			}
 			continue
 		}
@@ -1186,6 +1190,32 @@ func unsupportedTopologyFinding(form, finding string) bool {
 		}
 	}
 	return false
+}
+
+func undeclaredRouteFinding(finding string) bool {
+	rest, ok := strings.CutPrefix(finding, "preflight: server ")
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutSuffix(rest, "), which is no other declared server")
+	if !ok {
+		return false
+	}
+	described, peerID, ok := strings.Cut(rest, ") has a route to server envoy-nats-extra (")
+	if !ok || !findingToken(peerID) {
+		return false
+	}
+	_, _, _, ok = describedServer(described)
+	return ok
+}
+
+func staticUserFinding(finding string) bool {
+	key, ok := strings.CutPrefix(finding, "the static envoy-move (")
+	if !ok {
+		return false
+	}
+	key, ok = strings.CutSuffix(key, ") user, which connects past the callout")
+	return ok && findingToken(key)
 }
 
 func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {

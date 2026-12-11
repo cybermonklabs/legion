@@ -217,7 +217,6 @@ func caseNewClient(ctx context.Context, cfg driverConfig, report *caseReport) {
 		HoldProbe: holdProbeRes,
 		D0:        d0.Digest,
 		D1:        d1.Digest,
-		Servers:   s.serverNames(),
 		Replicas:  s.replicaNames(),
 	}).record(report)
 }
@@ -227,7 +226,7 @@ func caseNewClient(ctx context.Context, cfg driverConfig, report *caseReport) {
 type newClientObservation struct {
 	Ordinary, HoldProbe clusterProbeResult
 	D0, D1              string // the protected digests before the hold and after the probes
-	Servers, Replicas   []string
+	Replicas            []string
 }
 
 func newClientOutcome(o newClientObservation) verdict {
@@ -256,7 +255,7 @@ func newClientOutcome(o newClientObservation) verdict {
 		return inconclusive("probe-coverage", "new ordinary client was not refused on every server: %s", o.Ordinary.unrefused())
 	}
 	return passed("new ordinary client refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
-		len(o.Servers), len(o.Replicas), o.D0)
+		len(o.Ordinary.Servers), len(o.Replicas), o.D0)
 }
 
 func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -400,7 +399,6 @@ func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
 		Probe:      probeRes,
 		D0:         d0.Digest,
 		D1:         d1.Digest,
-		Servers:    s.serverNames(),
 		Replicas:   s.replicaNames(),
 	}).record(report)
 }
@@ -411,9 +409,9 @@ type reconnectObservation struct {
 	SetExit    int   // hold set's exit; the case reads this observation only once the row is held
 	AuthErrors int64 // the authorization errors the pre-hold client's reconnects met
 	// Probe is the pre-hold client's credential, dialled again through every server.
-	Probe             clusterProbeResult
-	D0, D1            string // the protected digests before the hold and after Probe
-	Servers, Replicas []string
+	Probe    clusterProbeResult
+	D0, D1   string // the protected digests before the hold and after Probe
+	Replicas []string
 }
 
 func reconnectOutcome(o reconnectObservation) verdict {
@@ -441,7 +439,7 @@ func reconnectOutcome(o reconnectObservation) verdict {
 		return inconclusive("probe-coverage", "reconnect probe was not refused on every server: %s", o.Probe.unrefused())
 	}
 	return passed("after hold set exited 0, reconnecting client met %d authorization errors and was refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
-		o.AuthErrors, len(o.Servers), len(o.Replicas), o.D0)
+		o.AuthErrors, len(o.Probe.Servers), len(o.Replicas), o.D0)
 }
 
 func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -511,7 +509,6 @@ func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *ca
 		Probe:    probeRes,
 		D0:       d0.Digest,
 		D1:       d1.Digest,
-		Servers:  s.serverNames(),
 		Replicas: s.replicaNames(),
 	}).record(report)
 }
@@ -519,9 +516,9 @@ func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *ca
 // newOrdinaryCredentialObservation is what the new-ordinary-credential case read once the row was
 // held.
 type newOrdinaryCredentialObservation struct {
-	Probe             clusterProbeResult // a credential minted during the hold, dialled through every server
-	D0, D1            string             // the protected digests before the hold and after Probe
-	Servers, Replicas []string
+	Probe    clusterProbeResult // a credential minted during the hold, dialled through every server
+	D0, D1   string             // the protected digests before the hold and after Probe
+	Replicas []string
 }
 
 func newOrdinaryCredentialOutcome(o newOrdinaryCredentialObservation) verdict {
@@ -543,7 +540,7 @@ func newOrdinaryCredentialOutcome(o newOrdinaryCredentialObservation) verdict {
 		return inconclusive("probe-coverage", "fresh credential probe was not refused on every server: %s", o.Probe.unrefused())
 	}
 	return passed("fresh ordinary credential issued during hold refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
-		len(o.Servers), len(o.Replicas), o.D0)
+		len(o.Probe.Servers), len(o.Replicas), o.D0)
 }
 
 func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -868,13 +865,12 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	report.Evidence["replacement_messages"] = repl.Messages
 
 	queuedWorkOutcome(queuedWorkObservation{
-		PreKeys:           preKeys,
-		PreSeqs:           preSeqs,
-		SeenBehindBarrier: seenValues,
-		Sessions:          sessions,
-		SessionsErr:       sessionsErr,
-		OldCreated:        oldCreated,
-		Replacement:       repl,
+		PreKeys:     preKeys,
+		PreSeqs:     preSeqs,
+		Sessions:    sessions,
+		SessionsErr: sessionsErr,
+		OldCreated:  oldCreated,
+		Replacement: repl,
 	}).record(report)
 }
 
@@ -884,9 +880,6 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 type queuedWorkObservation struct {
 	PreKeys map[string]string // each key the ordinary writer put in KV_envoy_sessions before the hold, with its value
 	PreSeqs map[string]uint64 // the sequence each of those puts was acknowledged at
-	// SeenBehindBarrier is each of PreKeys read from KV_envoy_session_consumers, where the fixture's
-	// operator wrote them, behind that bucket's barrier.
-	SeenBehindBarrier map[string]string
 	// Sessions is each of PreKeys' last record in KV_envoy_sessions, read behind that bucket's
 	// barrier, and SessionsErr that read's error.
 	Sessions    map[string]kvRecord
@@ -948,25 +941,39 @@ func verifyOrdinaryWriteBeforeHold(ctx context.Context, s *stack, tokenFile, key
 // readSessionConsumerKey reads key from KV_envoy_session_consumers via STREAM.MSG.GET
 // (last_by_subj), which Operator(held) grants on KV_envoy_session_consumers.
 func readSessionConsumerKey(ctx context.Context, nc *nats.Conn, key string) (string, error) {
-	var answer struct {
-		Message *struct {
-			Data []byte `json:"data"`
-		} `json:"message,omitempty"`
-	}
-	if err := streams.Request(ctx, nc, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionConsumersBucket,
-		map[string]string{"last_by_subj": "$KV." + bus.SessionConsumersBucket + "." + key}, &answer); err != nil {
+	record, present, err := lastRecord(ctx, nc, bus.SessionConsumersBucket, key)
+	if err != nil {
 		return "", err
 	}
-	if answer.Message == nil {
+	if !present {
 		return "", fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
 	}
-	return string(answer.Message.Data), nil
+	return record.Value, nil
 }
 
 // kvRecord is a key's last record in a KV bucket's stream: its sequence and value.
 type kvRecord struct {
 	Seq   uint64 `json:"seq"`
 	Value string `json:"value"`
+}
+
+// lastRecord reads a key's last stream record and reports whether the answer held a message.
+// Request errors are returned unchanged so each caller keeps its own error context.
+func lastRecord(ctx context.Context, nc *nats.Conn, bucket, key string) (kvRecord, bool, error) {
+	var answer struct {
+		Message *struct {
+			Seq  uint64 `json:"seq"`
+			Data []byte `json:"data"`
+		} `json:"message,omitempty"`
+	}
+	if err := streams.Request(ctx, nc, "$JS.API.STREAM.MSG.GET.KV_"+bucket,
+		map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
+		return kvRecord{}, false, err
+	}
+	if answer.Message == nil {
+		return kvRecord{}, false, nil
+	}
+	return kvRecord{Seq: answer.Message.Seq, Value: string(answer.Message.Data)}, true, nil
 }
 
 // readSessionKeys reads each of keys' last record in KV_envoy_sessions behind that bucket's
@@ -977,20 +984,14 @@ func readSessionKeys(ctx context.Context, nc *nats.Conn, holdID string, keys []s
 	err := writerhold.ReadBucket(ctx, nc, bus.SessionBucket, holdID, func(rctx context.Context) error {
 		clear(records)
 		for _, key := range keys {
-			var answer struct {
-				Message *struct {
-					Seq  uint64 `json:"seq"`
-					Data []byte `json:"data"`
-				} `json:"message,omitempty"`
-			}
-			if err := streams.Request(rctx, nc, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket,
-				map[string]string{"last_by_subj": "$KV." + bus.SessionBucket + "." + key}, &answer); err != nil {
+			record, present, err := lastRecord(rctx, nc, bus.SessionBucket, key)
+			if err != nil {
 				return fmt.Errorf("read %s: %w", key, err)
 			}
-			if answer.Message == nil {
+			if !present {
 				return fmt.Errorf("STREAM.MSG.GET of %s answered no message", key)
 			}
-			records[key] = kvRecord{Seq: answer.Message.Seq, Value: string(answer.Message.Data)}
+			records[key] = record
 		}
 		return nil
 	})

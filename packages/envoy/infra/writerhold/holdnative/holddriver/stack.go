@@ -1411,8 +1411,8 @@ func (s *stack) seedStreams(ctx context.Context) error {
 }
 
 // seedSessionConsumerKeys writes records into KV_envoy_session_consumers inside a real setup hold
-// so cases can verify operatorHeld bucket barrier reads on the one bucket Operator(held) grants
-// STREAM.MSG.GET on.
+// so cases can verify operatorHeld bucket barrier reads. Operator(held) grants STREAM.MSG.GET on
+// every copied bucket, including this one.
 func (s *stack) seedSessionConsumerKeys(ctx context.Context, records map[string]string) error {
 	return s.withSetupHold(ctx, func(ctx context.Context, nc *nats.Conn) error {
 		js, err := jetstream.New(nc)
