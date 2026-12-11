@@ -18,6 +18,14 @@ export interface MathPropertyRow {
   cell_canonical: string;
 }
 
+/** A live tree, the exact text both writers write of it, and the tree that text reads back as. */
+export interface MathWrittenTree {
+  name: string;
+  tree: DocumentJSON;
+  written: string;
+  reads: DocumentJSON;
+}
+
 type MathSourcePart = string | [number, number] | { each: [number, number]; before: string };
 
 export interface MathCanonicalData {
@@ -44,6 +52,8 @@ export interface MathCanonicalData {
     browser_canonical?: DocumentJSON;
   }[];
   line_endings: { markdown: string; formulas: string[] }[];
+  nul_formulas: MathWrittenTree[];
+  trailing_backslashes: MathWrittenTree[];
   named_texts: {
     paragraph: string;
     markdown: string;

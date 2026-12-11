@@ -7,6 +7,7 @@ import { canonicalInlineSource, inlineFormulaMarkdown, readsBackAsItself } from 
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, growthStep, parsedWithinCostBounds } from "./cpu-time";
 import {
+  type MathWrittenTree,
   mathCanonicalData,
   mathLargeCanonicalRows,
   mathPropertyRows,
@@ -347,6 +348,49 @@ test("inline dollar tries and their writing read as Pandoc reads them", async ()
   }
 });
 
+/**
+ * Holds the creating engine to one of Go's shared written trees: it writes the live tree as exactly
+ * the text Go writes, which reads back as the row's tree read, and a second save of that tree
+ * writes the same text.
+ */
+function expectWrittenTreeReadsBack(engine: HeadlessProofEditor, row: MathWrittenTree): void {
+  const { name, tree, written, reads } = row;
+  const want = withoutIds(documentFromJSON(engine.schema, reads).toJSON());
+  let current = documentFromJSON(engine.schema, tree);
+  for (const save of [1, 2]) {
+    const actual = engine.serializeMarkdown(current);
+    expect([name, save, actual]).toEqual([name, save, written]);
+    current = engine.parseMarkdown(actual);
+    expect([name, save, withoutIds(current.toJSON())]).toEqual([name, save, want]);
+  }
+}
+
+// Go's shared formulas holding U+0000, an inline and a display one: the creating engine reads the
+// character as U+FFFD, as CommonMark reads it, both in the text that holds U+0000 and in Go's
+// writing, and writes the live source with U+FFFD in that place, as Go writes it, its one change.
+// That writing reads back as the source with U+FFFD there, and a second save writes the same bytes.
+test("a formula's U+0000 is read and written as U+FFFD, as Go reads and writes it", async () => {
+  const engine = await creatingEngine();
+  expect(mathCanonicalData.nul_formulas.length).toBeGreaterThan(0);
+  for (const row of mathCanonicalData.nul_formulas) {
+    const want = withoutIds(documentFromJSON(engine.schema, row.reads).toJSON());
+    for (const markdown of [row.written.replaceAll("\uFFFD", "\u0000"), row.written]) {
+      const read = withoutIds(engine.parseMarkdown(markdown).toJSON());
+      expect([row.name, markdown, read]).toEqual([row.name, markdown, want]);
+    }
+    expectWrittenTreeReadsBack(engine, row);
+  }
+});
+
+// Go's shared text ending in a backslash right before a formula: the creating engine writes that
+// backslash escaped, as Go writes it, since a bare one would escape the formula's opening dollar.
+// The writing reads back as the same text and formula, and a second save writes the same bytes.
+test("a backslash ending the text before a formula is written escaped, as Go writes it, and reads back", async () => {
+  const engine = await creatingEngine();
+  expect(mathCanonicalData.trailing_backslashes.length).toBeGreaterThan(0);
+  for (const row of mathCanonicalData.trailing_backslashes) expectWrittenTreeReadsBack(engine, row);
+});
+
 // Go's shared line-ending rows: no formula crosses a CR, a CR LF or an LF, a balanced `\text{`
 // group ends at one, and a try after one reads its own line's groups, as Go's reader reads them.
 test("an inline formula ends at every line ending, as Go's reader ends it", async () => {
@@ -382,6 +426,75 @@ test("named sources read as Go reads them and write the exact paragraph and brow
         previous = tree;
         written = engine.serializeMarkdown(doc);
         expect([input, save, written]).toEqual([input, save, want]);
+      }
+    }
+  }
+});
+
+// Go's TestMathDisplayCarriageReturnsReadBackInATypedBlockASpreadItemAndAFootnoteQuote's
+// containers, each with the types of the blocks around its formula, outermost first: a typed
+// block, a spread list item, and a quote in a footnote definition, whose formula lines take the
+// definition's indentation and the quote's marker after each line ending.
+const displayLineEndingContainers: [string, string, string[]][] = [
+  ["typed block", ':::callout{kind="note"}\n$$\nX\n$$\n:::\n', ["callout"]],
+  ["spread list item", "- Item\n\n  $$\n  X\n  $$\n", ["bullet_list", "list_item"]],
+  [
+    "quote in a footnote",
+    "Text[^a].\n\n[^a]: Note.\n\n    > $$\n    > X\n    > $$\n\nBelow.\n",
+    ["footnote_definition", "blockquote"],
+  ],
+];
+
+/** The type names of the blocks around the first node of `type` in `doc`, outermost first. */
+function typesAround(doc: ProseMirrorNode, type: string): string[] {
+  const around: string[] = [];
+  let found = false;
+  doc.descendants((node, pos) => {
+    if (found) return false;
+    if (node.type.name !== type) return true;
+    found = true;
+    const at = doc.resolve(pos);
+    for (let depth = 1; depth <= at.depth; depth++) around.push(at.node(depth).type.name);
+    return false;
+  });
+  return around;
+}
+
+// A display formula whose source holds a lone CR or a CR LF keeps it in a typed block, in a spread
+// list item and in a quote in a footnote definition: the creating engine writes the containers'
+// prefix after a lone CR as after a line feed, and the writing reads back as the same tree, the
+// formula's source CR for CR. A second save writes the same bytes.
+test("a display formula's carriage returns read back in a typed block, a spread list item and a quote in a footnote", async () => {
+  const engine = await creatingEngine();
+  for (const [place, markdown, around] of displayLineEndingContainers) {
+    const template = engine.parseMarkdown(markdown);
+    expect([place, typesAround(template, "math_block")]).toEqual([place, around]);
+    template.descendants((node) => {
+      if (node.type.name === "list_item") expect([place, node.attrs.spread]).toEqual([place, true]);
+      return true;
+    });
+    for (const source of ["a\rb", "a\r\nb"]) {
+      const tree = withSource(template, "math_block", source);
+      const want = withoutIds(tree.toJSON());
+      let current = tree;
+      let first: string | undefined;
+      for (const save of [1, 2]) {
+        const written = engine.serializeMarkdown(current);
+        first ??= written;
+        expect([place, source, save, written]).toEqual([place, source, save, first]);
+        current = engine.parseMarkdown(written);
+        expect([place, source, save, formulaSources(current, "math_block")]).toEqual([
+          place,
+          source,
+          save,
+          [source],
+        ]);
+        expect([place, source, save, withoutIds(current.toJSON())]).toEqual([
+          place,
+          source,
+          save,
+          want,
+        ]);
       }
     }
   }

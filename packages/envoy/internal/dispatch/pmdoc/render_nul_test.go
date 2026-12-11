@@ -48,3 +48,41 @@ func TestRenderWritesNoNul(t *testing.T) {
 		t.Fatalf("%q reads back with title %q, want %q", markdown, title, "t\uFFFDt")
 	}
 }
+
+// mathNulFormulaRows are an inline and a display formula whose source holds U+0000, which both
+// writers write as U+FFFD, what CommonMark reads the character as: each writing reads back as the
+// source with U+FFFD in that place and nothing else changed.
+func mathNulFormulaRows() []mathWrittenTreeRow {
+	inline := func(source string) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText(source)}}}}}
+	}
+	display := func(source string) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "math_block", Children: mathText(source)}}}
+	}
+	return []mathWrittenTreeRow{
+		{name: "inline formula", tree: inline("a\x00b"), written: "$a\uFFFDb$\n", reads: inline("a\uFFFDb")},
+		{name: "display formula", tree: display("a\x00b"), written: "$$\na\uFFFDb\n$$\n", reads: display("a\uFFFDb")},
+	}
+}
+
+// A formula's U+0000, in an inline and in a display source, is written as U+FFFD once the formula's
+// canonical form is fixed, and that is the source's one change: the writing reads back as the source
+// with U+FFFD in that place, as the same text holding U+0000 there reads, and a second write is the
+// first. The browser editor holds its reader and writer to the same rows
+// (testdata/math-canonical-source.json).
+func TestRenderWritesAFormulasNulAsTheReplacementCharacterAndReadsItBack(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer CreateStagedForTest()()
+	for _, row := range mathNulFormulaRows() {
+		raw := strings.ReplaceAll(row.written, "\uFFFD", "\x00")
+		back, err := ParseRendering(raw)
+		if err != nil {
+			t.Errorf("%s: %q: %v", row.name, raw, err)
+			continue
+		}
+		if !back.Equal(row.reads) {
+			t.Errorf("%s: %q reads as %s, want %s", row.name, raw, inlineJSON(back.Children), inlineJSON(row.reads.Children))
+		}
+		requireWrittenTreeReadsBack(t, row)
+	}
+}

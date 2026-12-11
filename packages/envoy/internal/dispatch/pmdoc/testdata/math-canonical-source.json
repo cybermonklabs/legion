@@ -7938,6 +7938,134 @@
       ]
     }
   ],
+  "nul_formulas": [
+    {
+      "name": "inline formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a\u0000b"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$a�b$\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a�b"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "display formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "math_block",
+            "content": [
+              {
+                "type": "text",
+                "text": "a\u0000b"
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$$\na�b\n$$\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "math_block",
+            "content": [
+              {
+                "type": "text",
+                "text": "a�b"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "trailing_backslashes": [
+    {
+      "name": "text ending in a backslash",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a\\"
+              },
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "y"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "a\\\\$y$\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a\\"
+              },
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "y"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
   "named_texts": [
     {
       "paragraph": "Before ${\\verb!a\\!\\verb!|b!}$ after.\n",

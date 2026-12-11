@@ -1044,6 +1044,8 @@ type mathCanonicalSourceFile struct {
 	LargeCanonical        []mathLargeCanonicalRow   `json:"large_canonical"`
 	TakenDelimiters       []mathTakenDelimiterRow   `json:"taken_delimiters"`
 	LineEndings           []mathFormulaReading      `json:"line_endings"`
+	NulFormulas           []mathWrittenTree         `json:"nul_formulas"`
+	TrailingBackslashes   []mathWrittenTree         `json:"trailing_backslashes"`
 	NamedTexts            []mathNamedTextRow        `json:"named_texts"`
 	CellVerbArguments     []mathCellVerbArgumentRow `json:"cell_verb_arguments"`
 	FenceEndings          []mathFenceEndingRow      `json:"fence_endings"`
@@ -1069,6 +1071,8 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 		NamedTexts: mathNamedTextRows(), CellVerbArguments: mathCellVerbArgumentRows(),
 		FenceEndings: mathFenceEndingRows(), KeptFormulaTexts: mathKeptFormulaTexts(),
 	}
+	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
+	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1383,6 +1387,79 @@ func TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt(t *testing.T) {
 	}
 }
 
+// mathWrittenTreeRow is a live tree, the exact text both writers write of it, and the tree that
+// text reads back as in both engines. The browser takes these rows from the shared canonical-source
+// file (mathWrittenTree).
+type mathWrittenTreeRow struct {
+	name        string
+	tree, reads *Node
+	written     string
+}
+
+// mathWrittenTree is a mathWrittenTreeRow as the shared file holds it.
+type mathWrittenTree struct {
+	Name    string    `json:"name"`
+	Tree    *jsonNode `json:"tree"`
+	Written string    `json:"written"`
+	Reads   *jsonNode `json:"reads"`
+}
+
+// sharedWrittenTrees is rows as the shared file holds them.
+func sharedWrittenTrees(rows []mathWrittenTreeRow) []mathWrittenTree {
+	shared := make([]mathWrittenTree, 0, len(rows))
+	for _, row := range rows {
+		shared = append(shared, mathWrittenTree{Name: row.name, Tree: row.tree.toJSON(), Written: row.written, Reads: row.reads.toJSON()})
+	}
+	return shared
+}
+
+// requireWrittenTreeReadsBack fails t unless Render writes row's tree as row's text exactly, that
+// text reads back as row's tree read, and the tree read is written as the same text again.
+func requireWrittenTreeReadsBack(t *testing.T, row mathWrittenTreeRow) {
+	t.Helper()
+	current := row.tree
+	for save := 1; save <= 2; save++ {
+		written, err := Render(current)
+		if err != nil || written != row.written {
+			t.Errorf("%s: save %d writes %q, %v; want %q", row.name, save, written, err, row.written)
+			return
+		}
+		back, err := ParseRendering(written)
+		if err != nil {
+			t.Errorf("%s: save %d reads %q: %v", row.name, save, written, err)
+			return
+		}
+		if !back.Equal(row.reads) {
+			t.Errorf("%s: save %d reads %q back as %s, want %s", row.name, save, written, inlineJSON(back.Children), inlineJSON(row.reads.Children))
+			return
+		}
+		current = back
+	}
+}
+
+// mathTrailingBackslashRows is a text ending in a backslash right before a formula: both writers
+// write that backslash escaped, since a bare one would escape the formula's opening dollar, and the
+// writing reads back as the same text and formula.
+func mathTrailingBackslashRows() []mathWrittenTreeRow {
+	tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		{Type: "text", Text: `a\`},
+		{Type: "math_inline", Children: mathText("y")},
+	}}}}
+	return []mathWrittenTreeRow{{name: "text ending in a backslash", tree: tree, written: "a\\\\$y$\n", reads: tree}}
+}
+
+// A text that ends in a backslash right before a formula is written with that backslash escaped,
+// `a\\$y$`, after the formula's canonical form is fixed: something follows the text in its block,
+// so a bare backslash would escape the formula's opening dollar and read as the text `a$y$`. The
+// writing reads back as the text `a\` and the formula `y`, and a second write is the first. The
+// browser editor holds its writer to the same rows (testdata/math-canonical-source.json).
+func TestMathBackslashEndingTheTextBeforeAFormulaIsWrittenEscapedAndReadsBack(t *testing.T) {
+	defer CreateStagedForTest()()
+	for _, row := range mathTrailingBackslashRows() {
+		requireWrittenTreeReadsBack(t, row)
+	}
+}
+
 // mathFormulaReading is a Markdown text and the source of each inline formula both readers read
 // from it, in order.
 type mathFormulaReading struct {
@@ -1592,6 +1669,86 @@ func TestMathFenceFormulaHoldsNoneOfItsLastLineEnding(t *testing.T) {
 		}
 		if got := formulaSources(back, "math_block"); len(got) != 1 || got[0] != row.Source {
 			t.Errorf("%q reads back the display sources %q, want %q", written, got, row.Source)
+		}
+	}
+}
+
+// mathDisplayLineEndingContainers are the containers a display formula's lone CR or CR LF stands in
+// that the boundary rows leave out, each with the types of the blocks around its formula, outermost
+// first: a typed block, a spread list item, and a quote in a footnote definition, whose formula
+// lines take the definition's indentation and the quote's marker after each line ending, since a
+// quote stands inside the definition (inFootnoteBelowQuotes).
+var mathDisplayLineEndingContainers = []struct {
+	name, markdown string
+	around         []string
+}{
+	{"typed block", ":::callout{kind=\"note\"}\n$$\nX\n$$\n:::\n", []string{"callout"}},
+	{"spread list item", "- Item\n\n  $$\n  X\n  $$\n", []string{"bullet_list", "list_item"}},
+	{"quote in a footnote", "Text[^a].\n\n[^a]: Note.\n\n    > $$\n    > X\n    > $$\n\nBelow.\n", []string{"footnote_definition", "blockquote"}},
+}
+
+// typesAround is the types of the blocks below node around its first child of nodeType, outermost
+// first, and whether node holds one.
+func typesAround(node *Node, nodeType string) ([]string, bool) {
+	for _, child := range node.Children {
+		if child.Type == nodeType {
+			return nil, true
+		}
+		if inner, found := typesAround(child, nodeType); found {
+			return append([]string{child.Type}, inner...), true
+		}
+	}
+	return nil, false
+}
+
+// A display formula whose source holds a lone CR or a CR LF keeps it in a typed block, in a spread
+// list item and in a quote in a footnote definition: Render writes the containers' prefix after a
+// lone CR as after a line feed, the quote's marker after the definition's indentation on every line
+// of a quote in a definition. The writing reads back as the same tree, the formula's source CR for
+// CR, and a second write is the first.
+func TestMathDisplayCarriageReturnsReadBackInATypedBlockASpreadItemAndAFootnoteQuote(t *testing.T) {
+	defer CreateStagedForTest()()
+	for _, container := range mathDisplayLineEndingContainers {
+		template, err := ParseRendered(container.markdown, true)
+		if err != nil {
+			t.Fatalf("%s: %v", container.name, err)
+		}
+		if around, _ := typesAround(template, "math_block"); !slices.Equal(around, container.around) {
+			t.Fatalf("%s: %q reads its formula inside %q, want %q", container.name, container.markdown, around, container.around)
+		}
+		Walk(template, func(node *Node) bool {
+			if node.Type == "list_item" && !listSpread(node).Value() {
+				t.Fatalf("%s: %q reads a tight list item, want a spread one", container.name, container.markdown)
+			}
+			return true
+		})
+		for _, source := range []string{"a\rb", "a\r\nb"} {
+			tree := withFormulaSource(t, template, "math_block", source)
+			current, first := tree, ""
+			for save := 1; save <= 2; save++ {
+				written, err := Render(current)
+				if err != nil {
+					t.Fatalf("%s %q: save %d: %v", container.name, source, save, err)
+				}
+				if save == 1 {
+					first = written
+				} else if written != first {
+					t.Errorf("%s %q: save 2 writes %q, the first wrote %q", container.name, source, written, first)
+				}
+				back, err := ParseRendering(written)
+				if err != nil {
+					t.Fatalf("%s %q: save %d reads %q: %v", container.name, source, save, written, err)
+				}
+				if got := formulaSources(back, "math_block"); !slices.Equal(got, []string{source}) {
+					t.Errorf("%s %q: save %d reads %q back with the display sources %q", container.name, source, save, written, got)
+					break
+				}
+				if !back.Equal(tree) {
+					t.Errorf("%s %q: save %d reads %q back as %s, want %s", container.name, source, save, written, inlineJSON(back.Children), inlineJSON(tree.Children))
+					break
+				}
+				current = back
+			}
 		}
 	}
 }
