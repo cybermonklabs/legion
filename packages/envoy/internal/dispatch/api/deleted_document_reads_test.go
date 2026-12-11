@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -941,8 +942,8 @@ func (e *wordEmbedder) Embed(_ context.Context, texts []string, _ embed.InputTyp
 
 // hasDocumentHit reports whether the search response holds a hit of the document id, of the
 // meaning arm where meaning holds (a hit naming a block of it), of either arm otherwise.
-func hasDocumentHit(response model.SearchResponse, id string, meaning bool) bool {
-	return slices.ContainsFunc(response.Results, func(result model.SearchResult) bool {
+func hasDocumentHit(response displaymodel.SearchResponse, id string, meaning bool) bool {
+	return slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {
 		return result.Kind == "document" && result.ID == id && (!meaning || result.BlockID != nil)
 	})
 }
@@ -975,7 +976,7 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 
 	// meaningAtACut is the meaning search at a cut taken once every write so far has settled, read
 	// once the keyword table's fill, which a search at a cut reads, has reached the cut.
-	meaningAtACut := func(when string) model.SearchResponse {
+	meaningAtACut := func(when string) displaymodel.SearchResponse {
 		t.Helper()
 		settleServed(t, served)
 		cut := databaseCut(t, database)
@@ -1009,7 +1010,7 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 }
 
 // deletedReferenceTargets is the members GET /api/<version>/reference-targets answers for references.
-func deletedReferenceTargets(t *testing.T, handler http.Handler, version string, trees bool, references ...string) []model.ReferenceTarget {
+func deletedReferenceTargets(t *testing.T, handler http.Handler, version string, trees bool, references ...string) []displaymodel.ReferenceTarget {
 	t.Helper()
 	query := url.Values{"ref": references}
 	response := listRead(t, handler, "/api/"+version+"/reference-targets?"+query.Encode(), listReadOptions{trees: trees})
@@ -1017,8 +1018,8 @@ func deletedReferenceTargets(t *testing.T, handler http.Handler, version string,
 		t.Fatalf("GET /api/%s/reference-targets (trees %t): status=%d body=%s", version, trees, response.Code, response.Body.String())
 	}
 	answer := decodeBody[struct {
-		Targets []model.ReferenceTarget `json:"targets"`
-		Items   []model.ReferenceTarget `json:"items"`
+		Targets []displaymodel.ReferenceTarget `json:"targets"`
+		Items   []displaymodel.ReferenceTarget `json:"items"`
 	}](t, response)
 	return append(answer.Targets, answer.Items...)
 }
@@ -1296,7 +1297,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 		t.Fatalf("GET /api/v2/issues/%s/decisions: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
 	for _, item := range decodeBody[struct {
-		Items []model.Decision `json:"items"`
+		Items []displaymodel.Decision `json:"items"`
 	}](t, response).Items {
 		if ofAddress(item.Ref) {
 			rows = append(rows, "v2 item "+item.Ref)
@@ -1436,9 +1437,9 @@ func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) 
 	if listed.Code != http.StatusOK {
 		t.Fatalf("GET the decisions: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	var live *model.Decision
+	var live *displaymodel.Decision
 	items := decodeBody[struct {
-		Items []model.Decision `json:"items"`
+		Items []displaymodel.Decision `json:"items"`
 	}](t, listed).Items
 	for index := range items {
 		if items[index].Ref == newerRef {

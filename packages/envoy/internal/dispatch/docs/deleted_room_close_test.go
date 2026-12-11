@@ -395,8 +395,8 @@ type parkedRefusal struct {
 	refused *roomInstance
 	// let lets the parked close go.
 	let func()
-	// begun is closed once the close the refusal started has begun: its goroutine is registered
-	// with evictWG and has reached beforeRefusedAppendClose. The close of parkRefusal is parked in
+	// begun is closed once the close the refusal started has begun: its goroutine is counted
+	// in evictions and has reached beforeRefusedAppendClose. The close of parkRefusal is parked in
 	// that hook, so it has; the close of holdRefusal begins only once let has let the worker's
 	// append return.
 	begun <-chan struct{}
@@ -445,10 +445,9 @@ func (r parkedRefusal) lift(t *testing.T) {
 
 // waitForClose waits, once let has been called, for the close the refusal started to have run
 // (waitForRefusedAppendClose). It waits for the close to have begun first (begun): the service
-// registers the close with evictWG on the goroutine that took the refusal, and sync.WaitGroup
-// requires an Add that raises the group from zero to happen before a Wait. A Wait that begins
-// while the worker's append is still returning from let races that Add, which the race detector
-// reports, whichever of the two runs first.
+// counts the close in evictions on the goroutine that took the refusal. A wait begun before that
+// admission could find the counter empty and return while the worker's append is still returning
+// from let, with the close unwaited for.
 func (r parkedRefusal) waitForClose(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the close the refusal started to begin", r.begun)

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const Stream = "ENVOY_NOTIFICATIONS"
@@ -82,7 +83,7 @@ const (
 	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
 	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
 	// narrower than KVWrite (natsgrant.ListenerState).
-	ListenerStateBucket = "envoy_listener"
+	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
 	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
@@ -247,10 +248,6 @@ func ListenerDurable(machineID string) string {
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
 // so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
 // envoy-listener-<machineID> in the listener's spelling (listenerName).
-//
-// A claim's task value (legiontasks.Bucket) is no role message and travels on no role lane: it is
-// the delivered copy of the daemon's record of the claim's task, which the listener relays to the
-// session that holds the claim's role, and the record stays its one keeper.
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
@@ -377,10 +374,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
 // from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape"). The same listener publishes a Legion claim's task frame on
-// it too (cmd/listener's taskRelay): that frame is the delivered copy of the Legion daemon's
-// record of the claim's task, not a message of the consumer and not a second keeper of one, so it
-// is no second delivery design beside it.
+// consumers" under "Runtime shape").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }

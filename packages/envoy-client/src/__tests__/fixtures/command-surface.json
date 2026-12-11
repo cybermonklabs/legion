@@ -285,7 +285,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -351,7 +351,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -543,7 +543,7 @@
         "dispatch comment was not called: 1 problem",
         "- dispatch comment posts on the issue unless quote anchors it in a document, so document spec would be dropped: add --quote to comment on a passage of it, or name only the issue",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -560,7 +560,7 @@
         "dispatch comment was not called: 1 problem",
         "- issue DSP-2 and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --issue DSP-2 alone acts on DSP-2",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -577,7 +577,7 @@
         "dispatch comment was not called: 1 problem",
         "- artifact is required when quote is supplied",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -595,7 +595,7 @@
         "dispatch comment was not called: 1 problem",
         "- reply_to and reply_to_ask cannot both be set",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -612,7 +612,7 @@
         "dispatch comment was not called: 1 problem",
         "- reply_to dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1 names a block of an ask, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch comment --reply-to-ask 'dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1'",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -629,7 +629,7 @@
         "dispatch comment was not called: 1 problem",
         "- reply_to_ask dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1 names a block of a comment, but reply_to_ask answers a part of the ask it names (dispatch://KEY/ask/<id>#b-<block id>); answer it with dispatch comment --reply-to 'dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1'",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -646,14 +646,14 @@
         "dispatch comment was not called: 1 problem",
         "- dispatch comment acts on the live document, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: drop its @v2",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
       "tool": "dispatch_comment",
       "call": "valid",
       "args": {
-        "body": "Looks good.",
+        "body": "Step 3 never stops retrying when the list is empty.",
         "issue": "DSP-1"
       },
       "requests": [
@@ -677,7 +677,7 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "Looks good."
+            "body": "Step 3 never stops retrying when the list is empty."
           }
         }
       ],
@@ -996,7 +996,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1099,7 +1099,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1608,7 +1608,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1911,7 +1911,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1921,7 +1921,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2405,7 +2405,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2425,7 +2425,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?to=dispatch://DSP-1",
+          "path": "/api/v1/references?kind=child_of,blocked_by&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2446,6 +2446,16 @@
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1/coverage",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/references?to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2525,7 +2535,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2778,7 +2788,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2966,7 +2976,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3122,7 +3132,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

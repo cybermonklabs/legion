@@ -639,8 +639,16 @@ async function expectCopyWritten(copy: WrittenCopy): Promise<ScaleCopy> {
       issue.decisions_artifact_id,
     ].filter((id): id is string => typeof id === "string")
   );
+  // The read names no form of the count, so Dispatch counts; null is only a read's that asked for
+  // none (`?referenced_by_count=none`).
+  const referencedBy = issue.referenced_by_count;
+  if (referencedBy === null) {
+    throw new Error(
+      `${where}'s issue read answers no referenced_by_count, though it asked for one`
+    );
+  }
   console.log(
-    `SCALE seed ${shape.census} as ${key}: ${documents} documents (${total} blocks in the census's ${blocks.length}, the largest ${largest}), ${files} files, ${shape.comments} comments (${FLOORS.replies} replies on one), ${asks.length} questions (${waiting} waiting on ${SCALE_READER}), ${messages} messages, ${children} children, ${issue.referenced_by_count} references to the issue`
+    `SCALE seed ${shape.census} as ${key}: ${documents} documents (${total} blocks in the census's ${blocks.length}, the largest ${largest}), ${files} files, ${shape.comments} comments (${FLOORS.replies} replies on one), ${asks.length} questions (${waiting} waiting on ${SCALE_READER}), ${messages} messages, ${children} children, ${referencedBy} references to the issue`
   );
   return {
     census: shape.census,
@@ -660,7 +668,7 @@ async function expectCopyWritten(copy: WrittenCopy): Promise<ScaleCopy> {
       { ids: new Set(copy.asks), noun: "questions" },
       { ids: new Set(copy.messages), noun: "messages" },
     ],
-    referencedBy: issue.referenced_by_count,
+    referencedBy,
     waiting,
   };
 }

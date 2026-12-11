@@ -28,14 +28,8 @@
 -- type, did: that plain build took 1.0 s on the pod over a copy of production's event log whose
 -- table and indexes were 1,459 MB.
 --
--- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a
--- migration may touch (pgmigrate.CensusTableLimit). A migration whose first line is
--- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
--- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
--- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
--- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- The build takes SHARE UPDATE EXCLUSIVE on events, which no ordinary read or write of events
+-- waits on. It waits for each older snapshot between its two reads of the table.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL

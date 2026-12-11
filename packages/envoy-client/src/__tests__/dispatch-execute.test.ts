@@ -7,6 +7,8 @@ import {
   type BlockPath,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_HEADER,
+  DISPATCH_DOCUMENT_RETIRED_VALUE,
   dispatchToolSpecs,
   type GraphEdge,
   type GraphEdgeKind,
@@ -494,7 +496,7 @@ describe("executeDispatchTool", () => {
 
     const read = await run("dispatch_read", { issue: "DSP-1" });
     expect(read).toStartWith(
-      "GET http://dispatch.test/api/v1/issues/DSP-1 answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
+      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
     );
     expect(read).not.toContain("<");
     expect(read).toEndWith("so a retry may succeed.");
@@ -2036,34 +2038,83 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow("it predates search paging and ignored offset 20");
   });
 
-  // A search whose statement ran past Dispatch's bound answers 503 SEARCH_TIMEOUT, naming the
-  // bound. Asking again at once costs the database the bound again and finds nothing more, so
-  // the command asks once, and the line it prints is Dispatch's own with the bound in it: the
-  // command prints `messageFor` of what the call threw (dispatch-cli.ts).
-  test("dispatch_search answered 503 SEARCH_TIMEOUT asks once and prints the bound", async () => {
-    const refusal =
-      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query";
-    const requests: string[] = [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const target = new URL(String(url));
-      requests.push(target.pathname + target.search);
-      return response({ code: "SEARCH_TIMEOUT", error: refusal }, 503);
-    };
+  // A search Dispatch could not run now answers 503 SEARCH_TIMEOUT (its statement ran past the
+  // bound) or 503 SEARCH_BUSY (every meaning slot was held), and its text tells the caller to try
+  // again. Asking again at once costs the database the same load and finds nothing more, so
+  // `dispatch search` and a GET of a search route through `dispatch api` ask once, keep Dispatch's
+  // code, status and `Retry-After`, and replace its text: go on without the results rather than
+  // try again.
+  const notRun = [
+    [
+      "SEARCH_TIMEOUT",
+      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+    ],
+    ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
+  ] as const;
+  // A search with a kind filter goes to /api/v1/search/results, which the same rewording covers.
+  test.each([
+    ...notRun.map(
+      ([code, refusal]) =>
+        ["dispatch_search", code, { query: "astrolabe" }, "/api/v1/search?", refusal] as const
+    ),
+    ...notRun.map(
+      ([code, refusal]) =>
+        [
+          "dispatch_search",
+          code,
+          { query: "astrolabe", kind: ["issue"] },
+          "/api/v1/search/results?",
+          refusal,
+        ] as const
+    ),
+    ...notRun.map(
+      ([code, refusal]) =>
+        [
+          "dispatch_api",
+          code,
+          { path: "/api/v1/search?q=astrolabe" },
+          "/api/v1/search?",
+          refusal,
+        ] as const
+    ),
+  ])(
+    "%s answered 503 %s asks once and does not advise trying again",
+    async (tool, code, args, route, refusal) => {
+      const requests: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        requests.push(target.pathname + target.search);
+        return Response.json(
+          { code, error: refusal },
+          { headers: { "Retry-After": "1" }, status: 503 }
+        );
+      };
 
-    const failure: unknown = await executeDispatchTool({
-      tool: "dispatch_search",
-      args: { query: "astrolabe" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    }).catch((error: unknown) => error);
+      const failure: unknown = await executeDispatchTool({
+        tool,
+        args,
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      }).catch((error: unknown) => error);
 
-    expect(messageFor(failure)).toBe(`SEARCH_TIMEOUT: ${refusal}`);
-    expect(requests).toEqual(["/api/v1/search?q=astrolabe"]);
-  });
+      expect(failure).toMatchObject({
+        name: "DispatchServiceError",
+        code,
+        status: 503,
+        retryAfterMs: 1000,
+      });
+      expect(messageFor(failure)).toStartWith(`${code}: `);
+      expect(messageFor(failure)).not.toMatch(/try again/i);
+      expect(messageFor(failure)).toMatch(/do not run this search again/i);
+      expect(messageFor(failure)).toMatch(/continue without its results/i);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toStartWith(route);
+    }
+  );
 
   test("dispatch_search reports no results for an accepted stop-word query", async () => {
     const requests: string[] = [];
@@ -8499,7 +8550,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -8667,7 +8718,7 @@ describe("executeDispatchTool", () => {
     });
     // One read of the issue's comments, unfiltered, so the replies come back with their roots.
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -8896,9 +8947,9 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/file-7/versions/2",
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/file-7/versions/1",
     ]);
   });
@@ -8922,7 +8973,10 @@ describe("executeDispatchTool", () => {
         "dispatch doc-read cannot show it. GET /api/v1/artifacts/image-8/versions/1 serves its bytes.",
       details: { issue: "DSP-42" },
     });
-    expect(requests).toEqual(["/api/v1/issues/DSP-42", "/api/v1/artifacts/image-8/versions/1"]);
+    expect(requests).toEqual([
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/artifacts/image-8/versions/1",
+    ]);
   });
 
   // INFRA-4071 R15: a plan stored as a file becomes a document with the next Markdown upload, and
@@ -8990,9 +9044,9 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/1",
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -9154,6 +9208,169 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe("# Garrett reply");
   });
+
+  // A retired document is in no list of its issue's documents, so a read finds one by the route
+  // that reads one document. Only that route's own answer says the document is retired: a
+  // document the list left out that Dispatch answers with no Dispatch-Document-Retired header (one
+  // uploaded after the list was read, or any document a Dispatch older than the header answers)
+  // reads with no retired line, and its stale approval keeps its own advice.
+  test.each([
+    {
+      answer: "with",
+      header: true,
+      approvedVersion: 2,
+    },
+    {
+      answer: "without",
+      header: false,
+      approvedVersion: 1,
+    },
+  ])(
+    "a document no list names reads as retired only $answer Dispatch's retirement header",
+    async ({ header, approvedVersion }) => {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === "/api/v1/issues/DSP-42") {
+          return response({
+            key: "DSP-42",
+            primary_artifact_id: "artifact-42",
+            artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
+            open_asks: [],
+          });
+        }
+        if (target.pathname === "/api/v1/issues/DSP-42/artifacts/notes-md") {
+          const answer = response({
+            id: "artifact-43",
+            issue_key: "DSP-42",
+            slug: "notes-md",
+            name: "notes.md",
+            kind: "doc",
+            versions: [{ number: 1 }, { number: 2 }],
+            approval: {
+              state: "stale",
+              version: approvedVersion,
+              latest_version: 2,
+              by: { kind: "person", id: "alice" },
+            },
+          });
+          if (header) {
+            answer.headers.set(DISPATCH_DOCUMENT_RETIRED_HEADER, DISPATCH_DOCUMENT_RETIRED_VALUE);
+          }
+          return answer;
+        }
+        if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
+          return response({ markdown: "# Notes", version: 2 });
+        }
+        if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+
+      const result = await executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { issue: "DSP-42", artifact: "notes-md" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      expect(result.text).toStartWith("# Notes");
+      const approval = result.text.split("\n").find((line) => line.startsWith("Approval:")) ?? "";
+      expect(approval).toContain(`approved v${approvedVersion} by alice`);
+      if (header) {
+        expect(result.text).toMatch(/^Retired:/m);
+        expect(result.text).toContain("dispatch://DSP-42/artifact/notes-md@v2");
+        expect(approval).toContain("superseded");
+        expect(result.text).not.toMatch(/request[ -]approval|plan-approve|doc-edit/);
+      } else {
+        expect(result.text).not.toMatch(/^Retired:/m);
+        expect(result.text).not.toContain("dispatch://DSP-42/artifact/notes-md@v2");
+        expect(approval).not.toContain("retirement");
+        expect(approval).toContain("request approval again");
+      }
+    }
+  );
+
+  // GET /api/v1/artifacts/{id} answers a document of any owner, so a project read counts its
+  // answer only for a document no issue owns whose project is the one named: each half keeps
+  // another owner's document out of the read.
+  test.each([
+    { row: "the project's own", project: "DSP", issueKey: null, reads: true },
+    { row: "another project's", project: "OTHER", issueKey: null, reads: false },
+    { row: "an issue's in the project", project: "DSP", issueKey: "DSP-7", reads: false },
+  ])(
+    "a project read finds a retired document by its whole id only where the project alone owns it: $row",
+    async ({ project, issueKey, reads }) => {
+      const id = "6f1c2a3b-8d4e-4f5a-9b6c-7d8e9f0a1b2c";
+      const requests: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        const request = `${target.pathname}${target.search}`;
+        requests.push(request);
+        if (request === `/api/v1/projects/DSP/artifacts/${id}`) {
+          return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
+        }
+        if (request === "/api/v1/projects/DSP/artifacts?unlinked=true") {
+          return response([
+            { id: "runbook-1", slug: "runbook-md", name: "runbook.md", kind: "doc" },
+          ]);
+        }
+        if (request === `/api/v1/artifacts/${id}`) {
+          const answer = response({
+            id,
+            issue_key: issueKey,
+            project,
+            slug: "old-runbook-md",
+            name: "old-runbook.md",
+            kind: "doc",
+            primary: false,
+            versions: [{ number: 1 }, { number: 2 }],
+          });
+          answer.headers.set(DISPATCH_DOCUMENT_RETIRED_HEADER, DISPATCH_DOCUMENT_RETIRED_VALUE);
+          return answer;
+        }
+        if (reads && request === `/api/v1/artifacts/${id}/text`) {
+          return response({ markdown: "# Old runbook", version: 2, token: "sha256:old-runbook" });
+        }
+        if (reads && request === `/api/v1/artifacts/${id}/asks`) return response([]);
+        if (reads && request === `/api/v1/artifacts/${id}/comments`) return response([]);
+        throw new Error(`unexpected request: ${request}`);
+      };
+
+      const run = executeDispatchTool({
+        tool: "dispatch_doc_read",
+        args: { project: "DSP", artifact: id },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      if (reads) {
+        await expect(run).resolves.toEqual({
+          text:
+            "# Old runbook\n\nDocument token: sha256:old-runbook\n" +
+            "Retired: Dispatch retired this document, so no list of this project's documents " +
+            "names it and it takes no new text; each version it saved stays readable, " +
+            "the latest at dispatch://DSP/artifact/old-runbook-md@v2.",
+          details: { project: "DSP", document: "DSP/old-runbook-md" },
+        });
+      } else {
+        await expect(run).rejects.toThrow(
+          `document "${id}" not found by slug; this project's documents: runbook-md (runbook.md)`
+        );
+        expect(requests).toEqual([
+          `/api/v1/projects/DSP/artifacts/${id}`,
+          "/api/v1/projects/DSP/artifacts?unlinked=true",
+          `/api/v1/artifacts/${id}`,
+        ]);
+      }
+    }
+  );
 
   // The live text holds no ask's state or answer: each answered ask is named in the trailer from
   // the text's asks, its words quoted and its choice beside them. A version read prints the stored
@@ -13728,6 +13945,11 @@ describe("executeDispatchTool", () => {
       if (path === "/api/v1/issues/DSP-1234") {
         return response({ key: "DSP-1234", primary_artifact_id: "artifact-42", artifacts });
       }
+      // A read asks the document's own route for a retired document of the reference's slug
+      // before it refuses one its issue does not list; Dispatch holds none.
+      if (path === "/api/v1/issues/DSP-1234/artifacts/prediction-P1-md") {
+        return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
+      }
       throw new Error(`unexpected request: ${path}`);
     };
     const notes = [9, 8, 7, 6, 5, 4, 3].map((n) => `notes-${n}-md (notes-${n}.md)`).join(", ");
@@ -13807,6 +14029,11 @@ describe("executeDispatchTool", () => {
             primary: false,
           })),
         });
+      }
+      // The document route of the reference, which a read asks for a retired document before it
+      // refuses one the issue does not list; Dispatch holds none.
+      if (path.startsWith("/api/v1/issues/DSP-7/artifacts/")) {
+        return response({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, 404);
       }
       throw new Error(`unexpected request: ${path}`);
     };
@@ -19688,12 +19915,20 @@ describe("executeDispatchTool", () => {
         ref: `dispatch://DSP-50/comment/${theirComment}`,
       },
     } satisfies Record<string, FixtureNode>;
+    type EdgeIn = {
+      kind: string;
+      direction: string;
+      node: FixtureNode;
+      excerpt: { readonly block_id?: string; readonly text: string };
+      created_at: string;
+      source_seq: null;
+    };
     const edgeIn = (
       kind: string,
       node: FixtureNode,
       excerpt: { readonly block_id?: string; readonly text: string },
       at: string
-    ) => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
+    ): EdgeIn => ({ kind, direction: "in", node, excerpt, created_at: at, source_seq: null });
 
     // The edges into the issue node, as `GET /api/v1/references?to=dispatch://DSP-42` answers
     // them, each beside its line as the read prints an edge (`edgeLine`): two documents that
@@ -19791,11 +20026,14 @@ describe("executeDispatchTool", () => {
     ];
 
     /** `dispatch read --issue DSP-42` against a Dispatch whose references route gives
-     *  `references`, and whose graph read of the issue node lists `edgesInto` into it and its
-     *  `child_of` to its parent out of it: the paths it requested, and the read from
-     *  `References:` to its end. */
-    async function readIssue(references: () => Response, edgesInto: readonly unknown[] = edgesIn) {
+     *  `references`, and whose graph read of the issue node lists `edgesInto` into it, those of
+     *  the kinds its `kind` names where it names any, as the server keeps them, and its
+     *  `child_of` to its parent out of it: the paths it requested, the `kind` of each graph read
+     *  into the issue node ("" for none: every edge), and the read from `References:` to its
+     *  end. */
+    async function readIssue(references: () => Response, edgesInto: readonly EdgeIn[] = edgesIn) {
       const requests: string[] = [];
+      const graphIn: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
@@ -19866,7 +20104,13 @@ describe("executeDispatchTool", () => {
         }
         if (target.pathname === "/api/v1/references") {
           if (target.searchParams.get("to") === "dispatch://DSP-42") {
-            return response({ node: issueNode, edges: edgesInto });
+            const kinds = target.searchParams.get("kind");
+            graphIn.push(kinds ?? "");
+            const asked = kinds?.split(",");
+            const edges = edgesInto.filter(
+              (edge) => asked === undefined || asked.includes(edge.kind)
+            );
+            return response({ node: issueNode, edges });
           }
           if (target.searchParams.get("from") === "dispatch://DSP-42") {
             return response({
@@ -19898,6 +20142,7 @@ describe("executeDispatchTool", () => {
       });
       return {
         requests,
+        graphIn,
         sections: result.text.slice(result.text.indexOf("\nReferences:\n") + 1),
       };
     }
@@ -19908,7 +20153,9 @@ describe("executeDispatchTool", () => {
     // issue, prints once, under `References:`. `Referenced by:` prints no edge whose source is the
     // issue's own content (its spec's mention, its documents' `attached_to`), and no mention the
     // rows of `linked_from` already name. A one-hop read reaches no 8th hop, so no line says one
-    // was cut, though the answer says `truncated`.
+    // was cut, though the answer says `truncated`. The graph read into the issue node asks for the
+    // two structural kinds alone, the only edges in that it prints beside `linked_from`: every edge
+    // in would have the server read and name each block that mentions the issue, to be dropped.
     test("prints each node the issue links to under References and each node that links to it under Referenced by, each once", async () => {
       const answer: ReferencesAnswer = {
         members: [
@@ -19921,7 +20168,7 @@ describe("executeDispatchTool", () => {
         linked_from: linkedFrom,
       };
 
-      const { sections } = await readIssue(() => response(answer));
+      const { graphIn, sections } = await readIssue(() => response(answer));
 
       expect(sections).toBe(
         [
@@ -19939,6 +20186,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
+      expect(graphIn).toEqual(["child_of,blocked_by"]);
     });
 
     // The answer's type lets either list be null, which this build never writes: a null reads as a
@@ -20052,7 +20300,8 @@ describe("executeDispatchTool", () => {
 
     // A Dispatch from before the change answers `members` and `truncated` alone. The read prints
     // what it printed before (spec R3): each member with its depth, the line that says the walk
-    // was cut, and every edge of the graph read into the issue node, its own content's among them.
+    // was cut, and every edge of the graph read into the issue node, its own content's among them,
+    // which it reads whole once the answer shows it needs them.
     test("prints an answer without links as before: members with their depth, the cut walk's line and every edge in", async () => {
       const answer: ReferencesAnswer = {
         members: [
@@ -20062,7 +20311,7 @@ describe("executeDispatchTool", () => {
         truncated: true,
       };
 
-      const { sections } = await readIssue(() => response(answer));
+      const { graphIn, sections } = await readIssue(() => response(answer));
 
       expect(sections).toBe(
         [
@@ -20076,20 +20325,22 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
+      expect(graphIn).toEqual(["child_of,blocked_by", ""]);
     });
 
     // A references read cut at the server's 2 s bound answers 503 REFERENCES_TIMEOUT. The issue
     // read still answers: `References:` names the refusal in one line, and `Referenced by:`
     // prints the graph read's edges into the issue node as before, or says none (spec R2 and R4,
-    // plan D16). The client asks the route once: asking again would load the database again.
-    const refusedCases: [string, readonly unknown[], readonly string[]][] = [
+    // plan D16), read whole once the refusal shows it needs them. The client asks the route
+    // once: asking again would load the database again.
+    const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
       ["edges into the issue", edgesIn, edgesInLines],
       ["no edge into the issue", [], ["- none"]],
     ];
     test.each(refusedCases)(
       "after a refused references read prints the refusal and Referenced by from the graph read (%s), asking the route once",
       async (_case, edgesInto, referencedBy) => {
-        const { requests, sections } = await readIssue(
+        const { graphIn, requests, sections } = await readIssue(
           () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
           edgesInto
         );
@@ -20107,6 +20358,7 @@ describe("executeDispatchTool", () => {
         expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
           "/api/v1/issues/DSP-42/references",
         ]);
+        expect(graphIn).toEqual(["child_of,blocked_by", ""]);
       }
     );
   });

@@ -62,7 +62,7 @@ issue="$(request -X POST "${dispatch_url}/api/v1/issues" \
 
 # The event feed replays the issue creation, then must emit the live answer event.
 bun "$root/scripts/e2e/lib/dispatch-live-events.ts" \
-  --url "$dispatch_url" --user "$dispatch_user" --since 0 --until '"state":"answered"' --timeout 5 \
+  --url "$dispatch_url" --user "$dispatch_user" --web-build dev --since 0 --until '"state":"answered"' --timeout 5 \
   >"$events_file" &
 events_pid=$!
 sleep 0.1

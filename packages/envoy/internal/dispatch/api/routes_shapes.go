@@ -49,8 +49,8 @@ type routeAnswer struct {
 // model.ArtifactReview while the GET beside them names []artifactReviewRead - the handlers write
 // what docs.QueueReview returned, and the dashboard draws the read rather than the write's answer
 // (ApprovalChip.tsx invalidates and refetches); and a model that carries its own tree field needs
-// no shaped read at all, which is why model.MyAnswersResponse, model.MyRepliesResponse and
-// model.SearchResponse stand as they are.
+// no shaped read at all, which is why displaymodel.MyAnswersResponse, displaymodel.MyRepliesResponse and
+// displaymodel.SearchResponse stand as they are.
 type routeShape struct {
 	// Status is the status the route answers when it succeeds.
 	Status int
@@ -142,6 +142,16 @@ type issueArtifactsQuery struct {
 	IncludeDeleted bool `query:"include_deleted"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
+}
+
+// issueReadQuery is GET /api/v1/issues/{key}'s query.
+type issueReadQuery struct {
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
+	// ReferencedByCount, `none`, reads no count of the issue's backlinks, and the answer's
+	// referenced_by_count is null (issueReadCountsBacklinks); absent, the read counts them. Any
+	// other value, an empty one or a repeat is 400 INVALID_QUERY.
+	ReferencedByCount string `query:"referenced_by_count" enum:"none"`
 }
 
 // projectArtifactsQuery is GET /api/v1/projects/{key}/artifacts's query.
