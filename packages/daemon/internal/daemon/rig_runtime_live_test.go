@@ -384,15 +384,17 @@ type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
 
-	mu      sync.Mutex
-	blocked map[string]bool
-	refused []rigFrontRefusal
+	mu           sync.Mutex
+	blocked      map[string]bool
+	blockedRoles map[string]bool
+	refused      []rigFrontRefusal
 }
 
 // rigFrontRefusal is one request the front ended for a blocked session.
 type rigFrontRefusal struct {
 	at      time.Time
 	session string
+	role    string
 	path    string
 }
 
@@ -408,7 +410,7 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	if err != nil {
 		t.Fatalf("listen for the rig's front to the listener: %v", err)
 	}
-	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}}
+	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]bool{}}
 	server := httptest.NewUnstartedServer(f)
 	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
 	// reach; that socket is closed unused, and the front serves on its own address.
@@ -430,14 +432,15 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		var named struct {
 			SessionID string `json:"session_id"`
+			Role      string `json:"role"`
 		}
 		_ = json.Unmarshal(body, &named)
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 		f.mu.Lock()
-		blocked := f.blocked[named.SessionID]
+		blocked := f.blocked[named.SessionID] || f.blockedRoles[named.Role]
 		if blocked {
-			f.refused = append(f.refused, rigFrontRefusal{at: time.Now(), session: named.SessionID, path: req.URL.Path})
+			f.refused = append(f.refused, rigFrontRefusal{at: time.Now(), session: named.SessionID, role: named.Role, path: req.URL.Path})
 		}
 		f.mu.Unlock()
 		if blocked {
@@ -468,6 +471,19 @@ func (f *rigFront) unblock(session string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.blocked, session)
+}
+
+// blockRole ends claims of role until the proof lets the role through.
+func (f *rigFront) blockRole(role claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockedRoles[string(role)] = true
+}
+
+func (f *rigFront) unblockRole(role claim.Token) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.blockedRoles, string(role))
 }
 
 // refusals is every request the front ended for session, oldest first.
