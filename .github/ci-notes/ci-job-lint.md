@@ -40,6 +40,9 @@ Each step uses the bazel-test action's `graph-checker` input to run preparation,
 Preparation publishes the native query records before the test; the test replays only that checker's records.
 The workflow graph's 10-minute step limit and the inventory's 2-minute step limit each cover all three parts.
 The image-trigger step has no step limit and remains under the lint job's 30-minute limit.
+Each graph unit/leg's `bazel-bep-<job>-<unit>-<leg>` artifact retains `targets.txt`, the invocation builder's NUL-delimited arguments in `argv`, the native `bep.json`, `execution-log.binpb.zst` and `profile.json.gz`, and under `graph/` each of the helper's `prepare.exit`, `native.exit` and `verify.exit` that exists, on native success or failure.
+The action requests those native output paths through the invocation builder, copies its successful argv into the uploaded directory before starting the native command, copies the exit files after the helper ends, and exits with the helper's status.
+The records stay outside the artifact.
 The shared effective source exports each checker's identity and its bound to the pre-push consumer, which keeps the units in separate groups and applies the same combined bound.
 One Bazel server runs one command at a time, so these steps run one after another while both pools work.
 Both waits come after them, before the quality-report upload and check-run post, and before "Keep the bun test reports".

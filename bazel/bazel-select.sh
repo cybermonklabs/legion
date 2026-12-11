@@ -185,7 +185,7 @@
 #       unresolved ${{ expression in any option, or a go-cpu-exec without --go-cpu-dir. Startup
 #       flags and flags are split as `read -r -a` splits a line: the first line alone, on spaces
 #       and tabs, with no shell quoting or expansion.
-#       Local callers may add only these host/evidence options: --output_base <dir> and
+#       Callers may add only these host/evidence options: --output_base <dir> and
 #       --batch before the command; --keep_going, --execution_log_compact_file <file> and
 #       --profile <file> after it; and --quality, which adds --config=quality after the unit's
 #       flags: .bazelrc's test:quality, which runs only the test targets tagged quality, so it is

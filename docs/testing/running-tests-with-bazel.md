@@ -87,6 +87,12 @@ The exit status is the native command's when that is nonzero, so a final gate th
 Otherwise it is 4 when preparation or the final gate is incomplete, and 0 when all three steps passed.
 Native BEP, compact logs and test results stay the only record of whether a test failed; the helper writes, merges and reads none of them.
 
+For CI graph unit/legs, `.github/actions/bazel-test` keeps the requested labels in `targets.txt` and copies the invocation builder's successful NUL-delimited arguments into `argv`.
+It requests the native `bep.json`, `execution-log.binpb.zst` and `profile.json.gz` in the same `$RUNNER_TEMP/bazel-test/<job>-<unit>-<leg>` directory.
+After the helper ends, the action copies each of `prepare.exit`, `native.exit` and `verify.exit` that exists from the sibling `<job>-<unit>-<leg>.graph` directory into `graph/` of the uploaded directory, and exits with the helper's status; the records stay in the `.graph` directory, outside the upload.
+The action uploads that directory as `bazel-bep-<job>-<unit>-<leg>` after native success or failure.
+Ordinary legs keep their existing arguments and evidence paths.
+
 With `--timeout <seconds>`, the caller's bound for the whole check, the helper execs GNU `timeout -k 1 <seconds>` around all three steps.
 Without it the helper adds no timer; in CI the step's `timeout-minutes`, or the job's when the step has none, bounds the check.
 Start the helper as the leader of a process group the caller owns, as `bazel/prepush.sh` starts each child.

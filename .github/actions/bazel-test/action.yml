@@ -7,7 +7,8 @@ description: >-
   bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
   `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
   file kept. The `invocation` verb of bazel/bazel-select.sh supplies every argument after `bazel`,
-  including the test-output and optional CPU-wrapper flags. A file that reads `whole` and then
+  including the test-output and optional CPU-wrapper flags, and a graph leg's compact execution
+  log and profile files. A file that reads `whole` and then
   the unit's patterns is a unit the first job runs
   whole: this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
   patterns themselves for a build) and takes its share, the same contiguous run of the sorted
@@ -27,10 +28,15 @@ description: >-
   each leg's targets through it too.
   With `always-whole: 'true'`, it skips the bazel-reached download and runs the unit whole on
   every run without a fail-open warning, for units such as //:lint_checks.
-  With `graph-checker`, an always-whole test step of one label runs bazel/graph-records.sh run:
-  that checker's preparation, then the same Bazel argv, then the final HEAD and tracked-state
-  gate, all under the step's timeout-minutes (else the job's), with the records in
-  `$RUNNER_TEMP/bazel-test/<job>-<unit>-<leg>.graph` beside the uploaded directory.
+  With `graph-checker`, an always-whole test step of one label whose target name is the checker
+  runs bazel/graph-records.sh run: that checker's preparation, then the same Bazel argv, then the
+  final HEAD and tracked-state gate, all under the step's timeout-minutes (else the job's), with
+  the records in `$RUNNER_TEMP/bazel-test/<job>-<unit>-<leg>.graph` beside the uploaded directory.
+  A graph leg also keeps the invocation verb's NUL-delimited argv as `argv`, its native Bazel
+  command writes the compact execution log (execution-log.binpb.zst) and profile
+  (profile.json.gz) beside bep.json, and the step copies the helper's prepare.exit, native.exit
+  and verify.exit, each that exists, into `graph/`, all in the uploaded directory; the step exits
+  with the helper's status.
   Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
@@ -216,6 +222,12 @@ runs:
             echo "::error::bazel-test: graph-checker requires exactly one label in targets.txt" >&2
             exit 1
           fi
+          # graph_audit_test looks its command up by its own target name (bazel/sh/defs.bzl), so
+          # preparation must record the checker that target replays.
+          if [ "${graph_targets[0]##*:}" != "$GRAPH_CHECKER" ]; then
+            echo "::error::bazel-test: graph-checker $GRAPH_CHECKER requires a target named $GRAPH_CHECKER, and the unit's label is ${graph_targets[0]}" >&2
+            exit 1
+          fi
         fi
         if [ ! -s "$out/targets.txt" ]; then
           echo "bazel-test: the unit's patterns expand to fewer targets than its $legs legs, and leg $LEG of $JOB/$UNIT takes none of them"
@@ -227,13 +239,20 @@ runs:
         if [ -n "$GO_CPU_EXEC" ]; then
           cpu="$RUNNER_TEMP/go-test-events/cpu"
         fi
-        # Every argument after `bazel`, NUL-delimited, kept beside the leg's directory and not in
-        # it, which the BEP artifact uploads: a refused invocation stops the step here, before any
-        # evidence is written or Bazel runs.
+        graph_options=()
+        if [ -n "${GRAPH_CHECKER:-}" ]; then
+          graph_options=(--execution_log_compact_file "$out/execution-log.binpb.zst" --profile "$out/profile.json.gz")
+        fi
+        # Every argument after `bazel`, NUL-delimited, kept in the existing sidecar. A refused
+        # invocation stops the step before any native evidence is written or Bazel runs.
+        # Copy a graph leg's successful argv into the directory the BEP artifact uploads.
         argv_file="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG.argv"
         "$select" invocation --workspace "$GITHUB_WORKSPACE" --go-cpu-dir "$cpu" \
           --command="$COMMAND" --startup-flags="$STARTUP_FLAGS" --flags="$FLAGS" --go-cpu-exec="$GO_CPU_EXEC" \
-          --bep-file "$out/bep.json" --target-pattern-file "$out/targets.txt" > "$argv_file"
+          --bep-file "$out/bep.json" --target-pattern-file "$out/targets.txt" "${graph_options[@]}" > "$argv_file"
+        if [ -n "${GRAPH_CHECKER:-}" ]; then
+          cp "$argv_file" "$out/argv"
+        fi
         mapfile -d '' -t argv < "$argv_file"
         export LEGION_TEST_RUNTIME_ID
         if [ "$COMMAND" = test ]; then
@@ -245,8 +264,17 @@ runs:
         fi
         [ -z "$cpu" ] || mkdir -p "$cpu"
         if [ -n "${GRAPH_CHECKER:-}" ]; then
+          # Upload the helper's exit files with the native evidence, never its records; a step the
+          # helper did not finish has no file. The step then exits with the helper's own status.
+          graph_dir="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG.graph"
+          status=0
           bash "$GITHUB_WORKSPACE/bazel/graph-records.sh" run "$GRAPH_CHECKER" \
-            "$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG.graph" "$(git rev-parse --verify HEAD)" -- bazel "${argv[@]}"
+            "$graph_dir" "$(git rev-parse --verify HEAD)" -- bazel "${argv[@]}" || status=$?
+          mkdir -p "$out/graph"
+          for exit_file in prepare.exit native.exit verify.exit; do
+            [ ! -f "$graph_dir/$exit_file" ] || cp "$graph_dir/$exit_file" "$out/graph/$exit_file"
+          done
+          exit "$status"
         else
           bazel "${argv[@]}"
         fi
@@ -359,8 +387,11 @@ runs:
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
     # BEP file (bep.json), test-results.jsonl, the leg's targets (targets.txt, and listed.txt and
     # listed-legs.txt where a list-only step read them), whole.txt where the leg ran the unit whole,
-    # and the testlogs directories the step "Keep each target's test.xml, test.log and outputs
-    # beside the BEP file" copied there.
+    # the testlogs directories the step "Keep each target's test.xml, test.log and outputs beside
+    # the BEP file" copied there, and, for a graph leg, argv (the invocation verb's NUL-delimited
+    # output), execution-log.binpb.zst, profile.json.gz and graph/ with each of the helper's
+    # prepare.exit, native.exit and verify.exit that exists. The helper's records stay in the
+    # sibling .graph directory, outside the upload.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
