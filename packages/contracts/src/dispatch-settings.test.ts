@@ -33,7 +33,7 @@ const OMITTED_V2: Record<string, string> = {
   "GET /api/v2/settings/credential-broker":
     "Relays the broker's RFC 8414 capabilities, not a setting owned by Dispatch.",
   "PATCH /api/v2/projects/{key}":
-    "Alternative atomic route for the declared project settings; config writes their individual v1 routes.",
+    "Alternative atomic route for some project settings; config writes their individual v1 routes.",
   "PUT /api/v2/projects/{key}/controller":
     "Operational controller publication, not a configuration setting.",
   "POST /api/v2/projects/{key}/architecture-syncs":
@@ -43,6 +43,24 @@ const OMITTED_V2: Record<string, string> = {
     "Computes a delivery order without writing a setting.",
   "POST /api/v2/projects/{key}/related-searches":
     "Searches related issues without writing a setting.",
+};
+
+// Project v2 combines these v1 writes; listing with the default-assignee option is its read twin.
+const V2_TWINS: Record<string, string> = {
+  "GET /api/v1/settings/project-default-assignees": "GET /api/v2/projects",
+  "PUT /api/v1/projects/{key}/default-repository": "PATCH /api/v2/projects/{key}",
+  "PUT /api/v1/projects/{key}/default-assignee": "PATCH /api/v2/projects/{key}",
+  "PUT /api/v1/projects/{key}/gated-steps": "PATCH /api/v2/projects/{key}",
+  "PUT /api/v1/projects/{key}/proven-sessions": "PATCH /api/v2/projects/{key}",
+  "DELETE /api/v1/projects/{key}/proven-sessions": "PATCH /api/v2/projects/{key}",
+};
+
+const V1_ONLY: Record<string, string> = {
+  "GET /api/v1/projects/{key}/spec-sources": "The server exposes no v2 spec-source list.",
+  "PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":
+    "The server exposes no v2 spec-source write.",
+  "DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}":
+    "The server exposes no v2 spec-source delete.",
 };
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
@@ -189,4 +207,39 @@ test("new-issue write schema requires non-null label and session strings", () =>
     expect(schema?.properties["label"]?.type).toBe("string");
     expect(schema?.properties["session"]?.type).toBe("string");
   }
+});
+
+test("each declared setting has its v2 route or an explicit v1-only reason", () => {
+  const doc = JSON.parse(
+    openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))
+  ) as {
+    paths: OpenApiPaths;
+  };
+  const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
+  const missing = (paths: OpenApiPaths) =>
+    [...declared].filter((operation) => {
+      if (V1_ONLY[operation]) return false;
+      const twin = V2_TWINS[operation] ?? operation.replace("/api/v1/", "/api/v2/");
+      const [method = "", path = ""] = twin.split(" ");
+      return !Object.hasOwn(paths[path] ?? {}, method.toLowerCase());
+    });
+  expect(missing(doc.paths)).toEqual([]);
+  expect(
+    Object.entries(V1_ONLY).every(
+      ([operation, reason]) => declared.has(operation) && reason.length > 0
+    )
+  ).toBe(true);
+  expect(Object.keys(V2_TWINS).every((operation) => declared.has(operation))).toBe(true);
+  for (const operation of Object.keys(V1_ONLY)) {
+    const [method = "", path = ""] = operation.replace("/api/v1/", "/api/v2/").split(" ");
+    expect(Object.hasOwn(doc.paths[path] ?? {}, method.toLowerCase())).toBe(false);
+  }
+  const path = "/api/v2/settings/new-issue";
+  const broken = { ...doc.paths, [path]: { ...doc.paths[path] } };
+  delete broken[path]?.["put"];
+  expect(missing(broken)).toContain("PUT /api/v1/settings/new-issue");
+  const patchPath = "/api/v2/projects/{key}";
+  const withoutPatch = { ...doc.paths, [patchPath]: { ...doc.paths[patchPath] } };
+  delete withoutPatch[patchPath]?.["patch"];
+  expect(missing(withoutPatch)).toContain("PUT /api/v1/projects/{key}/default-repository");
 });
