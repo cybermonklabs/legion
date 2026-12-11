@@ -164,12 +164,16 @@ def label(step: dict, at: int) -> str:
     return str(step.get("name") or step.get("id") or step.get("uses") or f"number {at + 1}")
 
 
+# The shell a step with no shell of its own runs in.
+default_shell = run_default(job, "shell") or run_default(document, "shell")
+
+
 def main_test(earlier: dict) -> bool:
     """Whether a step before the version step runs MAIN_TEST alone, in bash, with no env, shell
     or working-directory of its own, so that it writes nothing to $GITHUB_ENV or $GITHUB_PATH."""
     return (str(earlier.get("run", "")).strip() == MAIN_TEST
             and not any(key in earlier for key in ("env", "shell", "working-directory"))
-            and (run_default(job, "shell") or run_default(document, "shell")) in (None, "bash"))
+            and default_shell in (None, "bash"))
 
 
 problems = []
@@ -188,7 +192,7 @@ problems += [f"sets {where} ({value})" for where, value in (
     ("its job's default working-directory", run_default(job, "working-directory")),
     ("the workflow's default working-directory", run_default(document, "working-directory")))
     if value not in (None, "", ".")]
-shell = step.get("shell") or run_default(job, "shell") or run_default(document, "shell")
+shell = step.get("shell") or default_shell
 if shell not in (None, "bash"):
     problems.append(f"runs in {shell}")
 if problems:

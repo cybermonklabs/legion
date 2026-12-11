@@ -2342,11 +2342,11 @@ mkdir -p "$pub/repo/.github/scripts"
 git init -q -b main "$pub/repo"
 identity "$pub/repo"
 cp "$release_push" "$pub/repo/.github/scripts/release-push.sh"
-archive_step_run() {
+# archive_step_exec <version>: the step under `bash -e` with VERSION=<version>, from the checkout
+# as it is, over the commit HEAD names, with both archives handed over afresh; sets out, rc and
+# outputs.
+archive_step_exec() {
   local archive
-  printf '{\n  "legion": %s,\n  "envoy": ["amd64"]\n}\n' "$1" > "$pub/repo/.github/go-release-targets.json"
-  git -C "$pub/repo" add -A
-  git -C "$pub/repo" commit -q --allow-empty -m "targets $1"
   rm -rf "$pub/temp"
   mkdir -p "$pub/temp/legion-assets"
   for archive in legion-linux-amd64.tar.gz legion-darwin-arm64.tar.gz; do
@@ -2355,10 +2355,16 @@ archive_step_run() {
   : > "$pub/output"
   set +e
   out=$(cd "$pub/repo" && env GITHUB_WORKSPACE="$pub/repo" GITHUB_SHA="$(git -C "$pub/repo" rev-parse HEAD)" \
-    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION=1.2.3 bash -e -c "$archive_step" 2>&1)
+    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION="$1" bash -e -c "$archive_step" 2>&1)
   rc=$?
   set -e
   outputs=$(<"$pub/output")
+}
+archive_step_run() {
+  printf '{\n  "legion": %s,\n  "envoy": ["amd64"]\n}\n' "$1" > "$pub/repo/.github/go-release-targets.json"
+  git -C "$pub/repo" add -A
+  git -C "$pub/repo" commit -q --allow-empty -m "targets $1"
+  archive_step_exec 1.2.3
 }
 archive_step_run '["linux/amd64", "darwin/arm64"]'
 check "the real list: exits 0 with the tag, both archives as subjects and SHA256SUMS over them" \
@@ -2390,20 +2396,9 @@ check "the real list: SHA256SUMS holds each archive's own sum" \
 # archive_step_again <version>: the step once more over the commit the last run made, from a
 # checkout holding the untracked file `stray` and the list edited to linux/amd64 alone.
 archive_step_again() {
-  rm -rf "$pub/temp"
-  mkdir -p "$pub/temp/legion-assets"
-  for archive in legion-linux-amd64.tar.gz legion-darwin-arm64.tar.gz; do
-    printf 'archive %s\n' "$archive" > "$pub/temp/legion-assets/$archive"
-  done
   printf 'left by an earlier step\n' > "$pub/repo/stray"
   printf '{\n  "legion": ["linux/amd64"]\n}\n' > "$pub/repo/.github/go-release-targets.json"
-  : > "$pub/output"
-  set +e
-  out=$(cd "$pub/repo" && env GITHUB_WORKSPACE="$pub/repo" GITHUB_SHA="$(git -C "$pub/repo" rev-parse HEAD)" \
-    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION="$1" bash -e -c "$archive_step" 2>&1)
-  rc=$?
-  set -e
-  outputs=$(<"$pub/output")
+  archive_step_exec "$1"
 }
 archive_step_again 1.2.3
 check "a checkout left dirty: put back on the run's commit first, so both archives pass, with the same outputs" \

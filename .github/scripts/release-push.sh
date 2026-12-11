@@ -4,10 +4,10 @@
 # The workflows split each release into a build job, which runs the
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
-# `extract-built`, `no-credential` and `fold-notes` are the build job's;
-# `release`, `add-asset`, `release-section`, `restart`, `push-tag`,
-# `hand-over`, `plugin-pair` and `legion-assets` the publish job's;
-# `tag`, `tagged`, `pair-version`, `handed` and `legion-targets` serve both;
+# `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
+# `legion-targets` are the build job's; `release`, `add-asset`,
+# `release-section`, `restart`, `push-tag`, `hand-over`, `plugin-pair` and
+# `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
 # version:   the one version step every build job calls: print the release
@@ -866,15 +866,22 @@ handed_version() {
     fail_error "version $(quote_all "$1") is not X.Y.Z, each field a number without leading zeros; refusing it"
 }
 
-# handed_tag <tag-prefix> <version> <dir> <file>...: the `handed` command, which
-# `hand-over` and `legion-assets` run too: print the release tag once <dir>
-# holds exactly the <file>s.
+# handed_tag <tag-prefix> <version> <dir> <file>...: the `handed` command after
+# its version check, which `hand-over` and `legion-assets` run too: each of
+# those three commands runs handed_version on <version> first. Print the release
+# tag once <dir> holds exactly the <file>s.
 handed_tag() {
   local prefix=$1 version=$2 dir=${3%/}
   shift 3
-  handed_version "$version"
   check_hand_over "$dir" "the release does not ship" "$@"
   printf '%s\n' "$prefix$version"
+}
+
+# run_commit_sha: refuse a $GITHUB_SHA that is not 40 lower-case hex: `tag`
+# and checkout_run_commit name the commit the run releases by it.
+run_commit_sha() {
+  is_commit_sha "${GITHUB_SHA:-}" ||
+    fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
 }
 
 # checkout_run_commit: put the checkout back on $GITHUB_SHA, the commit the run
@@ -882,27 +889,35 @@ handed_tag() {
 # the checkout's files is that commit's. git's lines go to stderr: stdout is
 # what the caller appends to $GITHUB_OUTPUT.
 checkout_run_commit() {
-  local sha=${GITHUB_SHA:-}
-  is_commit_sha "$sha" ||
-    fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "$sha") is not 40 lower-case hex"
-  git checkout --force --detach "$sha" >&2
+  run_commit_sha
+  git checkout --force --detach "$GITHUB_SHA" >&2
   git clean -ffdx >&2
 }
 
-# first_added <path>: print the commit that first added <path>, a file HEAD
-# holds, following renames. The commit that gave the file its name is the one
-# that added <path>; when that commit also deleted a file git pairs with it as a
-# rename (diff-tree -M, a deleted file and an added one alike enough), the file
-# had another name before, and the search goes on for that name from the
-# commit's parent. A copy is not followed: `git log --follow` follows copies too
-# (it finds them among every file the parent holds), and fragments are alike
-# enough that a new one reads as a copy of an older one, so it would give the
-# new one the older one's commit. Every name is read literally.
-first_added() {
+# added_in_group <path>: true when the commit that first added <path>, a file
+# HEAD holds, is in in_group, following renames. The commit that gave the file
+# its name is the one that added <path>; when that commit also deleted a file
+# git pairs with it as a rename (diff-tree -M, a deleted file and an added one
+# alike enough), the file had another name before, and the search goes on for
+# that name from the commit's parent. A copy is not followed: `git log --follow`
+# follows copies too (it finds them among every file the parent holds), and
+# fragments are alike enough that a new one reads as a copy of an older one, so
+# it would give the new one the older one's commit. Every name is read
+# literally. The answer is false at the first commit outside in_group, before
+# diff-tree reads it: a lower tag holds that commit and every commit before it,
+# where a followed rename leads, so the first add is outside too. legion_build
+# clones without old file versions (`filter: blob:none`), and diff-tree -M
+# fetches the deleted files of each commit it reads, one round trip per commit,
+# so each fragment an earlier release shipped would cost one. No commit at all
+# (a file that only a merge added) goes on to diff-tree, which refuses it.
+added_in_group() {
   local path=$1 rev=HEAD commit status from to renamed
   while :; do
     commit=$(git --literal-pathspecs log -1 --diff-filter=A --format=%H "$rev" -- "$path") ||
       fail_error "reading the commit that added $(quote_all "$path") failed"
+    if [ -n "$commit" ] && [ -z "${in_group[$commit]:-}" ]; then
+      return 1
+    fi
     renamed=''
     # pipefail gives git's status: a commit git could not read names no rename.
     if ! git diff-tree -r -z -M --root --no-commit-id --name-status "$commit" |
@@ -916,10 +931,9 @@ first_added() {
       done; then
       fail_error "reading what commit $commit changed failed"
     fi
-    [ -n "$renamed" ] || break
+    [ -n "$renamed" ] || return 0
     path=$renamed rev=$commit^
   done
-  printf '%s\n' "$commit"
 }
 
 # A package directory, which fold-orphans, fold-notes and fold-check all take.
@@ -1138,9 +1152,8 @@ case "$command" in
     tag=${3:?tag}
     is_plain_version "$version" ||
       fail_error "the release version $(quote_all "$version") is not X.Y.Z, each field a number without leading zeros; refusing it"
-    sha=${GITHUB_SHA:-}
-    is_commit_sha "$sha" ||
-      fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "$sha") is not 40 lower-case hex"
+    run_commit_sha
+    sha=$GITHUB_SHA
     # The tags are fetched so a tag pushed since the checkout is seen: a
     # re-run, or a second run on this commit, reuses it instead of failing to
     # make it. Nothing is committed and nothing is written: the tag names the
@@ -1567,6 +1580,7 @@ case "$command" in
       echo "::error::release-push.sh handed: usage: release-push.sh handed <tag-prefix> <version> <dir> <file>..." >&2
       exit 1
     fi
+    handed_version "$3"
     handed_tag "$2" "$3" "$4" "${@:5}"
     ;;
   hand-over)
@@ -1641,8 +1655,7 @@ case "$command" in
     # first added, which is what its tag will hold and no tag before it does.
     group=()
     for fragment in "${fragments[@]}"; do
-      commit=$(first_added "$fragment")
-      [ -z "${in_group[$commit]:-}" ] || group+=("$fragment")
+      if added_in_group "$fragment"; then group+=("$fragment"); fi
     done
     if [ ${#group[@]} -eq 0 ]; then
       echo "No changelog fragment of $dir is new in $version; wrote no notes file" >&2

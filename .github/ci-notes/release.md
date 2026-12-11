@@ -10,9 +10,7 @@ In the text moved here, "this workflow" refers to `.github/workflows/release.yam
 
 ## Why the workflow level permissions block is empty, and the stages a release waits for
 
-Every job declares its own permissions (legion_build, legion_names, pi_envoy_build,
-pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names,
-publish, worker_image, worker_image_attest, worker_image_release); nothing runs under this
+Every job declares its own permissions; nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
 added later with no block of its own.
 
@@ -20,8 +18,7 @@ Each package is built by a build job of its own and published by the one publish
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
-from it anyway. Each build job's names job (legion_names, pi_envoy_names, pi_legion_names,
-claude_envoy_names), between it and publish, checks what that build hands publish for private
+from it anyway. Each build job's names job, between it and publish, checks what that build hands publish for private
 names with the deployment's term list, which no build job holds: the changelog entries publish
 writes into the release's body, and claude_envoy_names the plugin's packed build too. A names
 job runs no dependency code, and publish runs a package's release only when its names job
