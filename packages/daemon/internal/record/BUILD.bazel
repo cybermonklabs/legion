@@ -19,6 +19,7 @@ go_library(
         "dispatch_issues.go",
         "fact_writes.go",
         "first_plan.go",
+        "forward_merge.go",
         "gate_basis.go",
         "gate_publish.go",
         "gate_reset.go",
