@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -311,6 +310,9 @@ const (
 	ignoresSIGTERM = `trap '' TERM; ` + helperTrapped + childLives
 	// handlesSIGTERM is a child that records its SIGTERM in the file $1 names and leaves.
 	handlesSIGTERM = `trap 'echo term >"$1"; exit 0' TERM; ` + helperTrapped + childLives
+	// holdsALock takes the lock $2 names before it reports that it is running by creating $1, and
+	// on SIGTERM removes the lock and leaves, as a git does from its signal handler.
+	holdsALock = `: >"$2"; trap 'rm -f "$2"; exit 0' TERM; : >"$1"; ` + childLives
 )
 
 // loadSlack is what a row allows a loaded machine beyond the span it measures. It is scheduling
@@ -336,11 +338,10 @@ type childRun struct {
 // does, so a helper that outlived the stop would hold Run open the way git-remote-https does.
 func startChild(t *testing.T, script string, args ...string) childRun {
 	t.Helper()
-	return startChildWithConfigure(t, Configure, script, args...)
+	return startChildWithConfigure(t, Configure, nil, script, args...)
 }
 
-// startChildWithConfigure starts a child with the process-group configuration the caller supplies.
-func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() bool, script string, args ...string) childRun {
+func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() bool, reap <-chan struct{}, script string, args ...string) childRun {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -348,15 +349,34 @@ func startChildWithConfigure(t *testing.T, configureCmd func(*exec.Cmd) func() b
 	cmd.Dir = filepath.Dir(args[0])
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	// The row's last cleanup joins the goroutine that waits for the child. It is registered before
+	// configureCmd runs, so the group's SIGKILL and every release of a hold on the wait or on the
+	// grace (holdGrace) run before it.
+	waited := make(chan struct{})
+	t.Cleanup(func() { <-waited })
 	killed := configureCmd(cmd)
 	if err := cmd.Start(); err != nil {
+		close(waited)
 		t.Fatalf("start the child: %v", err)
 	}
+	unheld := make(chan struct{})
+	t.Cleanup(func() { close(unheld) })
 	// Whatever a row leaves behind when it fails: the group is killed once the test ends, so a
 	// failing row costs the machine no lingering sleep loop.
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 	ran := make(chan error, 1)
-	go func() { ran <- cmd.Wait() }()
+	go func() {
+		defer close(waited)
+		// A row that passes reap holds Wait, and so the leader's reap, until reap closes or the row
+		// ends. Cancel runs all the same, since exec calls it once the context ends (watchCtx).
+		if reap != nil {
+			select {
+			case <-reap:
+			case <-unheld:
+			}
+		}
+		ran <- cmd.Wait()
+	}()
 	testwait.Eventually(t, "the child to report that it is running", func() bool {
 		_, err := os.Stat(args[0])
 		return err == nil
@@ -384,12 +404,13 @@ func killedBySIGKILL(state *os.ProcessState) bool {
 	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
 
-// requireProc fails the row where /proc does not answer. The rows that read whether a forked
-// helper is still running have no other way to ask, and a skip would leave the stop unproven.
+// requireProc fails the row where /proc does not answer. The rows that read the command's
+// processes there, a forked helper or the leader itself, have no other way to ask, and a skip would
+// leave the stop unproven.
 func requireProc(t *testing.T) {
 	t.Helper()
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
-		t.Fatalf("/proc does not answer (%v): this row reads from it whether the command's forked helper is still running", err)
+		t.Fatalf("/proc does not answer (%v): this row reads the command's processes from it", err)
 	}
 }
 
@@ -421,12 +442,66 @@ func pidOf(t *testing.T, path string) int {
 	return pid
 }
 
+// zombie reports whether pid has exited and still waits for its parent to reap it: the state in
+// /proc/<pid>/stat, the field after the command's name in parentheses, is Z.
+func zombie(pid int) bool {
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return false
+	}
+	stat := string(raw)
+	fields := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
+	return len(fields) > 0 && fields[0] == "Z"
+}
+
+// graceClock is the clock a row gives Cancel's grace in place of the wall clock. It moves only by
+// the spans the grace sleeps, and each sleep first holds, asking kill(-pid, 0) every
+// testwait.Poll, until the command's group answers ESRCH, so the time a loaded machine takes to
+// run the child's handler or to reap its leader never counts as grace. The hold has no real-time
+// bound of its own, since a bound would count a slow reap as grace spent, and it reports nothing,
+// since it runs on exec's Cancel goroutine: the row's wait for the run's end bounds it, and the
+// row's cleanup releases it. began closes as the first sleep begins.
+type graceClock struct {
+	cmd     *exec.Cmd
+	elapsed atomic.Int64
+	release chan struct{}
+	began   chan struct{}
+	slept   atomic.Bool
+}
+
+// holdGrace gives cmd a graceClock, whose now and sleep the row passes to configure. Call it from
+// the configure function of startChildWithConfigure: its cleanup, which releases the hold, then
+// runs after the row's SIGKILL of the group and before the row joins the wait for the child.
+func holdGrace(t *testing.T, cmd *exec.Cmd) *graceClock {
+	c := &graceClock{cmd: cmd, release: make(chan struct{}), began: make(chan struct{})}
+	t.Cleanup(func() { close(c.release) })
+	return c
+}
+
+func (c *graceClock) now() time.Time { return time.Unix(0, c.elapsed.Load()) }
+
+func (c *graceClock) sleep(d time.Duration) {
+	if c.slept.CompareAndSwap(false, true) {
+		close(c.began)
+	}
+hold:
+	for !errors.Is(syscall.Kill(-c.cmd.Process.Pid, 0), syscall.ESRCH) {
+		select {
+		case <-c.release:
+			break hold
+		case <-time.After(testwait.Poll):
+		}
+	}
+	c.elapsed.Add(int64(d))
+}
+
+func (c *graceClock) spent() time.Duration { return time.Duration(c.elapsed.Load()) }
+
 // The end of a command's context stops its whole group with SIGTERM first and SIGKILL only after
 // the grace. The child here records its SIGTERM and keeps running, so it proves both halves at
 // once: the record is the SIGTERM, and the SIGKILL that finally ends it cannot have been sent
-// before the grace was over. A stop that sent SIGKILL alone, as this package's did before
-// dispatch://INFRA-3098, leaves a git no chance to remove the lock files it holds, since SIGKILL
-// runs no handler.
+// before the grace was over. A stop that sent SIGKILL alone leaves a git no chance to remove the
+// lock files it holds, since SIGKILL runs no handler.
 func TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup(t *testing.T) {
 	dir := t.TempDir()
 	ready, caught := filepath.Join(dir, "ready"), filepath.Join(dir, "caught")
@@ -453,40 +528,75 @@ func TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup(t *testing.T) {
 
 // A git removes its index.lock from its SIGTERM handler; SIGKILL runs no handler. The child here
 // takes a lock before reporting that it is running, removes it on SIGTERM and exits. The lock must
-// be gone when the run ends, and the grace must end without sleeping its whole span. The fake
-// sleep holds the grace's own clock until the group is gone so a loaded machine's scheduling is
-// not counted as grace time.
+// be gone when the run ends, and the grace must end without sleeping its whole span. The grace runs
+// on a held clock (holdGrace), so neither scheduling nor reaping time counts as grace, and the
+// run's end is bounded by the test binary's deadline alone rather than by a span of the grace's.
 func TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds(t *testing.T) {
 	dir := t.TempDir()
 	ready, lock := filepath.Join(dir, "ready"), filepath.Join(dir, "index.lock")
-	start := time.Unix(0, 0)
-	var fakeElapsed atomic.Int64
-	now := func() time.Time { return start.Add(time.Duration(fakeElapsed.Load())) }
+	var grace *graceClock
 	child := startChildWithConfigure(t, func(cmd *exec.Cmd) func() bool {
-		var waitForGroup sync.Once
-		sleep := func(d time.Duration) {
-			waitForGroup.Do(func() {
-				if !testwait.Holds(StopGrace, testwait.Poll, func() bool {
-					return errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH)
-				}) {
-					t.Errorf("the child's group still exists after waiting %s of real time with the fake grace clock held", StopGrace)
-				}
-			})
-			fakeElapsed.Add(int64(d))
-		}
-		return configure(cmd, now, sleep)
-	}, `: >"$2"; trap 'rm -f "$2"; exit 0' TERM; : >"$1"; `+childLives, ready, lock)
+		grace = holdGrace(t, cmd)
+		return configure(cmd, grace.now, grace.sleep)
+	}, nil, holdsALock, ready, lock)
 
 	child.stop()
-	err := child.wait(t, StopGrace+WaitDelay+loadSlack)
+	err := testwait.Receive(t, "the run's end after the stop", child.ran)
 
 	// The child took the lock before it reported that it was running, which startChild waited for,
 	// so a lock that is gone here is one the child's own SIGTERM handler removed.
 	if _, statErr := os.Stat(lock); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the lock the child held is still there (%v) after the run ended: the stop gave it no SIGTERM to remove it on (Run = %v)", statErr, err)
 	}
-	if spent := time.Duration(fakeElapsed.Load()); spent >= StopGrace/2 {
+	if spent := grace.spent(); spent >= StopGrace/2 {
 		t.Errorf("the grace spent %s on the fake clock, want less than half the %s grace: a child that leaves on its SIGTERM must end the grace, not sit out its whole span (Run = %v)", spent, StopGrace, err)
+	}
+	if !child.killed() {
+		t.Errorf("killed() = false for a command the end of its context stopped (Run = %v)", err)
+	}
+}
+
+// An exited leader that nobody has reaped yet still answers kill(-pid, 0), so Cancel sees its group
+// as there until Wait reaps it, and a loaded machine can put that reap past the whole grace. This
+// row makes the reap late on purpose: it holds the child's Wait past the grace in real time, and
+// the held clock must not move meanwhile, so the lock row's measure of the grace counts what Cancel
+// spent once the group was gone and never the wait for a reap. Released, the reap ends the run with
+// the lock gone, the stop counted as a kill and less than half the grace spent.
+func TestAChildThatHandlesSIGTERMEndsTheGraceWhenItsHeldReapComes(t *testing.T) {
+	requireProc(t)
+	dir := t.TempDir()
+	ready, lock := filepath.Join(dir, "ready"), filepath.Join(dir, "index.lock")
+	var grace *graceClock
+	reap := make(chan struct{})
+	child := startChildWithConfigure(t, func(cmd *exec.Cmd) func() bool {
+		grace = holdGrace(t, cmd)
+		return configure(cmd, grace.now, grace.sleep)
+	}, reap, holdsALock, ready, lock)
+	leader := child.cmd.Process.Pid
+
+	child.stop()
+	testwait.Eventually(t, "the grace's first sleep, the lock's removal and the leader's exit with its reap held", func() bool {
+		select {
+		case <-grace.began:
+		default:
+			return false
+		}
+		_, err := os.Stat(lock)
+		return errors.Is(err, os.ErrNotExist) && zombie(leader)
+	})
+	// The row's input, not a bound: a hold that gave up after one real grace would act inside it.
+	time.Sleep(2 * StopGrace)
+	if spent := grace.spent(); spent != 0 {
+		t.Errorf("the grace spent %s on the held clock while the exited leader waited %s for its reap, want 0: the wait for a reap counted as grace", spent, 2*StopGrace)
+	}
+
+	close(reap)
+	err := testwait.Receive(t, "the run's end once its reap was released", child.ran)
+	if _, statErr := os.Stat(lock); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the lock the child held is still there (%v) after the run ended: the stop gave it no SIGTERM to remove it on (Run = %v)", statErr, err)
+	}
+	if spent := grace.spent(); spent >= StopGrace/2 {
+		t.Errorf("the grace spent %s on the held clock, want less than half the %s grace: once the reap came the group was gone, and the grace must end there (Run = %v)", spent, StopGrace, err)
 	}
 	if !child.killed() {
 		t.Errorf("killed() = false for a command the end of its context stopped (Run = %v)", err)

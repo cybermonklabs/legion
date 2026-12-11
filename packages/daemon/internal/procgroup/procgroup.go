@@ -68,9 +68,7 @@ func StopGraceNow() time.Duration { return programbound.Of(&StopGraceBound) }
 // StopGrace is how long Cancel gives the group between its SIGTERM and its SIGKILL: the time a
 // command that handles SIGTERM has to clean up after itself. git removes its own lock files from
 // its signal handler (its lockfile API), and SIGKILL runs no handler, so a git killed outright can
-// leave an index.lock or a ref lock behind that stops every later git and jj of that repository
-// (dispatch://INFRA-3098, measured in an issue pod on 2026-11-11 with git 2.47.3: SIGTERM removed
-// the lock, SIGKILL left it).
+// leave an index.lock or a ref lock behind that stops every later git and jj of that repository.
 //
 // The grace is spent inside Cancel rather than left to os/exec's own wait delay, because that
 // delay's clock starts only once Cancel returns and its kill reaches the leader alone (watchCtx),
@@ -127,7 +125,6 @@ func Configure(cmd *exec.Cmd) (killed func() bool) {
 	return configure(cmd, time.Now, time.Sleep)
 }
 
-// configure is Configure with a per-command clock for the stop grace.
 func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (killed func() bool) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
