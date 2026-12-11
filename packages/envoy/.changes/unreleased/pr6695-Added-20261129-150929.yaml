@@ -16,11 +16,12 @@ body: |-
   when Dispatch cannot refresh its attribution. The evaluator runs under the lease `merge-window` when the
   window's facts or any Dispatch event change, and every five minutes; it asks the conflict worker
   at `DISPATCH_MERGE_WINDOW_WORKER_URL` (required beside `DISPATCH_MERGE_WINDOW_REPOS`), keeps
-  what it posted in `merge_window_verdicts`, creates a run only when the conclusion or title
-  changes, and patches the summary otherwise. A temporary patch refusal retains the run. Pass
-  completion is shared in Postgres and invalidated before posting changed inputs, so an
-  incomplete pass cannot preserve a stale success across replicas. A completed pass stands only
-  for the build that made it, so a new release judges each repository once again and writes only
+  what it posted in `merge_window_verdicts`, and creates a run only when the conclusion changes,
+  the posted run is not confirmed, or none is posted; otherwise it patches the run's title and
+  summary. A temporary patch refusal retains the run. Pass completion is shared in Postgres and
+  invalidated before posting changed inputs, so an incomplete pass cannot preserve a stale
+  success across replicas. A completed pass stands only for the build that made it, so a new
+  release judges each repository once again and writes only
   the verdicts that change; a conflict answer of another method counts as unanswered, and before
   a repository's first complete read the worker is asked nothing. Writes share rolling limits
   of 60 attempts a minute and 400 an hour per App installation, including refused attempts but
