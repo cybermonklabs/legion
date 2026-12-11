@@ -26,9 +26,19 @@ fi
 status=0
 # -mod=mod beside -modfile, as forced-order.sh builds its copy: the replace above names a module
 # version whose sum the temporary go.sum lacks, and go may add it only to the temporary file.
-GOWORK=off GOFLAGS="-modfile=$m/go.mod -mod=mod" go test -race -count=1 -v -timeout 40m ./writerhold/ ./buckets/ 2>&1 | tee "$m/tests.log" || status=$?
+GOWORK=off GOFLAGS="-modfile=$m/go.mod -mod=mod" go test -race -count=1 -v -timeout 40m \
+  ./writerhold/ ./buckets/ ./internal/restoreverify/ 2>&1 | tee "$m/tests.log" || status=$?
+GOWORK=off GOFLAGS="-modfile=$m/go.mod -mod=mod" go test -race -count=1 -v -timeout 40m \
+  -run '^(TestRestoreVerificationFailureKeepsWritersHeld|TestRestoreVerificationFailureCannotBeClearedByWaiting)$' \
+  ./writerhold/heldstore/ 2>&1 | tee -a "$m/tests.log" || status=$?
 if grep -q -- '--- SKIP:' "$m/tests.log"; then
-  echo 'run_2151_race.sh: a test skipped; every writerhold and buckets test must run on 2.15.1' >&2
+  echo 'run_2151_race.sh: a test skipped; every writerhold, buckets, restoreverify and heldstore verification-failure test must run on 2.15.1' >&2
   exit 1
 fi
+for test_name in TestRestoreVerificationFailureKeepsWritersHeld TestRestoreVerificationFailureCannotBeClearedByWaiting; do
+  if ! grep -q -- "^=== RUN   ${test_name}\$" "$m/tests.log"; then
+    printf 'run_2151_race.sh: required heldstore test %s did not run on 2.15.1\n' "$test_name" >&2
+    exit 1
+  fi
+done
 exit "$status"

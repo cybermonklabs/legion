@@ -161,7 +161,8 @@ func archives(t *testing.T, fake *fakeStorage, written map[string]int) archivedR
 
 // archivesOn captures real stores at replicas copies on uri. A three-member source produces
 // three-copy archives, so the held target must restore and verify actual Raft-group tenures.
-func archivesOn(t *testing.T, fake *fakeStorage, written map[string]int, uri string, replicas int) archivedRun {
+// decorate may add a per-record TTL without changing the declared stream configuration.
+func archivesOn(t *testing.T, fake *fakeStorage, written map[string]int, uri string, replicas int, decorate ...func(*nats.Msg)) archivedRun {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
@@ -186,7 +187,12 @@ func archivesOn(t *testing.T, fake *fakeStorage, written map[string]int, uri str
 		}
 		for i := range written[config.Name] {
 			subject := archivedSubject(config.Subjects[0], i)
-			if _, err := js.Publish(subject, []byte(fmt.Sprintf("%s message %d", config.Name, i))); err != nil {
+			msg := nats.NewMsg(subject)
+			msg.Data = []byte(fmt.Sprintf("%s message %d", config.Name, i))
+			for _, change := range decorate {
+				change(msg)
+			}
+			if _, err := js.PublishMsg(msg); err != nil {
 				t.Fatalf("store a message on %s: %v", subject, err)
 			}
 		}
@@ -383,13 +389,18 @@ func (h *heldStore) restoreWith(d store.Deps, stdout io.Writer, run archivedRun,
 
 // restoreRestart runs one complete-run restore-restart in an existing store-recovery hold.
 func (h *heldStore) restoreRestart(d store.Deps, run archivedRun, holdID string, extra ...string) (int, string, string) {
+	return h.restoreRestartWith(d, io.Discard, run, holdID, extra...)
+}
+
+// restoreRestartWith observes the real restart's stdout between its steps, as restoreWith does.
+func (h *heldStore) restoreRestartWith(d store.Deps, stdout io.Writer, run archivedRun, holdID string, extra ...string) (int, string, string) {
 	args := append([]string{"restore-restart", "--as", "operator", "--hold", holdID, "--bucket", run.receipt.Bucket,
 		"--manifest-prefix", "envoy-store/manifests/", "--lost-at", run.lostAt.Format(time.RFC3339Nano),
 		"--reason", "restart unresolved restore", "--broker-url", "https://broker.holdtest", "--token-file", h.hub.TokenFile,
 		"--verify-keys", "AAAA", "--signing-key-secret", "projects/holdtest/secrets/" + writerhold.SigningKeySecret,
 		"--nats", h.s.Cluster.URL()}, extra...)
 	var out, stderr bytes.Buffer
-	code := store.Command(h.ctx, args, &out, &stderr, d)
+	code := store.Command(h.ctx, args, io.MultiWriter(&out, stdout), &stderr, d)
 	h.t.Logf("envoy-infra store %s: exit %d\n%s%s", strings.Join(args, " "), code, out.String(), stderr.String())
 	return code, out.String(), stderr.String()
 }

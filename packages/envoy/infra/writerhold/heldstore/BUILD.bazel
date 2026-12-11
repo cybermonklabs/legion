@@ -9,6 +9,7 @@ go_test(
     srcs = [
         "heldstore_test.go",
         "postcheck_archive_test.go",
+        "restore_verification_failure_test.go",
     ],
     tags = [
         "no-sandbox",
@@ -16,6 +17,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/infra/store",
+        "//packages/envoy/infra/streams",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/infra/writerhold/holdtest",
         "//packages/envoy/internal/bus",

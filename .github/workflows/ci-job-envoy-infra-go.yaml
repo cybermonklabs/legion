@@ -79,9 +79,10 @@ jobs:
     # the one it ran under. The writer hold's three forced-order steps run here too, a slow suite
     # like the live tests: each runs under forced-order.sh's -timeout of 10 minutes and is given
     # 15, as the envoy-go-race job's are (at 67ead489fc each took under a minute: run 46781149870,
-    # job 143121793458). The writer-hold Bazel unit runs writerhold and buckets under -race on
-    # linked 2.15.3 and on 2.15.1. A separate unconditional step runs external runtime exclusion
-    # on both releases, without bazel-reached selection. Each has a 40-minute test limit.
+    # job 143121793458). The writer-hold Bazel unit runs writerhold, buckets and
+    # internal/restoreverify under -race on linked 2.15.3 and on 2.15.1. A separate unconditional
+    # step runs external runtime exclusion on both releases, without bazel-reached selection. Each
+    # has a 40-minute test limit.
     # The earlier allowance for the live tests and compile is 32 minutes; the three forced-order
     # steps get 15 each: 32 + 3 x 15 + 2 x 40 = 157.
     timeout-minutes: 157
@@ -118,6 +119,7 @@ jobs:
       BAZEL_TARGETS_2: >-
         //packages/envoy/infra/writerhold/...
         //packages/envoy/infra/buckets/...
+        //packages/envoy/infra/internal/restoreverify/...
         -//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -307,7 +309,8 @@ jobs:
     # second and the unit step under -race 50 s (run 44565671151); with none, the two vets took
     # 175 and 162 s and the race unit step 234 s (run 44563221379). No run has measured this half
     # alone yet, so the limit stays the one it ran under. The writer hold's packages, whose rows
-    # need Postgres, run in envoy-infra-go's hold step, not here, so this job carries no service.
+    # need Postgres, and internal/restoreverify run in envoy-infra-go's hold step, not here, so
+    # this job carries no service.
     timeout-minutes: 32
     # Whether this run selected the complete component-input tests (gcp_test and provider_test),
     # for the job `unit-component-inputs` below. A change that reaches only some other target of
@@ -322,6 +325,7 @@ jobs:
         -//packages/envoy/infra/internal/textcheck:all
         -//packages/envoy/infra/writerhold/...
         -//packages/envoy/infra/buckets/...
+        -//packages/envoy/infra/internal/restoreverify/...
         -//packages/envoy/infra/scripts:all
         -//packages/envoy/infra/host/heldportwrapper:heldport_image
         //.github/ci/jobs:envoy-infra-build_steps
