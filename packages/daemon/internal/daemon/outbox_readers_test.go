@@ -325,6 +325,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 					SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer", SessionFile: "/dev/null"}); err != nil {
 					t.Fatal(err)
 				}
+				var original record.OutboxRow
 				if unreadable {
 					row := mustOutboxRow(t, child, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
 						Phase: phase.Implementing, Generation: 1, Task: "resume the implementer"}, time.Now())
@@ -338,7 +339,8 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					enqueueOutbox(t, pool, records, row)
+					row.ID = enqueueReaderRow(t, pool, records, row)
+					original = row
 				}
 				if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-opaque-reader", intake.DaemonBooted{Boot: 1}, bootHandlers(t, records, 1)...); err != nil {
 					t.Fatalf("apply admission pass: %v", err)
@@ -350,6 +352,13 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 				}
 				if starts != 1 {
 					t.Fatalf("admission left %d implementer starts, want one", starts)
+				}
+				if unreadable {
+					var unchanged bool
+					err := pool.QueryRow(ctx, `select payload = $2::jsonb from outbox where id = $1`, original.ID, string(original.Payload)).Scan(&unchanged)
+					if err != nil || !unchanged {
+						t.Fatalf("original unreadable start %d unchanged = %v, %v", original.ID, unchanged, err)
+					}
 				}
 			})
 		}
