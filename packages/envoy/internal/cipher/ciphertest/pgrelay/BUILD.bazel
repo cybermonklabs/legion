@@ -2,23 +2,33 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pgrelay",
-    srcs = ["pgrelay.go"],
+    srcs = [
+        "capture.go",
+        "pgrelay.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/testport"],
+    deps = [
+        "//packages/envoy/internal/testport",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgproto3",
+    ],
 )
 
 go_test(
     name = "pgrelay_test",
     srcs = [
+        "capture_test.go",
         "pgrelay_test.go",
         "rows_test.go",
     ],
     embed = [":pgrelay"],
     deps = [
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
