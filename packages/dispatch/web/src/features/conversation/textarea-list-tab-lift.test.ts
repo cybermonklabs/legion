@@ -21,7 +21,7 @@ import {
   markdownItems,
   paragraphWords,
 } from "../../__tests__/markdown-list-items";
-import { applyEdit } from "./textarea-list-fixture";
+import { applyEdit, typeZed } from "./textarea-list-fixture";
 import { textareaListKey } from "./textarea-list-keys";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
@@ -887,12 +887,9 @@ for (const [before, after, caret, items, typed] of [
       expect(gfmItems(moved)).toEqual(items);
       const task = firstItem(fromMarkdown(moved), (node) => itemWords(node) === box);
       expect(blockWords(task)).toEqual([box, "Para"]);
-      const text = `${moved.slice(0, caret)}Zed${moved.slice(caret)}`;
+      const text = typeZed(moved, caret);
       expect(gfmItems(text)).toEqual(typed);
-      const editor = await editorLift(
-        `${before.slice(0, lineEnd)}Zed${before.slice(lineEnd)}`,
-        "Zed"
-      );
+      const editor = await editorLift(typeZed(before, lineEnd), "Zed");
       expect(gfmItems(editor)).toEqual(typed);
       for (const markdown of [text, editor]) {
         const zed = firstItem(gfmTree(markdown), (node) => itemWords(node) === "Zed");
