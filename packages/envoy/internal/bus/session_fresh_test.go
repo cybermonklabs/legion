@@ -343,9 +343,11 @@ func sawCreatedTwice(creates []testnats.ConsumerCreate) (string, []string) {
 // fresh mode create no fixed name and no name twice, at every creation site of the session family,
 // a faulted create and a recovery included. Its control is the fixed mode's own relay restart of a
 // consumer with a message awaiting an ack, which the spy sees create s-<session id> twice.
+// Each mode flushes the connection that sent its creates before Take flushes the observer, so the
+// server's publisher parser has queued every spy copy before the observer's PING.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testnats.Context(t)
 	t.Run("control: the fixed mode's restart", func(t *testing.T) {
 		owner, consumers := sessionConsumersOnStream(t)
 		spyConn := testnats.Connect(t, testnats.URL(t))
@@ -364,6 +366,9 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		waitForStoredState(t, owner, session)
 		if _, err := consumers.RestartAtFloor(ctx, session, []string{agent}); err != nil {
 			t.Fatal(err)
+		}
+		if err := consumers.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the fixed mode's consumer creates before reading the spy: %v", err)
 		}
 		if repeated, fixed := sawCreatedTwice(spy.Take(t)); repeated != "s-"+session || len(fixed) != 2 {
 			t.Fatalf("the spy saw repeated %q and fixed %v; it cannot see the fixed mode's same-name re-creation", repeated, fixed)
@@ -409,6 +414,9 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 		if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
 			t.Fatal(err)
+		}
+		if err := consumers.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the fresh mode's consumer creates before reading the spy: %v", err)
 		}
 		creates := spy.Take(t)
 		repeated, fixed := sawCreatedTwice(creates)

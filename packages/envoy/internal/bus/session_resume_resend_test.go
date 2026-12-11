@@ -26,11 +26,11 @@ func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
-	msg, err := js.GetLastMsg(Stream, subject)
+	msg, err := js.GetLastMsg(Stream, subject, nats.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("read the newest message on %s: %v", subject, err)
 	}
@@ -53,17 +53,17 @@ func newestMsgID(t *testing.T, subject string) string {
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}

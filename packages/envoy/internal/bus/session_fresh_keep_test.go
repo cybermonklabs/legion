@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,7 +21,7 @@ import (
 func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testnats.Context(t)
 	const session = "ses_fresh_keep_listed"
 	filters := []string{contracts.LegacyAgentSubject(session)}
 	start, err := consumers.Ensure(ctx, session, filters, 0)
@@ -31,7 +30,7 @@ func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	}
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

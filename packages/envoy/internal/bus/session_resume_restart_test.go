@@ -1,11 +1,13 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A session whose consumer the server removed while its listener was down (an outside delete, the
@@ -30,7 +32,7 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			} else {
 				owner, consumers = sessionConsumersOnStream(t)
 			}
-			ctx := context.Background()
+			ctx := testnats.Context(t)
 			session := "ses_resume_restart_" + mode
 			agent := contracts.LegacyAgentSubject(session)
 			filters := []string{agent}
@@ -59,7 +61,7 @@ func TestARemovedSessionConsumerAfterARestartHandsNothingAtOrBelowTheResumePoint
 			resume := seqs[2]
 			// The listener is gone; the server removes the consumer with no call of the listener's,
 			// so no resume record is written, and two more messages are stored.
-			if err := owner.JS().DeleteConsumer(Stream, first.Name); err != nil {
+			if err := owner.JS().DeleteConsumer(Stream, first.Name, nats.Context(ctx)); err != nil {
 				t.Fatalf("the server's removal of %s: %v", first.Name, err)
 			}
 			seqs = append(seqs, publishStored(t, owner, agent, "six"), publishStored(t, owner, agent, "seven"))
