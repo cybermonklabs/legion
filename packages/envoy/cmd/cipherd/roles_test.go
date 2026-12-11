@@ -6,10 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,32 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/gcstest"
 	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// This is the repository's pinned Ubuntu 26.04 CI mirror, not a moving tag.
-const databaseRightsOfflineImage = "ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
 
 func TestDatabaseRightsCommandIsOffline(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Target: ".", Env: append(os.Environ(), "GOWORK=off")})
-	cmd := exec.CommandContext(t.Context(), binary, databaseRightsCommand)
-	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH")}
-	if os.Getenv("CI") != "" {
-		if _, err := exec.LookPath("docker"); err != nil {
-			t.Fatalf("offline CI proof requires the container runtime: %v", err)
-		}
-		cmd = exec.CommandContext(t.Context(), "docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--cpus", "1", "--memory", "256m", "--mount", "type=bind,source="+filepath.Dir(binary)+",target=/command,readonly", "--entrypoint", "/command/"+filepath.Base(binary), databaseRightsOfflineImage, databaseRightsCommand)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	data, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("offline database-rights: %v\n%s", err, &stderr)
-	}
-	if stderr.Len() != 0 {
-		t.Fatalf("offline command wrote stderr: %s", &stderr)
-	}
+	data := offlineDatabaseRights(t, binary)
 	want, err := store.DatabaseRightsJSON()
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +56,73 @@ func TestDatabaseRightsCommandIsOffline(t *testing.T) {
 	}
 	hash := sha256.Sum256(data)
 	t.Logf("inventory_sha256=%s migration_set_digest=%s", hex.EncodeToString(hash[:]), digest)
+}
+
+// offlineDatabaseRights runs binary's database-rights command as an offline command runs and
+// answers what it wrote to stdout, failing the test unless it exited 0 and wrote nothing to
+// stderr. Its environment holds HOME, PATH and three addresses it must never use:
+// BROKER_DATABASE_URL, HTTP_PROXY and HTTPS_PROXY each name a loopback listener of the test's own,
+// which must take no connection. Where an unprivileged user may make a network namespace
+// (`unshare -r -n true` succeeds), the command runs in one of its own, with no interface up, so a
+// connection to any address fails it; where one may not, as on a runner whose AppArmor refuses
+// unprivileged user namespaces, the listener alone is the proof. No container runtime is needed.
+func offlineDatabaseRights(t *testing.T, binary string) []byte {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	address := listener.Addr().String()
+	command := []string{binary, databaseRightsCommand}
+	if exec.CommandContext(t.Context(), "unshare", "-r", "-n", "true").Run() == nil {
+		command = append([]string{"unshare", "-r", "-n"}, command...)
+	}
+	t.Logf("database-rights runs as %q", command)
+	cmd := exec.CommandContext(t.Context(), command[0], command[1:]...)
+	cmd.Env = []string{
+		"HOME=" + t.TempDir(),
+		"PATH=" + os.Getenv("PATH"),
+		"BROKER_DATABASE_URL=postgres://offline@" + address + "/offline",
+		"HTTP_PROXY=http://" + address,
+		"HTTPS_PROXY=http://" + address,
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	data, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("offline database-rights: %v\n%s", err, &stderr)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("offline command wrote stderr: %s", &stderr)
+	}
+	if n := acceptedBeforeMarker(t, listener); n != 0 {
+		t.Fatalf("offline database-rights opened %d connections to the addresses its environment names", n)
+	}
+	return data
+}
+
+// acceptedBeforeMarker counts the connections listener's queue holds ahead of one the test opens
+// now. A connection the command opened was queued before the command exited, so ahead of the
+// marker, and the queue hands connections out in the order they arrived: nothing waits on time.
+func acceptedBeforeMarker(t *testing.T, listener net.Listener) int {
+	t.Helper()
+	marker, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.Close()
+	for count := 0; ; count++ {
+		accepted, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		from := accepted.RemoteAddr().String()
+		accepted.Close()
+		if from == marker.LocalAddr().String() {
+			return count
+		}
+	}
 }
 
 // Serving, versions and end-sessions require the exact serving declaration. The real migrate

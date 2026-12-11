@@ -159,3 +159,19 @@ filegroup(
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )
+
+# What scripts/bootstrap-cipher-roles-fixture.sh reads of this package: roles_generate.py, which it
+# loads, and the policy, SQL and migrations that generator reads. The script's own filegroup
+# (//packages/envoy/scripts:cipher_roles_bootstrap_files) holds them with the script.
+# keep
+filegroup(
+    name = "cipher_roles_policy_files",
+    srcs = [
+        "roles_catalog.sql",
+        "roles_generate.py",
+        "roles_migration.sql",
+        "roles_objects.sql",
+        "roles_policy.json",
+    ] + glob(["migrations/**"]),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)

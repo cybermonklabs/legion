@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func roleCommandClasses(t *testing.T, in roleInputs) {
@@ -109,7 +110,7 @@ func roleVersionsReadOnly(t *testing.T, in roleInputs, f *roleFixture, binary st
 	defer observer.Close(context.Background())
 	var identity, database, application, query string
 	testwait.Until(t, "the real versions command's read-only SELECT to reach its intended non-owner database", func() (bool, bool) {
-		err := observer.QueryRow(t.Context(), `select usename,datname,application_name,query from pg_catalog.pg_stat_activity where datname=$1 and application_name='role-proof-versions-readonly' and wait_event_type='Lock'`, f.database).Scan(&identity, &database, &application, &query)
+		err := observer.QueryRow(t.Context(), `select usename,datname,application_name,query from pg_catalog.pg_stat_activity where datname=$1 and application_name='role-proof-versions-readonly' and `+lockwaittest.Waiting, f.database).Scan(&identity, &database, &application, &query)
 		if err == nil {
 			return true, true
 		}

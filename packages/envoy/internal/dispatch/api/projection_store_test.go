@@ -593,6 +593,14 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: delete from s.table(\"nats_hold_records\")":        {},
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: insert into s.table(\"nats_hold_record_deletes\")": {},
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.PutCutover: insert into s.table(\"nats_cutover\")":               {},
+	// The broker's partitioned audit table in a test's own database (auditpartitiontest's
+	// keep-every-row test): its parent and each partition, named at runtime, which every update
+	// and delete mutationStatements builds must leave unchanged, and the default partition's
+	// delete the control spells again to find it among the statements that passed. None is
+	// projected.
+	"packages/envoy/internal/cipher/store/auditpartitiontest/keep.go#auditpartitiontest.mutationStatements: update relation":                   {},
+	"packages/envoy/internal/cipher/store/auditpartitiontest/keep.go#auditpartitiontest.mutationStatements: delete from relation":              {},
+	"packages/envoy/internal/cipher/store/auditpartitiontest/keep.go#auditpartitiontest.RunNoStatementRemovesAnAuditRow: delete from def.name": {},
 }
 
 // runtimeTableHead matches a literal that ends where a write's table begins, the expression

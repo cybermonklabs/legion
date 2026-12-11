@@ -137,6 +137,9 @@ bun_test(
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
+        # The roles bootstrap and what it reads, which psql-password.test.ts copies into the tree
+        # its run-broker.sh rows run in.
+        "//packages/envoy/scripts:cipher_roles_bootstrap_files",
         # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
         # tsconfig.json (the comment above says which tests read them).
         "//:biome_config",

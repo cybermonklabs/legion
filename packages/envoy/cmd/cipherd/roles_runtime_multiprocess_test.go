@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/pgcluster"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // Kernel bind/listen observations cover even a listener bound and closed before
@@ -45,7 +46,7 @@ func roleTracedBinary(t *testing.T, binary string) (string, string) {
 	// -D keeps the tracee the caller's direct child; SIGTERM/wait therefore
 	// retain startBroker's normal broker lifecycle rather than stopping a tracer.
 	body := "#!/bin/sh\nexec " + quote(strace) + " -D -f -q -e trace=bind,listen,connect -o " + quote(trace) + " -- " + quote(binary) + " \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(body), 0o700); err != nil {
+	if err := testexec.WriteFile(wrapper, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return wrapper, trace
@@ -251,7 +252,7 @@ func roleDevLauncher(t *testing.T, in roleInputs) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(bin, "go"), data, 0o700); err != nil {
+		if err := testexec.WriteFile(filepath.Join(bin, "go"), data, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		companions := filepath.Join(work, "companions")
@@ -263,7 +264,7 @@ func roleDevLauncher(t *testing.T, in roleInputs) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(companions, name), data, 0o700); err != nil {
+			if err := testexec.WriteFile(filepath.Join(companions, name), data, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}

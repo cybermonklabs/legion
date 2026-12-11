@@ -413,6 +413,23 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+# The roles bootstrap with every file it sources and reads: lib/pg-url.sh, and the store's
+# roles_generate.py with the policy, SQL and migrations that generator reads. Dispatch's harness
+# lane copies them into a tree of its own (e2e/__tests__/psql-password.test.ts), and envoy-client's
+# CI results stack runs the script against its broker's database (test/ci-results-stack.ts).
+filegroup(
+    name = "cipher_roles_bootstrap_files",
+    srcs = [
+        "bootstrap-cipher-roles-fixture.sh",
+        "lib/pg-url.sh",
+        "//packages/envoy/internal/cipher/store:cipher_roles_policy_files",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+    ],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     ["fixtures/github/push.json"],

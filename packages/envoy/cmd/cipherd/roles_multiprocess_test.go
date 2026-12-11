@@ -125,11 +125,9 @@ func roleInputsFor(t *testing.T) roleInputs {
 	in.e = openAuditEvidence(t, childInputs(t))
 	// Rehash the driver in the consuming process too. A manifest field alone is
 	// not identity evidence, even after the shell checked all retained sources.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal("running role driver differs from staged driver bytes")
-	}
-	driver := runtimeBinaryDigest(t, self)
+	// The proof runs only on Linux, so /proc/self/exe names the running driver's
+	// bytes; this hashes the binary and never starts it.
+	driver := runtimeBinaryDigest(t, "/proc/self/exe")
 	if driver != in.digest(t, in.manifest.Driver.Path) {
 		t.Fatal("running role driver differs from staged driver bytes")
 	}

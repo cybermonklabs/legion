@@ -239,23 +239,43 @@ test.each(corpus.refused)("the shared corpus: refuses $url, naming $fault", ({ u
 for (const migration of [
   {
     name: "successful migrate and serving",
-    migrateExit: 0, serveExit: 0, signal: "", exit: 0, calls: ["migrate", "serve"],
+    migrateExit: 0,
+    serveExit: 0,
+    signal: "",
+    exit: 0,
+    calls: ["migrate", "serve"],
   },
   {
     name: "failed migration",
-    migrateExit: 19, serveExit: 0, signal: "", exit: 19, calls: ["migrate"],
+    migrateExit: 19,
+    serveExit: 0,
+    signal: "",
+    exit: 19,
+    calls: ["migrate"],
   },
   {
     name: "serving child failure",
-    migrateExit: 0, serveExit: 27, signal: "", exit: 27, calls: ["migrate", "serve"],
+    migrateExit: 0,
+    serveExit: 27,
+    signal: "",
+    exit: 27,
+    calls: ["migrate", "serve"],
   },
   {
     name: "SIGTERM forwarded to the serving child",
-    migrateExit: 0, serveExit: 42, signal: "TERM", exit: 42, calls: ["migrate", "serve"],
+    migrateExit: 0,
+    serveExit: 42,
+    signal: "TERM",
+    exit: 42,
+    calls: ["migrate", "serve"],
   },
   {
     name: "SIGHUP forwarded to the serving child",
-    migrateExit: 0, serveExit: 43, signal: "HUP", exit: 43, calls: ["migrate", "serve"],
+    migrateExit: 0,
+    serveExit: 43,
+    signal: "HUP",
+    exit: 43,
+    calls: ["migrate", "serve"],
   },
 ]) {
   test.skipIf(process.platform !== "linux")(
@@ -277,9 +297,23 @@ for (const migration of [
       mkdirSync(privateTmp);
       cpSync(join(e2e, "run-broker.sh"), launcher);
       cpSync(join(envoy, "scripts/lib/pg-url.sh"), join(module, "scripts/lib/pg-url.sh"));
-      cpSync(join(envoy, "scripts/bootstrap-cipher-roles-fixture.sh"), join(module, "scripts/bootstrap-cipher-roles-fixture.sh"));
-      for (const file of ["roles_generate.py", "roles_policy.json", "roles_objects.sql", "roles_catalog.sql", "roles_migration.sql", "migrations"]) {
-        cpSync(join(envoy, "internal/cipher/store", file), join(module, "internal/cipher/store", file), { recursive: true });
+      cpSync(
+        join(envoy, "scripts/bootstrap-cipher-roles-fixture.sh"),
+        join(module, "scripts/bootstrap-cipher-roles-fixture.sh")
+      );
+      for (const file of [
+        "roles_generate.py",
+        "roles_policy.json",
+        "roles_objects.sql",
+        "roles_catalog.sql",
+        "roles_migration.sql",
+        "migrations",
+      ]) {
+        cpSync(
+          join(envoy, "internal/cipher/store", file),
+          join(module, "internal/cipher/store", file),
+          { recursive: true }
+        );
       }
       const recordPath = (name: string): string => shellQuote(join(work, name));
       writeFileSync(
@@ -307,11 +341,13 @@ for (const migration of [
           "fi",
           `[[ "$#" == 0 && "$BROKER_DATABASE_URL" == *://cipher_fixture_serving_* && "$BROKER_DATABASE_SERVING_ROLE" == cipher_serving ]] || exit 35`,
           `[[ "$BROKER_DATABASE_URL" == "$(cat "$capabilities/serving-url")" && "\${BROKER_DATABASE_URL#*@}" == "$(cat ${recordPath("migration-location")})" ]] || exit 36`,
-          ...(migration.signal === "" ? [] : [
-            `trap ${shellQuote(`printf stopped >${recordPath("child-stopped")}; exit ${migration.serveExit}`)} ${migration.signal}`,
-            `kill -s ${migration.signal} "$PPID"`,
-            "while :; do sleep 0.1; done",
-          ]),
+          ...(migration.signal === ""
+            ? []
+            : [
+                `trap ${shellQuote(`printf stopped >${recordPath("child-stopped")}; exit ${migration.serveExit}`)} ${migration.signal}`,
+                `kill -s ${migration.signal} "$PPID"`,
+                "while :; do sleep 0.1; done",
+              ]),
           `exit ${migration.serveExit}`,
           "",
         ].join("\n"),
@@ -355,7 +391,8 @@ for (const migration of [
       const run = Bun.spawnSync(["bash", launcher, "broker"], {
         env: {
           PATH: `${join(work, "bin")}${delimiter}${process.env.PATH ?? ""}`,
-          DATABASE_URL: "postgres://tester:not-a-secret%40broker@127.0.0.1:5999/dispatch?sslmode=disable",
+          DATABASE_URL:
+            "postgres://tester:not-a-secret%40broker@127.0.0.1:5999/dispatch?sslmode=disable",
           DISPATCH_E2E_BROKER_BIN_DIR: binaries,
           DEV_OIDC_ISSUER_PORT: "9025",
           PGHOSTADDR: "192.0.2.1",
@@ -363,14 +400,26 @@ for (const migration of [
         },
       });
       expect(run.exitCode, run.stderr.toString()).toBe(migration.exit);
-      expect(readFileSync(join(work, "calls"), "utf8").trimEnd().split("\n")).toEqual(migration.calls);
-      expect(readFileSync(join(work, "lifecycle"), "utf8").trimEnd().split("\n")).toEqual([...migration.calls, "cleanup"]);
-      expect(readFileSync(join(work, "cleanup"), "utf8")).toBe(readFileSync(join(work, "expected-cleanup"), "utf8"));
+      expect(readFileSync(join(work, "calls"), "utf8").trimEnd().split("\n")).toEqual(
+        migration.calls
+      );
+      expect(readFileSync(join(work, "lifecycle"), "utf8").trimEnd().split("\n")).toEqual([
+        ...migration.calls,
+        "cleanup",
+      ]);
+      expect(readFileSync(join(work, "cleanup"), "utf8")).toBe(
+        readFileSync(join(work, "expected-cleanup"), "utf8")
+      );
       expect(readdirSync(privateTmp)).toEqual([]);
       if (migration.signal !== "") {
         expect(readFileSync(join(work, "child-stopped"), "utf8")).toBe("stopped");
       }
-      expect(readFileSync(join(work, "psql-passwords"), "utf8").trimEnd().split("\n").every((password) => password === "not-a-secret@broker")).toBe(true);
+      expect(
+        readFileSync(join(work, "psql-passwords"), "utf8")
+          .trimEnd()
+          .split("\n")
+          .every((password) => password === "not-a-secret@broker")
+      ).toBe(true);
       expect(run.stdout.toString() + run.stderr.toString()).not.toMatch(
         /cipher_fixture_(?:migrate|serving)_[a-f0-9]+:[^@]+@/
       );
