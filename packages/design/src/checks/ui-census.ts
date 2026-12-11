@@ -438,7 +438,9 @@ function freeTypeResolver(designSource: string) {
           ? join(designSource, specifier.slice("@legion/design/".length))
           : undefined;
     if (base === undefined) return undefined;
-    const candidates = /\.tsx?$/.test(base) ? [base] : MODULE_SUFFIXES.map((suffix) => base + suffix);
+    const candidates = /\.tsx?$/.test(base)
+      ? [base]
+      : MODULE_SUFFIXES.map((suffix) => base + suffix);
     return candidates.find((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
   };
   const scopeAt = (file: string): TypeScope => {
@@ -495,8 +497,9 @@ function freeTypeResolver(designSource: string) {
         (declaration.heritageClauses ?? []).some((clause) =>
           clause.types.some(
             (heritage) =>
-              (heritage.typeArguments ?? []).some((argument) => freeIn(argument, scope, visiting)) ||
-              freeNamed(nameParts(heritage.expression), scope, visiting)
+              (heritage.typeArguments ?? []).some((argument) =>
+                freeIn(argument, scope, visiting)
+              ) || freeNamed(nameParts(heritage.expression), scope, visiting)
           )
         );
     visiting.delete(key);
@@ -1181,19 +1184,25 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
         what,
       });
     };
-    inspectSource(source, colors, record, freeTypeIn(source), (component, node, header, tooltip) => {
-      const key = `${file}:${component}`;
-      const ref = { component, file };
-      if (header) headers.set(key, ref);
-      if (tooltip) tooltips.set(key, ref);
-      components.push({
-        absolute: normalized(absolute),
-        file,
-        component,
-        line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-        header,
-      });
-    });
+    inspectSource(
+      source,
+      colors,
+      record,
+      freeTypeIn(source),
+      (component, node, header, tooltip) => {
+        const key = `${file}:${component}`;
+        const ref = { component, file };
+        if (header) headers.set(key, ref);
+        if (tooltip) tooltips.set(key, ref);
+        components.push({
+          absolute: normalized(absolute),
+          file,
+          component,
+          line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+          header,
+        });
+      }
+    );
   }
   for (const entry of options.headerCards ?? []) {
     const path = normalized(entry.file);

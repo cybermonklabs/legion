@@ -946,9 +946,7 @@ test("a panel with room on neither side of its trigger is cut to the roomier sid
     const positioner = panel.parentElement as HTMLElement;
     // Over the trigger, from the window's 8 px margin to 4 px above the trigger.
     await waitFor(() => expect(placedTop(positioner)).toBe(8));
-    expect(positioner.style.getPropertyValue("--available-height")).toBe(
-      `${triggerTop - 4 - 8}px`
-    );
+    expect(positioner.style.getPropertyValue("--available-height")).toBe(`${triggerTop - 4 - 8}px`);
     expect(panel.className).toContain("var(--available-height)");
   } finally {
     restore();
