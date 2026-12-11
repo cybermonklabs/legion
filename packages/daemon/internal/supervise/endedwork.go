@@ -549,10 +549,6 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	if reported && report.Background {
 		ended.Background, ended.Kinds = true, slices.Clone(report.Kinds)
 	}
-	if ended.Background {
-		// Ending this process ends its background work, so the phase assignment is owed again.
-		m.claim.CompletedPhase = PhaseCompletion{}
-	}
 	// A report read before the claim's last turn began has said nothing about that turn
 	// (claim.ReadSessionWork), so it is no report of it, though the background work it saw is
 	// kept above. LastTurnStart is the daemon's first word of the turn (Claim.LastTurnStart's doc

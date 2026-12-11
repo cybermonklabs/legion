@@ -82,12 +82,13 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
 	c.start_phase, c.start_generation, c.session_agent, c.step_suspended, c.launch_failure_times, c.readmissions,
 	c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
+	c.work_revision, c.work_revision_op, c.completed_phase_revision,
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
-	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0)
+	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0)
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
@@ -130,14 +131,13 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 }
 
 // PutPauseClaimTx records a pause stop's claim and optional delivery in its caller's transaction.
-// If a retirement's outcome is unknown, the pause leaves completion evidence as the row holds it
-// at the upsert, so it cannot overwrite evidence committed meanwhile.
-func (s *Store) PutPauseClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepCompletion bool) error {
+// Completion and work revision are owned by their own transactional transitions.
+func (s *Store) PutPauseClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	pending := c.Pending
 	if pending != nil {
 		c = supervise.StoredClaim(c)
 	}
-	if err := s.putClaimMode(ctx, tx, c, keepCompletion); err != nil {
+	if err := s.putClaim(ctx, tx, c); err != nil {
 		return err
 	}
 	if pending != nil {
@@ -372,19 +372,15 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // whichever decision makes a write, the store holds the change and what it queued together, or
 // neither, and each row it queued is woken once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	return s.putClaimMode(ctx, tx, c, false)
-}
-
-func (s *Store) putClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepCompletion bool) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	if !holders && state == nil && !left {
-		return upsertClaimMode(ctx, tx, c, keepCompletion)
+		return upsertClaimAndWork(ctx, tx, c)
 	}
 	stored, err := lockedClaim(ctx, tx, c, state)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
-	if err := upsertClaimMode(ctx, tx, c, keepCompletion); err != nil {
+	if err := upsertClaimAndWork(ctx, tx, c); err != nil {
 		return err
 	}
 	if holders && roleHolder(c.State, c.SuspendedBy, c.Session) != roleHolder(stored.state, stored.suspendedBy, stored.session) {
@@ -533,10 +529,6 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // generation before it starts a process. The rows are what a step's counts read of its agent's
 // launches (record.Store.AgentLaunches).
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	return upsertClaimMode(ctx, tx, c, false)
-}
-
-func upsertClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepCompletion bool) error {
 	for _, fit := range []struct {
 		what  string
 		value uint64
@@ -549,7 +541,6 @@ func upsertClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepComp
 		{"generation of its reviewer's launch head", c.ReviewLaunchGeneration},
 		{"serving retro run", uint64(c.ServingRetroRun)},
 		{"start's run", c.Start.Generation},
-		{"completed phase generation", c.CompletedPhase.Generation},
 	} {
 		if fit.value > math.MaxInt64 {
 			return refusedRow(supervise.RuleBigintFit, "put claim %s: its %s %d does not fit a bigint", c.Token, fit.what, fit.value)
@@ -659,14 +650,13 @@ func upsertClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepComp
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
 		review_launch_head, review_launch_generation,
 		start_phase, start_generation, session_agent, step_suspended, launch_failure_times, readmissions,
-		retired_at_write_mark, stopped_at, starting_since,
-		completed_phase_session, completed_phase_generation, completed_phase_name, completed_phase_task, completed_phase_entry)
+		retired_at_write_mark, stopped_at, starting_since)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76, $77,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
-		case when $11 = any($78::text[]) then now() end, $80, $81, $82, $83, $84)
+		case when $11 = any($78::text[]) then now() end)
 		on conflict (token) do update set
 		-- The five columns an index of claims reads keep their stored datum where the write sends
 		-- the same value: PostgreSQL makes an update HOT only where each indexed column's stored
@@ -761,11 +751,6 @@ func upsertClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepComp
 		step_suspended = excluded.step_suspended,
 		launch_failure_times = excluded.launch_failure_times,
 		readmissions = excluded.readmissions,
-		completed_phase_session = case when $85::boolean then claims.completed_phase_session else excluded.completed_phase_session end,
-		completed_phase_generation = case when $85::boolean then claims.completed_phase_generation else excluded.completed_phase_generation end,
-		completed_phase_name = case when $85::boolean then claims.completed_phase_name else excluded.completed_phase_name end,
-		completed_phase_task = case when $85::boolean then claims.completed_phase_task else excluded.completed_phase_task end,
-		completed_phase_entry = case when $85::boolean then claims.completed_phase_entry else excluded.completed_phase_entry end,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -812,8 +797,6 @@ func upsertClaimMode(ctx context.Context, tx pgx.Tx, c supervise.Claim, keepComp
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
 		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), c.StepSuspended,
 		launchFailureTimes, readmissions, unreadyStates(), endedSignOff,
-		c.CompletedPhase.Session, int64(c.CompletedPhase.Generation), string(c.CompletedPhase.Phase), c.CompletedPhase.PlanTask, c.CompletedPhase.Entry,
-		keepCompletion,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1371,6 +1354,9 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if d.RetroRun > math.MaxInt64 {
 		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: retro run %d does not fit a bigint", d.ID, token, d.RetroRun)
 	}
+	if uint64(d.PhaseAssignmentRevision) > math.MaxInt64 {
+		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: work revision %d does not fit a bigint", d.ID, token, d.PhaseAssignmentRevision)
+	}
 	if column, unfit := unfitInt4(deliveryInt4Columns(d)); unfit {
 		return refusedRow(supervise.RuleInt4Fit, "put delivery %s on %s: %s %d does not fit an integer column", d.ID, token, column.name, column.value)
 	}
@@ -1401,8 +1387,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		return err
 	}
 	assignmentID := ""
+	var assignmentRevision int64
 	if d.PhaseAssignment {
 		assignmentID = d.ID
+		assignmentRevision = int64(d.PhaseAssignmentRevision)
 	}
 	_, err = tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task,
 		phase, generation, entry, check_look, check_opened_at, queued_at, delivered_at, marked_by,
@@ -1410,10 +1398,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch,
-		phase_assignment_id, phase_assignment_entry)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37)
+		$31, $32, $33, $34, $35, $36, $37, $38)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1430,14 +1418,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		round_named = excluded.round_named, start_at = excluded.start_at, look_id = excluded.look_id, agent = excluded.agent,
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, phase_assignment_id = excluded.phase_assignment_id,
-		phase_assignment_entry = excluded.phase_assignment_entry`,
+		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch,
-		assignmentID, d.PhaseAssignmentEntry,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1497,18 +1485,33 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 // nothing (fencedRefusal).
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockCompletionTarget(ctx, tx, c); err != nil {
+			return err
+		}
 		if err := s.putClaim(ctx, tx, c); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx,
-			"delete from pending_task_deliveries where claim_token = $1 and delivery_id = $2",
+		var assignmentID, phaseName, planTask string
+		var assignmentRevision, issueGeneration, assignmentEntry int64
+		err := tx.QueryRow(ctx,
+			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
+			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry`,
 			string(c.Token), deliveryID,
-		)
+		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
+		}
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
 		}
-		if tag.RowsAffected() == 0 {
-			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
+		if completion := c.CompletionWrite; completion.Revision != 0 &&
+			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
+				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
+				string(completion.Phase) != phaseName || completion.PlanTask != planTask || completion.Entry != assignmentEntry) {
+			return refusedRow(supervise.RuleWorkRevision, "completion of %s does not match delivery %s", c.Token, deliveryID)
+		}
+		if err := writePhaseCompletion(ctx, tx, c); err != nil {
+			return err
 		}
 		return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
 	})
@@ -1572,71 +1575,72 @@ func fencedRefusal(ctx context.Context, tx pgx.Tx, token claim.Token, write stri
 
 func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var (
-		c                           supervise.Claim
-		token, role, state, by      string
-		cause, pendingCause         string
-		failedAt                    *time.Time
-		generation, treeEpoch       int64
-		agentResumeGeneration       int64
-		reviewLaunchGeneration      int64
-		locator                     []byte
-		working                     *string
-		workingIncarnation          string
-		deliveryID, task            *string
-		markedBy                    *string
-		deliveryPhase               *string
-		deliveryGeneration          *int64
-		deliveryEntry               *int64
-		assignmentID                string
-		assignmentEntry             int64
-		completedGeneration         int64
-		completedPhase              string
-		deliveryCheckLook           *int
-		deliveryCheckOpened         *time.Time
-		deliveryRetroRun            *int64
-		servingGeneration           int64
-		servingCheckLook            int
-		servingCheckOpened          *time.Time
-		servingRetroRun             int64
-		handshakeGeneration         int64
-		handshakeQueued             *time.Time
-		handshakeConfirmed          *time.Time
-		enrollmentID, enrollmentIC  *string
-		queuedAt, delivered         *time.Time
-		confirmed                   *time.Time
-		interrupted, prompted       *bool
-		outOfMemory                 *bool
-		sendFailures                *int64
-		lastSendFailure             *time.Time
-		lastSendError               *string
-		turnStart, turnEnd          *time.Time
-		messageMark, signOffMark    *time.Time
-		lastReady                   *time.Time
-		deathAt, startFailureAt     *time.Time
-		deathDigest, failureDigest  []byte
-		outcomes                    []byte
-		abandoned                   []byte
-		endedWork                   []byte
-		sessionRun                  []byte
-		updateOpened, updateTasked  *time.Time
-		updateSignalled, updateTold *time.Time
-		repository, repositoryRound string
-		kept, news, carried         []byte
-		ran, newsOnly               bool
-		retries                     *int64
-		note                        *string
-		resume                      []byte
-		roundNamed                  *bool
-		startAt                     []byte
-		stepAt, turnStarted         *time.Time
-		stepStarted, stepEnded      *time.Time
-		reportedAt, reminderAt      *time.Time
-		kinds, lookID, planTask     string
-		branch, deliveryAgent       string
-		startPhase                  string
-		startGeneration             int64
-		sessionAgent                string
-		readmissions                []byte
+		c                                                    supervise.Claim
+		token, role, state, by                               string
+		cause, pendingCause                                  string
+		failedAt                                             *time.Time
+		generation, treeEpoch                                int64
+		agentResumeGeneration                                int64
+		reviewLaunchGeneration                               int64
+		locator                                              []byte
+		working                                              *string
+		workingIncarnation                                   string
+		deliveryID, task                                     *string
+		markedBy                                             *string
+		deliveryPhase                                        *string
+		deliveryGeneration                                   *int64
+		deliveryEntry                                        *int64
+		assignmentID                                         string
+		assignmentEntry                                      int64
+		completedGeneration                                  int64
+		workRevision, completionRevision, assignmentRevision int64
+		completedPhase                                       string
+		deliveryCheckLook                                    *int
+		deliveryCheckOpened                                  *time.Time
+		deliveryRetroRun                                     *int64
+		servingGeneration                                    int64
+		servingCheckLook                                     int
+		servingCheckOpened                                   *time.Time
+		servingRetroRun                                      int64
+		handshakeGeneration                                  int64
+		handshakeQueued                                      *time.Time
+		handshakeConfirmed                                   *time.Time
+		enrollmentID, enrollmentIC                           *string
+		queuedAt, delivered                                  *time.Time
+		confirmed                                            *time.Time
+		interrupted, prompted                                *bool
+		outOfMemory                                          *bool
+		sendFailures                                         *int64
+		lastSendFailure                                      *time.Time
+		lastSendError                                        *string
+		turnStart, turnEnd                                   *time.Time
+		messageMark, signOffMark                             *time.Time
+		lastReady                                            *time.Time
+		deathAt, startFailureAt                              *time.Time
+		deathDigest, failureDigest                           []byte
+		outcomes                                             []byte
+		abandoned                                            []byte
+		endedWork                                            []byte
+		sessionRun                                           []byte
+		updateOpened, updateTasked                           *time.Time
+		updateSignalled, updateTold                          *time.Time
+		repository, repositoryRound                          string
+		kept, news, carried                                  []byte
+		ran, newsOnly                                        bool
+		retries                                              *int64
+		note                                                 *string
+		resume                                               []byte
+		roundNamed                                           *bool
+		startAt                                              []byte
+		stepAt, turnStarted                                  *time.Time
+		stepStarted, stepEnded                               *time.Time
+		reportedAt, reminderAt                               *time.Time
+		kinds, lookID, planTask                              string
+		branch, deliveryAgent                                string
+		startPhase                                           string
+		startGeneration                                      int64
+		sessionAgent                                         string
+		readmissions                                         []byte
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1659,16 +1663,19 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&reportedAt, &c.ActivityBackground, &kinds, &reminderAt,
 		&startPhase, &startGeneration, &sessionAgent, &c.StepSuspended, &c.LaunchFailureTimes, &readmissions,
 		&c.CompletedPhase.Session, &completedGeneration, &completedPhase, &c.CompletedPhase.PlanTask, &c.CompletedPhase.Entry,
+		&workRevision, &c.WorkRevisionOp, &completionRevision,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
-		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &assignmentID, &assignmentEntry)
+		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &assignmentID, &assignmentEntry, &assignmentRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim: %w", err)
 	}
+	c.WorkRevision = supervise.WorkRevision(workRevision)
+	c.CompletedPhase.Revision = supervise.WorkRevision(completionRevision)
 	// An empty array is a claim no row has given a task, which the supervisor holds as no slice at
 	// all: the two read the same everywhere, and a restored claim equals the one that was written.
 	if len(c.DeliveredRows) == 0 {
@@ -1774,22 +1781,23 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
 		c.Pending = &supervise.Delivery{
-			ID:                   *deliveryID,
-			Task:                 *task,
-			Phase:                phase.Phase(*deliveryPhase),
-			Generation:           uint64(orZeroInt(deliveryGeneration)),
-			Entry:                orZeroInt(deliveryEntry),
-			PhaseAssignment:      assignmentID != "" && assignmentID == *deliveryID,
-			PhaseAssignmentEntry: assignmentEntry,
-			CheckLook:            supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
-			RetroRun:             supervise.RetroRun(orZeroInt(deliveryRetroRun)),
-			QueuedAt:             *queuedAt,
-			DeliveredAt:          orZero(delivered),
-			MarkedBy:             *markedBy,
-			ConfirmedAt:          orZero(confirmed),
-			Interrupted:          orFalse(interrupted),
-			Prompted:             orFalse(prompted),
-			OutOfMemory:          orFalse(outOfMemory),
+			ID:                      *deliveryID,
+			Task:                    *task,
+			Phase:                   phase.Phase(*deliveryPhase),
+			Generation:              uint64(orZeroInt(deliveryGeneration)),
+			Entry:                   orZeroInt(deliveryEntry),
+			PhaseAssignment:         assignmentID != "" && assignmentID == *deliveryID,
+			PhaseAssignmentEntry:    assignmentEntry,
+			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
+			CheckLook:               supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
+			RetroRun:                supervise.RetroRun(orZeroInt(deliveryRetroRun)),
+			QueuedAt:                *queuedAt,
+			DeliveredAt:             orZero(delivered),
+			MarkedBy:                *markedBy,
+			ConfirmedAt:             orZero(confirmed),
+			Interrupted:             orFalse(interrupted),
+			Prompted:                orFalse(prompted),
+			OutOfMemory:             orFalse(outOfMemory),
 			// The three the send failures are diagnosed from: a count, the moment of the last
 			// failure — null until a send has failed, which the delivery holds as the zero
 			// time — and that failure's error.
@@ -1820,6 +1828,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// read of its text reads as the plan's one task (workflow.SentTask).
 			PlanTask: planTask,
 			Branch:   branch,
+		}
+		if !c.Pending.PhaseAssignment {
+			c.Pending.PhaseAssignmentRevision = 0
 		}
 		// Null is a task that starts no working copy (putDelivery).
 		if startAt != nil {

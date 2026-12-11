@@ -353,6 +353,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, _, err := records(f).ClaimInReleaseByToken(ctx, tx, "legion-legion-legion-45-implementer")
 			return err
 		})),
+		one("internal/store ReadPhaseCompletion 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, _, err := ReadPhaseCompletion(ctx, f.st.Pool(), planToken)
+			return err
+		}),
 		one("internal/store ReleasedClaimsOf 1", byIssue(2), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ReleasedClaimsOf(ctx, tx, "legion", "LEGION-45")
 			return err
@@ -690,6 +694,30 @@ func writeRows() []planRow {
 		return c, nil
 	}
 	return []planRow{
+		{
+			keys:   []string{"internal/store advancePhaseWork 1", "internal/store advancePhaseWork 2"},
+			bounds: []pgplan.Bound{byToken(), byToken()},
+			call: func(ctx context.Context, f *planFixture) error {
+				c := supervise.Claim{Token: planToken, WorkRevision: 1, WorkAdvance: supervise.WorkAdvance{IDs: []string{"plan-operation"}}}
+				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return advancePhaseWork(ctx, tx, c) })
+			},
+		},
+		one("internal/store lockCompletionTarget 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			c := supervise.Claim{Token: "legion-legion-legion-44-implementer", CompletionWrite: supervise.PhaseCompletion{Session: "ses-44a", Revision: 1}}
+			if _, err := f.st.pool.Exec(ctx, `update claims set work_revision=1 where token=$1`, string(c.Token)); err != nil {
+				return err
+			}
+			f.meter.Reset()
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return lockCompletionTarget(ctx, tx, c) })
+		}),
+		one("internal/store writePhaseCompletion 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			c := supervise.Claim{Token: "legion-legion-legion-45-implementer", CompletionWrite: supervise.PhaseCompletion{Session: "ses-45a", Revision: 1}}
+			if _, err := f.st.pool.Exec(ctx, `update claims set work_revision=1 where token=$1`, string(c.Token)); err != nil {
+				return err
+			}
+			f.meter.Reset()
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return writePhaseCompletion(ctx, tx, c) })
+		}),
 		one("internal/store MarkClaimMessageTx 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := MarkClaimMessageTx(ctx, tx, planToken, at)

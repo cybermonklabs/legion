@@ -1071,6 +1071,9 @@ func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 			r.expect("message_end", nil)
 			r.expect("agent_end", nil)
 			frame := r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
+			if frame["status"] != "error" {
+				t.Fatalf("the failed turn's status is %v, want error", frame["status"])
+			}
 			failure, _ := frame["error"].(map[string]any)
 			if !tc.errored {
 				if failure != nil {
@@ -1112,7 +1115,7 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 	r.expect("agent_end", nil)
 	// The prompt's turn is over and the bridge says so: the frame that names the prompt, which an
 	// agent_end never does (shimwire.PromptResult).
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
+	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true, "status": "completed"})
 	if recorded := r.recorded(); !strings.Contains(recorded, `"text":"say WAITING on the CI"`) {
 		t.Fatalf("the delivery was not a user message: %s", recorded)
 	}

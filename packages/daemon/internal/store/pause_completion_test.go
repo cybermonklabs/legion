@@ -41,7 +41,7 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return st.PutPauseClaimTx(ctx, tx, c, true)
+			return st.PutPauseClaimTx(ctx, tx, c)
 		})
 	}()
 	testwait.Eventually(t, "the pause upsert to wait on the retirement's row lock", func() bool {
@@ -62,9 +62,11 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	if err != nil || !found || got.State != supervise.StateSuspended || got.CompletedPhase != want {
 		t.Fatalf("the paused claim is %+v, found %v, error %v; want suspended with completion %+v", got, found, err, want)
 	}
-	// An ordinary pause still writes the completion it is given, including an intentional clear.
+	// An explicit invalidation may clear the completion in the same pause transaction.
+	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"pause-loss"}}
+	c.WorkRevision = 1
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return st.PutPauseClaimTx(ctx, tx, c, false)
+		return st.PutPauseClaimTx(ctx, tx, c)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -74,19 +76,25 @@ func TestAPauseClaimKeepsACompletionCommittedWhileItWaits(t *testing.T) {
 	}
 }
 
-// A pause that owns an intentional clear must not retain an older completion.
-func TestAnOrdinaryPauseCanClearACompletion(t *testing.T) {
+// A pause carrying an explicit work invalidation can clear an older completion.
+func TestAWorkInvalidationCanClearACompletionDuringPause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	c.CompletedPhase = supervise.PhaseCompletion{Session: c.Session, Generation: 7, Phase: phase.Testing, Entry: 4}
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.CompletedPhase = supervise.PhaseCompletion{}
+	tag, err := st.Pool().Exec(ctx, `update claims set work_revision=1, work_revision_op='fixture',
+		completed_phase_session=$2, completed_phase_generation=7, completed_phase_name='testing',
+		completed_phase_entry=4, completed_phase_revision=1 where token=$1`, string(c.Token), c.Session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed a completed assignment: rows %d, error %v", tag.RowsAffected(), err)
+	}
+	c.WorkAdvance = supervise.WorkAdvance{Base: 1, IDs: []string{"pause-loss"}}
+	c.WorkRevision = 2
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return st.PutPauseClaimTx(ctx, tx, c, false)
+		return st.PutPauseClaimTx(ctx, tx, c)
 	}); err != nil {
 		t.Fatal(err)
 	}

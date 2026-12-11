@@ -162,7 +162,7 @@ func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
 	if got := h.store.load(testToken).CompletedPhase; got != want {
 		t.Fatalf("the pause repair overwrote the committed completion %+v with %+v", want, got)
 	}
-	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, KeepStoredPhaseCompletion: true}, landed: true})
+	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
 }
 
 // A pause repair does not own completion fields even when the owed retirement had no new
@@ -195,7 +195,7 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 	if got := h.store.load(testToken).CompletedPhase; got != want {
 		t.Fatalf("the pause repair overwrote the stored completion %+v with %+v", want, got)
 	}
-	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, KeepStoredPhaseCompletion: true}, landed: true})
+	stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
 }
 
 // A failed read after an already-committed retirement holds later decisions, so no later event

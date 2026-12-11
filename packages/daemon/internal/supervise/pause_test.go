@@ -83,9 +83,6 @@ func (s *stopTransaction) PauseStopped(ctx context.Context, c Claim, stop PauseS
 	if failing {
 		return err
 	}
-	if stop.KeepStoredPhaseCompletion {
-		c.CompletedPhase = s.store.load(c.Token).CompletedPhase
-	}
 	if c.Pending != nil {
 		return s.store.PutClaimAndDelivery(ctx, StoredClaim(c), *c.Pending)
 	}

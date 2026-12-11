@@ -335,13 +335,17 @@ func (m *Machine) repairWrite(ctx context.Context) bool {
 // rather than made again at every decision.
 func (m *Machine) repairRetirement(ctx context.Context) {
 	id, c := m.owedWrite.retire, m.stored()
-	if m.owedWrite.completion.Session != "" {
-		c.CompletedPhase = m.owedWrite.completion
+	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision {
+		c.CompletedPhase = completion
+		c.CompletionWrite = completion
 	}
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
-		m.claim.CompletedPhase = c.CompletedPhase
+		m.confirmWork(c.WorkAdvance)
+		if c.CompletionWrite.Revision != 0 {
+			m.claim.CompletedPhase = c.CompletionWrite
+		}
 		m.retirementLanded(ctx, c.State)
 	case errors.Is(err, ErrNoSuchDelivery):
 		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; rebuilding from its committed retirement",
@@ -507,6 +511,8 @@ const (
 	RuleInt4Fit = "int4-fit"
 	// RuleJSONEncode is a value of a json or jsonb column that encoding/json does not encode.
 	RuleJSONEncode = "json-encode"
+	// RuleWorkRevision is a work operation or completion that no longer matches the stored revision.
+	RuleWorkRevision = "work-revision"
 	// RulePauseStop is a project pause's stop whose records the store does not take
 	// (Deps.PauseStopped): a stop that names no claim, a backstop of another issue or role, a
 	// lock of no issue key, a pause no row holds.

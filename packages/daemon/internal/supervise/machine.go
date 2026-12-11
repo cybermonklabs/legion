@@ -209,6 +209,14 @@ type Claim struct {
 	SessionFile string
 	// CompletedPhase records a phase assignment that this registered session completed.
 	CompletedPhase PhaseCompletion
+	// WorkRevision orders completion against work invalidated after it. Zero means unknown.
+	WorkRevision WorkRevision
+	// WorkRevisionOp is the last work operation committed with WorkRevision.
+	WorkRevisionOp string
+	// WorkAdvance is a transient request to commit pending work operations, not a stored field.
+	WorkAdvance WorkAdvance
+	// CompletionWrite is a transient proposal used only by a delivery's retirement.
+	CompletionWrite PhaseCompletion
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -2188,6 +2196,8 @@ type Machine struct {
 	// completedTask is the pending delivery whose own result reported status completed. It is
 	// memory-only until the delivery is retired with the claim's CompletedPhase record.
 	completedTask string
+	// workAdvance retains uncommitted invalidations through claim writes and rereads.
+	workAdvance WorkAdvance
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
 	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
 	// things leave such a confirmation. One is a build from the store over a row whose delivery is
@@ -2719,6 +2729,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.completedTask = ""
+	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
@@ -6361,6 +6372,10 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.keepWakePlace()
 	}
 	m.recordEnd(ctx, cause, "", false, false, false)
+	if m.claim.Locator != nil && m.claim.EndedWork.Generation == m.claim.Generation &&
+		m.claim.EndedWork.Background && !m.claim.EndedWork.Outlived {
+		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
+	}
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -7001,6 +7016,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
+		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
@@ -7108,6 +7124,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
+	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
 	return nil
 }
@@ -7346,7 +7363,9 @@ func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
-	return StoredClaim(m.claim)
+	c := StoredClaim(m.claim)
+	c.WorkAdvance = m.workAdvance
+	return c
 }
 
 // HoldsCapability says whether a claim in state has a registered agent with a running process.
@@ -7502,6 +7521,7 @@ func claimOf(ev Event) claim.Token {
 }
 
 func copyClaim(c Claim) Claim {
+	c.WorkAdvance.IDs = slices.Clone(c.WorkAdvance.IDs)
 	c.Locator = cloneLocator(c.Locator)
 	c.AwaitsPod = cloneLocator(c.AwaitsPod)
 	c.RegisteredPods = c.RegisteredPods.clone()

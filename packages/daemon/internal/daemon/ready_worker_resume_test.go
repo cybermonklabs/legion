@@ -438,7 +438,7 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	}
 }
 
-func bootAfterCompletedTask(t *testing.T, missing bool) (*readyWorkerRig, int) {
+func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig, int) {
 	t.Helper()
 	rig := newReadyWorkerRig(t)
 	rig.workTheTask()
@@ -447,6 +447,21 @@ func bootAfterCompletedTask(t *testing.T, missing bool) (*readyWorkerRig, int) {
 		t.Fatalf("suspend the tester: %v", err)
 	}
 	rig.machine.Wait()
+	if legacy {
+		var hasRevision bool
+		if err := rig.pool.QueryRow(ctx, `select exists (
+			select 1 from information_schema.columns
+			where table_schema = current_schema() and table_name = 'claims' and column_name = 'completed_phase_revision'
+		)`).Scan(&hasRevision); err != nil {
+			t.Fatalf("read the completion revision column: %v", err)
+		}
+		if hasRevision {
+			tag, err := rig.pool.Exec(ctx, `update claims set completed_phase_revision = 0 where token = $1`, string(rig.token))
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("make the completion legacy: rows %d, error %v", tag.RowsAffected(), err)
+			}
+		}
+	}
 	saved, found, err := rig.st.ReadClaim(ctx, rig.token)
 	if err != nil || !found || saved.State != supervise.StateSuspended {
 		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
@@ -488,7 +503,7 @@ func bootAfterCompletedTask(t *testing.T, missing bool) (*readyWorkerRig, int) {
 
 func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.T) {
 	t.Parallel()
-	rig, before := bootAfterCompletedTask(t, false)
+	rig, before := bootAfterCompletedTask(t, false, false)
 	if held := rig.claim().Pending; held != nil {
 		t.Fatalf("the restored tester holds %+v, want no repeated task", held)
 	}
@@ -499,12 +514,25 @@ func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.
 
 func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	t.Parallel()
-	rig, before := bootAfterCompletedTask(t, true)
+	rig, before := bootAfterCompletedTask(t, true, false)
 	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
 		t.Fatalf("the replacement session holds %+v, want its testing task", held)
 	}
 	if got := len(rig.conn.Prompts()); got <= before {
 		t.Fatalf("the replacement received no task after boot: %d prompts before and %d after", before, got)
+	}
+}
+
+// A completion from a release that recorded no work revision is not evidence that the current
+// assignment survived later invalidation. Boot restores the same session and gives it the task.
+func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
+	t.Parallel()
+	rig, before := bootAfterCompletedTask(t, false, true)
+	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
+		t.Fatalf("the legacy completion left %+v, want the testing task", held)
+	}
+	if got := len(rig.conn.Prompts()); got <= before {
+		t.Fatalf("the legacy completion suppressed the task: %d prompts before and %d after", before, got)
 	}
 }
 

@@ -87,6 +87,16 @@ func retroWakeTask(id string) bool { return strings.HasPrefix(id, retroWakeTaskP
 // (RetroWakeTaskID).
 func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
 
+// WorkRevision orders assignments and real work invalidations for one claim. Zero is unknown.
+type WorkRevision uint64
+
+// WorkAdvance is an explicit sequence of work invalidations to write with a claim decision.
+// Base is the revision before the first operation; IDs are in decision order.
+type WorkAdvance struct {
+	Base WorkRevision
+	IDs  []string
+}
+
 // PhaseCompletion is a phase assignment settled by one registered session.
 type PhaseCompletion struct {
 	Session    string
@@ -94,12 +104,13 @@ type PhaseCompletion struct {
 	Phase      phase.Phase
 	PlanTask   string
 	Entry      int64
+	Revision   WorkRevision
 }
 
 // Matches reports whether this record proves that session completed this exact assignment.
 // A plan task can visit several steps in one phase, so an unnumbered step cannot distinguish them.
-func (p PhaseCompletion) Matches(session string, generation uint64, current phase.Phase, task string, entry int64) bool {
-	return session != "" && generation != 0 && current != "" &&
+func (p PhaseCompletion) Matches(session string, generation uint64, current phase.Phase, task string, entry int64, revision WorkRevision) bool {
+	return session != "" && generation != 0 && current != "" && revision != 0 && p.Revision == revision &&
 		(current != phase.Step || entry > 0) &&
 		p.Session == session && p.Generation == generation && p.Phase == current && p.PlanTask == task && p.Entry == entry
 }
@@ -156,6 +167,8 @@ type Delivery struct {
 	// delivery carries Entry zero for the entry handshake.
 	PhaseAssignment      bool
 	PhaseAssignmentEntry int64
+	// PhaseAssignmentRevision binds an eligible task to the claim's work revision.
+	PhaseAssignmentRevision WorkRevision
 	// CheckLook is the look and check instance this task gives the worker. ServingCheck reads it
 	// for the owed route (api/owed.go) and for what the claim is left serving when the task
 	// retires (retirePending); no report reads it, since a report's look id names its look. The
@@ -845,6 +858,9 @@ func pendingID(p *Delivery) string {
 // prompt the agent is sent all read the stored text, before a restart as after one.
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	id := request.ID
+	if request.PhaseAssignment && len(m.workAdvance.IDs) != 0 {
+		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
+	}
 	queued := m.given(request)
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
@@ -949,7 +965,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
-	if request.Row > 0 || request.Entry > 0 {
+	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
 		// so its retry queues the task. Memory changes only once the store has taken the write,
@@ -957,6 +973,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		stored := m.stored()
 		if request.PhaseAssignment {
 			stored.CompletedPhase = PhaseCompletion{}
+			stored.WorkAdvance = WorkAdvance{Base: m.claim.WorkRevision, IDs: []string{fmt.Sprintf("assignment:%d:%s", request.Generation, id)}}
+			stored.WorkRevision = m.claim.WorkRevision + 1
+			d.PhaseAssignmentRevision = stored.WorkRevision
 		}
 		if request.Row > 0 {
 			stored.DeliveredRows = append(slices.Clone(m.claim.DeliveredRows), request.Row)
@@ -972,6 +991,10 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		}
 		m.claim.DeliveredRows, m.claim.GivenEntry, m.claim.Handshake = stored.DeliveredRows, stored.GivenEntry, stored.Handshake
 		m.claim.CompletedPhase = stored.CompletedPhase
+		if request.PhaseAssignment {
+			m.claim.WorkRevision = stored.WorkRevision
+			m.claim.WorkRevisionOp = stored.WorkAdvance.IDs[0]
+		}
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}
@@ -2292,9 +2315,10 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
-			PlanTask: p.PlanTask, Entry: p.PhaseAssignmentEntry}
-		if completion.Matches(m.claim.Session, p.Generation, p.Phase, p.PlanTask, p.PhaseAssignmentEntry) {
+			PlanTask: p.PlanTask, Entry: p.PhaseAssignmentEntry, Revision: p.PhaseAssignmentRevision}
+		if completion.Matches(m.claim.Session, p.Generation, p.Phase, p.PlanTask, p.PhaseAssignmentEntry, m.claim.WorkRevision) {
 			retired.CompletedPhase = completion
+			retired.CompletionWrite = completion
 		} else {
 			completion = PhaseCompletion{}
 		}
@@ -2340,7 +2364,13 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	// results answer a task the claim no longer holds, and the fence drops them, so a newer task
 	// queue puts in its place is never taken for the turn one of them runs. So does the doubt of
 	// its confirmation (Machine.restoredDoubt), which names a task the claim no longer holds.
+	writtenWork := retired.WorkAdvance
+	retired.WorkAdvance = WorkAdvance{}
+	retired.CompletionWrite = PhaseCompletion{}
 	m.claim, m.unsaved = retired, false
+	if err == nil {
+		m.confirmWork(writtenWork)
+	}
 	m.completedTask = ""
 	m.forgetOutstanding()
 	m.clearRestoredDoubt()

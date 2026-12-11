@@ -5262,6 +5262,7 @@ type RoleClaim struct {
 	Tree           string
 	Session        string
 	CompletedPhase supervise.PhaseCompletion
+	WorkRevision   supervise.WorkRevision
 	SuspendedBy    supervise.SuspendSource
 	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod

@@ -4614,9 +4614,10 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)
-	// The worker stopped this confirmed assignment to answer the update. Keep that fact with
-	// the delivery: the round can close before the prompt's result arrives.
-	if p := m.claim.Pending; p != nil && p.PhaseAssignment && !p.ConfirmedAt.IsZero() {
+	// The worker answered while this assignment's prompt could be in its turn. The later result
+	// cannot certify the interrupted work, even if the turn-start frame or round end arrives later.
+	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
+		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 		p.PhaseAssignment = false
 		return m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 	}

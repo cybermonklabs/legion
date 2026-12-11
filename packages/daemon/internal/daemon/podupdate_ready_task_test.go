@@ -172,6 +172,36 @@ func TestAnUpdateAnswerRemainsUnfinishedAfterTheRoundEnds(t *testing.T) {
 	}
 }
 
+// The API answer can arrive before the shim's turn-start frame. The task was already prompted,
+// so the later result cannot certify that it completed uninterrupted.
+func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
+	t.Parallel()
+	rig, _ := aWorkerWithItsPhasesTask(t)
+	worker := claim.RoleImplementer
+	token := rig.tokens[worker]
+	pending := rig.claimOf(worker).Pending
+	if pending == nil || !pending.Prompted || !pending.ConfirmedAt.IsZero() || !pending.PhaseAssignment {
+		t.Fatalf("the initial task is %+v, want a prompted and unconfirmed phase assignment", pending)
+	}
+	delivery := pending.ID
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(worker, podUpdateRound)
+	rig.signal(worker, "a1b2c3d")
+	stored, found, err := rig.st.ReadClaim(rig.ctx, token)
+	if err != nil || !found || stored.Pending == nil || stored.Pending.PhaseAssignment {
+		t.Fatalf("the answer before the turn frame left %+v, found %v, error %v; want the prompted task unable to record completion", stored.Pending, found, err)
+	}
+	rig.handle(worker, supervise.StreamTurnStart{Claim: token})
+	rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
+	rig.handle(worker, supervise.PodUpdateEnded{Claim: token, Round: podUpdateRound})
+	rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
+	rig.awaitClaim(worker, "the answered assignment to retire", func(c supervise.Claim) bool { return c.Pending == nil })
+	if completed := rig.claimOf(worker).CompletedPhase; completed.Session != "" {
+		t.Fatalf("the interrupted task recorded a completion: %+v", completed)
+	}
+}
+
 // A completed assignment does not turn a worker waiting on another issue into a silent one,
 // and it does not stop the silence repair once that wait has ended.
 func TestCompletedAssignmentPreservesExternalWaitAndSilenceRepair(t *testing.T) {

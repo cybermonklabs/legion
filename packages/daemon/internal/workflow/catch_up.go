@@ -376,7 +376,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
 		return nil
 	}
-	if held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), issue.Phase, scope.pullRequestTask(), row.Entry) {
+	if held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), issue.Phase, scope.pullRequestTask(), row.Entry, held.WorkRevision) {
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows

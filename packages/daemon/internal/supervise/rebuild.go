@@ -232,7 +232,13 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	}
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
 	m.rereadOwed, m.rereadDropped = "", nil
+	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
+	m.workAdvance = advance
+	if len(advance.IDs) > 0 {
+		m.oweWrite("WorkRevision", errWorkRevisionPending)
+		m.repairWrite(ctx)
+	}
 	if store != committedRetirementRead {
 		m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
 	}
