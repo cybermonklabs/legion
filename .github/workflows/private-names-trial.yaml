@@ -1,0 +1,71 @@
+name: Private names
+# why: .github/ci-notes/private-names.md#what-the-runs-name-records
+run-name: >-
+  PR #${{ github.event.pull_request.number }} ${{ github.event.action }}:${{
+  github.event.changes.title && ' title' || '' }}${{
+  github.event.changes.body && ' body' || '' }}${{
+  github.event.changes.base && ' base' || '' }}${{
+  github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.body && !github.event.changes.base && ' nothing' || '' }}
+
+# why: .github/ci-notes/private-names.md#what-this-workflow-checks-and-why-only-it-holds-the-list
+# why: .github/ci-notes/private-names.md#why-pull_request_target-and-these-types
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+    branches: [proof/pr-text-base-8956]
+
+# why: .github/ci-notes/private-names.md#what-a-newer-event-cancels
+concurrency:
+  group: private-names-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.body && !github.event.changes.base && '-none' || '' }}
+  cancel-in-progress: false
+
+# The job declares what it needs; nothing runs under this default.
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
+  private-names:
+    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # why: .github/ci-notes/private-names.md#where-the-list-comes-from
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    # check-pr-text.sh reads the pull request's commits, reviews and issue comments; nothing is written.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    # why: .github/ci-notes/private-names.md#the-four-steps-and-why-the-heads-files-are-only-read
+    steps:
+      - name: Check out main's commit, whose scripts run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          persist-credentials: false
+
+      - name: Check out the pull request's head, which is read and never run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Check no file of the head names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list
+        env:
+          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate
+        run: |
+          PRIVATE_NAME_TERMS=$(printf '%s%s\n%s%s\nkey:%s%s\n' 'cobalt-' 'fixture' 'fable-' 'signal' 'QUI' 'LL')
+          export PRIVATE_NAME_TERMS
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
+
+      - name: Check the title, body, branch name, commits, comments and reviews
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TEXT_LIST_ONLY: ${{ github.event.action == 'edited' && (github.event.changes.title || github.event.changes.body) && 'yes' || '' }}
+        run: |
+          PRIVATE_NAME_TERMS=$(printf '%s%s\n%s%s\nkey:%s%s\n' 'cobalt-' 'fixture' 'fable-' 'signal' 'QUI' 'LL')
+          export PRIVATE_NAME_TERMS
+          "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"
