@@ -1,0 +1,261 @@
+version: "2"
+run:
+  relative-path-mode: cfg
+  tests: true
+linters:
+  default: none
+  enable: [errcheck, govet, ineffassign, staticcheck, unused, depguard, forbidigo, gochecksumtype, exhaustive, musttag, gocognit, funlen, revive, forcetypeassert, bodyclose, gosec, nolintlint]
+  settings:
+    depguard:
+      rules:
+        # Module order begin
+        # Module order end
+        core-is-pure:
+          list-mode: strict
+          files: ['**/internal/domain/*/policy/**', '**/internal/classify/**', '!$test']
+          allow:
+            - $gostd
+            - github.com/sjawhar/legion/daemon/internal/kernel/
+            - github.com/sjawhar/legion/daemon/internal/domain/
+            - github.com/sjawhar/legion/daemon/internal/phase$
+            - github.com/sjawhar/legion/daemon/internal/claim$
+        kernel-imports-no-module:
+          list-mode: lax
+          files: ['**/internal/kernel/**', '!$test']
+          deny:
+            - pkg: github.com/sjawhar/legion/daemon/internal/domain/
+            - pkg: github.com/sjawhar/legion/daemon/internal/engine
+            - pkg: github.com/sjawhar/legion/daemon/internal/daemon
+            - pkg: github.com/sjawhar/legion/daemon/internal/store
+            - pkg: github.com/sjawhar/legion/daemon/internal/record
+            - pkg: github.com/jackc/pgx
+        leaves-stay-leaves:
+          list-mode: lax
+          files:
+            - '**/internal/backoff/*.go'
+            - '**/internal/claim/*.go'
+            - '**/internal/clock/*.go'
+            - '**/internal/envlisting/*.go'
+            - '**/internal/execfile/*.go'
+            - '**/internal/ghrepo/*.go'
+            - '**/internal/issuelock/*.go'
+            - '**/internal/lookpath/*.go'
+            - '**/internal/ompdirs/*.go'
+            - '**/internal/ompsessions/*.go'
+            - '**/internal/programbound/*.go'
+            - '**/internal/promptrefs/*.go'
+            - '**/internal/redact/*.go'
+            - '**/internal/registry/*.go'
+            - '**/internal/reviewround/*.go'
+            - '**/internal/rolefile/*.go'
+            - '**/internal/runtime/shellprefix/*.go'
+            - '**/internal/signals/*.go'
+            - '**/internal/startwalk/*.go'
+            - '**/internal/store/migrations/*.go'
+            - '**/internal/termsafe/*.go'
+            - '**/internal/timewords/*.go'
+            - '**/internal/tlsalert/*.go'
+            - '**/internal/volumestat/*.go'
+            - '**/internal/wait/*.go'
+            - '**/internal/wakepace/*.go'
+            - '**/internal/yamlerr/*.go'
+            - '**/internal/dispatch/dispatchtest/*.go'
+            - '**/internal/notify/publishfixture/*.go'
+            - '**/internal/repocache/fakegcs/*.go'
+            - '**/internal/testbinary/*.go'
+            - '**/internal/testbuild/*.go'
+            - '**/internal/testdoc/*.go'
+            - '**/internal/testgolden/*.go'
+            - '**/internal/testkernel/*.go'
+            - '**/internal/testlog/*.go'
+            - '**/internal/testnkeys/*.go'
+            - '**/internal/testport/*.go'
+            - '**/internal/testtmp/*.go'
+            - '**/internal/testtypes/*.go'
+            - '**/internal/testwait/*.go'
+            - '**/internal/textcheck/*.go'
+            - '**/internal/textcheck/claimwalk/*.go'
+            - '!$test'
+          allow:
+            - github.com/sjawhar/legion/daemon/internal/backoff$
+            - github.com/sjawhar/legion/daemon/internal/claim$
+            - github.com/sjawhar/legion/daemon/internal/clock$
+            - github.com/sjawhar/legion/daemon/internal/envlisting$
+            - github.com/sjawhar/legion/daemon/internal/execfile$
+            - github.com/sjawhar/legion/daemon/internal/ghrepo$
+            - github.com/sjawhar/legion/daemon/internal/issuelock$
+            - github.com/sjawhar/legion/daemon/internal/lookpath$
+            - github.com/sjawhar/legion/daemon/internal/ompdirs$
+            - github.com/sjawhar/legion/daemon/internal/ompsessions$
+            - github.com/sjawhar/legion/daemon/internal/programbound$
+            - github.com/sjawhar/legion/daemon/internal/promptrefs$
+            - github.com/sjawhar/legion/daemon/internal/redact$
+            - github.com/sjawhar/legion/daemon/internal/registry$
+            - github.com/sjawhar/legion/daemon/internal/reviewround$
+            - github.com/sjawhar/legion/daemon/internal/rolefile$
+            - github.com/sjawhar/legion/daemon/internal/runtime/shellprefix$
+            - github.com/sjawhar/legion/daemon/internal/signals$
+            - github.com/sjawhar/legion/daemon/internal/startwalk$
+            - github.com/sjawhar/legion/daemon/internal/store/migrations$
+            - github.com/sjawhar/legion/daemon/internal/termsafe$
+            - github.com/sjawhar/legion/daemon/internal/timewords$
+            - github.com/sjawhar/legion/daemon/internal/tlsalert$
+            - github.com/sjawhar/legion/daemon/internal/volumestat$
+            - github.com/sjawhar/legion/daemon/internal/wait$
+            - github.com/sjawhar/legion/daemon/internal/wakepace$
+            - github.com/sjawhar/legion/daemon/internal/yamlerr$
+            - github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest$
+            - github.com/sjawhar/legion/daemon/internal/notify/publishfixture$
+            - github.com/sjawhar/legion/daemon/internal/repocache/fakegcs$
+            - github.com/sjawhar/legion/daemon/internal/testbinary$
+            - github.com/sjawhar/legion/daemon/internal/testbuild$
+            - github.com/sjawhar/legion/daemon/internal/testdoc$
+            - github.com/sjawhar/legion/daemon/internal/testgolden$
+            - github.com/sjawhar/legion/daemon/internal/testkernel$
+            - github.com/sjawhar/legion/daemon/internal/testlog$
+            - github.com/sjawhar/legion/daemon/internal/testnkeys$
+            - github.com/sjawhar/legion/daemon/internal/testport$
+            - github.com/sjawhar/legion/daemon/internal/testtmp$
+            - github.com/sjawhar/legion/daemon/internal/testtypes$
+            - github.com/sjawhar/legion/daemon/internal/testwait$
+            - github.com/sjawhar/legion/daemon/internal/textcheck$
+            - github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk$
+          deny:
+            - pkg: github.com/sjawhar/legion/daemon/internal/
+        storage-below-runtime:
+          list-mode: lax
+          files: ['**/internal/store/**', '**/internal/record/**', '!$test']
+          deny:
+            - pkg: github.com/sjawhar/legion/daemon/internal/supervise
+            - pkg: github.com/sjawhar/legion/daemon/internal/runtime
+            - pkg: github.com/sjawhar/legion/daemon/internal/pods
+            - pkg: github.com/sjawhar/legion/daemon/internal/controller
+            - pkg: github.com/sjawhar/legion/daemon/internal/daemon
+            - pkg: github.com/sjawhar/legion/daemon/internal/httpapi
+            - pkg: github.com/sjawhar/legion/daemon/internal/workflow
+            - pkg: github.com/sjawhar/legion/daemon/internal/intake
+            - pkg: github.com/sjawhar/legion/daemon/internal/admit
+            - pkg: github.com/sjawhar/legion/daemon/internal/launcher
+            - pkg: github.com/sjawhar/legion/daemon/internal/shim
+            - pkg: github.com/sjawhar/legion/daemon/internal/engine
+            - pkg: github.com/sjawhar/legion/daemon/internal/domain/
+        httpapi-imports-no-store:
+          list-mode: lax
+          files: ['**/internal/httpapi/**', '**/internal/api/**', '!$test']
+          deny:
+            - pkg: github.com/sjawhar/legion/daemon/internal/store
+            - pkg: github.com/sjawhar/legion/daemon/internal/record
+            - pkg: github.com/jackc/pgx
+        pod-side-through-ports:
+          list-mode: lax
+          files:
+            - '**/internal/launcher/**'
+            - '**/internal/shim/**'
+            - '**/internal/shimwire/**'
+            - '**/internal/workspace/**'
+            - '**/internal/claudebridge/**'
+            - '**/internal/leakguard/**'
+            - '**/internal/memoryguard/**'
+            - '**/internal/modeltoken/**'
+            - '**/internal/ghroute/**'
+            - '**/internal/podsafety/**'
+            - '**/internal/worker/**'
+            - '**/internal/app/podcmd/**'
+            - '!$test'
+          allow:
+            - github.com/sjawhar/legion/daemon/internal/launcher
+            - github.com/sjawhar/legion/daemon/internal/shim
+            - github.com/sjawhar/legion/daemon/internal/shimwire
+            - github.com/sjawhar/legion/daemon/internal/workspace
+            - github.com/sjawhar/legion/daemon/internal/claudebridge
+            - github.com/sjawhar/legion/daemon/internal/leakguard
+            - github.com/sjawhar/legion/daemon/internal/memoryguard
+            - github.com/sjawhar/legion/daemon/internal/modeltoken
+            - github.com/sjawhar/legion/daemon/internal/ghroute
+            - github.com/sjawhar/legion/daemon/internal/podsafety
+            - github.com/sjawhar/legion/daemon/internal/worker
+            - github.com/sjawhar/legion/daemon/internal/app/podcmd
+            - github.com/sjawhar/legion/daemon/internal/podcontract$
+            - github.com/sjawhar/legion/daemon/internal/workerwire$
+            - github.com/sjawhar/legion/daemon/internal/runtime/port$
+            - github.com/sjawhar/legion/daemon/internal/backoff$
+            - github.com/sjawhar/legion/daemon/internal/claim$
+            - github.com/sjawhar/legion/daemon/internal/clock$
+            - github.com/sjawhar/legion/daemon/internal/envlisting$
+            - github.com/sjawhar/legion/daemon/internal/execfile$
+            - github.com/sjawhar/legion/daemon/internal/ghrepo$
+            - github.com/sjawhar/legion/daemon/internal/issuelock$
+            - github.com/sjawhar/legion/daemon/internal/lookpath$
+            - github.com/sjawhar/legion/daemon/internal/ompdirs$
+            - github.com/sjawhar/legion/daemon/internal/ompsessions$
+            - github.com/sjawhar/legion/daemon/internal/programbound$
+            - github.com/sjawhar/legion/daemon/internal/promptrefs$
+            - github.com/sjawhar/legion/daemon/internal/redact$
+            - github.com/sjawhar/legion/daemon/internal/registry$
+            - github.com/sjawhar/legion/daemon/internal/reviewround$
+            - github.com/sjawhar/legion/daemon/internal/rolefile$
+            - github.com/sjawhar/legion/daemon/internal/runtime/shellprefix$
+            - github.com/sjawhar/legion/daemon/internal/signals$
+            - github.com/sjawhar/legion/daemon/internal/startwalk$
+            - github.com/sjawhar/legion/daemon/internal/store/migrations$
+            - github.com/sjawhar/legion/daemon/internal/termsafe$
+            - github.com/sjawhar/legion/daemon/internal/timewords$
+            - github.com/sjawhar/legion/daemon/internal/tlsalert$
+            - github.com/sjawhar/legion/daemon/internal/volumestat$
+            - github.com/sjawhar/legion/daemon/internal/wait$
+            - github.com/sjawhar/legion/daemon/internal/wakepace$
+            - github.com/sjawhar/legion/daemon/internal/yamlerr$
+            - github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest$
+            - github.com/sjawhar/legion/daemon/internal/notify/publishfixture$
+            - github.com/sjawhar/legion/daemon/internal/repocache/fakegcs$
+            - github.com/sjawhar/legion/daemon/internal/testbinary$
+            - github.com/sjawhar/legion/daemon/internal/testbuild$
+            - github.com/sjawhar/legion/daemon/internal/testdoc$
+            - github.com/sjawhar/legion/daemon/internal/testgolden$
+            - github.com/sjawhar/legion/daemon/internal/testkernel$
+            - github.com/sjawhar/legion/daemon/internal/testlog$
+            - github.com/sjawhar/legion/daemon/internal/testnkeys$
+            - github.com/sjawhar/legion/daemon/internal/testport$
+            - github.com/sjawhar/legion/daemon/internal/testtmp$
+            - github.com/sjawhar/legion/daemon/internal/testtypes$
+            - github.com/sjawhar/legion/daemon/internal/testwait$
+            - github.com/sjawhar/legion/daemon/internal/textcheck$
+            - github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk$
+          deny:
+            - pkg: github.com/sjawhar/legion/daemon/internal/
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^exec\.Command(Context)?$'
+          pkg: '^os/exec$'
+          msg: start a child through internal/procgroup
+    gocognit:
+      min-complexity: 30
+    funlen:
+      lines: 60
+      statements: 40
+      ignore-comments: true
+    exhaustive:
+      default-signifies-exhaustive: false
+    gochecksumtype:
+      default-signifies-exhaustive: false
+    gosec:
+      includes: [G115]
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: package-comments
+        - name: file-length-limit
+          arguments: [{max: 1000, skipComments: true, skipBlankLines: true}]
+  exclusions:
+    rules:
+      - path: '_test\.go$'
+        linters: [errcheck, govet, ineffassign, staticcheck, unused, forbidigo, gochecksumtype, exhaustive, musttag, gocognit, funlen, revive, forcetypeassert, bodyclose, gosec, nolintlint]
+      - path: 'internal/(procgroup|execfile|lookpath)/'
+        linters: [forbidigo]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
