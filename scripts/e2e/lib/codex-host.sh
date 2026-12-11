@@ -30,15 +30,16 @@ declare -A codex_transcript=()
 # release's name and keeps a release's state directory. DIST, when given, is a dist/ the caller
 # already built from TREE: build.ts copies it (--dist) rather than bundling the plugin again, which
 # it does with no DIST. Sets codex_plugin, codex_manifest, codex_market_name and
-# codex_plugin_version.
+# codex_plugin_version. TREE is held in market_tree, not tree: envoy-session-delivery.sh makes tree
+# a readonly global, and Bash refuses a local of a readonly variable's name.
 codex_build_market() {
-  local tree=$1 marketplace=$1/.agents/plugins/marketplace.json tarballs
+  local market_tree=$1 marketplace=$1/.agents/plugins/marketplace.json tarballs
   local -a dist=()
   [ -z "${2:-}" ] || dist=(--dist "$2")
   jq -e 'any(.plugins[]?; .name == "codex-envoy")' "$marketplace" >/dev/null ||
     fail "$marketplace names no codex-envoy plugin"
   mkdir -p "$work/codex-pack" "$work/codex-market/.agents/plugins" "$work/codex-market/plugins/codex-envoy"
-  (cd "$tree/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy" "${dist[@]}") \
+  (cd "$market_tree/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy" "${dist[@]}") \
     >"$work/logs/build-codex-envoy.log" 2>&1 || fail "codex-envoy did not build; see $work/logs/build-codex-envoy.log"
   (cd "$work/codex-envoy" && bun pm pack --destination "$work/codex-pack") >"$work/logs/pack-codex-envoy.log" 2>&1 ||
     fail "codex-envoy did not pack; see $work/logs/pack-codex-envoy.log"
