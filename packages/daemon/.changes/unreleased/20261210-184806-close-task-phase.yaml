@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-    Pull-request close notices report the closed task's phase when other tasks keep the issue in a different phase.
-    A record read for one root's architect stall no longer reads unrelated open step runs.
-time: 2026-12-10T18:48:06Z

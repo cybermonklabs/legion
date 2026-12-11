@@ -187,18 +187,16 @@
 -- It names no issue_state: it writes the phase itself, and its writes leave the column as it
 -- stands until the way back drops it.
 --
--- Rollback order: run each way back only where recorded and absent from the destination release.
--- First run 20261210084214_legacy_reviewer_runs, 20261209072212_children_wait_owner and
--- 20261208231848_step_run_waits, then this step-run way back, then
--- 20261206214137_task_attestations, 20261205170634_claim_role_entries,
--- 20261204223521_plan_added, 20261204140411_claim_start_plan_task,
--- 20261204104442_task_pull_request_kinds and 20261204062900_join_wait.
--- Only then run older main releases' ways back: 20261206031656_next_change_follows_repo,
--- 20261204192929_pull_requests_by_repository_and_number, 20261208143936_step_commits,
--- 20261207052802_status_write_ids, 20261206053940_sign_off_wake and the older releases.
--- Follow docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, not migration stamps.
--- This way back preserves start_commit, end_commit and record, so step_commits can follow it.
+-- Run each way back only where recorded and absent from the destination release, in the reverse
+-- of the store's recorded application order ("The ways back a rollback runs" in
+-- docs/kubernetes.md). No migration stamp or prose release inventory replaces that order.
+-- The declared-wait way back removes its index and column before this folds runs. This block
+-- keeps start_commit and end_commit where present and preserves the kept record: step commits
+-- can be undone before or after this conversion, as the recorded application order requires.
 -- It restores sign_off_generation and sign_off_unproved before sign_off_wake reads them.
+-- It also deletes queued task_pull_requests_close and task_copy_remove rows, which the preceding
+-- decoder does not know. Their kinds are Go constants alone and need no registration migration.
+-- A removed task's pull request then stays open and its working copy stays in the issue's clone.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on the
@@ -271,6 +269,7 @@
 -- and writes a marked count-0 ended placeholder only where no real run remains.
 --
 -- begin;
+-- delete from outbox where kind in ('task_pull_requests_close', 'task_copy_remove');
 -- do $$ begin
 --   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'step_starts'
 --       and column_name = 'role') then

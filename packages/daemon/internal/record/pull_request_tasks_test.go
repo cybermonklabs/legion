@@ -110,26 +110,25 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 }
 
 // The state's read of the pull requests of every issue in one statement (ProjectionPullRequests,
-// which projection.Project makes) answers each issue what its own reads answer it: the issues it
-// answers are those PullRequestsOf answers, its Merge is the row PullRequestsOf answers for the
-// issue, and its Tasks are the rows TaskPullRequestRows reads of the issue that hold a task, by
-// task, each compared as its row alone. LEGION-208's tasks a and b each hold a pull request, #41
-// on legion/LEGION-208 and #42 on legion/LEGION-208.b, and b, which needs a, merges; LEGION-209 has
-// no plan rows, and its one pull request, #43, is its merge and no task's; LEGION-404 has none, and
-// neither read answers it.
+// which projection.Project makes) answers each issue what its own reads answer it: an issue with
+// a merge, set or task pull request has an entry. Its Merge is the row PullRequestsOf answers,
+// and its Tasks are the rows TaskPullRequestRows reads that hold a task, each compared alone.
+// LEGION-208's tasks a and b hold #41 and #42; b needs a and merges. LEGION-209 has no plan rows,
+// and its #43 is its merge and no task's. LEGION-210 has a's #44 but no pull request of its merging
+// task b, so it has a set and a task's pull request but no Merge. LEGION-404 has none and no entry.
 //
-// The fault it catches is a projection that names as an issue's merge another row than the merge's
-// own read does (its control: ProjectionPullRequests' `if pr.merges && set.Merge == nil {` read as
-// `if set.Merge == nil {`, under which LEGION-208's Merge is a's #41, the first of its rows by
-// branch).
+// Controls: in mergesOf, replace ownPullRequest(rows, rows[0].mergeTask) with
+// ownPullRequest(rows, rows[0].Task), selecting a's #41 as LEGION-208's merge; or retain projection
+// entries only when projected.Merge != nil, losing LEGION-210's set and task pull request.
 func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	issue, noPlan := issueFixture(planIssue), issueFixture("LEGION-209")
+	issue, noPlan, noMerge := issueFixture(planIssue), issueFixture("LEGION-209"), issueFixture("LEGION-210")
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutIssue(ctx, tx, noPlan))
+		must(t, records.PutIssue(ctx, tx, noMerge))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{
@@ -145,15 +144,26 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "a", "legion/LEGION-208", 41)))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 42)))
 		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)))
+		putPlan(t, tx, PlanVersion{Issue: noMerge.Key, Generation: noMerge.Generation, Version: 1, ArtifactID: planAuthor,
+			Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
+			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the gadget.", State: TaskRunning},
+			{Issue: noMerge.Key, Generation: noMerge.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the gadget.",
+				Needs: []string{"a"}, Merges: true, State: TaskWaiting},
+		}, nil)
+		for _, task := range []string{"a", "b"} {
+			_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, noMerge.Key, noMerge.Generation, task).ID)
+			must(t, err)
+		}
+		must(t, records.PutPullRequest(ctx, tx, taskPullRequest(noMerge.Key, "a", "legion/LEGION-210", 44)))
 	})
-	keys := []string{planIssue, noPlan.Key, "LEGION-404"}
+	keys := []string{planIssue, noPlan.Key, noMerge.Key, "LEGION-404"}
 	inTx(t, st, func(tx pgx.Tx) {
 		projected, err := records.ProjectionPullRequests(ctx, tx, keys)
 		must(t, err)
 		merges, err := records.PullRequestsOf(ctx, tx, keys)
 		must(t, err)
-		if got, want := slices.Sorted(maps.Keys(projected)), slices.Sorted(maps.Keys(merges)); !slices.Equal(got, want) {
-			t.Fatalf("ProjectionPullRequests answers the issues %v, want %v, those PullRequestsOf answers", got, want)
+		if got, want := slices.Sorted(maps.Keys(projected)), []string{planIssue, noPlan.Key, noMerge.Key}; !slices.Equal(got, want) {
+			t.Fatalf("ProjectionPullRequests answers the issues %v, want %v: each issue with a merge, set or task pull request", got, want)
 		}
 		for _, key := range keys {
 			set := projected[key]
@@ -180,13 +190,17 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 				t.Errorf("%s: ProjectionPullRequests names the tasks' pull requests %+v, want %+v, the rows TaskPullRequestRows reads that hold a task", key, got, want)
 			}
 		}
-		// The seed holds what the comparison runs over: two tasks' rows and b's merge on LEGION-208,
-		// and a merge of no task on LEGION-209.
+		// The seed holds two tasks' rows and b's merge on LEGION-208, a merge of no task on
+		// LEGION-209, and a's row without b's merge on LEGION-210.
 		if own := projected[planIssue]; own.Merge == nil || own.Merge.Number != 42 || len(own.Tasks) != 2 {
 			t.Fatalf("the projection of %s = %+v, want the merge #42 and two tasks' pull requests", planIssue, own)
 		}
 		if alone := projected[noPlan.Key]; alone.Merge == nil || alone.Merge.Number != 43 || len(alone.Tasks) != 0 {
 			t.Fatalf("the projection of %s = %+v, want the merge #43 and no task's pull request", noPlan.Key, alone)
+		}
+		if pending := projected[noMerge.Key]; pending.Merge != nil || len(pending.Set) != 1 || pending.Set[0].Number != 44 ||
+			len(pending.Tasks) != 1 || pending.Tasks["a"] == nil || pending.Tasks["a"].Number != 44 {
+			t.Fatalf("the projection of %s = %+v, want a's #44 in its set and tasks, and no merge", noMerge.Key, pending)
 		}
 	})
 }

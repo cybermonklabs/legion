@@ -12,19 +12,17 @@
 -- the waitId supervise member, the pending delivery column or the wait_time wake kind.
 -- Rollback discards declarations and their timers, but keeps already queued wake tasks as
 -- ordinary backstop tasks. Workers then use the preceding release's reminder behavior.
--- Run this way back with every daemon stopped, after 20261210084214_legacy_reviewer_runs and
--- 20261209072212_children_wait_owner, and before 20261207052831_step_runs, each only where
--- recorded and absent from the destination release. Follow
--- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order: finish this release's ways
--- back before older main releases, including 20261208143936_step_commits. The matching rollback
--- page holds the same block. A roll forward adds empty wait storage.
+-- Run the way back in this header with every daemon stopped, in its place among the ways back
+-- the store's recorded application order determines ("The ways back a rollback runs" in
+-- docs/kubernetes.md). It removes the declared-wait index and column before the step-run
+-- migration's way back folds runs and changes their key. A roll forward adds empty wait storage.
+-- The outbox kind is a Go constant alone; this migration writes no retired SQL kind catalog.
 --
 -- begin;
 -- delete from outbox where kind = 'wait_due';
 -- update outbox set payload = jsonb_set(payload - 'wakeDetail', '{wakeKind}', '"backstop"') where kind = 'supervise' and payload->>'wakeKind' = 'wait_time';
 -- update outbox set payload = payload - 'waitId' where kind = 'supervise' and payload ? 'waitId';
 -- update pod_resumes set kind = 'backstop' where kind = 'wait_time';
--- delete from outbox_kinds where kind = 'wait_due';
 -- alter table pending_task_deliveries drop column if exists wait_id;
 -- drop index if exists step_starts_wait_id;
 -- alter table step_starts drop column if exists declared_wait;
@@ -35,4 +33,3 @@ alter table step_starts add column declared_wait jsonb
 create unique index step_starts_wait_id on step_starts ((declared_wait->>'id'))
   where declared_wait is not null;
 alter table pending_task_deliveries add column wait_id text not null default '';
-insert into outbox_kinds (kind) values ('wait_due') on conflict do nothing;

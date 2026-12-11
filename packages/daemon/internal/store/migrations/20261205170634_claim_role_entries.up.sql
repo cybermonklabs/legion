@@ -25,12 +25,10 @@
 -- role. The way back below drops both and deletes this version's row, so a roll forward finds no
 -- such value; what they held of the other roles' entries is lost, and a claim of two roles is then
 -- read as the earlier release read it, by the one entry given_entry holds. Run it with every daemon
--- that shares the database stopped, before an earlier image boots. Follow
--- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, from
--- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, before older main
--- releases including 20261208143936_step_commits. Run each way back only where recorded and
--- absent from the destination release. This block follows 20261206214137_task_attestations and
--- precedes 20261204223521_plan_added. Rolling forward adds both columns again, empty.
+-- that shares the database stopped, before an earlier image boots, in its place among the ways
+-- back the store's recorded application order determines ("The ways back a rollback runs" in
+-- docs/kubernetes.md), only where recorded and absent from the destination release.
+-- Rolling forward adds both columns again, empty.
 --
 -- begin;
 -- alter table pending_task_deliveries drop column if exists role;

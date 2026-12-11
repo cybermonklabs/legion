@@ -620,10 +620,14 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			reads := ready(t, pool, claim.RoleReviewer)
 			starts := superviseRowsOf(t, pool, root.Key, "start")
 			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed ||
-				!namesInOrder(starts[0].Task, "implement version 1", " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
+				!namesInOrder(starts[0].Task, " Task: a.", " Step 2 of 2: reviewer.",
+					" Steps: 1 implementer, 2 reviewer then Legion's retro and merge.",
+					" Step 1 (implementer) reported: implement version 1.", handoffPartOf(t, root.Key, "implement", 1),
+					" Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
+				strings.Count(starts[0].Task, " Pull request:") != 1 ||
 				!strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")+noEntryPart) {
-				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming step 1's report, implement version 1,"+
-					" then its task's pull request sjawhar/legion#42 and the resume, and the round from its row", starts, tc.entry)
+				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming Task a, Step 2 of 2 reviewer, Steps,"+
+					" then step 1's implement version 1 report, exactly one pull-request line naming sjawhar/legion#42, the resume and its round", starts, tc.entry)
 			}
 			if reads != 1 {
 				t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
@@ -1670,14 +1674,13 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 	}
 }
 
-// After the reviewer's approval a forward merge asks no new review. A merge forward that lands
+// After the reviewer's approval a forward merge starts no review round. A merge forward that lands
 // while the issue stands in accepting, retro or merging of the default steps, where the reviewer
 // step already ran, queues no review for the reviewer. The architect in accepting and the
 // implementer in retro are told nothing, since the one asked for the merge and the other made it.
 // In merging the merger made the merge (cybermonklabs/legion#4979): as the worker of merging it is
-// told the merge landed and to merge the new head once the checks the repository requires pass,
-// with no wait for an approval. A merger that enters merging at the head a forward merge left is
-// told the same in its task, with no wait for a review or for the retro.
+// told the merge landed. A merger that enters merging at the head a forward merge left is started
+// at that head (mergedForwardHead) and told how to merge it (record.MergedHeadApproval).
 func TestNoGateAfterTheSignOff(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -1716,12 +1719,6 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			if got := issuePhase(t, pool); got != tc.at {
 				t.Fatalf("after the merge landed the issue is in %s, want %s", got, tc.at)
 			}
-			for _, message := range got {
-				said := message.Message("LEGION-208", recorded.Repo)
-				if strings.Contains(said, "approval") || !strings.Contains(said, "head "+forwardHead+" "+mergeOnChecks) {
-					t.Fatalf("the merger was told %q, want it to merge head %s %s, with no wait for an approval", said, forwardHead, mergeOnChecks)
-				}
-			}
 		})
 	}
 
@@ -1735,8 +1732,8 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 		}
 		task := startTask(t, pool, claim.RoleMerger)
-		if want := "merge head " + forwardHead + " " + mergeOnChecks; !strings.Contains(task, want) {
-			t.Errorf("the merger's task reads %q, want it to say %q", task, want)
+		if says := record.MergedHeadApproval("head " + forwardHead); !mergedForwardHead(recordedPR(t, pool, "LEGION-208")) || !strings.Contains(task, says) {
+			t.Errorf("the merger's task reads %q, want it started at the merged head %s with %q", task, forwardHead, says)
 		}
 		if issue := storedIssue(t, pool, "LEGION-208"); issue.Hold != nil || issue.ChildrenWait != nil || issue.Awaiting != nil {
 			t.Fatalf("the merger is blocked by hold %+v, children %+v or person %+v, want it working without another gate", issue.Hold, issue.ChildrenWait, issue.Awaiting)
@@ -2274,8 +2271,8 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 }
 
 // Sending a merged-forward head back to retro does not erase the old-head completion fence. Only
-// the merger's stale message ends, and when the head returns to merging the merger's task names it
-// as the head to merge once the checks the repository requires pass, with no new review.
+// the merger's stale message ends, and when the head returns to merging the merger's task is
+// started at that merged head and tells how to merge it (record.MergedHeadApproval).
 func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
@@ -2305,9 +2302,8 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("retro at the current head left the issue in %s, want merging", got)
 	}
-	if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "merge head "+forwardHead+" once the checks that the repository requires pass") ||
-		strings.Contains(task, "approval") {
-		t.Fatalf("the merger's new task reads %q, want it to merge the merged head %s once the required checks pass, with no wait for an approval", task, forwardHead)
+	if task, says := startTask(t, pool, claim.RoleMerger), record.MergedHeadApproval("head "+forwardHead); !strings.Contains(task, says) {
+		t.Fatalf("the merger's new task reads %q, want it started at the merged head %s with %q", task, forwardHead, says)
 	}
 }
 

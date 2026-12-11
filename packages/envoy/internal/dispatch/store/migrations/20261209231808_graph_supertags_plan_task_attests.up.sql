@@ -34,38 +34,16 @@
 -- `check/ci_repo` hold what 20261201193844_graph_supertags_version_15 left; no migration between
 -- it and this one writes a supertag or attribute node but 20261203111020's write of `ask`.
 --
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes the attribute node and each tuple as a literal row, with
--- no `on conflict`, and each type or attribute node it changes by an update of its primary key to
--- a literal, and it reads no row to write one.
---
--- Release order. This migration's release follows legion-envoy-v35.142.0, the first release that
--- holds 20261207023303_graph_nodes_hidden, and with it every migration below that one. graph_tuples
--- carries the question map's three triggers (20261203165025_question_revisions_graph_tuples_triggers),
--- which are not on the census's reviewed list, so the census admits this migration's insert into
--- graph_tuples only where it proves that none of them runs for it (pgmigrate's
--- questionTriggersUnfired). That proof reads each earlier pending migration (pgmigrate's
--- questionEarlier) and refuses this one while any of them creates or replaces a function, a
--- trigger or a view, or names graph_nodes, the other table this migration writes, in a statement
--- that is not an insert or an update it reads whole. 20261203165018 to 20261203165027 create the
--- question map's functions and triggers, 20261203165024 among them on graph_nodes, and the
--- migrations after them create functions and triggers up to
--- 20261206140100_refs_forms_store_relay_trigger, first in legion-envoy-v35.138.0.
--- 20261207023303, first in legion-envoy-v35.142.0, is an ordinary concurrent index that no later
--- migration's schema depends on, but its `create index` names graph_nodes, so the proof refuses
--- this migration while it is pending too. Over a store where any of them is pending, the census
--- refuses this migration where graph_nodes or graph_tuples is above its limit. The migrations that
--- sort between 20261207023303 and this one, 20261207080200_issues_in_flight_projects,
--- 20261207080201_drop_issues_in_flight and 20261207134734_event_write_ids, name neither table and
--- make no function, trigger or view, so a store of a release from legion-envoy-v35.142.0 on meets
--- this migration admitted. cmd/dispatch's appliedBeforeLaterMigrations holds that prefix.
+-- It is written after the store's backfill, as 20261123080000 is, and in the same shape: this
+-- migration writes the attribute node and each tuple as a literal row, with no `on conflict`,
+-- and each type or attribute node it changes by an update of its primary key to a literal.
+-- It reads no row to write one.
 --
 -- The rows are stated here rather than read from the file, since a migration states what the
 -- database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and
+-- after a backfill, and
 -- TestTheAttestsTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a backfilled
 -- store of the release before, where it is the one pending type migration.
 --

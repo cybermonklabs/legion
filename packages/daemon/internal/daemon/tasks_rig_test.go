@@ -73,6 +73,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -681,7 +682,7 @@ func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
 // announceOpened publishes GitHub's `opened` event of the pull request opened, the repository's
 // answer to its open, as Envoy relays a pull-request event (the fields of
 // liveProof.publishPullRequest, the head branch the pull request's own, which may be a task's), with
-// publishEnvelope, since it runs on the fake's handler; it answers what kept it off the broker.
+// tryPublish, since it runs on the fake's handler; it answers what kept it off the broker.
 func (r *tasksRig) announceOpened(opened []byte) error {
 	var pull struct {
 		Number  int    `json:"number"`
@@ -707,7 +708,7 @@ func (r *tasksRig) announceOpened(opened []byte) error {
 	if err != nil {
 		return fmt.Errorf("encode the opened event of #%d: %w", pull.Number, err)
 	}
-	_, err = r.publishEnvelope(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), pull.Number), "github",
+	_, err = r.tryPublish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), pull.Number), "github",
 		fmt.Sprintf("pr-%d-opened", pull.Number), string(payload))
 	return err
 }
@@ -1398,7 +1399,7 @@ func (r *tasksRig) personReviews(number int, state, head string) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(r.issueRepo()), number)
 	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
@@ -1466,7 +1467,7 @@ func (r *tasksRig) mergeOf(step taskStep) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.publish(fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
+	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
 	r.waitPhase(phase.Done)
 	r.done = true
 }

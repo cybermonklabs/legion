@@ -555,17 +555,9 @@ func (r *earlierReleaseRig) taskPlace() (string, int) {
 	return kind, position
 }
 
-// wayBackStart opens the way back in a migration's header and wayBackEnd ends it: what stands
-// between them is what psql reads on its standard input.
-const (
-	wayBackStart = "psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'"
-	wayBackEnd   = "SQL"
-)
-
-// wayBackOf is the way back in the header of the embedded migration whose name ends suffix, as an
-// operator copies it out of the file: the lines between the psql line and the heredoc's end, each
-// without the comment marker and the header's own indent. A header with no such block, or a block
-// that never ends, stops the test, since running nothing would pass.
+// wayBackOf is the way back the header of the embedded migration whose name ends suffix carries,
+// as migrations.WayBack reads it: the header's last paragraph, the transaction an operator runs. A
+// header with no way back stops the test, since running nothing would pass.
 func wayBackOf(t *testing.T, suffix string) string {
 	t.Helper()
 	all, err := migrations.All()
@@ -576,26 +568,11 @@ func wayBackOf(t *testing.T, suffix string) string {
 		if !strings.HasSuffix(migration.Name, suffix) {
 			continue
 		}
-		var block []string
-		opened := false
-		for _, line := range strings.Split(migration.SQL, "\n") {
-			comment, isComment := strings.CutPrefix(line, "--")
-			if !isComment {
-				break
-			}
-			switch text := strings.TrimSpace(comment); {
-			case !opened && text == wayBackStart:
-				opened = true
-			case opened && text == wayBackEnd:
-				if len(block) == 0 {
-					t.Fatalf("the way back in the header of %s holds no statement", migration.Name)
-				}
-				return strings.Join(block, "\n")
-			case opened:
-				block = append(block, strings.TrimPrefix(comment, "   "))
-			}
+		block, err := migrations.WayBack(migration.Version)
+		if err != nil {
+			t.Fatalf("read the way back of %s: %v", migration.Name, err)
 		}
-		t.Fatalf("the header of %s holds no way back that opens with %q and ends with %q", migration.Name, wayBackStart, wayBackEnd)
+		return block
 	}
 	t.Fatalf("no embedded migration ends %s", suffix)
 	return ""

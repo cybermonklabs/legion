@@ -28,22 +28,18 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Follow
--- docs/rollbacks/20261207052831_step_runs.md#release-rollback-order, running each way back only
--- where recorded and absent from the target release. First undo the later step-run release,
--- 20261210084214_legacy_reviewer_runs through 20261204062900_join_wait, including
--- 20261207052831_step_runs, then 20261206031656_next_change_follows_repo and
--- 20261204192929_pull_requests_by_repository_and_number, then this one, before status-write ids
--- and older releases. The step-run way back keeps both commit columns and step_starts.record,
--- so this block can strip the keys and drop the columns afterward. The first update takes
--- the two keys off each queued step_record row that holds
--- either, and the second off each kept start that holds either; each leaves every other key, so the
--- release before then sends each record as it did. The drop and the delete go together: the delete
--- is what makes the version the store reports that release's own again, and the roll forward then
--- runs this file again, which adds the columns at their defaults. What the way back costs is the
--- commits of each run whose record had not reached Dispatch's commits route: Dispatch's read of the
--- issue's steps names no commit for that run, and nothing else of the record changes. A commit that
--- reached Dispatch before the rollback stays there. Each statement runs again with no error.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md).
+-- The step-run conversion preserves the kept record and any commit columns that are present,
+-- so either recorded application order can undo the two conversions without recreating columns.
+-- The first update takes the two keys off each queued step_record row that holds either, and the
+-- second off each kept start that holds either; each leaves every other key, so the release
+-- before then sends each record as it did. The drop and the delete go together: the delete makes
+-- the version the store reports that release's own again, and the roll forward runs this file
+-- again, which adds the columns at their defaults. What the way back costs is the commits of each
+-- run whose record had not reached Dispatch's commits route: Dispatch's read of the issue's steps
+-- names no commit for that run, and nothing else of the record changes. A commit that reached
+-- Dispatch before the rollback stays there. Each statement runs again with no error.
 --
 -- begin;
 -- update outbox set payload = payload - 'startCommit' - 'endCommit' where kind = 'step_record' and payload ?| array['startCommit', 'endCommit'];

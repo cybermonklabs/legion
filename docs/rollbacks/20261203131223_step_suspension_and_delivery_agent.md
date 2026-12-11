@@ -1,12 +1,4 @@
-20261203131223_step_suspension_and_delivery_agent adds the column `claims.step_suspended`, whether a claim is suspended because the preparation of a step's or a retro's start suspended it as the daemon so its session can be left behind for the step's own agent, and the column `pending_task_deliveries.agent`, the agent the send records on a running claim that records none.
-It touches none of the six columns the phase entry's block drops, so that block holds over it.
-A rollback past it follows [the release rollback order](20261207052831_step_runs.md#release-rollback-order), including `20261210084214_legacy_reviewer_runs` and the rest of the step-run release first.
-Its own way back takes `releaseResume` off each queued supervise row, drops both columns and its version row ([Rolling back the release that marks a claim's step suspension and records a delivery's agent](#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent)).
-
-#### Rolling back the release that marks a claim's step suspension and records a delivery's agent
-
-With every daemon using the database stopped, first follow [the release rollback order](20261207052831_step_runs.md#release-rollback-order), from `20261210084214_legacy_reviewer_runs` through `20261204062900_join_wait`.
-Run each way back on this page only when its migration is recorded and the destination release does not hold it.
+# Rolling back the release that marks a claim's step suspension and records a delivery's agent
 
 This release's migration `20261203131223_step_suspension_and_delivery_agent.up.sql` adds two columns, each at its default.
 
@@ -23,8 +15,5 @@ This release also writes a new key of a supervise start, `releaseResume`, the ma
 An earlier release refuses a queued row that carries it.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes `releaseResume` off each queued supervise row, drops both columns and deletes the migration's version row, so the roll-forward's `Migrate` adds the columns again at their defaults.
-Then run the older main releases' ways back: next change follows repo, pull requests by repository and number, step commits, the status-write-ids conversion for each project, sign-off wake, release claims, pod resume claim, then this way back.
-Next run `20261207001429_production_check_of_each_merge`, `20261205212853_claim_launch_failure_times`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, then the older releases, in that order.
-The claim-session-agent way back follows those newer releases ([Rolling back the release that records the agent of a claim's session](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)).
-Newest means the newest to reach main, not the largest migration stamp.
+Run it in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), which prints the reverse of the store's recorded application order.
 What the way back costs is the record of each claim's step suspension and each delivery's agent: after the roll-forward a claim records no step suspension, so a start that names no agent resumes one the step preparation had suspended, and a delivery records no agent, so a running claim that records none takes the next named start's agent, each as the release before had it.

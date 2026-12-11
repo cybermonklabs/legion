@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pods",
@@ -9,6 +9,16 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/supervise",
+    ],
+)
+
+go_test(
+    name = "pods_test",
+    srcs = ["idle_decline_test.go"],
+    embed = [":pods"],
+    deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/supervise",
     ],
 )

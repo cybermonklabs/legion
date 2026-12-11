@@ -25,7 +25,7 @@ import (
 // the store nothing.
 func TestStaticHandlerSendsARetainedAssetInTheEncodingTheCallerTakes(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	const plain, brotli = "console.log('previous build')", "previous build in brotli"
 	handler, context := newTestRouter(t)

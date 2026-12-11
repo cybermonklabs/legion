@@ -31,19 +31,22 @@ import (
 // release adds to main's: the rekey of pull_requests by repository and number
 // (20261204192929_pull_requests_by_repository_and_number.up.sql) and the repository of the merge
 // an issue's next change follows (20261206031656_next_change_follows_repo.up.sql).
+// dropOutboxKindsMigration (20261207062440_drop_outbox_kinds.up.sql) drops the table outbox_kinds,
+// which the rekey inserts its two outbox kinds into. It merged after the rekey, so no store of a
+// release before the rekey holds it.
 const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
+	dropOutboxKindsMigration       = 20261207062440
 )
 
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
-// migration but pullRequestRekeyMigration and nextChangeFollowsRepoMigration, so the store keeps
-// pull_requests keyed by the issue and the branch and has no issues.next_change_follows_repo, and
-// the daemon's boot upgrades it by applying the two, whose versions schema_version does not record.
-// It skips this release's step runs (stepRunsMigration) and the legacy reviewer runs after them
-// (legacyReviewerRunsMigration) too, as TestTheOwnersAcceptanceUpgradeGoesOn does: main holds
-// neither, the step runs read pull_requests.merged_as_own, which the rekey adds, and the boot
-// applies all four in the order of their versions.
+// migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
+// dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
+// has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
+// release's stepRunsMigration and legacyReviewerRunsMigration: main holds neither and the
+// step-run fill reads pull_requests.merged_as_own, which the rekey adds. The daemon's boot
+// applies all five in version order, whose versions schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -58,7 +61,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	widened := false
 	for _, migration := range all {
 		switch migration.Version {
-		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, stepRunsMigration, legacyReviewerRunsMigration:
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration, legacyReviewerRunsMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -86,6 +86,25 @@
         "head": "head-a",
         "state": "open"
       },
+      "pullRequests": [
+        {
+          "repo": "acme/widgets",
+          "number": 1250,
+          "head": "head-a",
+          "state": "open",
+          "task": "a",
+          "linked": false
+        },
+        {
+          "repo": "acme/widgets",
+          "number": 1251,
+          "head": "head-b",
+          "state": "open",
+          "mergeState": "behind",
+          "task": "b",
+          "linked": false
+        }
+      ],
       "gatedSteps": [
         {
           "step": "spec",
