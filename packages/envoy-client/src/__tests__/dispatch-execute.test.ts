@@ -1902,42 +1902,72 @@ describe("executeDispatchTool", () => {
 
   // A Dispatch that keeps one reply per delivery attempt answers a second call with the stored
   // reply, at 200, and posts nothing. Reporting that as a send would tell a session it answered
-  // a human it never answered - most often over the host's own automatic BTW reply.
-  test("says nothing was posted when the delivery was already answered", async () => {
+  // a human it never answered - most often over the host's own automatic BTW reply. A stored
+  // reply that differs from the sent text only in a character a whole surrogate pair spells is
+  // another reply too: Dispatch stores only a surrogate standing alone as U+FFFD.
+  test.each([
+    { name: "other text", written: "On it.", stored: "The host already answered." },
+    { name: "another emoji", written: "On it 😀", stored: "On it 😁" },
+  ])(
+    "says nothing was posted when the delivery was already answered with $name",
+    async ({ written, stored }) => {
+      const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+          throw new Error("unexpected request");
+        }
+        return response({ id: "reply-0", issue_key: null, body: stored });
+      };
+
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: written, in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      expect(result.details).toMatchObject({ message: "reply-0", posted: false });
+      expect(result.text).toBe(
+        `Message ${parent} was already answered by message reply-0; Dispatch kept that reply and ` +
+          "posted nothing. Wait for their next message rather than answering this one again."
+      );
+    }
+  );
+
+  // Dispatch answers a reply with the body it stored, and that body is still the text the session
+  // sent: a Dispatch that stores line feeds alone writes each CR LF and lone carriage return as a
+  // line feed, an older one stores them as sent, and Go's JSON decoder stores an unpaired UTF-16
+  // surrogate, which JSON.stringify sends as an escape, as U+FFFD. Each way, a new reply reads as
+  // posted and a repeat as text Dispatch already has, never as a reply Dispatch held before this
+  // call.
+  test.each([
+    {
+      name: "CR LF and lone CR Dispatch stored as line feeds",
+      written: "First line.\r\nSecond line.\rThird line.",
+      stored: "First line.\nSecond line.\nThird line.",
+    },
+    {
+      name: "CR LF and lone CR Dispatch stored as sent",
+      written: "First line.\r\nSecond line.\rThird line.",
+      stored: "First line.\r\nSecond line.\rThird line.",
+    },
+    {
+      name: "lone high surrogate Dispatch stored as U+FFFD",
+      written: "a\uD800b",
+      stored: "a\uFFFDb",
+    },
+    {
+      name: "lone low surrogate Dispatch stored as U+FFFD",
+      written: "a\uDC00b",
+      stored: "a\uFFFDb",
+    },
+  ])("reports a reply whose $name as the text it sent", async ({ written, stored }) => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
-        throw new Error("unexpected request");
-      }
-      return response({ id: "reply-0", issue_key: null, body: "The host already answered." });
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: { body: "On it.", in_reply_to: parent },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result.details).toMatchObject({ message: "reply-0", posted: false });
-    expect(result.text).toBe(
-      `Message ${parent} was already answered by message reply-0; Dispatch kept that reply and ` +
-        "posted nothing. Wait for their next message rather than answering this one again."
-    );
-  });
-
-  // Dispatch stores a reply's body with line feeds alone, each CR LF and lone carriage return
-  // written as a line feed, and answers with the body it stored. That body is still the text the
-  // session sent, so a new reply reads as posted and a repeat as text Dispatch already has, never
-  // as a reply Dispatch held before this call.
-  test("reports a reply whose CR LF and lone CR Dispatch stored as line feeds as the text it sent", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const written = "First line.\r\nSecond line.\rThird line.";
     const replyWith = async (answer: Record<string, unknown>) => {
       const sent: unknown[] = [];
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -1948,7 +1978,7 @@ describe("executeDispatchTool", () => {
         return response({
           id: "reply-1",
           issue_key: null,
-          body: "First line.\nSecond line.\nThird line.",
+          body: stored,
           in_reply_to: parent,
           ...answer,
         });
@@ -1968,25 +1998,30 @@ describe("executeDispatchTool", () => {
     };
 
     const posted = await replyWith({});
+    const repeated = await replyWith({ duplicate: true });
     expect(posted.sent).toEqual([written]);
-    expect(posted.result.details).toEqual({
-      message: "reply-1",
-      in_reply_to: parent,
-      posted: true,
-    });
+    expect(repeated.sent).toEqual([written]);
+    expect([posted.result.details, repeated.result.details]).toEqual([
+      {
+        message: "reply-1",
+        in_reply_to: parent,
+        posted: true,
+      },
+      {
+        message: "reply-1",
+        in_reply_to: parent,
+        posted: false,
+        duplicate: true,
+      },
+    ]);
     expect(posted.result.text).toBe(
       `Replied to message ${parent} with message reply-1. dispatch read --message ${parent} ` +
         "reads the conversation back."
     );
-
-    const repeated = await replyWith({ duplicate: true });
-    expect(repeated.sent).toEqual([written]);
-    expect(repeated.result.details).toEqual({
-      message: "reply-1",
-      in_reply_to: parent,
-      posted: false,
-      duplicate: true,
-    });
+    expect(repeated.result.text).toBe(
+      "Dispatch already has this exact text in the conversation (message reply-1); nothing new " +
+        "was posted. Send different text if you have more to say."
+    );
   });
 
   // A Stop whose withdrawal of the attempt commits before the session's reply leaves Dispatch

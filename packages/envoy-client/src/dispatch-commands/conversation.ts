@@ -574,13 +574,18 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         details: { in_reply_to: inReplyTo, posted: false, withdrawn_at: withdrawnAt },
       };
     }
-    // Dispatch stores the body with line feeds alone and answers with the reply it stored, so
-    // the sent text is compared in that form.
-    const sentAsStored = body.replace(/\r\n?/g, "\n");
+    // Dispatch answers with the reply it stored, so its body and the sent text are compared in
+    // the form Dispatch stores: each CR LF and lone CR a line feed, as a newer Dispatch stores
+    // them, and each unpaired UTF-16 surrogate U+FFFD, as Go's JSON decoder reads the escape
+    // JSON.stringify sends for one. An older Dispatch answers with the CRs it was sent, so its
+    // answer is read in that form too. With the `u` flag a whole surrogate pair is one code
+    // point, so only a half standing alone is in the category Cs (surrogate).
+    const storedForm = (text: string) => text.replace(/\r\n?/g, "\n").replace(/\p{Cs}/gu, "\uFFFD");
+    const matchesSentText = storedForm(reply.body) === storedForm(body);
     // Text this session already posted in the conversation (its first reply or an earlier
     // follow-up) posts nothing, and Dispatch says so, so the session is not told it sent
     // something new.
-    if (reply.duplicate === true && reply.body === sentAsStored) {
+    if (reply.duplicate === true && matchesSentText) {
       return {
         text:
           `Dispatch already has this exact text in the conversation (message ${reply.id}); ` +
@@ -591,9 +596,10 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // A Dispatch that predates follow-ups ignores `?follow_up=true` and keeps one reply per
     // attempt: it answers any second call with the stored reply - often the host's own
     // automatic BTW answer, sent before the model got here - and posts nothing. The stored
-    // body is how that reads apart from a send, so this says what happened instead of
-    // reporting a send that did not occur.
-    if (reply.body !== sentAsStored) {
+    // body, compared with the sent text with both in the form Dispatch stores, is how that reads
+    // apart from a send, so this says what happened instead of reporting a send that did not
+    // occur.
+    if (!matchesSentText) {
       return {
         text:
           `Message ${inReplyTo} was already answered by message ${reply.id}; Dispatch kept ` +
