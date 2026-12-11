@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
-import { gfmItems, gfmTree } from "../../__tests__/markdown-list-items";
+import {
+  gfmItems,
+  gfmTree,
+  type MarkdownNode,
+  paragraphWords,
+} from "../../__tests__/markdown-list-items";
 import {
   applyEdit,
   applyListKey,
@@ -1067,6 +1072,281 @@ for (const [before, after, typed] of [
       "paragraph",
       "list",
     ]);
+  });
+}
+
+/** A node of GFM's tree as far as `outline` reads it: a list's kind and a code block's code too. */
+interface OutlineNode extends MarkdownNode {
+  readonly ordered?: boolean | null;
+  readonly children?: readonly OutlineNode[];
+}
+
+/** GFM's reading of `markdown` as an outline of its blocks, in order: a list's items in brackets,
+ *  an item's blocks in parentheses, a quote's blocks in brackets, a paragraph as its words and a
+ *  code block as its code. */
+function outline(markdown: string): string {
+  const show = (node: OutlineNode): string => {
+    const children = (node.children ?? []).map(show).join(", ");
+    if (node.type === "list") return `list${node.ordered === true ? "(ordered)" : ""}[${children}]`;
+    if (node.type === "listItem") return `item(${children})`;
+    if (node.type === "blockquote") return `quote[${children}]`;
+    if (node.type === "paragraph") return `p:${JSON.stringify(paragraphWords(node))}`;
+    if (node.type === "code") return `code:${JSON.stringify(node.value)}`;
+    return node.type;
+  };
+  const tree: OutlineNode = gfmTree(markdown);
+  return (tree.children ?? []).map(show).join(" / ");
+}
+
+// Indented code after an empty item that opens with a blank line is a block of what holds the
+// list, as the paragraph above is. Where Tab makes the item before it the list's last, the code
+// goes to the column of the blocks that hold the list as a fenced block, as the Proof editor
+// writes code: there an indented block would need an indent past that item's content column,
+// which puts it in the item. The blocks after it go there too, a list among them, and a block
+// after that list that would go on with its last item: the editor stores the first row as `* a\n
+// * k\n  *\n\n```\ncode\n```\n\nmore`. A fence is one backtick longer than the longest run of them
+// in the code, as the editor writes it. GFM reads the items and the blocks as the editor's
+// stored Markdown, and `typed`, with `Zed` typed at the caret, as the editor's after typing.
+for (const [before, after, items, blocks, typed] of [
+  [
+    "- a\n  - k\n-|\n\n    code\n\n  more",
+    "- a\n  - k\n  - |\n\n```\ncode\n```\n\nmore",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / code:"code" / p:"more"',
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+    ],
+  ],
+  [
+    "1. a\n   1. k\n2.|\n\n    code\n\n   more",
+    "1. a\n   1. k\n   2. |\n\n```\ncode\n```\n\nmore",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+    ],
+    'list(ordered)[item(p:"a", list(ordered)[item(p:"k"), item()])] / code:"code" / p:"more"',
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+    ],
+  ],
+  [
+    "- Zero\n  - a\n    - k\n  -|\n\n      code\n\n    more\n- Bravo",
+    "- Zero\n  - a\n    - k\n    - |\n\n  ```\n  code\n  ```\n\n  more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["a", "Zero", 2, null],
+      ["k", "a", 3, null],
+      ["", "a", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+    'list[item(p:"Zero", list[item(p:"a", list[item(p:"k"), item()])], code:"code", p:"more"), item(p:"Bravo")]',
+    [
+      ["Zero", null, 1, null],
+      ["a", "Zero", 2, null],
+      ["k", "a", 3, null],
+      ["Zed", "a", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "> - a\n>   - k\n> -|\n>\n>     code\n>\n>   more",
+    "> - a\n>   - k\n>   - |\n>\n> ```\n> code\n> ```\n>\n> more",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+    ],
+    'quote[list[item(p:"a", list[item(p:"k"), item()])], code:"code", p:"more"]',
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+    ],
+  ],
+  [
+    "- a\n  - k\n-|\n\n\tcode\n\n  more",
+    "- a\n  - k\n  - |\n\n```\ncode\n```\n\nmore",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / code:"code" / p:"more"',
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+    ],
+  ],
+  [
+    "- a\n  - k\n-|\n\n    a ``` b\n\n  more",
+    "- a\n  - k\n  - |\n\n````\na ``` b\n````\n\nmore",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / code:"a ``` b" / p:"more"',
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+    ],
+  ],
+  [
+    "- a\n  - k\n-|\n\n    code\n\n  - x\n\n  more",
+    "- a\n  - k\n  - |\n\n```\ncode\n```\n\n- x\n\nmore",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / code:"code" / list[item(p:"x")] / p:"more"',
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+  ],
+  [
+    "1. a\n   1. k\n2.|\n\n   - x\n\n  more",
+    "1. a\n   1. k\n   2. |\n\n- x\n\nmore",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+    'list(ordered)[item(p:"a", list(ordered)[item(p:"k"), item()])] / list[item(p:"x")] / p:"more"',
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["Zed", "a", 2, null],
+      ["x", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`Tab keeps the code and the blocks after an empty item out of the list: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const caret = field.selectionStart;
+    const edit = listTabEdit(field.value, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(caret), edit.map(caret));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+    expect(outline(field.value)).toBe(blocks);
+    const end = field.selectionEnd;
+    expect(gfmItems(`${field.value.slice(0, end)}Zed${field.value.slice(end)}`)).toEqual(typed);
+  });
+}
+
+// A selection Tab moves the blocks after a list out of the item it makes the list's last, and
+// moves the items it touches in those blocks too: each move there starts from where the blocks
+// then stand, so its edit of a line takes the place of the edit that moved the blocks, and the
+// text and the selection's ends agree. `y` goes under `x` at `x`'s new content column, as the
+// Proof editor stores the first row, `* a\n  * k\n  *\n\n- x\n  * y`; an item there whose words
+// are on the line under its marker gets them on its marker line, a list in an item moved out
+// moves the blocks after it out of that item's last item in turn, and a block after a list moved
+// left that would go on with that list's last item, once Tab has put `y` in `x`, goes left too.
+// GFM reads the items and the blocks as the editor's stored Markdown.
+for (const [before, after, items, blocks] of [
+  [
+    "- a\n  - k\n|-\n\n  + x\n  + y|",
+    "- a\n  - k\n  - |\n\n+ x\n  + y|",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+      ["y", "x", 2, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"y")])]',
+  ],
+  [
+    "- a\n  - k\n|-\n\n  + x\n  + y\n    + z|",
+    "- a\n  - k\n  - |\n\n+ x\n  + y\n    + z|",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+      ["y", "x", 2, null],
+      ["z", "y", 3, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"y", list[item(p:"z")])])]',
+  ],
+  [
+    "- a\n  - k\n|-\n\n  1. x\n  2. y|",
+    "- a\n  - k\n  - |\n\n1. x\n   1. y|",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+      ["y", "x", 2, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / list(ordered)[item(p:"x", list(ordered)[item(p:"y")])]',
+  ],
+  [
+    "- a\n  - k\n|-\n\n  + x\n  +\n    more|",
+    "- a\n  - k\n  - |\n\n+ x\n  + more|",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+      ["more", "x", 2, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"more")])]',
+  ],
+  [
+    "- a\n  - k\n|-\n\n  + x\n    * k1\n\n    *|\n\n      more",
+    "- a\n  - k\n  - |\n\n+ x\n  * k1\n\n    * |\n\n  more",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+      ["k1", "x", 2, null],
+      ["", "k1", 3, null],
+    ],
+    'list[item(p:"a", list[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"k1", list[item()])], p:"more")]',
+  ],
+  [
+    "1. a\n   1. k\n|2.\n\n   - x\n   -   y|\n\n  more",
+    "1. a\n   1. k\n   2. |\n\n- x\n  -   y|\n\nmore",
+    [
+      ["a", null, 1, null],
+      ["k", "a", 2, null],
+      ["", "a", 2, null],
+      ["x", null, 1, null],
+      ["y", "x", 2, null],
+    ],
+    'list(ordered)[item(p:"a", list(ordered)[item(p:"k"), item()])] / list[item(p:"x", list[item(p:"y")])] / p:"more"',
+  ],
+] as const) {
+  test(`Tab over a selection moves the items in the blocks it keeps out of the list from where they then stand: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const [from, to] = [field.selectionStart, field.selectionEnd];
+    const edit = listSelectionTabEdit(field.value, from, to, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(from), edit.map(to));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+    expect(outline(field.value)).toBe(blocks);
   });
 }
 

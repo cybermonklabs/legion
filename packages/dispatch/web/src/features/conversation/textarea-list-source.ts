@@ -10,10 +10,10 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
  * line or a caret stands in (`locateLine`, `caretLineItem`), the item whose words a line goes on
  * with (`continuedLine`) and that item on its own line (`ownLineItem`), where the Proof editor's
  * caret enters an item from its marker line (`itemPlace`), on the next line where the marker line
- * holds none of its words (`openingWords`, `itemWordsPlace`), a marker and its columns
- * (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list context
- * (`withProbes`, `nestedByTab`), the paragraph an item's line opens right after or continues
- * (`lineParagraph`, `lineContinuesParagraph`), and the blank line inside a line's quotes
+ * holds none of its words (`openingWords`, `wordsPlace`, `itemWordsPlace`), a marker and its
+ * columns (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list
+ * context (`withProbes`, `nestedByTab`), the paragraph an item's line opens right after or
+ * continues (`lineParagraph`, `lineContinuesParagraph`), and the blank line inside a line's quotes
  * (`quotedBlankLine`). It plans no edit, but names the shapes of the plans' edits (`SourceEdit`,
  * `NewlineEdit`): the item moves both keys plan with are in `textarea-list-move.ts`, the places in
  * an item's words in `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
@@ -519,10 +519,25 @@ function itemAt(
 }
 
 /** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor, as
- *  `itemPlace` reads it, but at the start of the words of an item whose marker line holds none and
- *  whose first paragraph goes on past it (`openingWords`), where the editor's caret enters that
- *  item. `tree` holds the item, and `original` maps an offset of the source it was parsed from
+ *  `itemPlace` reads it, but at the start of the words of `item`, the item `head` marks, where its
+ *  marker line holds none and its first paragraph goes on past it (`openingWords`), where the
+ *  editor's caret enters that item. `original` maps an offset of the source `item` was parsed from
  *  onto `text`. */
+export function wordsPlace(
+  text: string,
+  head: ListMarker,
+  offset: number,
+  item: Item | undefined,
+  original: (offset: number) => number
+): number {
+  const words = item === undefined ? undefined : openingWords(text, item, head, original);
+  return words ?? itemPlace(text, head, offset);
+}
+
+/** `wordsPlace` of `offset` on the marker line whose marker `head` reads, for the item whose place
+ *  `offset` stands at (`placeMarker`), which `tree` holds, and `original` maps an offset of the
+ *  source `tree` was parsed from onto `text`. Only an empty item can open its words on a later
+ *  line. */
 export function itemWordsPlace(
   text: string,
   head: ListMarker,
@@ -530,11 +545,9 @@ export function itemWordsPlace(
   tree: readonly Block[],
   original: (offset: number) => number
 ): number {
-  const place = itemPlace(text, head, offset);
   const item = placeMarker(text, head, offset);
-  if (!item.empty || place !== item.end) return place;
-  const node = itemAt(tree, item.at, original);
-  return (node === undefined ? undefined : openingWords(text, node, item, original)) ?? place;
+  const node = item.empty ? itemAt(tree, item.at, original) : undefined;
+  return wordsPlace(text, item, offset, node, original);
 }
 
 /** For each line an item starts on, whether the first item there in document order, the one

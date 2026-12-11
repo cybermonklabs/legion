@@ -21,18 +21,15 @@ import {
   continuesParagraph,
   endingParagraph,
   fits,
-  followsParagraph,
   ITEM_WORDS,
   type Item,
   itemLines,
-  itemPlace,
   itemWordsPlace,
   type List,
   type ListMarker,
   lineStart,
   markerBefore,
   markerLine,
-  openingWords,
   ownLineItem,
   type Probe,
   paragraphBeforeList,
@@ -41,6 +38,7 @@ import {
   sameOffset,
   selectionMarker,
   withProbes,
+  wordsPlace,
 } from "./textarea-list-source";
 
 /**
@@ -56,7 +54,7 @@ import {
  *  depth and the blocks after its list in its parent item. A caret before the item's words on its
  *  marker line stands in that item, and `map` puts it where the Proof editor's caret stands, which
  *  has no place before the words: at their start (`itemPlace`), on the next line where the marker
- *  line holds none of them and the item's first paragraph opens there (`openingWords`), past the
+ *  line holds none of them and the item's first paragraph opens there (`wordsPlace`), past the
  *  opening delimiters of the marks they open with (`afterOpeners`), whether the key moves the item
  *  or is taken with no change. Where that place is the one place of an empty item whose marker has
  *  nothing after it, the key writes the space after the marker, and the caret goes past it, where
@@ -90,11 +88,7 @@ export function listTabEdit(
   if (item === undefined) return undefined;
   const itemEdit = itemTabEdit(text, start, item, outdent);
   if (itemEdit === undefined) return undefined;
-  const place = itemPlace(text, item.head, caret);
-  const words =
-    item.head.empty && place === item.head.end
-      ? (openingWords(text, item.found.item, item.head, item.original) ?? place)
-      : place;
+  const words = wordsPlace(text, item.head, caret, item.found.item, item.original);
   const edit = atBareMarker(text, item.head, words)
     ? spaceAfterMarker(text, itemEdit, words)
     : itemEdit;
@@ -257,8 +251,11 @@ interface SinkTarget {
  *  `head` reads: it moves into the sublist of `target.other` at that item's content column. In a
  *  numbered list it opens that sublist at 1 where it does not join the numbered list `other` ends
  *  with. An item that comes right after a paragraph is written as the Proof editor writes it there
- *  (`itemOpening`). Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd` for
- *  the next item put in `other`, and returns whether `item` moved. */
+ *  (`itemOpening`). `shift` is the columns `keepBlocksOut` has moved the list's lines by, where it
+ *  moved the list out of the item before it: the item moves from there, and writes each line it
+ *  moves anew, so the edit `keepBlocksOut` planned for that line gives way (`selectionTabEdit`).
+ *  Adds the changes to `edits`, keeps `target`'s `joins` and `paragraphEnd` for the next item put
+ *  in `other`, and returns whether `item` moved. */
 function sinkItem(
   text: string,
   list: List,
@@ -268,7 +265,8 @@ function sinkItem(
   depth: number,
   quotes: number,
   original: (offset: number) => number,
-  edits: SourceEdit[]
+  edits: SourceEdit[],
+  shift: number
 ): boolean {
   const { other, otherHead } = target;
   // One Tab puts the item in `other`'s sublist, two blocks deeper than it stands.
@@ -280,11 +278,12 @@ function sinkItem(
     if (list.ordered) target.joins = joinsList(text, other, head.token, quotes, original);
   }
   const token = target.joins === false ? `1${head.token.at(-1)}` : head.token;
-  const opening = followsParagraph(text, head, target.paragraphEnd)
-    ? itemOpening(text, item, head, quotes, original)
-    : undefined;
+  const opening = itemOpening(text, item, head, target.paragraphEnd, quotes, original);
+  const anew = shift !== 0;
   const moved =
-    by === 0 ? undefined : moveItem(text, item, head, by, token, quotes, original, edits, opening);
+    by === 0
+      ? undefined
+      : moveItem(text, item, head, by + shift, token, quotes, original, edits, opening, anew);
   if (moved === undefined) return false;
   // In a numbered list, an item that cannot interrupt the paragraph becomes more of it, which then
   // runs to the item's end. Any other opens the list the next item joins, after no paragraph.
@@ -371,16 +370,26 @@ function selectionTabEdit(
   };
   if (from === to) return placed(listTabEdit(text, from, outdent, plain));
   const edits: SourceEdit[] = [];
+  // The edits of `keepBlocksOut`. A move planned after one, inside a block it moved, starts from
+  // where the block then stands and writes each line it moves anew there (`shift`), so an edit of
+  // `keepBlocksOut` that a later edit overlaps gives way to it.
+  const kept = new Set<SourceEdit>();
   let touched = false;
   /** Visits only unmoved original branches; their source spans remain disjoint. `parentParagraph`
-   *  is where the paragraph ends that `parent`'s line opens right after, if any (`liftItems`). */
+   *  is where the paragraph ends that `parent`'s line opens right after, if any (`liftItems`).
+   *  `shift` is the columns `keepBlocksOut` has moved the lines of `nodes` by, which each move
+   *  inside them adds to its own: after their quotes, the lines in a quote among them stay where
+   *  they stood. */
   const visit = (
     nodes: readonly Block[],
     parent: ListMarker | undefined,
     parentParagraph: number | undefined,
     quotes: number,
-    depth: number
+    depth: number,
+    shift: number
   ): void => {
+    // The columns `keepBlocksOut` moves the lines of each block of `nodes` it moves by.
+    const moved = new Map<Block, number>();
     // The last list of `nodes` with items to lift, at `nodes[pending.at]`. Its lift waits for the
     // blocks that follow it in `parent`'s item, which go into its last lifted item.
     let pending:
@@ -409,8 +418,9 @@ function selectionTabEdit(
       const node = nodes[at];
       const start = node.position?.start;
       if (start?.offset !== undefined && original(start.offset - start.column + 1) > to) break;
+      const nodeShift = moved.get(node) ?? shift;
       if (node.type === "blockquote") {
-        visit(node.children, undefined, undefined, quotes + 1, depth + 1);
+        visit(node.children, undefined, undefined, quotes + 1, depth + 1, 0);
       }
       if (node.type !== "list") continue;
       const lifted: number[] = [];
@@ -440,7 +450,9 @@ function selectionTabEdit(
               lifted.push(index);
               continue;
             }
-          } else if (sinkItem(text, node, target, item, head, depth + 2, quotes, original, edits)) {
+          } else if (
+            sinkItem(text, node, target, item, head, depth + 2, quotes, original, edits, nodeShift)
+          ) {
             sankLast = index === node.children.length - 1;
             continue;
           }
@@ -455,11 +467,9 @@ function selectionTabEdit(
           target.other = item;
           target.otherHead = head;
           target.filled = false;
-          target.joins = undefined;
-          target.paragraphEnd = undefined;
         }
         if (isBare) {
-          visit(item.children, parent, parentParagraph, quotes, depth);
+          visit(item.children, parent, parentParagraph, quotes, depth, nodeShift);
         } else {
           // An item whose marker follows `parent`'s on their line shares the line's paragraph
           // (`lineParagraph`).
@@ -467,13 +477,18 @@ function selectionTabEdit(
             head?.split === undefined
               ? paragraphBeforeList(node.children[index - 1], nodes[at - 1], original)
               : parentParagraph;
-          visit(item.children, head, opening, quotes, depth + 2);
+          visit(item.children, head, opening, quotes, depth + 2, nodeShift);
         }
       }
       if (sankLast && target.otherHead !== undefined) {
         const container = parent === undefined ? 0 : contentIndent(parent);
-        const column = contentIndent(target.otherHead);
-        keepBlocksOut(text, nodes.slice(at + 1), column, container, quotes, original, edits);
+        // The content column of the item now the list's last, read against the indents the later
+        // blocks have in `text`: the list's lines have moved by `nodeShift`, theirs by `shift`.
+        const column = contentIndent(target.otherHead) + nodeShift - shift;
+        const before = edits.length;
+        const after = nodes.slice(at + 1);
+        keepBlocksOut(text, after, column, container, quotes, original, edits, shift, moved);
+        for (const edit of edits.slice(before)) kept.add(edit);
       }
       if (parent !== undefined && lifted.length > 0) {
         // By then this list stands in the pending list's last lifted item, and the Proof editor
@@ -485,12 +500,25 @@ function selectionTabEdit(
     }
     liftPending(nodes.length);
   };
-  visit(tree, undefined, undefined, 0, 0);
+  visit(tree, undefined, undefined, 0, 0, 0);
   if (!touched) return undefined;
-  if (edits.length === 0) {
+  const planned =
+    kept.size === 0
+      ? edits
+      : edits.filter((edit, index) => !kept.has(edit) || !overlapsLater(edits, index));
+  if (planned.length === 0) {
     return placed({ end: from, map: (position) => position, replacement: "", start: from });
   }
   // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
-  edits.sort((a, b) => a.start - b.start);
-  return placed(joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits));
+  planned.sort((a, b) => a.start - b.start);
+  return placed(joinEdits(text, planned[0].start, planned[planned.length - 1].end, planned));
+}
+
+/** Whether an edit of `edits` after the one at `index` replaces part of what that one replaces. */
+function overlapsLater(edits: readonly SourceEdit[], index: number): boolean {
+  const { end, start } = edits[index];
+  for (let later = index + 1; later < edits.length; later++) {
+    if (edits[later].start < end && start < edits[later].end) return true;
+  }
+  return false;
 }

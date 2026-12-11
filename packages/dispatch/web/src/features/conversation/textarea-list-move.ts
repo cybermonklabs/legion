@@ -52,7 +52,10 @@ export function changesNothing(edit: ListTabEdit): boolean {
 
 /** Moves each line with words of `text` from `start` to `end`, inside `quotes` quotes, by `shift`
  *  columns, and left by up to `excess` more, as far as `column` and no further, adding the changes
- *  to `edits`. */
+ *  to `edits`. Where `anew`, each such line that has an indent gets an edit even where it stays
+ *  where it stood: the plan of a Tab over a selection drops an edit of `keepBlocksOut` that a later
+ *  edit overlaps, which writes that line anew where it then stands (`selectionTabEdit`), and
+ *  `keepBlocksOut` edits no line without an indent. */
 export function shiftLines(
   text: string,
   start: number,
@@ -61,9 +64,10 @@ export function shiftLines(
   quotes: number,
   edits: SourceEdit[],
   excess = 0,
-  column = 0
+  column = 0,
+  anew = false
 ): void {
-  if (shift === 0 && excess === 0) return;
+  if (shift === 0 && excess === 0 && !anew) return;
   let lineStart = start;
   for (const source of text.slice(start, end).split("\n")) {
     const at = lineStart;
@@ -75,7 +79,8 @@ export function shiftLines(
     const width = Math.max(0, indent.indent + shift - left);
     const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
     const spaces = " ".repeat(width + extra);
-    if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
+    const written = source.slice(indent.prefixEnd, indent.indentEnd);
+    if (written !== spaces || (anew && written !== "")) {
       edits.push({ end: at + indent.indentEnd, start: at + indent.prefixEnd, text: spaces });
     }
   }
@@ -83,10 +88,11 @@ export function shiftLines(
 
 /** How an item that Tab or Shift+Tab puts right under a paragraph line is written there, where its
  *  marker line holds nothing but its marker and a task's box (`itemOpening`): `join` puts the
- *  item's first block's first line on the marker line with `edits`, the last of which ends at
- *  `end`, and `blank` keeps the marker line and puts a blank line before it. */
+ *  item's first block's first line on the marker line with `edits`, the last of which ends right
+ *  before that line's words or inner marker, and `blank` keeps the marker line and puts a blank
+ *  line before it. */
 export type Opening =
-  | { readonly kind: "join"; readonly edits: readonly SourceEdit[]; readonly end: number }
+  | { readonly kind: "join"; readonly edits: readonly SourceEdit[] }
   | { readonly kind: "blank" };
 
 /** What the marker line of `item`, whose marker `head` reads, holds once its first block goes on
@@ -129,40 +135,43 @@ function markerLineOpening(
   return rest === "words" ? own : [...own, ...rest];
 }
 
-/** How the item whose marker `head` reads is written right under a paragraph line, as the Proof
- *  editor writes it there, where its marker line holds nothing but its marker and a task's box:
- *  such a marker cannot open an item after a paragraph line, since CommonMark reads it as more of
- *  the paragraph's words, or `-` as a setext underline that makes them a heading. Where the item
- *  opens with a paragraph on the next line, or with a list that can go on the marker line, `join`
- *  puts that block's first line there (`- more`, `- [ ] more`, `- - kid`): the line break and the
- *  next line's indent go, and its first edit ends at the marker line's end, which then stands
- *  right before the words or the inner marker. Before any other block, as code, a quote or a
- *  heading, `blank` puts a blank line before the marker line, as the editor writes code and a
- *  quote there: on the marker line, a heading would leave no place for the words a person types
- *  into the item's empty first paragraph, which the editor holds before the heading, and the
- *  editor writes it there only while that paragraph is empty. Undefined where the item holds
- *  nothing more, which Tab leaves with no blank line before it, as the box writes such an empty
- *  item, for a box alone over another block, which CommonMark reads as words, and for a marker
- *  after another on its line. `original` maps an offset of the source `item` was parsed from onto
- *  `text`. */
+/** How the item whose marker `head` reads is written where its line opens right after a paragraph
+ *  that ends at `paragraphEnd` (`followsParagraph`), as the Proof editor writes it there, where its
+ *  marker line holds nothing but its marker and a task's box: such a marker cannot open an item
+ *  after a paragraph line, since CommonMark reads it as more of the paragraph's words, or `-` as a
+ *  setext underline that makes them a heading. Where the item opens with a paragraph on the next
+ *  line, or with a list that can go on the marker line, `join` puts that block's first line there
+ *  (`- more`, `- [ ] more`, `- - kid`): the line break and the next line's indent go, and its
+ *  first edit ends at the marker line's end, which then stands right before the words or the
+ *  inner marker. Before any other block, as code, a quote or a heading, `blank` puts a blank line
+ *  before the marker line, as the editor writes code and a quote there: on the marker line, a
+ *  heading would leave no place for the words a person types into the item's empty first
+ *  paragraph, which the editor holds before the heading, and the editor writes it there only while
+ *  that paragraph is empty. Undefined where the line opens right after no paragraph, where the
+ *  item holds nothing more, which Tab leaves with no blank line before it, as the box writes such
+ *  an empty item, for a box alone over another block, which CommonMark reads as words, and for a
+ *  marker after another on its line. `original` maps an offset of the source `item` was parsed
+ *  from onto `text`. */
 export function itemOpening(
   text: string,
   item: Item,
   head: ListMarker,
+  paragraphEnd: number | undefined,
   quotes: number,
   original: (offset: number) => number
 ): Opening | undefined {
-  if (head.split !== undefined) return undefined;
+  if (head.split !== undefined || !followsParagraph(text, head, paragraphEnd)) return undefined;
   const line = markerLineOpening(text, item, head, quotes, original);
   if (line === "words" || line === "empty") return undefined;
   if (line === "blank") return { kind: "blank" };
-  return { edits: line, end: line[line.length - 1].end, kind: "join" };
+  return { edits: line, kind: "join" };
 }
 
 /** Re-indents the source lines of `item`, whose marker `head` reads: its marker line by `by`, with
  *  `token` as its marker, and each later line with words by as far as the item's content moves.
  *  Where the item lands right under a paragraph line, `opening` writes its marker line as the
- *  Proof editor writes it there (`itemOpening`). Adds the changes to `edits` and returns the column
+ *  Proof editor writes it there (`itemOpening`). Where `anew`, each line it moves gets an edit even
+ *  where it stays where it stood (`shiftLines`). Adds the changes to `edits` and returns the column
  *  the item's content then starts at and where the item ends. `original` maps an offset of the
  *  source `item` was parsed from onto `text`. */
 export function moveItem(
@@ -174,7 +183,8 @@ export function moveItem(
   quotes: number,
   original: (offset: number) => number,
   edits: SourceEdit[],
-  opening?: Opening
+  opening?: Opening,
+  anew = false
 ): { readonly column: number; readonly end: number } | undefined {
   const itemEnd = item.position?.end.offset;
   if (itemEnd === undefined) return undefined;
@@ -194,19 +204,20 @@ export function moveItem(
       const blank = quotedBlankLine(text, markerLineStart, head);
       edits.push({ end: markerLineStart, start: markerLineStart, text: blank });
     }
-    shiftLines(text, markerLineStart, head.end, by, quotes, edits);
+    shiftLines(text, markerLineStart, head.end, by, quotes, edits, 0, 0, anew);
   }
   if (token !== head.token) {
     edits.push({ end: head.at + head.token.length, start: head.at, text: token });
   }
-  // The lines the opening puts on the marker line take no indent of their own.
+  // The lines the opening puts on the marker line take no indent of their own: its last edit ends
+  // right before the words or the inner marker it puts there.
   let rest = head.end;
   if (opening?.kind === "join") {
     edits.push(...opening.edits);
-    rest = lineEndAt(text, opening.end);
+    rest = lineEndAt(text, opening.edits[opening.edits.length - 1].end);
   }
   const continuationShift = nextIndent + nextWidth - head.indent - head.width;
-  shiftLines(text, rest, end, continuationShift, quotes, edits);
+  shiftLines(text, rest, end, continuationShift, quotes, edits, 0, 0, anew);
   return { column: nextBase + nextIndent + nextWidth, end };
 }
 
@@ -217,10 +228,19 @@ export function moveItem(
  *  as more of that item, though a blank line comes before it. Before the key it read the block as
  *  one of its own, since the list's last item held none of it: an empty item whose marker line a
  *  blank line follows holds nothing more, as an item may begin with one blank line only. The
- *  Proof editor keeps the block so. The first block further left closes that item, so it and the
- *  blocks after it stay as they are; so
- *  do indented code, which further left would turn into words, and the blocks after it. Adds the
- *  changes to `edits` and returns where the last block it moves ends. */
+ *  Proof editor keeps the block so. Indented code goes to `container` as a fenced block, as the
+ *  editor writes code there (`fenceCode`): to stay indented code it would need an indent past the
+ *  item's content column, which puts it in the item. A list moved left can take a later block into
+ *  its own last item, so a later block that starts at that item's new content column, or further
+ *  right, moves too, though it starts left of `column`. The first block that neither rule moves
+ *  closes the item before it, so it and the blocks after it stay as they are, as does a block in
+ *  `moved`, which a move before this one put at `container`, where it closes that item too.
+ *  `shift` is the columns another `keepBlocksOut`, of the blocks that hold `after`, has already
+ *  moved their lines by (`selectionTabEdit`): each move here adds to it and writes each line it
+ *  moves anew, so that move's edit of the line gives way (`shiftLines`). Where `moved` is given,
+ *  it gets each block moved, with the columns its lines move by from where they stand in `text`,
+ *  which a move inside the block adds to its own. Adds the changes to `edits` and returns where the
+ *  last block it moves ends. */
 export function keepBlocksOut(
   text: string,
   after: readonly Block[],
@@ -228,26 +248,71 @@ export function keepBlocksOut(
   container: number,
   quotes: number,
   original: (offset: number) => number,
-  edits: SourceEdit[]
+  edits: SourceEdit[],
+  shift = 0,
+  moved?: Map<Block, number>
 ): number | undefined {
   let end: number | undefined;
+  // A block that starts at `limit` or further right would go on with the item before it.
+  let limit = column;
   for (const block of after) {
     const start = block.position?.start.offset;
     const blockEnd = block.position?.end.offset;
-    if (start === undefined || blockEnd === undefined) break;
+    if (start === undefined || blockEnd === undefined || moved?.has(block)) break;
     const from = lineStart(text, original(start));
     const { indent } = indentation(text.slice(from, lineEndAt(text, from)), quotes);
-    if (indent < column || (block.type === "code" && indent - container >= 4)) break;
-    shiftLines(text, from, original(blockEnd), container - indent, quotes, edits);
+    if (indent < limit) break;
+    if (block.type === "code" && indent - container >= 4) {
+      const code = { end: original(blockEnd), from, value: block.value };
+      end = fenceCode(text, code, container + shift, quotes, edits, shift);
+      moved?.set(block, shift - 4);
+      continue;
+    }
+    const by = container - indent + shift;
+    shiftLines(text, from, original(blockEnd), by, quotes, edits, 0, 0, shift !== 0);
+    moved?.set(block, by);
     end = original(blockEnd);
+    const last = block.type === "list" ? block.children.at(-1) : undefined;
+    const lastHead = last === undefined ? undefined : selectionMarker(text, last, quotes, original);
+    if (lastHead !== undefined) {
+      limit = Math.min(limit, contentIndent(lastHead) + container - indent);
+    }
   }
+  return end;
+}
+
+/** Writes the indented code `code`, whose first line starts at `from` and whose last line holds
+ *  `end`, its code `value`, as a fenced block whose fences stand at `column` after the line's
+ *  `quotes` quotes, as the Proof editor writes code: each line of the code moves left by the four
+ *  columns that made it code, and by `shift` more (`keepBlocksOut`), and a fence of backticks, one
+ *  longer than the longest run of them in the code and three at least, goes on a line of its own
+ *  before and after it. Adds the changes to `edits` and returns where the code's last line ends,
+ *  where the fence after it goes. */
+function fenceCode(
+  text: string,
+  code: { readonly from: number; readonly end: number; readonly value: string },
+  column: number,
+  quotes: number,
+  edits: SourceEdit[],
+  shift: number
+): number {
+  const end = lineEndAt(text, code.end);
+  const runs = code.value.match(/`+/g) ?? [];
+  const fence = "`".repeat(Math.max(3, ...runs.map((run) => run.length + 1)));
+  const fenceLine = (at: number) => {
+    const { prefixEnd } = indentation(text.slice(at, lineEndAt(text, at)), quotes);
+    return `${text.slice(at, at + prefixEnd)}${" ".repeat(column)}${fence}`;
+  };
+  edits.push({ end: code.from, start: code.from, text: `${fenceLine(code.from)}\n` });
+  shiftLines(text, code.from, end, shift - 4, quotes, edits, 0, 0, shift !== 0);
+  edits.push({ end, start: end, text: `\n${fenceLine(lineStart(text, end))}` });
   return end;
 }
 
 /** The column, after `quotes` quotes, where the blocks of `parent`, the item a list stands in,
  *  start (`contentIndent`), 0 for a list in no item, and undefined where `parent`'s marker cannot
  *  be read. */
-export function blocksColumn(
+function blocksColumn(
   text: string,
   parent: Item | undefined,
   quotes: number,
@@ -365,9 +430,7 @@ export function liftItems(
     // editor writes it there (`itemOpening`).
     const paragraphEnd =
       !lifts && index === last + 1 ? endingParagraph(list.children[last], original) : undefined;
-    const opening = followsParagraph(text, head, paragraphEnd)
-      ? itemOpening(text, item, head, quotes, original)
-      : undefined;
+    const opening = itemOpening(text, item, head, paragraphEnd, quotes, original);
     // An item the lift leaves with a marker on its line that cannot interrupt the paragraph that
     // line comes right after gets a blank line before that line, as the document editor writes
     // it: the first adopted item, after the lifted item's last paragraph, and `parent`, whose line
@@ -559,9 +622,14 @@ export function itemTabEdit(
     found.list.ordered && !joinsList(text, otherItem, current.token, quotes, original)
       ? `1${current.token.at(-1)}`
       : current.token;
-  const opening = followsParagraph(text, current, endingParagraph(otherItem, original))
-    ? itemOpening(text, found.item, current, quotes, original)
-    : undefined;
+  const opening = itemOpening(
+    text,
+    found.item,
+    current,
+    endingParagraph(otherItem, original),
+    quotes,
+    original
+  );
   const moved = moveItem(text, found.item, current, by, token, quotes, original, edits, opening);
   if (moved === undefined) return undefined;
   const container =
