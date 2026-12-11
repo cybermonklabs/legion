@@ -2704,6 +2704,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			// the revision of the record the route decided on, which it reads again
 			// and decides again once where that record moved in between.
 			IfClaimRevision *uint64 `json:"if_claim_revision"`
+			// If set, the role must be unheld or held by this session.
+			IfHolderSessionID string `json:"if_holder_session_id"`
 			// The client instance of the process making this claim: the id its plugin
 			// minted at its own start, the same one its registration carries
 			// (subscribeHandler's client_instance_id). The claim records it as the
@@ -2721,6 +2723,17 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		body.SessionID = strings.TrimSpace(body.SessionID)
 		body.Role = strings.TrimSpace(body.Role)
 		body.ClientInstanceID = strings.TrimSpace(body.ClientInstanceID)
+		if body.IfHolderSessionID != "" && body.IfHolderSessionID != body.SessionID {
+			writeJSONError(w, http.StatusBadRequest, "if_holder_session_id must match session_id", "if_holder_session_id")
+			return
+		}
+		if r.URL.Path == "/v1/roles/set-if-holder" {
+			body.IfHolderSessionID = body.SessionID
+		}
+		if body.IfHolderSessionID != "" && body.IfClaimRevision != nil {
+			writeJSONError(w, http.StatusBadRequest, "if_holder_session_id cannot be combined with if_claim_revision")
+			return
+		}
 		if body.SessionID == "" {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
@@ -2995,6 +3008,30 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			var claim store.RoleClaim
 			verdict := roleUnclaimed
 			ifClaimRevision := body.IfClaimRevision
+			if body.IfHolderSessionID != "" {
+				standing, readErr := d.registry.RoleClaimFromLeader(ctx, body.Role)
+				if readErr != nil {
+					writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
+					return
+				}
+				if standing.HolderSessionID != "" && standing.HolderSessionID != body.IfHolderSessionID {
+					scope := edgeScopeOf(r, nil)
+					named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, standing.HolderSessionID)
+					if namedErr != nil {
+						writeBusUnavailable(w, namedErr)
+					} else if !named {
+						writeJSON(w, http.StatusConflict, roleHeldElsewhere(body.Role))
+					} else {
+						writeJSON(w, http.StatusConflict, map[string]any{
+							"error": "role held by another session", "role": body.Role,
+							"holder": standing.HolderSessionID, "code": "holder_condition_failed",
+						})
+					}
+					return
+				}
+				revision := standing.Revision
+				ifClaimRevision = &revision
+			}
 			if body.Soft {
 				var decideErr error
 				supersedable, claim, verdict, decideErr = decideSoftClaim()
@@ -3062,6 +3099,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			var stale *store.ErrRoleClaimRevisionMismatch
 			mismatch := errors.As(err, &stale)
+			if mismatch && body.IfHolderSessionID != "" && ctx.Err() == nil {
+				continue
+			}
 			if mismatch && attempt == 0 && body.Soft && body.IfClaimRevision == nil {
 				// The record this decision rested on was replaced between the read and the
 				// write. Decide again on the record that stands now, and with the decision
@@ -4520,6 +4560,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removed})
 	})
 	v1.HandleFunc("/v1/roles/set", roleSetHandler(d, machineID, logger))
+	v1.HandleFunc("/v1/roles/set-if-holder", roleSetHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))
 	v1.HandleFunc("/v1/registry/", sessionEntryHandler(d))
 	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d))

@@ -1216,6 +1216,178 @@ describe("EnvoyClient", () => {
     });
   });
 
+  test("a conditional claim retries a lost answer without displacing a new holder", async () => {
+    for (const takeover of [false, true]) {
+      let holder = "";
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const body = (await request.json()) as {
+            session_id: string;
+            if_holder_session_id?: string;
+          };
+          expect(new URL(request.url).pathname).toBe("/v1/roles/set-if-holder");
+          calls++;
+          if (holder && holder !== body.if_holder_session_id) {
+            return Response.json({ error: "held", role: "controller", holder }, { status: 409 });
+          }
+          holder = body.session_id;
+          if (calls <= 2) {
+            if (takeover) holder = "ses_other";
+            throw new Error("connection reset");
+          }
+          return Response.json({
+            session_id: holder,
+            machine_id: "host",
+            dir: "/work",
+            topics: [],
+          });
+        },
+      });
+      const result = await client.setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        ifHolderSelf: true,
+      });
+      expect(calls).toBe(takeover ? 2 : 3);
+      expect(holder).toBe(takeover ? "ses_other" : "ses_worker");
+      expect(result.claimed).toBe(!takeover);
+      if (!result.claimed) expect(result.holder).toBe("ses_other");
+    }
+  });
+
+  test("an old listener gets one legacy claim, and no legacy retry after a lost answer", async () => {
+    const paths: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        paths.push(new URL(request.url).pathname);
+        if (paths.length === 1) return new Response(null, { status: 405 });
+        throw new Error("connection reset");
+      },
+    });
+    await expect(
+      client.setRole({ sessionID: "ses_worker", role: "controller", ifHolderSelf: true })
+    ).rejects.toThrow();
+    expect(paths).toEqual(["/v1/roles/set-if-holder", "/v1/roles/set"]);
+  });
+
+  test("a legacy claim answered 503 cannot trigger an outer unconditional retry", async () => {
+    const recorded = recordFetch([
+      new Response(null, { status: 405 }),
+      Response.json(
+        { error: "handover not recorded", code: "handover_unrecorded" },
+        { status: 503 }
+      ),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    try {
+      await client.setRole({ sessionID: "ses_worker", role: "controller", ifHolderSelf: true });
+      throw new Error("the claim unexpectedly succeeded");
+    } catch (error) {
+      expect(error).not.toBeInstanceOf(EnvoyApiError);
+      expect(String(error)).toContain("handover not recorded");
+    }
+    expect(recorded.requests).toHaveLength(2);
+  });
+
+  test("a listener downgrade after a lost conditional answer never falls back to a hard claim", async () => {
+    const paths: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        paths.push(new URL(new Request(input, init).url).pathname);
+        if (paths.length === 1) throw new Error("connection reset");
+        return new Response(null, { status: 405 });
+      },
+    });
+    await expect(
+      client.setRole({ sessionID: "ses_worker", role: "controller", ifHolderSelf: true })
+    ).rejects.toThrow();
+    expect(paths).toEqual(["/v1/roles/set-if-holder", "/v1/roles/set-if-holder"]);
+  });
+
+  test("a conditional claim gives up after four unanswered attempts", async () => {
+    let calls = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async () => {
+        calls++;
+        throw new Error("connection reset");
+      },
+    });
+    await expect(
+      client.setRole({ sessionID: "ses_worker", role: "controller", ifHolderSelf: true })
+    ).rejects.toThrow();
+    expect(calls).toBe(4);
+  });
+
+  test("a soft claim keeps its predecessor rule first and conditions a lost-answer retry", async () => {
+    for (const takeover of [false, true]) {
+      let holder = "ses_predecessor";
+      const paths: string[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const body = (await request.json()) as {
+            session_id: string;
+            previous_session_id?: string;
+          };
+          paths.push(new URL(request.url).pathname);
+          if (paths.length === 1) {
+            expect(body.previous_session_id).toBe("ses_predecessor");
+            holder = takeover ? "ses_other" : body.session_id;
+            throw new Error("connection reset");
+          }
+          if (holder !== body.session_id) {
+            return Response.json({ error: "held", role: "controller", holder }, { status: 409 });
+          }
+          return Response.json({
+            session_id: holder,
+            machine_id: "host",
+            dir: "/work",
+            topics: [],
+          });
+        },
+      });
+      const result = await client.setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        soft: true,
+        previousSessionID: "ses_predecessor",
+        retryUnansweredConditionally: true,
+      });
+      expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+      expect(result.claimed).toBe(!takeover);
+      expect(holder).toBe(takeover ? "ses_other" : "ses_worker");
+    }
+  });
+
+  test("a soft claim that lost its answer never retries the old listener's hard endpoint", async () => {
+    const paths: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        paths.push(new URL(new Request(input, init).url).pathname);
+        if (paths.length === 1) throw new Error("connection reset");
+        return new Response(null, { status: 405 });
+      },
+    });
+    await expect(
+      client.setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        soft: true,
+        retryUnansweredConditionally: true,
+      })
+    ).rejects.toThrow();
+    expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+  });
+
   test("a granted claim answers the listener's warnings beside the interest, never inside it", async () => {
     const handover =
       "no message of ses_old is handed over to this session: the claim's credential and ses_old's last registration name different principals";

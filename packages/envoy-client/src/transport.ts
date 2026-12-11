@@ -699,6 +699,10 @@ export type PublishInput = (AgentSourceInput | HumanSourceInput) &
 export type SetRoleInput = {
   readonly sessionID: string;
   readonly role: string;
+  /** Claim only an unheld role or one held by this session. */
+  readonly ifHolderSelf?: boolean;
+  /** Keep the first claim's usual rules, but condition any retry after a lost answer. */
+  readonly retryUnansweredConditionally?: boolean;
   /**
    * Claim only if the role is unheld, its holder is no longer live, or its
    * holder is `previousSessionID` and that predecessor is this client
@@ -746,7 +750,7 @@ export type SetRoleResult =
       readonly interest: Interest;
       readonly warnings: readonly string[];
     }
-  | { readonly claimed: false; readonly holder: string };
+  | { readonly claimed: false; readonly holder: string; readonly conditioned?: true };
 
 export type ListSessionsInput = {
   readonly directory?: string;
@@ -1168,6 +1172,9 @@ export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => 
 type RequestOptions = {
   readonly timeoutMs?: number;
   readonly retry?: boolean;
+  readonly attempts?: number;
+  /** Stop before retrying an attempt the listener may have acted on. */
+  readonly stopAfterUnanswered?: boolean;
   /** Called for each attempt that got no answer, or a 5xx or a 408 (`mayHaveReachedServer`) other
    *  than the listener's word that it sent nothing (`EnvoyApiError.notSent`): one the listener may
    *  have acted on. */
@@ -1369,7 +1376,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     options: RequestOptions = {}
   ): Promise<string> => {
     const url = `${baseUrl}${path}`;
-    const tries = options.retry === false ? 1 : attempts;
+    const tries = options.retry === false ? 1 : (options.attempts ?? attempts);
     // Whether the stop gate refuses this call once the host's stop has begun (`STOP_GATE`), read
     // at each attempt, a retry's included.
     const gated = STOP_GATE[call] === "refused";
@@ -1454,6 +1461,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
       }
       lastEnd = end;
+      if (options.stopAfterUnanswered === true && unanswered) throw end();
       if (attempt + 1 < tries) {
         await waitForRetry(retryDelayMs);
         continue;
@@ -1721,6 +1729,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         soft?: true;
         previous_session_id?: string;
         client_instance_id?: string;
+        if_holder_session_id?: string;
       } = {
         session_id: input.sessionID,
         role: input.role,
@@ -1729,10 +1738,78 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...(input.clientInstanceID === undefined
           ? {}
           : { client_instance_id: input.clientInstanceID }),
+        ...(input.ifHolderSelf === true ? { if_holder_session_id: input.sessionID } : {}),
+      };
+      let conditioned = false;
+      const conditionalClaim = async (allowLegacy: boolean): Promise<string> => {
+        conditioned = input.retryUnansweredConditionally === true;
+        let unanswered = false;
+        try {
+          return await post(
+            "setRole",
+            "/v1/roles/set-if-holder",
+            { ...body, if_holder_session_id: input.sessionID },
+            {
+              actingSession: input.sessionID,
+              // Four 5-second attempts and three 250 ms waits bound this call to 20.75 s.
+              attempts: 4,
+              timeoutMs: Math.min(timeoutMs, 5_000),
+              onUnanswered: () => {
+                unanswered = true;
+              },
+            }
+          );
+        } catch (error) {
+          // Fall back only before any claim may have landed on a newer listener.
+          if (
+            allowLegacy &&
+            error instanceof EnvoyApiError &&
+            error.details.status === 405 &&
+            !unanswered
+          ) {
+            const { if_holder_session_id: _condition, ...legacyBody } = body;
+            try {
+              return await post("setRole", "/v1/roles/set", legacyBody, {
+                actingSession: input.sessionID,
+                retry: false,
+              });
+            } catch (legacyError) {
+              if (legacyError instanceof EnvoyApiError && legacyError.details.status === 503) {
+                throw new Error(legacyError.message);
+              }
+              throw legacyError;
+            }
+          }
+          if (error instanceof EnvoyApiError && error.details.status === 503) {
+            // The outer 503 retry must not turn an uncertain conditional claim into a hard one.
+            throw new Error(error.message);
+          }
+          throw error;
+        }
       };
       let raw: string;
       try {
-        raw = await post("setRole", "/v1/roles/set", body, { actingSession: input.sessionID });
+        if (input.ifHolderSelf === true) {
+          raw = await conditionalClaim(input.retryUnansweredConditionally !== true);
+        } else if (input.retryUnansweredConditionally === true) {
+          let unanswered = false;
+          try {
+            raw = await post("setRole", "/v1/roles/set", body, {
+              actingSession: input.sessionID,
+              attempts: 2,
+              timeoutMs: Math.min(timeoutMs, 5_000),
+              stopAfterUnanswered: true,
+              onUnanswered: () => {
+                unanswered = true;
+              },
+            });
+          } catch (error) {
+            if (!unanswered) throw error;
+            raw = await conditionalClaim(false);
+          }
+        } else {
+          raw = await post("setRole", "/v1/roles/set", body, { actingSession: input.sessionID });
+        }
       } catch (error) {
         // A soft claim refused by a live holder is an outcome, not a failure:
         // the listener answers 409 with the holder's id.
@@ -1745,7 +1822,13 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             throw error;
           }
           const held = RoleHeldWireSchema.safeParse(answer);
-          if (held.success) return { claimed: false, holder: held.data.holder };
+          if (held.success) {
+            return {
+              claimed: false,
+              holder: held.data.holder,
+              ...(conditioned ? { conditioned: true } : {}),
+            };
+          }
         }
         throw error;
       }

@@ -373,6 +373,13 @@ every other name keeps its bare role name as its key.
 `POST /v1/roles/set` refuses with `400`, naming both projects, a Legion role under any project but the one its own name gives, and the edge's role and publish rules read a role's project by that function too.
 A role message on a lane in the form that names a project, for a Legion role of another project (`notifications.role.PRIV.legion-infra-reviewer`), reaches no holder: the role lane drops it with the delivery exception `no_holder` on the lane's exception twin, as for any role message that reaches no holder, and `POST /v1/messages/publish` refuses it with `400` naming the role's own project (`roleLaneProjectError`).
 
+`POST /v1/roles/set` accepts `if_holder_session_id`, which must equal `session_id`.
+It cannot be combined with `if_claim_revision`.
+The claim succeeds only if the role is unheld or that session holds it.
+A different holder is refused with status 409 and, where the caller may see it, the holder's session ID.
+`POST /v1/roles/set-if-holder` applies the same condition and accepts the same request body.
+Clients can use that separate route to distinguish listeners that support the condition from older listeners.
+
 ## The relay socket
 
 `GET /v1/sessions/{session}/relay` is a WebSocket that only the edge listener serves (`cmd/listener/relay_socket.go`).

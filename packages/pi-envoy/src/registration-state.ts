@@ -235,7 +235,11 @@ export interface TaskHandle {
    */
   readonly claimRole: (
     role: string,
-    options?: { readonly soft?: boolean; readonly previousSessionID?: string }
+    options?: {
+      readonly soft?: boolean;
+      readonly previousSessionID?: string;
+      readonly ifHolderSelf?: boolean;
+    }
   ) => Promise<RoleClaimOutcome>;
   /**
    * Makes sure the listener still resolves this session as `role`'s holder: reads first, and a
@@ -631,7 +635,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
     const claimRole = async (
       role: string,
-      options: { readonly soft?: boolean; readonly previousSessionID?: string } = {}
+      options: {
+        readonly soft?: boolean;
+        readonly previousSessionID?: string;
+        readonly ifHolderSelf?: boolean;
+      } = {}
     ): Promise<RoleClaimOutcome> => {
       const id = actingFor();
       guard();
@@ -643,6 +651,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         role,
         soft: options.soft,
         previousSessionID: options.previousSessionID,
+        ifHolderSelf: options.ifHolderSelf,
         // The process making the claim: a role already held under this very session id is the
         // listener's to decide on, and it decides on this id — granted where the standing claim
         // names this same process, refused where another process still renews it.
@@ -682,6 +691,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
+      }
+      if (!result.claimed && options.ifHolderSelf === true) {
+        throw new Error(`role ${role} is held by session ${result.holder}`);
       }
       if (!result.claimed) {
         // A refusal naming this task's own session id is the standing claim of another process

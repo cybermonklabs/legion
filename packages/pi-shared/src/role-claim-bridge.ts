@@ -16,7 +16,8 @@ export type LegionRoleClaim = (
   sessionID: string,
   role: string,
   context?: SessionContext,
-  replaces?: string
+  replaces?: string,
+  ifHolderSelf?: boolean
 ) => Promise<void>;
 
 /**
@@ -173,10 +174,17 @@ export async function claimEnvoyRole(
   sessionID: string,
   role: string,
   context?: SessionContext,
-  replaces?: string
+  replaces?: string,
+  ifHolderSelf?: boolean
 ): Promise<void> {
   legionRoleClaimBridge().managedSessions.add(sessionID);
-  await boundInstance(sessionID, "a role claim").claim(sessionID, role, context, replaces);
+  await boundInstance(sessionID, "a role claim").claim(
+    sessionID,
+    role,
+    context,
+    replaces,
+    ifHolderSelf
+  );
 }
 
 /**

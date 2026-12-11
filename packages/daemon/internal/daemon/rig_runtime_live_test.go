@@ -421,7 +421,7 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 }
 
 func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method == http.MethodPost && (req.URL.Path == "/v1/interests/subscribe" || req.URL.Path == "/v1/roles/set") {
+	if req.Method == http.MethodPost && (req.URL.Path == "/v1/interests/subscribe" || req.URL.Path == "/v1/roles/set" || req.URL.Path == "/v1/roles/set-if-holder") {
 		body, err := io.ReadAll(req.Body)
 		req.Body.Close()
 		if err != nil {

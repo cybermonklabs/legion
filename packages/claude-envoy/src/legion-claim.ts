@@ -302,11 +302,14 @@ export function startLegionClaim(deps: {
         // no amount of asking changes it.
         const deadline = Date.now() + roleWaitMs
         let waited = false
+        let conditioned = false
         for (;;) {
           const claimed = await deps.client.setRole({
             sessionID,
             role,
             soft: true,
+            retryUnansweredConditionally: true,
+            ...(conditioned ? { ifHolderSelf: true } : {}),
             clientInstanceID: deps.clientInstanceID,
             ...(replaces ? { previousSessionID: replaces } : {}),
           })
@@ -314,6 +317,7 @@ export function startLegionClaim(deps: {
             logRoleClaimWarnings(deps.log, role, sessionID, claimed.warnings)
             break
           }
+          if (claimed.conditioned) conditioned = true
           if (claimed.holder !== sessionID) {
             throw new Error(`Envoy role ${role} is held by live session ${claimed.holder}`)
           }

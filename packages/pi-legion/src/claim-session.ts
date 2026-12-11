@@ -148,7 +148,7 @@ export function createClaimSession(
       // replaces, is the claim's `previous_session_id`, so its unread messages come here.
       claimRole: async (role, replaces) => {
         try {
-          await claimEnvoyRole(sessionID, role, context, replaces);
+          await claimEnvoyRole(sessionID, role, context, replaces, true);
         } catch (error) {
           // Envoy refused the claim because the session's stop has begun: the stop is this
           // boot's too, so the failure ends the claim step quietly (`claimRoleAtFirstTurn`).
