@@ -78,7 +78,7 @@ jobs:
 
       - name: Build bazel-cache from main's checkout
         if: ${{ steps.writer.outputs.set == 'true' }}
-        run: go -C tools build -o "$RUNNER_TEMP/bazel-cache" ./bazelci/cmd/bazel-cache
+        run: GOWORK=off go -C tools build -o "$RUNNER_TEMP/bazel-cache" ./bazelci/cmd/bazel-cache
 
       # why: .github/ci-notes/cache-upload.md#the-uploads-identity-and-its-names
       - id: aws

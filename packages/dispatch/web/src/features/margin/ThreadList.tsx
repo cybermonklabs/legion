@@ -1,6 +1,7 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
@@ -65,6 +66,10 @@ function placementFor(
   return markPlacements.get(thread.anchor.mark_id);
 }
 
+/** A thread's mark, or its block for one whose mark is gone, or null where it has none or it is
+ *  not drawn. Its card is placed by that element, or, where folds hide it, by the element's
+ *  outermost ancestor-or-self that a fold hides (`foldAnchor`, in `useCardStack`), so that no box
+ *  read lays out what a fold hides. */
 function anchorElementFor(thread: Thread): HTMLElement | null {
   if (thread.anchor === null) {
     return null;
@@ -72,7 +77,7 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
   if (thread.anchor.orphaned) {
     return typeof thread.anchor.block_id === "string"
       ? document.querySelector<HTMLElement>(
-          `[data-block-id="${CSS.escape(thread.anchor.block_id)}"]`
+          `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(thread.anchor.block_id)}"]`
         )
       : null;
   }
@@ -123,22 +128,15 @@ export function ThreadList({
     [threads]
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
-  // gone; one whose placement has not been measured yet stacks below the card before it.
-  const wantedTop = useCallback(
-    (thread: Thread, origin: number) => {
-      const placement = placementFor(thread, markPlacements, blockPlacements);
-      if (placement === undefined) {
-        return undefined;
-      }
-      const mark = anchorElementFor(thread);
-      if (mark === null) {
-        return placement.top;
-      }
-      return mark.getBoundingClientRect().top - origin;
-    },
-    [blockPlacements, markPlacements]
+  // gone; one whose mark or block a fold hides wants its fold's place, and one whose placement
+  // has not been measured yet stacks below the card before it.
+  const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
+  const { cardRef, height, region, topOf } = useCardStack(
+    anchored,
+    threadKey,
+    placementOf,
+    anchorElementFor
   );
-  const { cardRef, height, region, topOf } = useCardStack(anchored, threadKey, wantedTop);
 
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard

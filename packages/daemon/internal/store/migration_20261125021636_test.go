@@ -69,7 +69,7 @@ func TestAClaimsSessionRunIsStoredWith20261125021636(t *testing.T) {
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put the claim: %v", err)
 	}
-	claims, err := store.Claims(ctx)
+	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}

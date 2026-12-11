@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -718,7 +719,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 		return clock.Now()
 	})
 	called, release := embedder.hold()
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	type checked struct {
 		suggestions *model.Suggestions
 		record      relatedRecord
@@ -911,7 +912,7 @@ type heldCrossProjectRead struct {
 // before it releases the leg leaves no goroutine held.
 func newHeldCrossProjectRead(t *testing.T) *heldCrossProjectRead {
 	held := &heldCrossProjectRead{reads: make(chan heldRead, 1), released: make(chan struct{})}
-	t.Cleanup(held.release)
+	testcleanup.Add(t, held.release)
 	return held
 }
 
@@ -967,7 +968,7 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	called, release := embedder.hold()
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	marked := context.WithValue(context.Background(), heldReadKey{}, true)
 	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")
 	testwait.Receive(t, "the check's call of the embedder", called)

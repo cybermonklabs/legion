@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A rebuild is only for a history ygo cannot load. A healthy, idle document can carry updates
@@ -247,7 +248,7 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 	if err != nil {
 		t.Fatalf("stage a typed block this build reads and may not create: %v", err)
 	}
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	handler, database, broken := newBrokenTestServer(t)
 	issue := createArtifactIssue(t, handler)
 	for _, c := range []struct {

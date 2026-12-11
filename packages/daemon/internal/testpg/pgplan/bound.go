@@ -1,0 +1,158 @@
+package pgplan
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// Scan is what one scan of the relation may read: the index it reads through, the key columns its
+// index condition must hold an equality on (`col = ...` or `col = ANY (...)`, an expression key
+// written as it is, `md5(session)`), a column whose range the condition must hold beside them
+// where it is named (the operator's page, `token >`), and the most rows of the relation one such
+// scan reads, its loops summed.
+type Scan struct {
+	Index string
+	Key   []string
+	Range string
+	Rows  int64
+}
+
+// Bound is what a plan row holds a statement to, in each plan form: each scan of the relation is
+// one of Scans, matched by its index, with an equality on that scan's key and no lossy bitmap; no
+// scan of the relation is sequential unless SeqRows is set, the bound of a boot read of the whole
+// table, which may read SeqRows rows in one sequential scan; and RowsRead and HeapRowsFetched are
+// each at most the sum, over the plan's scans of the relation, of the rows its matched Scan names,
+// plus Allowance, the old versions of the key's claims that writes earlier in the same
+// transaction left (Meter.NonHOTWrites).
+type Bound struct {
+	Scans     []Scan
+	SeqRows   int64
+	Allowance int64
+}
+
+// Require holds each measurement of statement to bound, failing t for each breach, naming the
+// statement and its plan form. subject names the store call under test.
+func Require(t testing.TB, subject string, statement *Statement, relation string, bound Bound) {
+	t.Helper()
+	for _, failure := range Breaches(t, statement, relation, bound) {
+		t.Errorf("%s: %s", subject, failure)
+	}
+}
+
+// Breaches is each way statement's measurements break bound, as Require reports them, so a test
+// can hold a check to failing a control.
+func Breaches(t testing.TB, statement *Statement, relation string, bound Bound) []string {
+	t.Helper()
+	var failures []string
+	if len(statement.Measured) == 0 {
+		return []string{fmt.Sprintf("no plan form of\n%s\nwas measured", statement.SQL)}
+	}
+	for _, measured := range statement.Measured {
+		failures = append(failures, breachesOf(t, statement, measured, relation, bound)...)
+	}
+	return failures
+}
+
+func breachesOf(t testing.TB, statement *Statement, measured Measurement, relation string, bound Bound) []string {
+	t.Helper()
+	var failures []string
+	fail := func(format string, args ...any) {
+		failures = append(failures, fmt.Sprintf("the %s plan of\n%s\n", measured.Form, statement.SQL)+fmt.Sprintf(format, args...)+"\n"+Outline(t, measured.Plan))
+	}
+	var allowed int64
+	for _, seq := range SeqScans(t, measured.Plan, relation) {
+		if bound.SeqRows == 0 {
+			fail("scans %s whole: %s", relation, seq)
+			continue
+		}
+		allowed += bound.SeqRows
+	}
+	for _, scan := range IndexScans(t, measured.Plan, relation) {
+		matched, ok := scanOf(bound, scan.Index)
+		if !ok {
+			fail("reads %s through %s, which its row does not name", relation, scan)
+			continue
+		}
+		if !scan.HasIndexCond {
+			fail("reads %s with no index condition: %s", scan.Index, scan)
+			continue
+		}
+		for _, column := range matched.Key {
+			if !equalityOn(scan.IndexCond, column) {
+				fail("reads %s with no equality on %s: %s", scan.Index, column, scan)
+			}
+		}
+		if matched.Range != "" && !rangeOn(scan.IndexCond, matched.Range) {
+			fail("reads %s with no range on %s: %s", scan.Index, matched.Range, scan)
+		}
+		allowed += matched.Rows
+	}
+	for _, lossy := range LossyScans(t, measured.Plan, relation) {
+		fail("reads %s through a lossy bitmap (%v lossy blocks, %v rows removed by recheck a loop): %s",
+			relation, lossy.LossyBlocks, lossy.RowsRemovedByIndexRecheck, lossy)
+	}
+	allowed += bound.Allowance
+	if measured.RowsRead > allowed {
+		fail("read %d rows of %s, more than the %d its scans' keys hold", measured.RowsRead, relation, allowed)
+	}
+	if measured.HeapRowsFetched > allowed {
+		fail("fetched %d heap rows of %s, more than the %d its scans' keys hold", measured.HeapRowsFetched, relation, allowed)
+	}
+	return failures
+}
+
+func scanOf(bound Bound, index string) (Scan, bool) {
+	for _, scan := range bound.Scans {
+		if scan.Index == index {
+			return scan, true
+		}
+	}
+	return Scan{}, false
+}
+
+// equalityOn reports whether cond, an index condition as the plan writes it, holds an equality
+// on column: `column = ...` or `column = ANY (...)`, the column qualified or not, and an expression
+// key such as md5(session) the same, its column qualified or not.
+func equalityOn(cond, column string) bool {
+	var pattern string
+	if open := strings.IndexByte(column, '('); open > 0 && strings.HasSuffix(column, ")") {
+		function, inner := column[:open], column[open+1:len(column)-1]
+		pattern = `\b` + regexp.QuoteMeta(function) + `\(\(?(?:\w+\.)?` + regexp.QuoteMeta(inner) + `\)?\)\s*=[^=]`
+	} else {
+		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?\s*=[^=]`
+	}
+	return regexp.MustCompile(pattern).MatchString(cond)
+}
+
+// rangeOn reports whether cond, an index condition as the plan writes it, holds a range on column:
+// `column > ...`, `>=`, `<` or `<=`, the column qualified or not, and cast or not
+// (`(token)::text > ...`).
+func rangeOn(cond, column string) bool {
+	pattern := `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\s*(?:>=?|<=|<[^>=])`
+	return regexp.MustCompile(pattern).MatchString(cond)
+}
+
+// Outline is plan's nodes, one a line, each indented under its parent: what a failure prints of a
+// plan rather than its whole JSON.
+func Outline(t testing.TB, plan []byte) string {
+	t.Helper()
+	nodes, err := nodesOf(plan)
+	if err != nil {
+		return err.Error()
+	}
+	depth := make([]int, len(nodes))
+	var lines []string
+	for i, node := range nodes {
+		if node.Parent >= 0 {
+			depth[i] = depth[node.Parent] + 1
+		}
+		line := strings.Repeat("  ", depth[i]) + node.String()
+		if node.Loops > 0 {
+			line += fmt.Sprintf(" [loops %v, rows %v]", node.Loops, node.Rows)
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
