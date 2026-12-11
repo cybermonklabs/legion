@@ -203,8 +203,8 @@ func TestStampAnchorMarks(t *testing.T) {
 		{Type: "table_row", Children: []*Node{{Type: "table_cell", Children: []*Node{synthParagraph(synthText("a|"), marked("cell"))}}}},
 	}}
 	noSources := func() *Node {
-		// Inline code keeps raw CRs; the display read normalizes them into
-		// separate lines, including a source-less literal directive fence.
+		// Lone CRs in inline code are written as LFs; the display read splits
+		// those lines, including a source-less literal directive fence.
 		return synthParagraph(synthText("lead\r\r:::", inlineCode), synthText("mystery", inlineCode, comment), synthText("\rbody\r\r:::", inlineCode))
 	}
 
@@ -222,6 +222,9 @@ func TestStampAnchorMarks(t *testing.T) {
 		{name: "middle code space", live: code(synthText("a "), marked(" "), synthText(" b")), want: single(0, 2, " "), spelled: "```\na   b\n```\n"},
 		{name: "after code CRLF", live: code(synthText("a\r\n"), marked("b"), synthText("c")), want: single(0, 2, "b"), spelled: "```\na\r\nbc\n```\n"},
 		{name: "CR of code CRLF", live: code(synthText("a"), marked("\r"), synthText("\nbc")), want: single(0, 1, "\n"), spelled: "```\na\r\nbc\n```\n"},
+		{name: "code language prefix", live: synthDoc(&Node{
+			Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some("g\no")}}, Children: []*Node{marked("body")},
+		}), want: single(0, 2, "body"), spelled: "```g\no\nbody\n```\n"},
 		{name: "respelling restores first writing", live: unreadable, want: single(0, -1, "lorem ipsum")},
 		{name: "respelling keeps later writing", live: prose(synthText("Note:", emphasis, strong), synthText(" ", emphasis), synthText("see below", emphasis, comment)), want: single(0, 6, "see below"), spelled: "***Note:** see below*\n"},
 		{name: "lone CRs split the paragraph", live: synthDoc(stampIdentified("split", synthParagraph(synthText("a\r\rb", inlineCode, comment)))), want: []stampedText{at(0, 1, "a"), at(1, 0, "b")}, ids: []string{"", ""}},

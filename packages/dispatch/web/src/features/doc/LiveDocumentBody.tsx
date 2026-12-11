@@ -21,7 +21,7 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { FrameSizeContext } from "../issue-page/page-frame";
 import { useMargin } from "../margin/margin-context";
-import type { MarginOwner } from "../margin/useMarginItems";
+import type { MarginOwner, MarkPlacement } from "../margin/useMarginItems";
 import { watchPicturePath } from "../refs/reference-target";
 import type { TextSource } from "../refs/text-references";
 import { keyTokens, useKeymap } from "../shell/keymap";
@@ -130,6 +130,34 @@ export interface LiveDocumentStatus {
   readonly schemaReadOnly: boolean;
   /** The room is drawing the current body and there is no ask card waiting for served text. */
   readonly roomSuppliesText: boolean;
+}
+
+/** What one placement read of the live editor hands `window.__dispatchPlacementReport`, where a
+ *  browser check set one before the page loaded (`e2e/block-places.e2e.ts`). */
+export interface PlacementReport {
+  /** The block placements the read answered, which the margin was given where they changed its
+   *  layout. */
+  readonly blocks: ReadonlyMap<string, MarkPlacement>;
+  /** The mark placements the read answered, given to the margin with the blocks. */
+  readonly marks: ReadonlyMap<string, MarkPlacement>;
+  /** Whether the read measured every block, rather than the blocks changed since the last read. */
+  readonly readBlocks: boolean;
+  /** How long the read and its publish to the margin took, in milliseconds. */
+  readonly ms: number;
+  /** The placements of every block and mark of the page as it is when called, measured afresh
+   *  by the editor (`readPlacementsAfresh`), with nothing kept from an earlier read. */
+  fullRead(): {
+    blocks: ReadonlyMap<string, MarkPlacement>;
+    marks: ReadonlyMap<string, MarkPlacement>;
+  };
+}
+
+declare global {
+  interface Window {
+    /** Set before the page loads, it receives a report of each placement read of the live
+     *  editor. Unset in production, where a read builds no report. */
+    __dispatchPlacementReport?: (report: PlacementReport) => void;
+  }
 }
 
 interface LiveDocumentBodyProps {
@@ -371,13 +399,29 @@ export function LiveDocumentBody({
           marginRef.current.withdrawPlacements();
           return;
         }
-        const { marks, blocks, layout } = handle.readPlacements();
+        const report = window.__dispatchPlacementReport;
+        const started = report === undefined ? 0 : performance.now();
+        const placements = handle.readPlacements();
+        const { marks, blocks, layout } = placements;
         // The margin uses order and geometry. Offsets that only advance with the text do not
-        // change what it draws, so keep the previous pair of maps (whose order is still valid).
-        if (layout === lastLayout) return;
-        lastLayout = layout;
-        marginRef.current.setMarkPlacements(marks);
-        marginRef.current.setBlockPlacements(blocks);
+        // change what it draws, so keep the previous pair of maps (whose order is still valid),
+        // and only have its card stacks place their cards again: the box a placement is measured
+        // from can have moved while every placement stayed the same. A publish has them do so too.
+        if (layout === lastLayout) {
+          marginRef.current.placementsRead();
+        } else {
+          lastLayout = layout;
+          marginRef.current.setMarkPlacements(marks);
+          marginRef.current.setBlockPlacements(blocks);
+        }
+        // Every read is reported, also one that leaves the margin's maps as they were.
+        report?.({
+          blocks,
+          fullRead: () => handle.readPlacementsAfresh(),
+          marks,
+          ms: performance.now() - started,
+          readBlocks: placements.readEveryBlock,
+        });
       });
     };
     const resizeObserver = new ResizeObserver(publishPlacements);

@@ -279,6 +279,9 @@ var (
 	// credential that holds neither the person scope nor legion-status, other than the owning
 	// architect's status write.
 	LegionStatusWriteWithoutScope = Condition{"Legion issue status written without the person or legion-status scope"}
+	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
+	// neither person nor issue-create, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
@@ -576,8 +579,13 @@ var (
 	// project: the report counts the items of every project, so it is answered only to a caller
 	// that may read them all, and refused as a read nobody holds, 404 NOT_FOUND.
 	SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project"}
-	// SearchAtCapacity is a meaning search refused before it can take a slot.
+	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
+	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
+	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
+	// reads, is not ready to read: its fill has not finished, or its search indexes are still
+	// being built.
+	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run

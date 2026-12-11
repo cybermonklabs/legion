@@ -15,6 +15,11 @@ export type EditorPlacements = {
   /** Same identity while anchor membership, document order, and vertical offsets are unchanged.
    *  The maps still report current absolute positions, even after a position-only shift. */
   layout: object;
+  /** Whether this read measured every block: the first read, one after a width change or a size
+   *  change no transaction made, and one that cannot follow the transactions since the last read
+   *  (a step that can change the whole drawing, or more than `PENDING_LIMIT` of them). False
+   *  where it measured only the changed blocks, or nothing because nothing it reads changed. */
+  readEveryBlock: boolean;
 };
 type Index = Map<string, readonly number[]>;
 type Kind = "blocks" | "marks";
@@ -224,7 +229,12 @@ function project(snapshot: Snapshot, kind: Kind, root: HTMLElement, origin: numb
 }
 
 export function createPlacementReader(visit?: () => void, visitIndex?: () => void) {
-  let published: EditorPlacements = { blocks: new Map(), marks: new Map(), layout: {} };
+  let published: EditorPlacements = {
+    blocks: new Map(),
+    marks: new Map(),
+    layout: {},
+    readEveryBlock: false,
+  };
   let pending: Transaction[] = [];
   let previous: Snapshot | undefined;
 
@@ -252,6 +262,8 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
       previous.height === height &&
       previous.markOrigin === markOrigin
     ) {
+      // Nothing measured: the last read's snapshot, which may have read every block, stands.
+      if (published.readEveryBlock) published = { ...published, readEveryBlock: false };
       return published;
     }
 
@@ -262,6 +274,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
     let groups: Group[];
     let indexes: Record<Kind, Index>;
     let layoutChanged = true;
+    let readEveryBlock = false;
     if (change && previous) {
       const { from, oldEnd, newEnd } = change;
       layoutChanged = oldEnd !== newEnd || previous.markOrigin !== markOrigin;
@@ -300,6 +313,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
       indexes = updateIndexes(previous, groups, from, newEnd, visitIndex);
     } else {
       // At first draw or a width/height change not caused by a transaction, every block can reflow.
+      readEveryBlock = true;
       groups = [];
       doc.forEach((node, pos, index) => {
         const group = groupAt(node, blockElement(view, index, pos), origin, visit);
@@ -314,6 +328,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
       blocks: project(previous, "blocks", view.dom, 0),
       marks: project(previous, "marks", markRoot, markOrigin),
       layout: layoutChanged ? {} : published.layout,
+      readEveryBlock,
     };
     return published;
   }

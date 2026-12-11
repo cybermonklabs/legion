@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A reader who holds Mod+A over a large Dispatch document no longer pays far more per remote character than a reader with a caret.
+  The editor's in-view test measures only the selection's focus.
+  The editor maps each end of a selection to a shared-document position.
+  It starts at the block that holds that end, not at the first block.
+  Reference titles are read again only in the blocks a change touched.
+  The editor reads again only the top-level blocks a change touched and shifts the places of the blocks after them, instead of measuring every block on each character.
+  A change of the editor's width, or a size change no edit made, has it measure every block again.
+  Comments, suggestions and asks are placed again in the blocks a change touched, so they follow their text.
+  A placement report that repeats the placements the margin holds no longer redraws the document, and redraws a card list of the margin only when one of its cards moved.
+  A reader's selection inside a decision's text in the spec's margin now stays when the margin moves, hovers or selects that decision's card.
+  A decision whose text changes still shows the new text.
+time: 2026-12-08T05:57:07Z
+custom:
+  Issue: pr7902

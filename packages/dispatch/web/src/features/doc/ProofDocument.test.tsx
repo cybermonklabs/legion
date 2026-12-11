@@ -1474,6 +1474,7 @@ test("mark placements are published to the margin after document changes", async
       blocks: new Map(),
       marks: Object.assign(new Map(markPlacements), { root }),
       layout: {},
+      readEveryBlock: true,
     });
     return handle;
   };
@@ -1518,6 +1519,7 @@ test.each(["pending", "placement"] as const)(
           blocks,
           layout,
           marks: Object.assign(new Map([["comment", { pos: 40 + presses, top: 120 }]]), { root }),
+          readEveryBlock: false,
         };
       };
       return handle;

@@ -9,6 +9,7 @@ import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/Def
 import type { KeyBinding } from "../shell/keymap";
 import { useQuoteTarget } from "../threads/quote-reply";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 
 /** Where words of `artifact` stand: the document itself, by its id, which Dispatch reads at its
  *  latest version. Only a document has words to define: a file, an image and an agent
@@ -25,7 +26,7 @@ export function documentPlace(
 /** The decision block enclosing `node` inside `root`, if any. */
 function enclosingAskFrame(node: Node, root: HTMLElement): HTMLElement | undefined {
   const element = node instanceof Element ? node : node.parentElement;
-  const frame = element?.closest<HTMLElement>('[data-proof-block-type="ask"][data-block-id]');
+  const frame = element?.closest<HTMLElement>(`[data-proof-block-type="ask"]${BLOCK_ID_SELECTOR}`);
   return frame != null && root.contains(frame) ? frame : undefined;
 }
 
@@ -38,7 +39,7 @@ function selectedBlock(root: HTMLElement | null): string | undefined {
   const start = enclosingAskFrame(range.startContainer, root);
   if (start === undefined) return undefined;
   if (enclosingAskFrame(range.endContainer, root) !== start) return undefined;
-  return start.getAttribute("data-block-id") ?? undefined;
+  return start.getAttribute(BLOCK_ID_ATTRIBUTE) ?? undefined;
 }
 
 /**

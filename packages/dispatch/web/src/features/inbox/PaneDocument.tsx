@@ -27,7 +27,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
 import { documentPlace, useDisplayDocumentDefine } from "../doc/document-define";
 import { artifactQueryOptions, blockAsksOf, ownerAsksQueryOptions } from "../doc/document-queries";
@@ -53,7 +53,7 @@ function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
  * heading has no section, and the column then scrolls to the top and draws no bar.
  */
 function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)];
+  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
   const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
   for (let index = at - 1; index >= 0; index -= 1) {
     const block = blocks[index];

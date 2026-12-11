@@ -266,6 +266,10 @@ interface MarginContextValue {
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
   markPlacements: PlacementMap;
+  /** Tells each card stack on screen that the registered document read its placements and
+   *  published none, its layout unchanged, so the stacks measure again (`PlacementReports`).
+   *  Changes no state. */
+  placementsRead(): void;
   /** Whether the registered document has reported its layout: it says so by publishing
    *  placements, and the answer resets whenever a document registers or unregisters, or the
    *  registered document withdraws a hidden layout. An empty map is still an answer - a document
@@ -313,6 +317,7 @@ const MarginContext = createContext<MarginContextValue>({
   hoveredItemId: undefined,
   hoveredMarkId: undefined,
   markPlacements: new Map(),
+  placementsRead: unavailableMargin,
   placementsReported: false,
   registerDocument: unavailableMargin,
   revealCompose: unavailableMargin,
@@ -343,6 +348,21 @@ const ComposerRegistry = createContext<(composer: ComposerBridge) => () => void>
   () => () => {}
 );
 
+/** Where a card stack listens for the editor's placement reports, apart from the margin's own
+ *  value: this never changes, so a reader of it draws nothing again on margin state. A stack
+ *  places each card at its reported `top` plus the current top of the box the report was measured
+ *  from, against where the stack's region starts (`useCardStack`), and the region or that box can
+ *  move while every placement stays the same: a region opens above the stack, or content above
+ *  the editor moves it down the page. Such a report changes none of the margin's state - the
+ *  editor publishes nothing for an unchanged layout (`placementsRead`), and a publish that repeats
+ *  the placements the margin holds keeps them (`samePlacements`) - so only this tells the stacks
+ *  to measure again. */
+const PlacementReports = createContext<(listener: () => void) => () => void>(
+  // A stack outside a margin - a test's bare list - listens to nobody, and measures again only
+  // as its own inputs and its cards' sizes change.
+  () => () => {}
+);
+
 /**
  * What a margin compose's refusal becomes once a newer compose on its document takes its place,
  * which is the host's move for it and carries nothing. A send the reader stopped may have been
@@ -364,6 +384,21 @@ function giveWay(
   }
   unsent.keepAway(composerNameOf(refused.mutationKey), awayDraftOf(refused));
   store.discard(refused.mutationKey);
+}
+
+/** Whether `held` and `next` hold the same placements: measured from the same box (`root`, or
+ *  neither naming one), with the same ids in the same order, each at the same `pos` and `top`. */
+function samePlacements(held: PlacementMap, next: PlacementMap): boolean {
+  if (held === next) return true;
+  if (held.root !== next.root || held.size !== next.size) return false;
+  const nextEntries = next.entries();
+  for (const [id, { pos, top }] of held) {
+    const entry = nextEntries.next();
+    if (entry.done) return false;
+    const [nextId, placement] = entry.value;
+    if (nextId !== id || placement.pos !== pos || placement.top !== top) return false;
+  }
+  return true;
 }
 
 export function MarginProvider({ children }: { children: ReactNode }): ReactNode {
@@ -404,6 +439,8 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const bridgeWaiters = useRef(new Set<(bridge: DocumentBridge) => void>());
   // The composers on screen that hold a draft, by the name of the send that draft belongs to.
   const composers = useRef(new Map<string, ComposerBridge>());
+  // Who measures again at each placement report: the card stacks on screen (`PlacementReports`).
+  const reportListeners = useRef(new Set<() => void>());
   const focusGrant = useFocusGrant();
   const [composeFocus, setComposeFocus] = useState<MarginContextValue["composeFocus"]>();
   const grantComposeFocus = useCallback(
@@ -778,12 +815,28 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if (composers.current.get(name) === composer) composers.current.delete(name);
     };
   }, []);
+  const listenToReports = useCallback((listener: () => void) => {
+    reportListeners.current.add(listener);
+    return () => {
+      reportListeners.current.delete(listener);
+    };
+  }, []);
+  const placementsRead = useCallback(() => {
+    for (const listener of reportListeners.current) listener();
+  }, []);
+  // The live editor publishes only when its layout changes (`LiveDocumentBody`), and tells the
+  // margin of a read that left it unchanged (`placementsRead`). A publish that still repeats the
+  // placements the margin holds, from any caller, keeps the held map, so it changes none of the
+  // margin's state and draws none of its readers again. The editor publishes block placements
+  // last, so the block publish is the one that has each card stack on screen measure again
+  // (`PlacementReports`), whether or not its placements changed.
   const publishBlockPlacements = useCallback((placements: PlacementMap) => {
-    setBlockPlacements(placements);
+    setBlockPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
+    for (const listener of reportListeners.current) listener();
   }, []);
   const publishMarkPlacements = useCallback((placements: PlacementMap) => {
-    setMarkPlacements(placements);
+    setMarkPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
   }, []);
   const filterToBlock = useCallback((blockId: string) => {
@@ -812,6 +865,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       hoveredItemId,
       hoveredMarkId,
       markPlacements,
+      placementsRead,
       placementsReported,
       registerDocument,
       revealCompose,
@@ -844,6 +898,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       hoveredItemId,
       hoveredMarkId,
       markPlacements,
+      placementsRead,
       placementsReported,
       publishBlockPlacements,
       publishMarkPlacements,
@@ -860,9 +915,11 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
 
   return (
     <ComposerRegistry.Provider value={registerComposer}>
-      <FocusMarginBlock.Provider value={focusBlock}>
-        <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
-      </FocusMarginBlock.Provider>
+      <PlacementReports.Provider value={listenToReports}>
+        <FocusMarginBlock.Provider value={focusBlock}>
+          <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+        </FocusMarginBlock.Provider>
+      </PlacementReports.Provider>
     </ComposerRegistry.Provider>
   );
 }
@@ -880,4 +937,10 @@ export function useFocusMarginBlock(): (blockId: string) => void {
  *  again for what the reader has typed since the refusal (`reanchor`). */
 export function useComposerRegistry(): (composer: ComposerBridge) => () => void {
   return useContext(ComposerRegistry);
+}
+
+/** Takes a listener for each of the editor's placement reports, for as long as its caller holds
+ *  it, and answers what takes it back. A card stack measures again at each (`useCardStack`). */
+export function usePlacementReports(): (listener: () => void) => () => void {
+  return useContext(PlacementReports);
 }

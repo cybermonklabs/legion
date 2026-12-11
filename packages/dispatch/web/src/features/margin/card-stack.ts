@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement, PlacementMap } from "./useMarginItems";
 
 /** The room between two cards one region of the margin stacks, in pixels. */
@@ -64,12 +65,15 @@ export function reportedPlacement(
  * (`CARD_GAP`) below the preceding card. A card with no placement yet stacks below the card
  * before it.
  *
- * A placement pass runs after every commit, and while the region is drawn it reads the region's
- * current origin. Each report names the box it was measured from (`ReportedPlacement.root`: a
- * live editor publishes each placement from its snapshot, local to its own box), and its card
- * wants the report's `top` plus that box's current top. The pass reads each such box once and
- * reads no anchor, so moving the editor or the region still moves the card and no card costs a
- * read of its own.
+ * A placement pass runs after every commit and at each of the editor's placement reports, and
+ * while the region is drawn it reads the region's current origin. Each report names the box it
+ * was measured from (`ReportedPlacement.root`: a live editor publishes each placement from its
+ * snapshot, local to its own box), and its card wants the report's `top` plus that box's current
+ * top. The pass reads each such box once and reads no anchor, so moving the editor or the region
+ * still moves the card and no card costs a read of its own. A report that changes no placement
+ * changes none of the margin's state, so no commit follows it, and the pass still runs for it: a
+ * region that opens above the stack, or content above the editor that moves it down the page,
+ * moves the card while every placement stays the same.
  *
  * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
  * can replace portal text before a nested commit restores it, so that pass can see intermediate
@@ -86,6 +90,7 @@ export function useCardStack<Card>(
   placementOf: (card: Card) => ReportedPlacement | undefined
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
+  const listenToReports = usePlacementReports();
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const heights = useRef(new Map<string, number>());
   const wanted = useRef(new Map<string, number | undefined>());
@@ -110,7 +115,9 @@ export function useCardStack<Card>(
     });
     setHeight(bottom);
   }, []);
-  useLayoutEffect(() => {
+  // The pass of the latest render, which a report runs between commits.
+  const place = useRef(() => {});
+  const placeCards = () => {
     const next = new Map<string, number | undefined>();
     let changed = false;
     if (region.current !== null) {
@@ -148,7 +155,12 @@ export function useCardStack<Card>(
     for (const key of refs.current.keys()) {
       if (!wanted.current.has(key)) refs.current.delete(key);
     }
+  };
+  useLayoutEffect(() => {
+    place.current = placeCards;
+    place.current();
   });
+  useLayoutEffect(() => listenToReports(() => place.current()), [listenToReports]);
   useLayoutEffect(() => {
     const sizes = new ResizeObserver(() => {
       let changed = false;

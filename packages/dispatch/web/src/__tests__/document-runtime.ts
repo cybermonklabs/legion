@@ -216,7 +216,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
       readPlacements() {
-        return { blocks: new Map(), marks: new Map(), layout: {} };
+        return { blocks: new Map(), marks: new Map(), layout: {}, readEveryBlock: true };
+      },
+      readPlacementsAfresh() {
+        return { blocks: new Map(), marks: new Map(), layout: {}, readEveryBlock: true };
       },
       removeMark() {},
       remarkMark() {

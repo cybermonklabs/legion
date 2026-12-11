@@ -434,6 +434,9 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   setDocumentJSON(tree: DocumentJSON): void;
   /** First positions and top offsets of the document's record marks and identified blocks. */
   readPlacements(): EditorPlacements;
+  /** The same placements measured afresh from the current layout, every block read as a reader
+   *  with no earlier read reads them, leaving what `readPlacements` keeps between reads as it is. */
+  readPlacementsAfresh(): EditorPlacements;
   /** Changes what the reader may do with the document (`access`) post-construction. */
   setAccess(access: ProofEditorAccess): void;
   /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
@@ -1104,6 +1107,9 @@ async function theConstruction(
     },
     readPlacements(): EditorPlacements {
       return placements.read(view, root);
+    },
+    readPlacementsAfresh(): EditorPlacements {
+      return createPlacementReader().read(view, root);
     },
     setAccess(access: ProofEditorAccess): void {
       if (view.isDestroyed) return;
