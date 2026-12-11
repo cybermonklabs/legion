@@ -34,6 +34,10 @@ import type {
   CreateCommentInput,
   IssueDetails,
 } from "../../api/types";
+import { AskBlockCard } from "../doc/AskBlockCard";
+import type { AskBlockHost } from "../doc/typed-block-drawing";
+import { MarkdownBody } from "../refs/MarkdownBody";
+import { TextAskCard } from "../refs/markdown-cards";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -1597,18 +1601,35 @@ const FOUR_REPLIES = [1, 2, 3, 4].map((place) =>
 
 const openQuestion = answeredAsk({ answer: null, state: "open" });
 
+/** An open question written as a decision block. */
+const decisionQuestion: Ask = { ...openQuestion, block_id: "release-path" };
+
+/** The block's card as a document hosts it: `AskBlockCard`, live and answerable, which portals
+ *  into the slots of the decision shell the block's text drew around its question. */
+function DecisionBlockCard({ host }: { host: AskBlockHost }): ReactNode {
+  return (
+    <AskBlockCard
+      ask={decisionQuestion}
+      host={host}
+      inBody={false}
+      owner={undefined}
+      readOnly={false}
+      rowResolution={false}
+    />
+  );
+}
+
 /**
  * Each host that draws, through `AskCard`, an ask the reader answers or an answer they change:
  * the ask, the card as the host draws it (its callbacks and its snapshot's time aside), and the
- * element that stands for the ask's question there: the question's own words, or, in a decision
- * block, whose block draws the question, the card's first line, which names who asked
- * (`AskHeader`).
+ * question's own words. A decision's question belongs to its document shell, outside the card.
  */
 const ANSWERING_HOSTS: readonly {
   readonly ask: Ask;
   readonly draw: (ask: Ask, read: AskRead) => ReactNode;
   readonly name: string;
   readonly question: string;
+  readonly root?: string;
 }[] = [
   {
     // `Inbox.tsx`, `InboxCardRow`; `ReadingPane.tsx`, `QuestionCard`, whose `variant="full"` is
@@ -1652,13 +1673,23 @@ const ANSWERING_HOSTS: readonly {
     question: "[data-ask-question]",
   },
   {
-    // `AskBlockCard.tsx`, `AskBlockCard`, which hands the card no thread.
-    ask: openQuestion,
+    // `AskBlockCard`, which hands the card no thread, in the decision shell: the block's own text
+    // holds its question (the shell's content), and the card draws under it in the footer.
+    ask: decisionQuestion,
     draw: (ask) => (
-      <AskCard ask={ask} frame="block" markRead thread="collapsed" variant="compact" />
+      <TextAskCard.Provider value={DecisionBlockCard}>
+        <div data-answering-block-host="">
+          <MarkdownBody
+            markdown={`:::ask{#${ask.block_id}}\n${ask.question}\n\n${(ask.options ?? [])
+              .map((option) => `- ${option.label}`)
+              .join("\n")}\n:::\n`}
+          />
+        </div>
+      </TextAskCard.Provider>
     ),
     name: "a decision block's card",
-    question: "[data-ask-header]",
+    question: "[data-proof-block-content] > p",
+    root: "[data-answering-block-host]",
   },
   {
     // `AnswersPage.tsx`, `ChangeAnswerCard`: the reader's own answer, which they change.
@@ -1676,9 +1707,9 @@ const ANSWERING_HOSTS: readonly {
   },
 ];
 
-/** The parts of `card` that the thread order places, by name, in the order the card draws them:
- *  the element that stands for the ask's question (`question`, its selector), the fold control by
- *  its words, each reply of the thread on the page by its words, and the answer box. */
+/** The parts of the host that the thread order places, by name, in their drawn order:
+ *  the question's own words (`question`, its selector), the fold control by its words,
+ *  each reply of the thread on the page by its words, and the answer box. */
 function drawnOrder(card: HTMLElement, question: string): string[] {
   const named = (name: string, element: Element | null): [string, Element] => {
     if (element === null) throw new Error(`the card drew no ${name}`);
@@ -1731,16 +1762,18 @@ for (const host of ANSWERING_HOSTS) {
           : ["Reply reply-2", "Reply reply-1"];
       try {
         const card = await view.findByTestId("ask-ask-1");
+        const root = host.root === undefined ? card : card.closest<HTMLElement>(host.root);
+        if (root === null) throw new Error("the card has no document host");
         await waitFor(() =>
           expect(threadReplyBodies(within(card).getByTestId("thread-ask-1"))).toEqual(shown)
         );
-        expect(drawnOrder(card, host.question)).toEqual(
+        expect(drawnOrder(root, host.question)).toEqual(
           order === "oldest"
             ? ["question", "Show 2 earlier replies", ...shown, "answer box"]
             : ["question", "answer box", ...shown, "Show 2 earlier replies"]
         );
         await user.click(within(card).getByRole("button", { name: "Show 2 earlier replies" }));
-        expect(drawnOrder(card, host.question)).toEqual(
+        expect(drawnOrder(root, host.question)).toEqual(
           order === "oldest"
             ? ["question", "Show fewer replies", ...folded, ...shown, "answer box"]
             : ["question", "answer box", ...shown, "Show fewer replies", ...folded]
@@ -1809,7 +1842,8 @@ async function expectDefineOffered(
   view: RenderResult,
   from: Node,
   to: Node,
-  offset: number
+  offset: number,
+  offered = true
 ): Promise<void> {
   const user = userEvent.setup();
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
@@ -1824,10 +1858,10 @@ async function expectDefineOffered(
     await user.click(chevron);
     expect(
       within(document.body).getByRole("menuitem", { name: "Define selected words" })
-    ).toHaveAttribute("aria-disabled", "false");
+    ).toHaveAttribute("aria-disabled", String(!offered));
     await user.keyboard("{Escape}");
     await user.keyboard("d");
-    expect(defineWords).toHaveBeenCalledTimes(1);
+    expect(defineWords).toHaveBeenCalledTimes(offered ? 1 : 0);
   } finally {
     window.getSelection()?.removeAllRanges();
     defineWords.mockRestore();
@@ -1836,7 +1870,7 @@ async function expectDefineOffered(
 
 // The approved shared card keeps options with the question, before the thread. A selection
 // into the first option is still the ask's own text, including when the thread has no replies.
-// The following row retains Chromium's zero-offset reply boundary.
+// The following row covers the zero-reply-content boundary with replies present too.
 test("Define is offered over a selection from an open ask's question into its first option when its thread has no replies", async () => {
   const { view } = renderCard(
     <KeymapProvider>
@@ -1856,11 +1890,11 @@ test("Define is offered over a selection from an open ask's question into its fi
   }
 });
 
-// Chromium's triple-click on the question ends no range at (li, 0): measured in a browser, the
-// range ends at offset 0 of the first reply's body paragraph, inside its `[data-reply]`, in the
-// Inbox reading pane, the Conversation tab and the margin alike. That end takes none of the
-// reply's words, so Define stays offered.
-test("Define is offered over a triple-click on an open ask's question whose range ends at offset 0 of its first reply's paragraph", async () => {
+// A range ending at the start of the first reply takes none of that reply's drawn content: its
+// avatar, its byline or its body. Ending in its byline, or at its body paragraph, takes the byline
+// drawn above that body, so Define refuses both. These are explicit DOM boundaries, not a
+// measurement of a browser's triple-click selection.
+test("Define is offered up to the first reply, but not over its byline or into its body", async () => {
   const replies = [
     askReply("reply-1", "2026-10-08T01:00:00Z"),
     askReply("reply-2", "2026-10-08T02:00:00Z"),
@@ -1874,10 +1908,16 @@ test("Define is offered over a triple-click on an open ask's question whose rang
     const question = await view.findByText(openQuestion.question);
     const paragraph = await view.findByText("Reply reply-1");
     expect(paragraph.tagName).toBe("P");
-    expect(paragraph.closest("[data-reply]")).not.toBeNull();
+    const reply = paragraph.closest<HTMLElement>("[data-reply]");
+    if (reply === null) throw new Error("the reply drew no [data-reply]");
+    const byline = reply.querySelector("[data-reply-byline]");
+    if (byline === null) throw new Error("the reply drew no byline");
+    expect(precedes(byline, paragraph)).toBe(true);
     expect(view.queryByRole("button", { name: /earlier repl/ })).toBeNull();
     expect(precedes(question, paragraph)).toBe(true);
-    await expectDefineOffered(view, question, paragraph, 0);
+    await expectDefineOffered(view, question, byline, byline.childNodes.length, false);
+    await expectDefineOffered(view, question, paragraph, 0, false);
+    await expectDefineOffered(view, question, reply, 0);
   } finally {
     view.unmount();
   }

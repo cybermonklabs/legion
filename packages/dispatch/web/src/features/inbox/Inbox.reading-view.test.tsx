@@ -659,7 +659,7 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
 });
 
 // Below the split width the selection bar replaces the reading strip while a row is marked. It holds
-// the open item's Previous item, Next item and More after its Back. The reader's `x` on a control
+// the open item's Previous item and Next item after its Back. The reader's `x` on a control
 // of the strip marks the open row, and the bar that comes takes the focus on the same control, now
 // in the bar; their `x` there unmarks it, and the strip that comes back takes the focus on that
 // control again. Each key arms the phone's hand-off between its bars (`Inbox`'s
@@ -684,7 +684,7 @@ test("below the split width x on a control of the reading strip moves the focus 
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await user.click(shortRow("ask-b"));
     await screen.findByTestId("inbox-reading-view");
-    for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+    for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
       const inStrip = within(strip()).getByRole("button", { name });
       act(() => inStrip.focus());
       await user.keyboard("x");
@@ -1609,71 +1609,63 @@ test("below the split width `1`-`9` and `y` on a focused ask row open it and act
   }
 });
 
-// A pick of a decision block's option waits for the block, which the view draws only once the
-// block's document is read; here that read fails, and the question's own card stands in its
-// place. Meanwhile the reader moved the focus to Un-snooze in the view's head, which a live
-// update took away: the reader's other session ended the snooze, and the Inbox was read again
-// without it. The focus on the body as the card draws is that update's doing, so the pick presses
-// no option and moves no focus.
-test("below the split width a pick whose option draws after a live update took away the control the reader moved to presses nothing and leaves the focus on the body", async () => {
+// A decision's answer controls belong to its card, not its document read. A numeric key selects
+// its option while that read is held. The read's later failure puts the question's own card in
+// the document's place; that change takes no second action of the key.
+test("below the split width 2 on a decision block selects its second option before its document answers, and a later failure takes no second action", async () => {
   const user = userEvent.setup();
-  const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const decision = inboxIssue("ask-d", "CORE-3", "Ship behind a flag?", {
     block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
     block_id: "ship_it",
     options: [{ label: "Ship" }, { label: "Hold" }],
-    snoozed_until: soon(),
   });
-  let served: InboxRow[] = [open, decision];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
-  const getAsk = mockAskReads([open, decision]);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([decision]);
+  const getAsk = mockAskReads([decision]);
   const getIssue = mockIssueReads();
+  const answerAsk = answerAskAnswers();
   const documentRead = Promise.withResolvers<never>();
-  const getArtifact = spyOn(api, "getArtifact").mockImplementation(() => documentRead.promise);
+  const getArtifact = spyOn(api, "getArtifact").mockReturnValue(documentRead.promise);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
     unsettled: true,
     version: null,
   });
-  // The card reads the decision block's own question from the same document
-  // (`block-question.ts`), and that read fails as the document's does: the card draws the ask's
-  // own question.
   const getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
     new Error("DOCUMENT_UNLOADABLE")
   );
-  const { queryClient, unmount } = renderInbox();
-
+  // Each option a key picks is pressed (`Inbox.tsx`'s `option.click()`): the capture phase
+  // records every press of a radio, whichever card draws it.
+  const picks: HTMLInputElement[] = [];
+  const recordPick = (event: MouseEvent) => {
+    if (event.target instanceof HTMLInputElement && event.target.type === "radio") {
+      picks.push(event.target);
+    }
+  };
+  document.addEventListener("click", recordPick, true);
+  const { unmount } = renderInbox();
   try {
-    await waitFor(() => expect(rowIds()).toContain("ask-a"));
-    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
-    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-d"]));
-    shortRow("ask-d").focus();
+    await waitFor(() => expect(rowIds()).toEqual(["ask-d"]));
+    act(() => shortRow("ask-d").focus());
     await user.keyboard("2");
     const view = await screen.findByTestId("inbox-reading-view");
-    // The view draws its head and a skeleton while the block's document is read.
+    expect(await within(view).findByRole("radio", { name: "Hold" })).toBeChecked();
+    expect(within(view).getByRole("radio", { name: "Ship" })).not.toBeChecked();
+    expect(picks).toHaveLength(1);
+    expect(answerAsk).not.toHaveBeenCalled();
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
-    expect(view.querySelector("[data-ask-option]")).toBeNull();
-    await user.click(within(view).getByRole("button", { name: "More" }));
-
-    const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
-    act(() => unsnooze.focus());
-    served = [open, { ...decision, snoozed_until: null }];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
-    expect(within(view).queryByRole("button", { name: /^Un-snooze / })).toBeNull();
-    expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
       documentRead.reject(new Error("DOCUMENT_UNLOADABLE"));
       await documentRead.promise.catch(() => undefined);
     });
-    const hold = (await within(view).findByRole("radio", { name: "Hold" })) as HTMLInputElement;
-    expect(hold.checked).toBe(false);
-    expect(document.activeElement).toBe(document.body);
+    await within(view).findByRole("radio", { name: "Hold" });
+    await afterFrameAndTasks();
+    expect(picks).toHaveLength(1);
+    expect(answerAsk).not.toHaveBeenCalled();
   } finally {
     unmount();
+    document.removeEventListener("click", recordPick, true);
     getArtifactTextWithBlocks.mockRestore();
     getArtifactText.mockRestore();
     getArtifact.mockRestore();

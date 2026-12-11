@@ -94,24 +94,35 @@ export function Margin({
   // the focus on its Close, so that card opens it only while the address's watch is live
   // (`addressActs`); see the module doc of `components/focus-place.ts`. An address that names a
   // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
-  // stays as it was (R20). Every other page has no drawer, and nothing here runs there.
+  // stays as it was (R20). A press on the mark of the card already selected picks that card again
+  // with no change of selection, so the press itself is read: a newer press than this margin has
+  // seen, which the margin has resolved to that selected card (`selection.focus`). A press seen
+  // when this margin mounted, a press on a mark with no card, and a press that selects another
+  // card are not read as such: the last opens Details through its change of selection, once.
+  // Every other page has no drawer, and nothing here runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
+  const pressedCard = model.selection.focus?.itemId;
+  const press = model.selection.focus?.seq;
+  const handledPress = useRef(press);
   const landedCard = model.selection.landedCard;
   const handledLanding = useRef<string | undefined>(undefined);
   useEffect(() => {
     const picked =
       pickedCard !== handledCard.current && pickedCard !== undefined && pickedCard !== routeMarked;
+    const pickedAgain =
+      press !== handledPress.current && pressedCard !== undefined && pressedCard === pickedCard;
     const landed =
       landedCard !== handledLanding.current &&
       landedCard !== undefined &&
       addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
+    handledPress.current = press;
     handledLanding.current = landedCard;
-    if ((picked || landed) && drawer !== undefined && !drawer.open)
-      drawer.setOpen(true, picked ? "reader" : "automatic");
-  }, [addressActs, drawer, landedCard, pickedCard, routeMarked]);
+    if ((picked || pickedAgain || landed) && drawer !== undefined && !drawer.open)
+      drawer.setOpen(true, picked || pickedAgain ? "reader" : "automatic");
+  }, [addressActs, drawer, landedCard, pickedCard, press, pressedCard, routeMarked]);
 
   if (drawer !== undefined) {
     return (

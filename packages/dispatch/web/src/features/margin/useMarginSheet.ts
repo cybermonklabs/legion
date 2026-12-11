@@ -826,6 +826,7 @@ export function useMarginSheet(
       expandedThreadKey,
       editingCommentId,
       savingCommentEditId,
+      focus,
       hoveredItemId,
       hoveredMarkId,
       landedCard,

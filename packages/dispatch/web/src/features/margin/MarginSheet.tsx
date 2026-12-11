@@ -122,6 +122,11 @@ export interface MarginSheetModel {
     expandedThreadKey: string | undefined;
     editingCommentId: string | undefined;
     savingCommentEditId: string | undefined;
+    /** The reader's newest press on a mark of the document, once that mark has a card here: the
+     *  card and the press's number (`MarginProvider`'s `focusRequest`). A press on the mark of the
+     *  card already selected changes no selection, so `Margin.tsx` reads this to open Details for
+     *  it. Undefined before any press, and while the pressed mark has no card. */
+    focus?: { readonly itemId: string; readonly seq: number };
     hoveredItemId: string | undefined;
     hoveredMarkId: string | undefined;
     /** The address's landing on a card beside its document, keyed per navigation, once the

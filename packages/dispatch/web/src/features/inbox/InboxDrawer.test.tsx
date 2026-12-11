@@ -230,7 +230,7 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
 test("a drawer option-key landing cancelled by the reader stays cancelled after a live update removes their control", async () => {
   const user = userEvent.setup();
   // The second option is not drawn yet. The real drawer holds the numeric key until a later
-  // thread read supplies it; a newer read must not resurrect the key once the reader moved.
+  // Inbox read supplies it; a newer read must not resurrect the key once the reader moved.
   const original = issueAsk({
     options: [{ label: "Ship" }],
     snoozed_until: new Date(Date.now() + 60 * 60_000).toISOString(),
@@ -275,7 +275,7 @@ test("a drawer option-key landing cancelled by the reader stays cancelled after 
       options: [{ label: "Ship" }, { label: "Hold" }],
     };
     await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["ask-thread", "ask-a"] });
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     const hold = await within(dialog).findByRole("radio", { name: "Hold" });
     expect(hold).not.toBeChecked();

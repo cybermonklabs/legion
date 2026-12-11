@@ -26,6 +26,7 @@ import {
   statusWords,
   thread,
 } from "./ask-card-fixture";
+import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 
 // An approval request's Approve, which the ask card draws under the thread (`AskBody`'s
 // `approvalActions`) and answers through its form (`useAskAnswerForm`): what it says of an
@@ -39,6 +40,12 @@ import {
 beforeAll(warmMarkdownRenderer);
 
 installAskCardApiMocks();
+
+/** The Inbox's answer-write hold, kept while one card replaces another. */
+function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
+}
 
 /** A document the request covers, at the version it names, awaiting the reader's approval. */
 function reviewedDocument(id: string, name: string, version: number): Artifact {
@@ -555,20 +562,22 @@ for (const moved of [true, false]) {
     const draw = (shown: boolean, elsewhere: boolean) => (
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <main tabIndex={-1}>
-            {shown ? (
-              <AskCard
-                ask={ask}
-                getAskThread={async () => thread(ask, [])}
-                initialThread={thread(ask, [])}
-              />
-            ) : (
-              <div data-testid="stand-in">
-                <button type="button">Approve</button>
-              </div>
-            )}
-            {elsewhere ? <button type="button">Another question</button> : null}
-          </main>
+          <AnswerWrites>
+            <main tabIndex={-1}>
+              {shown ? (
+                <AskCard
+                  ask={ask}
+                  getAskThread={async () => thread(ask, [])}
+                  initialThread={thread(ask, [])}
+                />
+              ) : (
+                <div data-testid="stand-in">
+                  <button type="button">Approve</button>
+                </div>
+              )}
+              {elsewhere ? <button type="button">Another question</button> : null}
+            </main>
+          </AnswerWrites>
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -595,11 +604,11 @@ for (const moved of [true, false]) {
         expect(document.activeElement).toBe(document.body);
       }
       page.rerender(draw(false, !moved));
-      await act(async () => retried.reject(specFormRefusal()));
       page.rerender(draw(true, !moved));
+      await act(async () => retried.reject(specFormRefusal()));
       const reason = await screen.findByRole("textbox", { name: "Reason (required)" });
       expect(page.container.querySelector("[data-ask-answer-form]")).not.toBe(originalForm);
-      expect((await screen.findByRole("alert")).textContent).toContain(specFormRefusalBody.error);
+      expect((await screen.findByRole("alert")).textContent).toContain(specFormRefusalBody.refusal);
       if (moved) {
         expect(document.activeElement).toBe(document.body);
         expect(reason).not.toHaveFocus();

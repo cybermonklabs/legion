@@ -23,12 +23,21 @@ import {
 } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
+import { answerRequests } from "../../__tests__/network";
+import {
+  answerTextReadsWithTheSeededText,
+  documentSurfaceHandlers,
+} from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
+import { createEditor, type EditorHandle } from "../doc/editor";
+import { ProofDocument } from "../doc/ProofDocument";
+import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
@@ -74,6 +83,10 @@ import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+// The rows that draw the spec's live document beside the margin (`closeFixture`'s
+// `markDocument`) have its text read answered as the ProofDocument suites answer it.
+answerTextReadsWithTheSeededText();
 
 const secondComment: Comment = {
   ...comment,
@@ -1495,6 +1508,12 @@ interface CloseControls {
   replaceHost?: () => void;
   navigate?: NavigateFunction;
   portalTo?: (host: Element) => void;
+  /** Each opening of Details asked of the shell's drawer, by its cause, in order. */
+  openings?: string[];
+  /** Presses a mark of the spec, where the fixture draws the document (`markDocument`). */
+  pressMark?: (markId: string) => void;
+  /** Mounts the margin again inside the same provider, which keeps what the reader pressed. */
+  remountMargin?: () => void;
 }
 
 /** A read failure inside the shell's real margin boundary, separate from the margin's own data. */
@@ -1511,18 +1530,38 @@ function CloseMarginControls({ controls }: { controls: CloseControls }): null {
 /** The shell's host choice and drawer state, with controls for the asynchronous replacements
  *  that take that host away. The opener deliberately outlives the host: cleanup must veto a
  *  connected saved target too, rather than rely on both elements happening to be removed. */
-function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
+function CloseHosts({
+  controls,
+  document: runtime,
+}: {
+  controls: CloseControls;
+  /** The spec's live document, drawn beside the margin when given. */
+  document?: DocumentRuntimeValue;
+}): ReactNode {
   const [choice] = useIssuePageChoice();
   const location = useLocation();
-  const drawer = useMarginDrawerState(location.pathname.split("/")[2]);
+  const shell = useMarginDrawerState(location.pathname.split("/")[2]);
+  // The shell's own drawer, which also notes each opening asked of it.
+  const drawer = useMemo<MarginDrawer>(
+    () => ({
+      ...shell,
+      setOpen: (next, cause) => {
+        if (next) controls.openings?.push(cause);
+        shell.setOpen(next, cause);
+      },
+    }),
+    [controls, shell]
+  );
   const [failed, setFailed] = useState(false);
   const [authenticated, setAuthenticated] = useState(true);
   const [portal, setPortal] = useState<Element | null>(null);
+  const [marginMount, setMarginMount] = useState(0);
   controls.drawer = drawer;
   controls.navigate = useNavigate();
   controls.fail = () => setFailed(true);
   controls.replaceHost = () => setAuthenticated(false);
   controls.portalTo = setPortal;
+  controls.remountMargin = () => setMarginMount((mount) => mount + 1);
   return (
     <MarginProvider>
       <CloseMarginControls controls={controls} />
@@ -1536,10 +1575,23 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
           parent={null}
           project={issue.project}
         />
+        {runtime === undefined ? null : (
+          <DocumentRuntime.Provider value={runtime}>
+            <ProofDocument
+              artifact={specArtifact}
+              highlight={undefined}
+              isClosed={false}
+              onVersionChange={() => {}}
+              owner={{ key: issue.key, kind: "issue" }}
+              showDiff={false}
+              user={{ event_head: "0", kind: "user", login: "alice" }}
+            />
+          </DocumentRuntime.Provider>
+        )}
         {authenticated ? (
           <ErrorBoundary region="the margin">
             {choice === "outline" ? <NewPageRoot fills /> : null}
-            <Margin />
+            <Margin key={marginMount} />
             <FailingMarginRead failed={failed} />
           </ErrorBoundary>
         ) : (
@@ -1573,7 +1625,12 @@ function storeHostChoice(choice: "tabs" | "outline"): void {
   );
 }
 
-/** The shared viewport fixture's query rules with real change notifications and window size. */
+/** A query of the pointer alone: the real editor asks whether the pointer is coarse. */
+const POINTER_QUERY = /^\((?:any-)?pointer:\s*(coarse|fine|none)\)$/;
+
+/** The shared viewport fixture's query rules with real change notifications and window size.
+ *  A query of the pointer alone, which the width rules cannot read, is answered as
+ *  `IssueTree.test.tsx`'s `setViewport` answers a query that names no width: a fine pointer. */
 function closeViewport() {
   const original = window.matchMedia;
   const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
@@ -1595,7 +1652,8 @@ function closeViewport() {
       addListener: () => {},
       dispatchEvent: events.dispatchEvent.bind(events),
       get matches() {
-        return matcher(query).matches;
+        const pointer = POINTER_QUERY.exec(query)?.[1];
+        return pointer === undefined ? matcher(query).matches : pointer === "fine";
       },
       media: query,
       onchange: null,
@@ -1631,6 +1689,8 @@ async function closeFixture(
     projectDocument = false,
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
+    markDocument = false,
+    comments = [comment],
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1638,7 +1698,7 @@ async function closeFixture(
   const stored = window.localStorage.getItem(storageKey);
   window.localStorage.setItem(storageKey, details ? "outline" : "tabs");
   const viewport = closeViewport();
-  const client = landingClient([comment]);
+  const client = landingClient(comments);
   if (filtered) {
     client.setQueryData(
       ["comments", issue.key],
@@ -1657,17 +1717,85 @@ async function closeFixture(
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
   client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
-  const controls: CloseControls = {};
+  const controls: CloseControls = { openings: [] };
+  // The spec's live document, "brown fox jumps", with three comment marks: `m-1` over "brown"
+  // (`comment`'s), `m-2` over "fox" (`secondComment`'s) and `m-9` over "jumps", which no comment
+  // of the margin names. The real editor builds it on the fake connection, and its reads are
+  // answered as the ProofDocument suites answer them. happy-dom places no click, so the fixture
+  // hands a click on a mark to the editor's own click handlers, as ProseMirror does for a press
+  // it places on the mark.
+  let documentRuntime: DocumentRuntimeValue | undefined;
+  let fake: FakeDocumentRuntime | undefined;
+  const built: { editor?: EditorHandle; stop?: () => void } = {};
+  const marks = [
+    { from: 1, id: "m-1", to: 6 },
+    { from: 7, id: "m-2", to: 10 },
+    { from: 11, id: "m-9", to: 16 },
+  ];
+  if (markDocument) {
+    answerRequests(...documentSurfaceHandlers());
+    fake = fakeDocumentRuntime({ text: "brown fox jumps" });
+    documentRuntime = {
+      ...fake.runtime,
+      createEditor: async (root, options) => {
+        const handle = await createEditor(root, options);
+        const mark = handle.view.state.schema.marks.proofComment;
+        if (mark === undefined) throw new Error("the editor has no comment mark type");
+        const marked = handle.view.state.tr;
+        for (const { from, id, to } of marks) {
+          marked.addMark(from, to, mark.create({ by: "user:alice", id }));
+        }
+        handle.view.dispatch(marked);
+        const click = (event: MouseEvent) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest("span[data-proof][data-id]") !== null
+          ) {
+            handle.view.someProp("handleClick", (press) => press(handle.view, 1, event));
+          }
+        };
+        root.addEventListener("click", click);
+        built.stop = () => root.removeEventListener("click", click);
+        built.editor = handle;
+        return handle;
+      },
+    };
+  }
   const user = userEvent.setup();
   const view = render(
     <MemoryRouter initialEntries={[projectDocument ? "/projects/CORE/documents/spec" : path]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <CloseHosts controls={controls} />
+          <CloseHosts controls={controls} document={documentRuntime} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  if (fake !== undefined) {
+    const connected = fake;
+    await waitFor(() => expect(connected.connections).toHaveLength(1));
+    act(() => {
+      const kept = connected.connections[0]?.doc.getMap("marks");
+      for (const { id } of marks) {
+        kept?.set(id, {
+          by: "user:alice",
+          kind: "comment",
+          replies: [],
+          resolved: false,
+          text: `the words under ${id}`,
+        });
+      }
+      connected.sync();
+    });
+    await waitFor(() => expect(built.editor).toBeDefined());
+    controls.pressMark = (markId) => {
+      const dom = built.editor?.view.dom;
+      const mark = dom?.querySelector<HTMLElement>(`span[data-proof][data-id="${markId}"]`);
+      if (dom === undefined || mark == null) throw new Error(`the document drew no mark ${markId}`);
+      dom.focus();
+      mark.click();
+    };
+  }
   const persistentOpener = screen.getByRole("button", { name: "Persistent opener" });
   act(() => persistentOpener.focus());
   if (details) {
@@ -1707,6 +1835,7 @@ async function closeFixture(
     opener,
     user,
     restore: () => {
+      built.stop?.();
       view.unmount();
       viewport.restore();
       if (stored === null) window.localStorage.removeItem(storageKey);
@@ -1857,15 +1986,13 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
   });
 }
 
-for (const close of ["Close", "shade", "Escape", "Shift+M", "header toggle"] as const) {
+for (const close of ["Close", "shade", "Escape", "Shift+M"] as const) {
   test(`the reader's phone Details ${close} keeps its return`, async () => {
     const fixture = await closeFixture("Details");
     try {
       if (close === "Close") await fixture.user.click(fixture.field);
       else if (close === "shade") await fixture.user.click(screen.getByTestId("details-shade"));
-      else if (close === "header toggle") {
-        await fixture.user.click(screen.getByTestId("issue-details-control"));
-      } else {
+      else {
         await fixture.user.keyboard(close === "Escape" ? "{Escape}" : "{Shift>}M{/Shift}");
       }
       expect(fixture.dialog.hidden, `${close} left Details open`).toBe(true);
@@ -2086,7 +2213,10 @@ for (const { title, transition } of [
   },
 ] as const) {
   test(title, async () => {
-    const fixture = await closeFixture("Thread", { inDetails: transition !== "stored closed" });
+    const fixture = await closeFixture("Thread", {
+      inDetails: transition !== "stored closed",
+      markDocument: transition !== "stored visible",
+    });
     const send = spyOn(api, "createComment").mockRejectedValue(
       new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
     );
@@ -2099,7 +2229,8 @@ for (const { title, transition } of [
       const held = heldSends(fixture.client).get(replyKey);
       if (held?.status !== "refused") throw new Error("the Thread holds no refused reply");
       if (transition === "reader close") {
-        await fixture.user.click(screen.getByTestId("issue-details-control"));
+        // The phone's shade, a close of Details the reader still has on the new issue page.
+        await fixture.user.click(screen.getByTestId("details-shade"));
       } else {
         act(() => storeHostChoice(transition === "stored closed" ? "outline" : "tabs"));
       }
@@ -2130,8 +2261,14 @@ for (const { title, transition } of [
           document.querySelector('[role="dialog"][aria-label="Thread"]'),
           "closed Details kept its Thread modal mounted"
         ).toBeNull();
-        await fixture.user.click(screen.getByTestId("issue-details-control"));
+        // The reader asks for the Thread again by its comment's mark in the document (`m-1`), the
+        // press that opens Details on the card it names on the new issue page.
+        pressMarkOf(fixture, "m-1");
         current = await screen.findByRole("dialog", { name: "Thread" });
+        expect(
+          current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item"),
+          "the mark reopened a Thread of another item"
+        ).toBe(comment.id);
       }
 
       const after = heldSends(fixture.client).get(replyKey);
@@ -2179,3 +2316,80 @@ for (const { title, transition } of [
     }
   });
 }
+
+/** Presses `markId` in the fixture's document, as the reader presses a mark. */
+function pressMarkOf(fixture: { controls: CloseControls }, markId: string): void {
+  const pressMark = fixture.controls.pressMark;
+  if (pressMark === undefined) throw new Error("the fixture drew no document to press");
+  act(() => pressMark(markId));
+}
+
+// A press on a mark with no card here names nothing the reader asked to see: Details closed by
+// the reader stays closed, whatever card stays selected.
+test("a press on a mark no card of the margin names leaves reader-closed Details closed", async () => {
+  const fixture = await closeFixture("Thread", { inDetails: true, markDocument: true });
+  try {
+    await fixture.user.click(screen.getByTestId("details-shade"));
+    const details = screen.getByTestId("desktop-margin-shell");
+    expect(details).toHaveAttribute("hidden");
+    fixture.controls.openings?.splice(0);
+    pressMarkOf(fixture, "m-9");
+    await nextFrame();
+    await nextFrame();
+    expect(fixture.controls.openings, "a mark with no card opened Details").toEqual([]);
+    expect(details).toHaveAttribute("hidden");
+    expect(document.querySelector('[role="dialog"][aria-label="Thread"]')).toBeNull();
+  } finally {
+    fixture.restore();
+  }
+});
+
+// A margin mounted again in the same page keeps the reader's last press, which it had already
+// answered: that press is no new pick, and Details the reader closed stays closed.
+test("a margin mounted again with a press it already answered leaves reader-closed Details closed", async () => {
+  const fixture = await closeFixture("Thread", { inDetails: true, markDocument: true });
+  try {
+    pressMarkOf(fixture, "m-1");
+    await nextFrame();
+    await fixture.user.click(screen.getByTestId("details-shade"));
+    const details = screen.getByTestId("desktop-margin-shell");
+    expect(details).toHaveAttribute("hidden");
+    fixture.controls.openings?.splice(0);
+    act(() => fixture.controls.remountMargin?.());
+    await nextFrame();
+    await nextFrame();
+    expect(fixture.controls.openings, "the remounted margin answered an old press").toEqual([]);
+    expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+  } finally {
+    fixture.restore();
+  }
+});
+
+// A press on the mark of another card selects that card, and that change of selection opens
+// Details: the press itself asks the drawer for no second opening.
+test("a press on another card's mark opens reader-closed Details on that card once", async () => {
+  const fixture = await closeFixture("Thread", {
+    comments: [comment, secondComment],
+    inDetails: true,
+    markDocument: true,
+  });
+  try {
+    await fixture.user.click(screen.getByTestId("details-shade"));
+    expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+    fixture.controls.openings?.splice(0);
+    pressMarkOf(fixture, "m-2");
+    const thread = await screen.findByRole("dialog", { name: "Thread" });
+    expect(
+      thread.querySelector("[data-margin-item]")?.getAttribute("data-margin-item"),
+      "the press opened another card's Thread"
+    ).toBe(secondComment.id);
+    await nextFrame();
+    await nextFrame();
+    expect(fixture.controls.openings, "one press asked for more than one opening").toEqual([
+      "reader",
+    ]);
+    expect(screen.getByTestId("desktop-margin-shell")).not.toHaveAttribute("hidden");
+  } finally {
+    fixture.restore();
+  }
+});
