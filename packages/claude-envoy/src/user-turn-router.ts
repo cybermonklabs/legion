@@ -1009,8 +1009,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const withdrawals: UserTurnWithdrawals = {
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
-    // A written or confirmed row owes its Stop outcome apart from the write receipt. The owned
-    // thread check below settles it (`refuseWithdrawal`); native-write recovery alone cannot.
+    // A written or confirmed row may owe its Stop outcome (`withdrawn_after_write`) apart from
+    // the write receipt. The owned thread check below settles it (`refuseWithdrawal`), so this
+    // shared adapter hides it.
     stopAnswerDue: (key) =>
       state.nativeWritten(key) || state.receiptConfirmed(key)
         ? undefined
