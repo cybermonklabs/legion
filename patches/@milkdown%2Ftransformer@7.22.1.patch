@@ -1,0 +1,22 @@
+diff --git a/lib/index.js b/lib/index.js
+index aa0cf0da162c5e4d20568180115de410068f8da3..1cd77431bb26dedc0092b82283bab361ba3f37ea 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -192,6 +192,9 @@ var SerializerStackElement = class SerializerStackElement extends StackElement {
+ //#endregion
+ //#region src/serializer/state.ts
+ var isFragment = (x) => Object.prototype.hasOwnProperty.call(x, "size");
++// Keep spaces inside a mark made only of space text, including nested marks. Moving them out
++// would empty the mark before a Markdown handler can encode its spaces.
++var isSpaceOnlyMarkContent = (node) => node.type === "text" ? /^ +$/.test(node.value) : node.isMark && node.children?.length > 0 && node.children.every(isSpaceOnlyMarkContent);
+ var SerializerState = class extends Stack {
+ 	#openMarks;
+ 	static {
+@@ -284,6 +287,7 @@ var SerializerState = class extends Stack {
+ 			let startSpaces = "";
+ 			let endSpaces = "";
+ 			const children = element.children;
++			if (children?.length && children.every(isSpaceOnlyMarkContent)) return onPush();
+ 			if (children) {
+ 				const firstChild = children[0];
+ 				const lastChild = children.at(-1);

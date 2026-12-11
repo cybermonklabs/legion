@@ -70,15 +70,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
+import { TextSelection } from "@milkdown/kit/prose/state";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 
-/** `node` without the block ids, which each parse mints afresh. */
+/** `node` without fresh block ids, with both spellings of no code language compared as empty. */
 function withoutBlockIds(node: DocumentJSON): DocumentJSON {
   const attrs = { ...node.attrs };
   delete attrs[BLOCK_ID_ATTR];
+  if (node.type === "code_block" && attrs.language == null) attrs.language = "";
   return { ...node, attrs, content: node.content?.map(withoutBlockIds) };
 }
 
@@ -727,12 +729,10 @@ for (const level of [1, 2, 3]) {
   }
 }
 
-// The text `Zed`, a hard break and a space, as Shift+Enter and a space leave a paragraph: the
-// break's line holds the space alone, which Milkdown's `text` handler writes as it is, a blank line
-// that ends the paragraph, and its backslash then reads back as text. The live editor writes the
-// space through `state.safe` (`keepSpacesAfterBreak` in src/hard-break-before-html.ts), as the
-// headless engine's default `text` handler does, `&#x20;`, and the engine reads both writings back
-// as the tree. Any hard breaks after the space are the final run and are written as nothing.
+// The shared writer options encode a text of U+0020 spaces alone as remark's default does
+// (src/markdown-writer-options.ts), so a space on a hard break's line keeps that line nonblank.
+// Both writers keep the break and the space; any hard breaks after the space are their paragraph's
+// final run and are written as nothing.
 for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
   test(`both writers keep a hard break that only a space follows ${where}`, async () => {
     const engine = await createHeadlessProof();
@@ -752,6 +752,91 @@ for (const where of ["at the top level", "in a bullet list item", "in a quote"] 
         );
       }
     }
+  });
+}
+
+// A mark on spaces must survive the tree-to-mdast step, then write references inside its
+// delimiters. The default strong/emphasis handlers also encode neighbouring letters when needed.
+for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
+  test(`both writers keep a bold space after a hard break ${where}`, async () => {
+    const engine = await createHeadlessProof();
+    const tree = rowTree(engine, where, [
+      textNode("Zed"),
+      { type: "hardbreak", attrs: { isInline: false } },
+      textNode(" ", { type: "strong" }),
+    ]);
+    const written = writtenIn(where, "Zed\\\n**&#x20;**\n");
+    expect(await bothWritings(engine, tree)).toEqual([written, written]);
+    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+      withoutBlockIds(documentFromJSON(engine.schema, tree).toJSON() as DocumentJSON)
+    );
+  });
+}
+
+for (const [name, content, written] of [
+  ["a bold space alone", [textNode(" ", { type: "strong" })], "**&#x20;**\n"],
+  [
+    "a bold space between Zed and More",
+    [textNode("Zed"), textNode(" ", { type: "strong" }), textNode("More")],
+    "Ze&#x64;**&#x20;**&#x4D;ore\n",
+  ],
+  [
+    "an italic space after Zed",
+    [textNode("Zed"), textNode(" ", { type: "emphasis" })],
+    "Ze&#x64;*&#x20;*\n",
+  ],
+  [
+    "a strikethrough space between Zed and More",
+    [textNode("Zed"), textNode(" ", { type: "strike_through" }), textNode("More")],
+    "Ze&#x64;~~&#x20;~~&#x4D;ore\n",
+  ],
+  [
+    "a space under bold and italic",
+    [
+      textNode("Zed"),
+      { type: "text", text: " ", marks: [{ type: "strong" }, { type: "emphasis" }] },
+      textNode("More"),
+    ],
+    "Ze&#x64;***&#x20;***&#x4D;ore\n",
+  ],
+] as const) {
+  test(`both writers keep ${name}`, async () => {
+    const engine = await createHeadlessProof();
+    const tree = rowTree(engine, "at the top level", content);
+    expect(await bothWritings(engine, tree)).toEqual([written, written]);
+    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+      withoutBlockIds(documentFromJSON(engine.schema, tree).toJSON() as DocumentJSON)
+    );
+  });
+}
+
+for (const [name, suffix, writtenSuffix] of [
+  ["alone", "", ""],
+  ["before a code block", "  ```\n  c\n  ```\n", "  ```\n  c\n  ```\n"],
+  ["before a sublist", "  - k\n", "  * k\n"],
+] as const) {
+  test(`both writers keep a task whose words are replaced by a space ${name}`, async () => {
+    const engine = await createHeadlessProof();
+    await withMarksEditor(
+      `- [ ] foo\n${suffix}`,
+      ({ handle, view }) => {
+        let at = -1;
+        view.state.doc.descendants((node, pos) => {
+          if (node.isText && node.text === "foo") at = pos;
+        });
+        expect(at).toBeGreaterThanOrEqual(0);
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + 3)));
+        typeText(view, " ");
+        const tree = view.state.doc.toJSON() as DocumentJSON;
+        const written = `* [ ] &#x20;\n${writtenSuffix}`;
+        expect(handle.getMarkdown()).toBe(written);
+        expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(written);
+        expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+          withoutBlockIds(tree)
+        );
+      },
+      { proofMarks: false }
+    );
   });
 }
 

@@ -9,9 +9,9 @@ import (
 	"unicode"
 )
 
-// Both of Dispatch's Markdown writers, Go's Render and the live Proof editor's serializer (gen.ts's
-// `serialize`, the one a person's browser runs), write each editor state below as Markdown that
-// both readers, Go's Parse and the browser editor's engine, read back as the tree the editor held,
+// Dispatch's Markdown writers, Go's Render and both Proof serializers (the live editor's
+// `serialize` and the headless engine's `serialize-headless`), write each editor state below as
+// Markdown that both readers, Go's Parse and the browser engine, read back as the editor's tree,
 // as far as Markdown can hold it (asMarkdownHoldsIt). The states are those of gen/editor-states.ts,
 // under its names: each a seed and one edit a person makes in the live editor, built here in Go as
 // the editor held them: the seed parsed, then the edit made on the tree. They are an empty item that
@@ -54,17 +54,19 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 		docs[index] = string(encoded)
 		renderings[index], renderErrs[index] = Render(row.doc)
 	}
-	live := liveProofWritings(t, docs)
-	// The engine reads every row's writings in one batch: Go's, where Go renders the tree, and then
-	// the Proof editor's. firstWriting is the index of each row's first writing in that batch.
+	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
+	// The engine reads every row's writings in one batch: Go's, where Go renders the tree, then
+	// both Proof writers'. firstWriting is the index of each row's first writing in that batch.
 	writings := make([][]treeWriting, len(rows))
 	firstWriting := make([]int, len(rows))
-	markdowns := make([]string, 0, 2*len(rows))
+	markdowns := make([]string, 0, 3*len(rows))
 	for index, row := range rows {
 		if renderErrs[index] == nil {
 			writings[index] = append(writings[index], treeWriting{"Go", renderings[index], row.goWrites, row.goSpread})
 		}
-		writings[index] = append(writings[index], treeWriting{"the Proof editor", live[index], row.proofWrites, row.proofSpread})
+		writings[index] = append(writings[index],
+			treeWriting{"the live Proof editor", live[index], row.proofWrites, row.proofSpread},
+			treeWriting{"the headless Proof engine", headless[index], row.proofWrites, row.proofSpread})
 		firstWriting[index] = len(markdowns)
 		for _, writing := range writings[index] {
 			markdowns = append(markdowns, writing.markdown)
@@ -144,6 +146,9 @@ func (writing treeWriting) check(t *testing.T, reader string, reading, want *Nod
 	if got, wantTree := itemTreeOf(reading), itemTreeOf(want); !reflect.DeepEqual(got, wantTree) {
 		t.Errorf("%s writes the tree as %q, which %s reads back as\n\t%s\nwant\n\t%s", writing.writer, writing.markdown, reader, got, wantTree)
 	}
+	if got, wantMarks := textMarkTypes(reading), textMarkTypes(want); !reflect.DeepEqual(got, wantMarks) {
+		t.Errorf("%s writes the tree as %q, which %s reads back with text marks %v, want %v", writing.writer, writing.markdown, reader, got, wantMarks)
+	}
 	if got, wantLanguages := codeLanguages(reading), codeLanguages(want); !slices.Equal(got, wantLanguages) {
 		t.Errorf("%s writes the tree as %q, which %s reads back with code languages %q, want %q", writing.writer, writing.markdown, reader, got, wantLanguages)
 	}
@@ -161,6 +166,24 @@ func (writing treeWriting) check(t *testing.T, reader string, reading, want *Nod
 	if spread, wantSpread := listSpread(item).Value(), writing.spread == readsSpread; spread != wantSpread {
 		t.Errorf("%s writes the tree as %q, which %s reads back with the item holding a block after a table, a quote or a list spread %v, want %v", writing.writer, writing.markdown, reader, spread, wantSpread)
 	}
+}
+
+// textMarkTypes is each text's mark types in document order. itemTree checks their text and
+// placement; this also detects a writer dropping a space's bold or italic mark.
+func textMarkTypes(node *Node) [][]string {
+	var texts [][]string
+	Walk(node, func(each *Node) bool {
+		if each.Type == "text" {
+			var marks []string
+			for _, mark := range each.Marks {
+				marks = append(marks, mark.Type)
+			}
+			slices.Sort(marks)
+			texts = append(texts, marks)
+		}
+		return true
+	})
+	return texts
 }
 
 // countNodes is the number of nodes of type kind at or under node.
@@ -225,12 +248,12 @@ func itemHoldingBlockAfterContainer(node *Node) *Node {
 // either writer's Markdown. CommonMark has no form for a hard break at the end of a block, and takes
 // the whitespace off a paragraph's end, so each paragraph and each heading loses its trailing hard
 // breaks, and each paragraph then the whitespace at the end of its last text (a line feed typed as
-// text), and that text where nothing is left of it, but for a text of whitespace alone right after
-// a hard break. An empty paragraph is written as nothing, so it reads back only where both readers
-// fill one in: as a list item's first child, where an item opens with another block than a
-// paragraph or with nothing, and as the only block of a container that must hold one. A task item
-// whose first paragraph is empty reads back as a plain item. doc is left as it is: each node above
-// a change is a copy.
+// text), and that text where nothing is left of it, but for a text of U+0020 spaces alone, which
+// the writers keep as character references. An empty paragraph is written as nothing, so it reads
+// back only where both readers fill one in: as a list item's first child, where an item opens with
+// another block than a paragraph or with nothing, and as the only block of a container that must
+// hold one. A task item whose first paragraph is empty reads back as a plain item. doc is left as it
+// is: each node above a change is a copy.
 func asMarkdownHoldsIt(doc *Node) *Node {
 	if len(doc.Children) == 0 {
 		return doc
@@ -248,13 +271,13 @@ func asMarkdownHoldsIt(doc *Node) *Node {
 		}
 	}
 	if doc.Type == "paragraph" {
-		// A text of whitespace alone right after a hard break stands alone on the line the break
-		// opens, which both writers write with that whitespace as character references, so that
-		// the line is not blank: both readers read it back as the break and the whitespace.
+		// A text of spaces alone is written with character references, keeping its spaces and any
+		// mark on them, after a hard break and in a task's first paragraph too. Tabs and line feeds
+		// do not qualify; CommonMark still takes those off the paragraph's end.
 		last := len(children) - 1
-		afterBreak := last >= 1 && children[last-1].Type == "hardbreak" && children[last].Type == "text" &&
-			children[last].Text != "" && strings.TrimRightFunc(children[last].Text, unicode.IsSpace) == ""
-		if last >= 0 && children[last].Type == "text" && !afterBreak {
+		onlySpaces := last >= 0 && children[last].Type == "text" &&
+			children[last].Text != "" && strings.Trim(children[last].Text, " ") == ""
+		if last >= 0 && children[last].Type == "text" && !onlySpaces {
 			trimmed := *children[last]
 			trimmed.Text = strings.TrimRightFunc(trimmed.Text, unicode.IsSpace)
 			if trimmed.Text == "" {
@@ -383,6 +406,31 @@ func breakingThenTyping(word, typed string) treeEdit {
 			return
 		}
 		parent.Children = slices.Insert(parent.Children, at, &Node{Type: "text", Text: typed, Marks: text.Marks})
+	}
+}
+
+// replacingText selects word and types typed over it, with mark where set. The text on either side
+// keeps its marks, as replacing a selection in the editor does.
+func replacingText(word, typed, mark string) treeEdit {
+	return func(t *testing.T, doc *Node) {
+		t.Helper()
+		path := wordPath(t, doc, word)
+		text, parent := path[len(path)-1], path[len(path)-2]
+		start := strings.Index(text.Text, word)
+		var inserted []*Node
+		if start > 0 {
+			inserted = append(inserted, &Node{Type: "text", Text: text.Text[:start], Marks: text.Marks})
+		}
+		replacement := &Node{Type: "text", Text: typed, Marks: text.Marks}
+		if mark != "" {
+			replacement.Marks = []Mark{{Type: mark}}
+		}
+		inserted = append(inserted, replacement)
+		if end := start + len(word); end < len(text.Text) {
+			inserted = append(inserted, &Node{Type: "text", Text: text.Text[end:], Marks: text.Marks})
+		}
+		at := slices.Index(parent.Children, text)
+		parent.Children = slices.Replace(parent.Children, at, at+1, inserted...)
 	}
 }
 
@@ -556,6 +604,15 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		add(writerTreeRow{name: "X deleted (Backspace) from " + task.name}, task.seed, deleting("X"))
 	}
 
+	// Selecting a task's words and typing a space keeps its checkbox and every block under it.
+	for _, task := range []struct{ name, seed string }{
+		{"a task alone", "- [ ] foo\n"},
+		{"a task before a code block", "- [ ] foo\n  ```\n  c\n  ```\n"},
+		{"a task before a sublist", "- [ ] foo\n  - k\n"},
+	} {
+		add(writerTreeRow{name: "foo replaced by a space: " + task.name}, task.seed, replacingText("foo", " ", ""))
+	}
+
 	for _, opening := range []struct{ name, seed string }{
 		{"an item whose empty first paragraph is followed by a table and then a list", "- | a |\n  | - |\n  | b |\n\n  - c\n"},
 		{"an item whose empty first paragraph is followed by a fenced code block and then a list", "- ```\n  x\n  ```\n\n  - c\n"},
@@ -647,15 +704,20 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	add(writerTreeRow{name: "Shift+Enter twice in an empty paragraph between two paragraphs (X deleted first)"}, "A\n\nX\n\nB\n", deleting("X"))
 	add(writerTreeRow{name: "Shift+Enter between Zed and More in one paragraph (the space deleted first; the control)"}, "Zed More\n", deleting(" "), breaking("Zed", 1))
 
-	// A space typed after Shift+Enter at the end of Zed: a hard break that only whitespace follows
-	// in its paragraph, which both writers keep, the whitespace as a character reference.
+	// A space typed after Shift+Enter at the end of Zed: a hard break followed only by U+0020
+	// spaces, which all writers keep as character references, with any bold mark on them.
 	for _, container := range []struct{ name, seed string }{
 		{"a top-level paragraph", "Zed\n"},
 		{"a list item's paragraph", "- Zed\n"},
 		{"a quote's paragraph", "> Zed\n"},
 	} {
 		add(writerTreeRow{name: "Zed, Shift+Enter and a space: " + container.name}, container.seed, breakingThenTyping("Zed", " "))
+		add(writerTreeRow{name: "Zed, Shift+Enter and a bold space: " + container.name},
+			container.seed, breakingThenTyping("Zed", "X"), replacingText("X", " ", "strong"))
 	}
+	add(writerTreeRow{name: "a bold space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strong"))
+	add(writerTreeRow{name: "an italic space after Zed"}, "ZedX\n", replacingText("X", " ", "emphasis"))
+	add(writerTreeRow{name: "a strikethrough space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strike_through"))
 
 	// A paragraph's final run of hard breaks, put in as nodes, as a transaction puts them in and an
 	// imported or a collaborator's document can hold them, since a second Shift+Enter at a
@@ -874,6 +936,15 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"Zed, Shift+Enter and a space: a quote's paragraph":                                                           {"> Zed\\\n> &#32;\n", "> Zed\\\n> &#x20;\n"},
 		"Shift+Enter at the end of Zed: a level-1 heading":                                                            {"# Zed\n", "# Zed\n"},
 		"2 hard breaks as nodes after Zed: a level-2 heading":                                                         {"## Zed\n", "## Zed\n"},
+		"foo replaced by a space: a task alone":                                                                       {"- [ ] &#32;\n", "* [ ] &#x20;\n"},
+		"foo replaced by a space: a task before a code block":                                                         {"- [ ] &#32;\n  ```\n  c\n  ```\n", "* [ ] &#x20;\n  ```\n  c\n  ```\n"},
+		"foo replaced by a space: a task before a sublist":                                                            {"- [ ] &#32;\n  - k\n", "* [ ] &#x20;\n  * k\n"},
+		"Zed, Shift+Enter and a bold space: a top-level paragraph":                                                    {"Zed\\\n**&#32;**\n", "Zed\\\n**&#x20;**\n"},
+		"Zed, Shift+Enter and a bold space: a list item's paragraph":                                                  {"- Zed\\\n  **&#32;**\n", "* Zed\\\n  **&#x20;**\n"},
+		"Zed, Shift+Enter and a bold space: a quote's paragraph":                                                      {"> Zed\\\n> **&#32;**\n", "> Zed\\\n> **&#x20;**\n"},
+		"a bold space between Zed and More":                                                                           {"Ze&#100;**&#32;**&#77;ore\n", "Ze&#x64;**&#x20;**&#x4D;ore\n"},
+		"an italic space after Zed":                                                                                   {"Ze&#100;*&#32;*\n", "Ze&#x64;*&#x20;*\n"},
+		"a strikethrough space between Zed and More":                                                                  {"Ze&#100;~~&#32;~~&#77;ore\n", "Ze&#x64;~~&#x20;~~&#x4D;ore\n"},
 	}
 	for index := range rows {
 		if exact, held := written[rows[index].name]; held {

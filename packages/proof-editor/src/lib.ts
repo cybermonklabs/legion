@@ -90,7 +90,6 @@ import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task
 import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -125,7 +124,7 @@ import {
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
+import { dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
@@ -143,7 +142,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
+import { sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -155,10 +154,10 @@ import {
   setEditorInsertHost,
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
-import { hardBreakHandlers, keepSpacesAfterBreak } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
+import { markdownWriterOptions } from "./markdown-writer-options";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -930,22 +929,8 @@ async function theConstruction(
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
-      ctx.update(remarkStringifyOptionsCtx, (prev) => ({
-        ...prev,
-        handlers: {
-          ...(prev.handlers ?? {}),
-          proofMark: proofMarkHandler,
-          dispatchMark: dispatchMarkHandler,
-          // A hard break keeps its line ending before inline HTML, and after a backslash is two
-          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
-          ...hardBreakHandlers,
-          // Encodes whitespace alone on a hard break's line (./hard-break-before-html.ts).
-          text: keepSpacesAfterBreak(prev.handlers?.text),
-        },
-        // A blank line goes between an item's paragraph holding text and a sublist right after it
-        // that cannot interrupt it (./empty-list-paragraph.ts).
-        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
-      }));
+      // Both Markdown writers take their handlers and joins from ./markdown-writer-options.ts.
+      ctx.update(remarkStringifyOptionsCtx, markdownWriterOptions);
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
     })
     .create();

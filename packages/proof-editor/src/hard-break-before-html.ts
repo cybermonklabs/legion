@@ -61,18 +61,9 @@
  * cannot stand (a table cell, an ATX heading), the default writes a space for the break, and no two
  * spaces replace it.
  *
- * A text of whitespace alone right after a hard break, with no node but hard breaks after it in its
- * parent, stands alone on the line the break opens, since those breaks are written as nothing.
- * Milkdown's `text` handler, which the live editor keeps (`remarkHandlers.text` in @milkdown/core),
- * writes a text that ends in whitespace as it is, so that line is blank: it ends the paragraph, and
- * both readers read the break's backslash as text. `keepSpacesAfterBreak` writes such a text as
- * remark's default `text` handler does, through `state.safe`, which writes the whitespace that
- * touches a line ending as character references (`&#x20;`), as the headless engine, which keeps
- * that default, writes it; every other text keeps the handler it wraps.
  * Writer only: a parse runs no handler.
- * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both, the `heading` handler
- * and a `root` handler that writes as the default does, in their markdown writer's `handlers`, and
- * `./lib` sets `keepSpacesAfterBreak` as its writer's `text` handler.
+ * `./markdown-writer-options` hands both of the Proof editor's writers `hardBreakHandlers`, which
+ * holds both, the `heading` handler and a `root` handler that writes as the default does.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -88,7 +79,6 @@ type Break = Parameters<typeof defaultHandlers.break>[0];
 type Heading = Parameters<typeof defaultHandlers.heading>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
-type Text = Parameters<typeof defaultHandlers.text>[0];
 
 /** CommonMark opens no block on a line indented four columns past its container's content, and
  *  the indented code such a line would be cannot interrupt a paragraph. */
@@ -271,14 +261,10 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
  *  (`htmlOnBreakLines`): none where the writing starts below the tree's root. */
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
-/** The tree each writer state writes, where the writing starts at the tree's root. */
-const writtenRoot = new WeakMap<State, TreeNode>();
-
 /** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
- *  on the line a hard break opens (`breakLineHtml`) and keeps the tree (`writtenRoot`). */
+ *  on the line a hard break opens (`breakLineHtml`). */
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
-  writtenRoot.set(state, node);
   return defaultHandlers.root(node, parent, state, info);
 }
 
@@ -494,72 +480,11 @@ function headingHandler(
 
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
  *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open, and keeps the tree `keepSpacesAfterBreak` reads; the `heading`
- *  handler leaves out a heading's final run of breaks. */
+ *  on the lines hard breaks open; the `heading` handler leaves out a heading's final run of
+ *  breaks. */
 export const hardBreakHandlers = {
   root: rootHandler,
   heading: headingHandler,
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
 };
-
-/** A value of whitespace alone, which Milkdown's `text` handler writes as it is. */
-const WHITESPACE = /^\s+$/;
-
-/** Each text of `root` that holds whitespace alone, stands right after a hard break node and has
- *  no node but hard breaks after it in its parent. */
-function spacesAfterBreaks(root: TreeNode): ReadonlySet<TreeNode> {
-  const found = new Set<TreeNode>();
-  const visit = (node: TreeNode): void => {
-    const children = node.children ?? [];
-    let onlyBreaksAfter = true;
-    for (let index = children.length - 1; index >= 0; index--) {
-      const child = children[index];
-      if (
-        onlyBreaksAfter &&
-        child?.type === "text" &&
-        typeof child.value === "string" &&
-        WHITESPACE.test(child.value) &&
-        children[index - 1]?.type === "break"
-      ) {
-        found.add(child);
-      }
-      onlyBreaksAfter &&= child?.type === "break";
-      if (child !== undefined) visit(child);
-    }
-  };
-  visit(root);
-  return found;
-}
-
-/** The texts `keepSpacesAfterBreak` writes through `state.safe`, by the writer's state
- *  (`spacesAfterBreaks` of `writtenRoot`), found when it is first handed a text of whitespace
- *  alone: none where the writing starts below the tree's root. */
-const spacesAfterBreakTexts = new WeakMap<State, ReadonlySet<TreeNode>>();
-
-/**
- * remark-stringify `text` handler: `previous` (else remark's default), but for a text of
- * whitespace alone that stands right after a hard break, with no node but hard breaks after it in
- * its parent, which remark's default `text` handler writes, through `state.safe`, as the headless
- * engine writes it: `&#x20;` for a space that touches a line ending, so the line the break opens
- * is not blank. Such a text is looked up in the tree the writer state writes (`writtenRoot`), not
- * in the parent the handler is handed: `lineBefore` writes a paragraph's children before inline
- * HTML again under a parent of those alone, where a text right before the HTML stands last.
- * `./lib` passes it the `text` handler of Milkdown's writer options, which writes a text that ends
- * in whitespace as it is.
- */
-export function keepSpacesAfterBreak(previous: Handle | undefined): Handle {
-  const text = previous ?? defaultHandlers.text;
-  return (node: Text, parent: Parent | undefined, state: State, info: Info): string => {
-    if (!WHITESPACE.test(node.value)) return text(node, parent, state, info);
-    let found = spacesAfterBreakTexts.get(state);
-    if (found === undefined) {
-      const root = writtenRoot.get(state);
-      found = root === undefined ? new Set() : spacesAfterBreaks(root);
-      spacesAfterBreakTexts.set(state, found);
-    }
-    return found.has(node)
-      ? defaultHandlers.text(node, parent, state, info)
-      : text(node, parent, state, info);
-  };
-}

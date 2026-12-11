@@ -937,6 +937,39 @@ for (const [state, seed, make, written, spread] of [
     spread: { holds: (block) => block.type.name === "table", value: spread },
   });
 
+// A heading's final breaks must not make the default join spread a tight item: the heading
+// handler omits them and writes ATX, so it opens right after the paragraph. A spread item keeps
+// its blank line.
+for (const level of [1, 2]) {
+  for (const spread of [false, true]) {
+    test(`a paragraph then a level-${level} heading ending in two breaks keeps its item ${spread ? "spread" : "tight"}`, async () => {
+      const engine = await createHeadlessProof();
+      const written = `* P\n${spread ? "\n" : ""}  ${"#".repeat(level)} Zed\n`;
+      const read = engine.parseMarkdown(written);
+      const hardbreak = engine.schema.nodes.hardbreak;
+      const doc = new Transform(read).insert(wordAt(read, "Zed") + 3, [
+        hardbreak.create({ isInline: false }),
+        hardbreak.create({ isInline: false }),
+      ]).doc;
+      const check = (markdown: string) => {
+        expect(markdown).toBe(written);
+        const reopened = engine.parseMarkdown(markdown);
+        expect(shape(reopened)).toEqual(shape(read));
+        expect(reopened.firstChild?.firstChild?.attrs.spread).toBe(spread);
+      };
+      check(engine.serializeMarkdown(doc));
+      await withMarksEditor(
+        "",
+        ({ handle }) => {
+          handle.setDocumentJSON(doc.toJSON());
+          check(handle.getMarkdown());
+        },
+        { proofMarks: false }
+      );
+    });
+  }
+}
+
 // The join rule reads a heading as its handler writes it: an empty heading has no children in
 // Milkdown's mdast, and a final run of hard breaks is written as nothing, leaving an ATX heading.
 // Neither needs a blank line after a table or a quote in a tight item.

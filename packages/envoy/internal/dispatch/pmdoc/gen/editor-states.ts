@@ -6,8 +6,8 @@
 // trailing line feed, a paragraph's or a heading's trailing hard break, an item's empty first
 // paragraph before another block, a task's among them, and the spread an edit leaves on a list.
 // Each group below makes one of the shapes whose writing compare-writers.ts lets the head change,
-// a hard break that only whitespace follows among them, in the places that decide how it is
-// written: a quote, a list's first line, the line right after a table, a heading's level.
+// a text of spaces alone and the marks on it among them, in the places that decide how it is
+// written: a task, a quote, a list's first line, the line right after a table, a heading's level.
 //
 // compare-writers.ts reads each seed with the head's headless engine into a Y.Doc, opens the
 // head's live editor over it, makes the edit with `makeEdit` and takes the editor's document JSON
@@ -23,7 +23,7 @@ type ProseNode = View["state"]["doc"];
  * another copy reads as no caret.
  */
 export type TextSelectionClass = {
-  create(doc: ProseNode, anchor: number): View["state"]["selection"];
+  create(doc: ProseNode, anchor: number, head?: number): View["state"]["selection"];
 };
 
 /** One edit, made in the live editor over a seed. A word is found where it first stands. */
@@ -39,8 +39,15 @@ export type Edit =
       readonly text: string;
       readonly lineBreak: boolean;
     }
-  /** `text` typed right after `word`. */
-  | { readonly kind: "type-after"; readonly word: string; readonly text: string }
+  /** `text` typed right after `word`, with `mark` turned on where set. */
+  | {
+      readonly kind: "type-after";
+      readonly word: string;
+      readonly text: string;
+      readonly mark?: "strong" | "emphasis" | "strike_through";
+    }
+  /** Select `word` and type `text` over it. */
+  | { readonly kind: "replace"; readonly word: string; readonly text: string }
   /** Shift+Enter `breaks` times right after `word`, or where it stood where `empty` deletes it
    *  first; `deleteAfter` characters after the caret deleted first. */
   | {
@@ -50,8 +57,13 @@ export type Edit =
       readonly deleteAfter: number;
       readonly empty: boolean;
     }
-  /** Shift+Enter right after `word`, then `text` typed after the break. */
-  | { readonly kind: "break-then-type"; readonly word: string; readonly text: string }
+  /** Shift+Enter right after `word`, then `text` typed after the break, under `mark` where set. */
+  | {
+      readonly kind: "break-then-type";
+      readonly word: string;
+      readonly text: string;
+      readonly mark?: "strong" | "emphasis" | "strike_through";
+    }
   /** `breaks` hard break nodes put in by a transaction right after `word`, or where it stood where
    *  `empty` deletes it first. */
   | {
@@ -178,6 +190,14 @@ for (const [name, seed] of [
 ] as const)
   add(`X deleted (Backspace) from ${name}`, seed, deleted(["X"]));
 
+// Selecting a task's words and typing a space keeps its box and every block under it.
+for (const [name, seed] of [
+  ["a task alone", "- [ ] foo\n"],
+  ["a task before a code block", "- [ ] foo\n  ```\n  c\n  ```\n"],
+  ["a task before a sublist", "- [ ] foo\n  - k\n"],
+] as const)
+  add(`foo replaced by a space: ${name}`, seed, { kind: "replace", word: "foo", text: " " });
+
 // An item whose empty first paragraph a table or a code block follows, and then a list, as read
 // (spread) and made tight, at the top level and in a quote.
 for (const [name, seed] of [
@@ -299,18 +319,43 @@ add(
   breaks("Zed", 1, 1)
 );
 
-// Shift+Enter at the end of Zed and then a space typed: a hard break that only whitespace follows
-// in its paragraph, in a top-level paragraph, a list item and a quote.
+// Shift+Enter at the end of Zed and then a space typed, plain or bold: a hard break followed only
+// by U+0020 spaces, in a top-level paragraph, a list item and a quote.
 for (const [container, seed] of [
   ["a top-level paragraph", "Zed\n"],
   ["a list item's paragraph", "- Zed\n"],
   ["a quote's paragraph", "> Zed\n"],
-] as const)
+] as const) {
   add(`Zed, Shift+Enter and a space: ${container}`, seed, {
     kind: "break-then-type",
     word: "Zed",
     text: " ",
   });
+  add(`Zed, Shift+Enter and a bold space: ${container}`, seed, {
+    kind: "break-then-type",
+    word: "Zed",
+    text: " ",
+    mark: "strong",
+  });
+}
+add("a bold space between Zed and More", "ZedMore\n", {
+  kind: "type-after",
+  word: "Zed",
+  text: " ",
+  mark: "strong",
+});
+add("an italic space after Zed", "Zed\n", {
+  kind: "type-after",
+  word: "Zed",
+  text: " ",
+  mark: "emphasis",
+});
+add("a strikethrough space between Zed and More", "ZedMore\n", {
+  kind: "type-after",
+  word: "Zed",
+  text: " ",
+  mark: "strike_through",
+});
 
 // A paragraph's final run of hard breaks, put in as nodes: one to three breaks after Zed, or in a
 // paragraph of breaks alone, at the top level and in each container; and alone in an item's first
@@ -544,8 +589,18 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       if (edit.lineBreak) press(view, "Enter", { keyCode: 13, shiftKey: true });
       return;
     }
+    case "replace": {
+      const at = wordPosition(view.state.doc, edit.word);
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, at, at + edit.word.length))
+      );
+      typeText(view, edit.text);
+      return;
+    }
     case "type-after":
       placeCaret(wordPosition(view.state.doc, edit.word) + edit.word.length);
+      if (edit.mark)
+        view.dispatch(view.state.tr.addStoredMark(view.state.schema.marks[edit.mark].create()));
       typeText(view, edit.text);
       return;
     case "breaks-after": {
@@ -563,6 +618,8 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       placeCaret(wordPosition(view.state.doc, edit.word) + edit.word.length);
       view.dom.focus();
       press(view, "Enter", { keyCode: 13, shiftKey: true });
+      if (edit.mark)
+        view.dispatch(view.state.tr.addStoredMark(view.state.schema.marks[edit.mark].create()));
       typeText(view, edit.text);
       return;
     case "insert-breaks": {

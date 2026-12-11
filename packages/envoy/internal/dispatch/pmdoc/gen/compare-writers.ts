@@ -24,28 +24,28 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how five shapes are written, and nothing else:
+// How it classifies. The head may change how six shapes are written, and nothing else:
 //   empty-first-paragraph    a list item whose first child is an empty paragraph and that holds
 //                            another block after it;
 //   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
 //                            text ends in a line feed followed only by whitespace;
-//   end-break                a paragraph or a heading whose last inline nodes are one or more hard
-//                            breaks, or a hard break and a text of whitespace alone;
+//   end-break                a paragraph's or a heading's final run of hard breaks;
+//   space-only-text          a text of U+0020 spaces alone, under any mark too, anywhere;
 //   block-after-empty-item   a list item that holds a list whose last item holds only an empty
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
 //                            ends in, as Go's blockEndsInParagraph), followed by another block.
-// A document's neutralized copy has the shapes taken out everywhere in it, in four passes: first
-// each end break's hard breaks, with the text of whitespace alone a textblock's last break stands
-// before, and each quote line's whitespace, line feed included (its text dropped where nothing is
-// left); then each empty first paragraph given the word `neutral`, a task's among them; then each
-// empty item that ends a list before another block of its item given that word too; then each
-// item that holds a block after a container made spread, and its list, so that every writer writes
-// a blank line between its blocks at base and head alike. A document holds the shapes the passes
-// find, each in the tree the passes before it left: a first paragraph of hard breaks alone is an
-// empty first paragraph once they are taken off, and a list whose empty last item holds the word
-// ends in a paragraph holding something, so the block after it is a block after a container. A
+// A document's neutralized copy has the shapes taken out everywhere in it: each space-only text
+// is replaced by the word `neutral`, keeping its marks; then each final run of hard breaks and
+// each quote line's whitespace, line feed included, is taken off (its text dropped where nothing
+// is left); then each empty first paragraph is given `neutral`, a task's among them; then each
+// empty item that ends a list before another block is given that word too; then each item that
+// holds a block after a container is made spread, and its list, so every writer writes a blank
+// line between its blocks at base and head alike. A document holds the shapes these passes find
+// in the tree the earlier passes left: a first paragraph of hard breaks alone becomes an empty
+// first paragraph, and a list whose empty last item is given words ends in a paragraph holding
+// something, so the block after it is a block after a container. A
 // block whose writing differs between base and head is, for each writer:
 //   <shapes>  when it holds one or more shapes and its neutralized copy is written alike at base
 //             and head: the names of the shapes it holds, joined with "+" in the order above;
@@ -106,6 +106,7 @@ const shapes = [
   "empty-first-paragraph",
   "quote-line",
   "end-break",
+  "space-only-text",
   "block-after-empty-item",
   "block-after-a-container",
 ] as const;
@@ -343,7 +344,6 @@ function endsInEmptyItem(block: DocumentJSON): boolean {
 }
 
 const trailingLineFeed = /\n\s*$/u;
-const whitespaceAlone = /^\s+$/u;
 
 /**
  * `doc` with every shape taken out, and the shapes it holds, in their order. The head may change
@@ -352,11 +352,15 @@ const whitespaceAlone = /^\s+$/u;
  */
 function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
-  // End breaks and quote lines, in one pass: taking any of them off a textblock's end can leave
-  // another there. A paragraph's or a heading's last hard breaks are an end break, and so are its
-  // last hard break and a text of whitespace alone after it, which are taken off together: the
-  // head's live editor writes that text as character references.
-  let neutral = rewriteTree(doc, (node, quoted) => {
+  // Space-only text is a shape in its own right, not an end break: tabs and line feeds do not
+  // qualify, and a break followed by a space remains inside its textblock when neutralized.
+  let neutral = rewriteTree(doc, (node) => {
+    if (node.type !== "text" || !/^ +$/.test(node.text ?? "")) return node;
+    held.add("space-only-text");
+    return { ...node, text: "neutral" };
+  });
+  // End breaks and quote lines can expose another final break or quote line.
+  neutral = rewriteTree(neutral, (node, quoted) => {
     const textblock = node.type === "paragraph" || node.type === "heading";
     const original = node.content ?? [];
     let content = original;
@@ -374,14 +378,6 @@ function neutralized(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } 
         held.add("quote-line");
         const text = (last.text ?? "").replace(trailingLineFeed, "");
         content = text === "" ? content.slice(0, -1) : [...content.slice(0, -1), { ...last, text }];
-      } else if (
-        textblock &&
-        last?.type === "text" &&
-        whitespaceAlone.test(last.text ?? "") &&
-        content.at(-2)?.type === "hardbreak"
-      ) {
-        held.add("end-break");
-        content = content.slice(0, -2);
       } else break;
     }
     return content === original ? node : withContent(node, content);
