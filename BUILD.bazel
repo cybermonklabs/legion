@@ -2,8 +2,8 @@ load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
-# `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
-# run, and `bazel run //:gazelle` writes it.
+# //:gazelle_diff through //:lint_checks: a Go change whose BUILD.bazel change is missing fails
+# the test, and `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
 # rule is //bazel/go:defs.bzl's, which declares the package's all_files and context_files, and its
@@ -1320,4 +1320,37 @@ exports_files(
         "//tools/models/cmd/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# keep
+test_suite(
+    name = "lint_checks",
+    tests = [
+        "//:bun_lockfile_check",
+        "//:gazelle_diff",
+        "//.github/scripts:check_action_pins",
+        "//.github/scripts:check_azure_cli_lock",
+        "//.github/scripts:check_bun_version",
+        "//.github/scripts:check_bun_workspace_manifests",
+        "//.github/scripts:check_ci_images_tree",
+        "//.github/scripts:check_ci_tools",
+        "//.github/scripts:check_daemon_api_contract",
+        "//.github/scripts:check_fireevent_reasons",
+        "//.github/scripts:check_gh_version",
+        "//.github/scripts:check_gitleaks_version",
+        "//.github/scripts:check_image_build_inputs",
+        "//.github/scripts:check_kept_for_one_release",
+        "//.github/scripts:check_playwright_version",
+        "//.github/scripts:check_plugin_names",
+        "//.github/scripts:check_readers_place",
+        "//.github/scripts:check_release_credentials",
+        "//.github/scripts:check_zod_version",
+        "//.github/scripts:ci_citations",
+        "//.github/scripts:release_push_fold_orphans",
+        "//packages/dispatch:census_names",
+        "//packages/dispatch:check_editor_imports",
+        "//scripts/e2e/lib:bun_test_nats_image",
+        "//scripts/e2e/lib:bun_test_worker_tar",
+    ],
+    visibility = ["//visibility:public"],
 )
