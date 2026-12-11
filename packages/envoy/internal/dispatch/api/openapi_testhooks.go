@@ -77,6 +77,20 @@ func openAPIHookDocumentRoutes(hooksOff, hooksOn []apiRoute) []apiRoute {
 	})
 }
 
+// servedOpenAPIRoutes are the mounted /api/v2 routes the served document describes (GET
+// /api/v2/openapi): routes less every test hook, each route a server with the hooks off does not
+// mount. So dispatchd-test serves the public document, which lists no hook, as the production
+// build does; the hooks are in the test hooks' own document alone.
+func servedOpenAPIRoutes(routes []apiRoute) []apiRoute {
+	public := map[string]bool{}
+	for _, route := range (&server{}).routes() {
+		public[route.Method+" "+route.Pattern] = true
+	}
+	return slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool {
+		return !public[route.Method+" "+route.Pattern]
+	})
+}
+
 // markTestHook marks a hook's operation x-test-hook, so a reader of the hooks' document, or of a
 // client rendered from it, can tell each of its operations for a hook.
 func markTestHook(operation *openapi31.Operation) {

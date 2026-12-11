@@ -380,7 +380,7 @@ func TestABurstOfRefusedKeystrokesClosesItsRoomOnce(t *testing.T) {
 // alice. The close writes that row after it has closed the room and outside the room's close
 // gate, since the write takes the document's advisory lock (closeRefusedAppendRoom,
 // persistClosedLastActor), so the read below waits for the close's own goroutine to have
-// finished rather than for the room to have gone (evictWG, waitForRefusedAppendClose). The
+// finished rather than for the room to have gone (evictions, waitForRefusedAppendClose). The
 // service's settlements are held from the close on (holdSettlementsOnceArmed): alice's socket
 // leaving the closed room runs one at once (settleLastPeer), which settles the closed issue's
 // document, as it should, and can take the row before the read below gets to it.
@@ -496,7 +496,7 @@ func TestTheAppendGatesCloseMovesTheRecordsLatestEditSourceToThePendingSettlemen
 // whose room is closing, is forgotten rather than kept (unusedLocked) - the write would then be
 // refused by the record's absence, and the readings below would hold whatever the guard compares.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The row must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The row must
 // still name bob: the write reads the room's record under the document's advisory lock and
 // commits nothing unless that record still reads closed at the credit sequence the source was
 // read at, which bob's keystroke moved past, and unless the row still reads as it did, where it
@@ -630,7 +630,7 @@ func TestACloseForARefusedAppendLeavesThePendingSettlementRowTheRoomThatLoadedIn
 // follows snapshots no source, writes nothing, and leaves the record reading closed at the
 // sequence the first close read it at (setRoomIssueOpen, INFRA-1470).
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The document must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The document must
 // owe no settlement at all: a row put back here owes one for an edit task B's version has already
 // credited alice with, and names as the document's latest editor a person who has not edited it
 // since. The record keeps her and keeps reading closed, as a refused write leaves both, since
@@ -733,7 +733,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowASettlementTookWhile
 // at the credit sequence alice's refused keystroke left it at, and the write meets a document
 // with no row, as its snapshot did, with carol's edit landed and versioned in between.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The document must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The document must
 // owe no settlement: a row put back here names alice on a document carol edited last and task B's
 // settlement has already versioned.
 //
@@ -844,7 +844,7 @@ func TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotRead
 // alice was read at, and the row, which no append has written since the close read it, still
 // names bob.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The row must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The row must
 // still name bob. Nothing about the row refuses this write - it carries the age and the name the
 // close read, which the stored head standing still says - so the record is what refuses it, and
 // at the credit sequence alone, since the flag reads closed as the close left it. A guard asking
@@ -995,7 +995,7 @@ func clearPendingSettlementRow(t *testing.T, service *Service, artifactID string
 // left it at: the record half of the write's guard passes, and the row's facts are what refuse
 // it.
 //
-// The close is then let go and waited for (evictWG, waitForRefusedAppendClose). The row must
+// The close is then let go and waited for (evictions, waitForRefusedAppendClose). The row must
 // still name carol: the close read a row naming alice and the write re-reads carol's, which
 // carries an age no reading before it holds (updateOwedStatement). A write made the other way
 // puts alice there, owing a settlement for an edit task B's version has already credited her

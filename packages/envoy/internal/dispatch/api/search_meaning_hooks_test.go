@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -111,7 +111,7 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 		if raw.Code != http.StatusOK {
 			t.Fatalf("search request %d: status=%d body=%s", i, raw.Code, raw.Body.String())
 		}
-		response := decodeBody[model.SearchResponse](t, raw)
+		response := decodeBody[displaymodel.SearchResponse](t, raw)
 		if response.Degraded != "" {
 			t.Errorf("search request %d: Degraded = %q, want empty - a live query must stay non-degraded while only background document traffic is throttled", i, response.Degraded)
 		}

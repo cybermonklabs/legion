@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // personNodesRoute is the one route the node and tuple store adds to the table: a person's own
@@ -53,7 +54,7 @@ var traversalWords = []string{
 // in, relative to the repository root, one per version: the module every consumer of /api/v1
 // imports, and the one a client of /api/v2 imports. contractsModuleTestHooks is the module the
 // end-to-end client's test hooks are typed from. Each re-exports the module generated from its
-// document, which every `bun install` renders and git does not hold
+// document, rendered by local postinstall or explicit CI generation and not held in git
 // (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
 const (
 	contractsModule          = "packages/contracts/src/dispatch-api.ts"
@@ -376,10 +377,11 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // table into it, so a committed document that differs from a fresh render is a table whose shapes
 // nobody published; this test holds that link, and every route below to a path and a method of
 // its document. The document's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`, `dispatch-api-test-hooks.generated.ts`) is rendered from it by
-// every `bun install` and committed nowhere, so it cannot be left stale beside a table that moved,
-// and packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
-// every schema of each document, field for field. And the document's module re-exports its
+// `dispatch-api-v2.generated.ts`, `dispatch-api-test-hooks.generated.ts`) is rendered from it
+// explicitly in CI and by a developer's root postinstall, and committed nowhere, so it cannot be
+// left stale beside a table that moved, and packages/contracts/scripts/gen-api.test.ts holds the
+// generator to declaring every path and every schema of each document, field for field. And the
+// document's module re-exports its
 // generated module whole, which this test holds, so what a consumer imports is what the table
 // answers.
 func declaredShapesUnchanged(t *testing.T) {
@@ -1598,7 +1600,7 @@ func readsUnchanged(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "An unchanged read", readsUnchangedSpec)
 	// A field whose value is empty is one an answer may leave out, so the comment gives each of

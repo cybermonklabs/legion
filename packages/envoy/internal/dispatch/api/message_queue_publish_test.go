@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -154,7 +155,7 @@ func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listen
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, func() []listenerSendBody {
 		mu.Lock()
 		defer mu.Unlock()
@@ -267,7 +268,7 @@ func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 			live := false
 			sent := []map[string]any{}
 			listener := sessionListener(t, &live, &sent)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			return listener
 		}},
 		{name: "the send finds no record", listener: func(t *testing.T) *httptest.Server {

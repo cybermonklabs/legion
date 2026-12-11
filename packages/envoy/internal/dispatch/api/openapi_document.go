@@ -72,11 +72,33 @@ func joinOpenAPIFailures(failures []string) string {
 // (openAPIRoutes): a public document describes the API a deployment serves, which holds none. The
 // /api/v2 document lists every code apicode declares (All) under components.x-refusal-codes.
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
+	return openAPIDocumentFor(version, openAPIRoutes(version))
+}
+
+// renderV2OpenAPIDocument is the /api/v2 document of routes, the /api/v2 routes one server mounts
+// (servedOpenAPIRoutes leaves a test hook out of them), written by the emitter RenderOpenAPI
+// uses. It fails on the emitter's own failures. The checks over both documents of the tables
+// (openAPIDocuments) stay with RenderOpenAPI: they hold the tables, not one server's mounts.
+func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
+	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
+	if err != nil {
+		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
+	}
+	if len(emitter.failures) > 0 {
+		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", joinOpenAPIFailures(emitter.failures))
+	}
+	return encodeOpenAPISpec(apiV2, spec)
+}
+
+// openAPIDocumentFor builds the public document of version from routes: the table for a committed
+// file or a server's mounts for the served one. The /api/v2 document lists every code apicode
+// declares (All) under components.x-refusal-codes.
+func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	if version == apiV2 {
 		codes = apicode.All()
 	}
-	return emitOpenAPIDocument(version, openAPIRoutes(version), openAPIInfo(version), codes, nil)
+	return emitOpenAPIDocument(version, routes, openAPIInfo(version), codes, nil)
 }
 
 // openAPIInfo is what the public document of version says of itself: its title, its version and

@@ -173,9 +173,9 @@ packages/*/dist/
 # ignored path is packed all the same.
 packages/claude-envoy/legion/
 # The Dispatch API's TypeScript types, one module per public API version and one
-# for test hooks. Root postinstall assembles the JSON documents from committed
-# per-path/component entries and renders these modules. Only type checks read
-# them; Bun erases their type-only exports.
+# for test hooks. The developer root postinstall assembles the documents from committed
+# per-path/component entries and renders these modules; CI's --ignore-scripts installs use
+# explicit producers. Only type checks read the modules; Bun erases their type-only exports.
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
 packages/contracts/src/dispatch-api-test-hooks.generated.ts

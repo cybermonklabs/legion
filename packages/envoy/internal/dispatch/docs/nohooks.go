@@ -35,3 +35,7 @@ func (*testHooks) nameSettlement(context.Context, pgx.Tx) error { return nil }
 // countDocumentRender does nothing: the production build records no rendering. The testhooks
 // build's twin records each on the record a test installed.
 func countDocumentRender(string) {}
+
+// countBlockReadBack does nothing: the production build counts no read-back of a block. The
+// testhooks build's twin counts each on the count a test installed.
+func countBlockReadBack() {}

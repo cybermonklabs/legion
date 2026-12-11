@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate is the
@@ -30,7 +31,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 	if err != nil {
 		t.Fatalf("stage a typed block this build reads and may not create: %v", err)
 	}
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 	handler, database, broken := newBrokenTestServer(t)
 	issue := createArtifactIssue(t, handler)
 	const kept = "before\n\n:::staged{#staged-1}\nBody.\n:::\n"

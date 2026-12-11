@@ -149,7 +149,7 @@ jobs:
         timeout-minutes: 30
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|TestWithNoSourceTheRefusalNamesEverySource)$' --count-table
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r scripts/database-skips.sh --timeout 20m --skip '^(TestABatchCutOffInFlightKeepsItsOrder|TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestADeletedBucketFailsAWriteWithinTheBudget|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestAStalledListingFailsWithinTheReadTimeout|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStandbyTakesAFreeHoldWithNoNotification|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAWriteIsEmbeddedOnItsNotification|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestEverySecretFormNamesTheSourceItUses|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail|TestIdentity|TestNoSecretFormAsksTheBrokerForACredential|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds|TestOnlyOneOutboxPublishesAtATime|TestReserveTokensSharesItsBudgetAcrossConnections|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSamplerHeapReadDelaysNoSample|TestScanPassReturnsWhenThePendingRowsFallDue|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore|TestSyncDeadlineIsRecordedOnTheRow|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds|TestTheListenerReplacesAHalfOpenConnection|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|TestTheWebFixtureFindsItsFilesFromAnyDirectory|TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|TestWithNoSourceTheRefusalNamesEverySource)$' --count-table
         working-directory: packages/envoy
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
@@ -207,10 +207,11 @@ jobs:
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
     # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows,
-    # and one for all six production-build packages, whose Bazel bound of 20 minutes also holds
-    # their untagged compile, which runs inside that step_test. Allow 190 minutes for the tests,
-    # eight for setup, reports and the CPU record, and the round-trip probe's 7 (5+2), so 205.
-    timeout-minutes: 205
+    # the real-hub topology test, and one for all six production-build packages, whose Bazel
+    # bound of 20 minutes also holds their untagged compile, which runs inside that step_test.
+    # Allow 200 minutes for the tests, eight for setup, reports and the CPU record, and the
+    # round-trip probe's 7 (5+2), so 215.
+    timeout-minutes: 215
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -229,7 +230,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 205 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 215 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go/alone
@@ -251,6 +252,7 @@ jobs:
         //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
         //packages/envoy/internal/dispatch/api:api_alone_test
         //packages/envoy/internal/dispatch/docs:docs_alone_test
+        //packages/envoy/internal/topology/realhub:realhub_test
       # One target runs all 15 names, so a reached subset cannot make the pass check partial.
       BAZEL_UNIT_2: envoy-go/production
       BAZEL_TARGETS_2: //packages/envoy:production_tests
@@ -312,7 +314,7 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
-      # Runs the 17 timing-sensitive and xid-window alone targets sequentially (each tagged
+      # Runs the 18 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
@@ -341,7 +343,7 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['production'] != null
         run: |
           log="$RUNNER_TEMP/bazel-test/envoy-go-production-1/testlogs/packages/envoy/production_tests/test.log"
-          jq -Rrn --arg names 'TestTheProductionBuildRefusesEachTestSetting TestTheProductionBuildServesNoHook TestAMisnamedAbsentRowLogsInTheProductionBuild TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured TestTheTestModelHeaderIsRefusedWithoutTheTestHooks TestTheProductionTableMountsNoHook TestThePublicDocumentsHoldNoTestHook TestARolledBackWriteIsNoAuthorOfTheNextVersion TestFailedLiveWritesReloadTheDurableDocument TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened TestTheProductionBuildRefusesToCreateAStagedElement TestTheCountsLoopRecountsAtLeastEveryElevenMinutes TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence TestPutClearingGapDecidesFromEachPassRecord' '
+          jq -Rrn --arg names 'TestTheProductionBuildRefusesEachTestSetting TestTheProductionBuildServesNoHook TestAMisnamedAbsentRowLogsInTheProductionBuild TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured TestTheTestModelHeaderIsRefusedWithoutTheTestHooks TestTheProductionTableMountsNoHook TestThePublicDocumentsHoldNoTestHook TestARolledBackWriteIsNoAuthorOfTheNextVersion TestFailedLiveWritesReloadTheDurableDocument TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened TestTheProductionBuildRefusesToCreateAStagedElement TestTheCountsLoopRecountsAtLeastEveryElevenMinutes TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence TestPutClearingGapDecidesFromEachPassRecord' '
             [inputs | fromjson? | select(.Action == "pass") | .Test // empty] as $passed
             | [$names | splits(" ") | select(IN($passed[]) | not)]
             | if length == 0 then "each of the \([$names | splits(" ")] | length) tests of the production build reported a pass of its own"

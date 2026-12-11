@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// conversationSession is the Envoy session the conversation-owned artifact belongs to.
-const conversationSession = "session-0123456789abcdef"
-
 // A Dispatch from before migration 0071 reads the rows it stores: an artifact an agent's conversation
 // owns has issue_key and project_key both null and ref_key agent/<session id>/<slug>, and every read
 // of artifacts.project_key answers an empty project for it rather than failing the scan (the fix
@@ -135,7 +132,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 				t.Errorf("search over a comment on the conversation's file panicked: %v", recovered)
 			}
 		}()
-		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10}, searchStatementBound)
+		found, err := s.runKeywordSearch(ctx, searchParameters{text: "zebraquill", limit: 10, viewer: everyProjectViewer}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

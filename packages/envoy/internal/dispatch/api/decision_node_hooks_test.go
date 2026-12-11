@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // c-decision-node. A decision is a node of kind block and of the supertag decision, which the
@@ -325,7 +326,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	uploadAs(t, handler, issue.Key, "browser.md", "Before.\n", "alice")
 	browser := readDecisionDocument(t, database, issue.Key, "browser-md")
 	peer := connectBrowserPeer(t, documents, browser.id)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, decisionNode("b1", "The browser decides.", pmdoc.BlockValues{
 			"decided_by": "bob", "kept_by": "mallory", "kept_text_sum": "forged",

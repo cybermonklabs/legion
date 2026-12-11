@@ -820,8 +820,8 @@ func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login stri
 // (closeRefusedAppendRoom, roomServer.closeOwned). Closing by name instead takes bob's room, and
 // his socket with it.
 //
-// The close is waited for rather than slept past: the service counts that goroutine in evictWG,
-// the group its Shutdown joins, so the group draining is the close having run
+// The close is waited for rather than slept past: the service counts that goroutine in evictions,
+// the counter its Shutdown joins, so the counter draining is the close having run
 // (waitForRefusedAppendClose).
 func TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone(t *testing.T) {
 	t.Parallel()
@@ -899,14 +899,14 @@ func awaitRefusedAppendCloseParked(t *testing.T, parked <-chan struct{}) {
 }
 
 // waitForRefusedAppendClose waits for the close the append gate's refusal started to have run.
-// The service registers that goroutine with evictWG, the group its Shutdown joins
-// (refuseClosedIssueAppend), so the group draining is the close having returned - the one it
+// The service counts that goroutine in evictions, the counter its Shutdown joins
+// (refuseClosedIssueAppend), so the counter draining is the close having returned - the one it
 // left alone as much as the one it closed.
 func waitForRefusedAppendClose(t *testing.T, service *Service) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
-		service.evictWG.Wait()
+		service.evictions.Wait()
 		close(done)
 	}()
 	select {
@@ -958,7 +958,7 @@ func requireRoomAnswers(t *testing.T, peer *docstest.Peer, what string) {
 // (instanceOf, GetDoc) with a writable browser in it, since his connect reads the issue open.
 // That room is one that must go on taking writes.
 //
-// The parked close is then let go and waited for (evictWG, waitForRefusedAppendClose), and
+// The parked close is then let go and waited for (evictions, waitForRefusedAppendClose), and
 // three readings say it left bob's room alone. The room is still resident and still holds bob's
 // instance: a close that took the room instead fails these, and the ownership check under the
 // gate is what keeps it from taking it. Its record reads the issue open (requireRecordOpen):

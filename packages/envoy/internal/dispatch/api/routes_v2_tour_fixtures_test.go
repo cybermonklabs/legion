@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // interruptTestSession is the session the stop route's rows and the route tour ask to stop a
@@ -293,7 +294,7 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 			forward.ServeHTTP(w, r)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL
 }
 
@@ -355,7 +356,7 @@ func newTourSecretsBroker(t *testing.T) *tourSecretsBroker {
 		w.WriteHeader(answer.Status)
 		_, _ = io.WriteString(w, answer.Body)
 	}))
-	t.Cleanup(broker.server.Close)
+	testcleanup.Add(t, broker.server.Close)
 	return broker
 }
 

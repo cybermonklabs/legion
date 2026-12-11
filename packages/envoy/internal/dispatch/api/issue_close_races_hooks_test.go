@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,10 +47,10 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 				<-release
 			}
 		})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		// Registered after the shutdown, so it runs before it: a test that fails while the
 		// settlement is held still lets it finish.
-		t.Cleanup(releaseSettlement)
+		testcleanup.Add(t, releaseSettlement)
 		return documents
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A decision settling as it closes", "Context\n")
@@ -155,7 +156,7 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 				(*cancelClose.Load())()
 			}
 		})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		return documents
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A close its client hangs up on", "Context\n")

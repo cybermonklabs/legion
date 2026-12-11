@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -103,5 +104,43 @@ func TestAMisnamedAbsentRowLogsInTheProductionBuild(t *testing.T) {
 	if attributes["route"] != route || !strings.Contains(attributes["problem"], "/title") {
 		t.Errorf("the record names route %q and problem %q, want %q and a problem naming /title",
 			attributes["route"], attributes["problem"], route)
+	}
+}
+
+// TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
+// reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
+func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
+	t.Parallel()
+
+	const (
+		route    = "GET /api/v1/issues/{key}"
+		present  = "the route as it stands now"
+		internal = `{"code":"INTERNAL","error":"internal server error"}` + "\n"
+	)
+	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil)
+	func() {
+		defer func() {
+			if panicked := recover(); panicked != nil {
+				t.Fatalf("server mode panicked: %v", panicked)
+			}
+		}()
+		serveAtCut(response, request, route, cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			leaveOut(r.Context(), "/route_status", "/title")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"the present answer"`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"route_status":"` + present + `","title":"Name the cut"}`))
+		})
+	}()
+	body := response.Body.String()
+	if response.Code != http.StatusInternalServerError || body != internal {
+		t.Errorf("the answer is %d %q, want 500 %q with none of the handler's body", response.Code, body, internal)
+	}
+	for _, header := range []string{contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader, "ETag"} {
+		if value := response.Header().Get(header); value != "" {
+			t.Errorf("the 500 carries %s %q, which describes the refused answer", header, value)
+		}
 	}
 }

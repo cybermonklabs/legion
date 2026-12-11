@@ -33,3 +33,11 @@ func (*Client) afterPublishTransportForTest(string, bool) {}
 // of the deployed stream's subjects. The testhooks build's twin runs the client's
 // beforeSubjectsKept hook, which only a test sets.
 func (*Client) beforeSubjectsKeptForTest() {}
+
+// beforeStoredSendForTest does nothing: the production build runs no stored-send hook.
+// The testhooks build's twin runs the client's beforeStoredSend hook.
+func (*Client) beforeStoredSendForTest(bool) {}
+
+// beforeRequestSendForTest does nothing: the production build runs no request-send hook.
+// The testhooks build's twin runs the client's beforeRequestSend hook.
+func (*Client) beforeRequestSendForTest() {}

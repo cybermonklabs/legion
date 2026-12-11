@@ -20,7 +20,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
@@ -31,18 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-// rowDeadline is the deadline every wait of these rows takes: the test binary's, less
-// roomWaitMargin for the failed row's cleanups (settlement_credit_test.go). A binary run with no
-// deadline (-timeout 0) gives the zero time, which puts no deadline on a socket's reads.
-func rowDeadline(t *testing.T) time.Time {
-	t.Helper()
-	deadline, bounded := t.Deadline()
-	if !bounded {
-		return time.Time{}
-	}
-	return deadline.Add(-roomWaitMargin)
-}
 
 // rowWait is rowDeadline for a wait that takes a duration: the time left until it, or no bound
 // when the binary has none.
@@ -157,31 +144,6 @@ func sendUpdate(t *testing.T, connection *gws.Conn, artifactID string, update []
 	t.Helper()
 	if err := connection.WriteMessage(gws.BinaryMessage, hocuspocusSyncMessage(artifactID, ygsync.EncodeUpdate(update))); err != nil {
 		t.Fatalf("send the update: %v", err)
-	}
-}
-
-// readUntil reads the room's messages, until rowDeadline, until it sends one of kind
-// (Hocuspocus's message type), and returns the rest of that message.
-func readUntil(t *testing.T, connection *gws.Conn, kind uint64) *encoding.Decoder {
-	t.Helper()
-	_ = connection.SetReadDeadline(rowDeadline(t))
-	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
-	for {
-		_, message, err := connection.ReadMessage()
-		if err != nil {
-			t.Fatalf("read the room's messages for one of type %d: %v", kind, err)
-		}
-		decoder := encoding.NewDecoder(message)
-		if _, err := decoder.ReadVarString(); err != nil {
-			t.Fatalf("read the Hocuspocus document name: %v", err)
-		}
-		got, err := decoder.ReadVarUint()
-		if err != nil {
-			t.Fatalf("read the Hocuspocus message type: %v", err)
-		}
-		if got == kind {
-			return decoder
-		}
 	}
 }
 

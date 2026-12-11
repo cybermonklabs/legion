@@ -304,6 +304,7 @@ var rebuildFields = map[string]string{
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",
 	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",

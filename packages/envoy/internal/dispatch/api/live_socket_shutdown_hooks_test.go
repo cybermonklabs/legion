@@ -29,7 +29,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	conn := dialShutdownAgentStream(t, hold.URL())
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: agentstream.NewNATS(conn)}, nil)
 	// Keep one agent view on each of two sockets, so the warning has to count both.
-	clients := []*socketClient{rig.dial(t, asUser("alice")), rig.dial(t, asUser("alice"))}
+	clients := []*socketClient{rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("alice"))}
 	for _, client := range clients {
 		client.subscribeAgent(t, "agent", plannerSessionID)
 		client.agentFrame(t, "agent", agentEventResponder)
@@ -80,7 +80,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 		entered: make(chan struct{}), ended: make(chan struct{}),
 	}
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	client.agentFrame(t, "agent", agentEventResponder)
 
@@ -105,7 +105,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
 	// Release only after the shutdown is parked in the socket join. A shutdown that skips the
 	// wait cannot race the release and pass.
-	awaitParked(t, "shutdown", id, "sync.WaitGroup.Wait", "(*liveSocketSet).wait", func() string {
+	awaitParked(t, "shutdown", id, workWaitState, "(*liveSocketSet).wait", func() string {
 		select {
 		case <-continued:
 			return "shutdown continued without joining the live socket while its agent subscription was ending"

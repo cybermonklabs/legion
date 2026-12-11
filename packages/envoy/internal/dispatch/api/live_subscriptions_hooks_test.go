@@ -10,6 +10,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,8 +60,8 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 				return running, nil
 			}}
 			rig := newLiveSocketRig(t, testServerOptions{testHooks: true, liveKinds: map[string]liveKind{liveEventsView: bound}}, nil)
-			t.Cleanup(func() { close(release) })
-			client := rig.dial(t, asUser("alice"))
+			testcleanup.Add(t, func() { close(release) })
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.send(t, liveSubscribe("e", eventsView(), ""))
 			testwait.Receive(t, "the events subscription's start", started)
 

@@ -32,7 +32,9 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(storetest.MainEager(m))
+}
 
 // seedAtOnce seeds each of databases at scale at once, a goroutine each, and answers each run.
 // Each database is its test's own (storetest.Open) and each render its own block ids

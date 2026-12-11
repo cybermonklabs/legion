@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
@@ -174,7 +175,7 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 		t.Fatalf("%q already names rows; name a tool the catalogue does not hold", tool)
 	}
 	goingToolRoutes[tool] = rows
-	t.Cleanup(func() { delete(goingToolRoutes, tool) })
+	testcleanup.Add(t, func() { delete(goingToolRoutes, tool) })
 }
 
 // TestTheCatalogueIsTheDispatchToolsThatWrite: the catalogue is the mutating tool specs and
@@ -776,7 +777,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
 		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		t.Cleanup(func() { delete(goingToolRoutesV2, "dispatch_whoami") })
+		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_whoami") })
 		_, err := buildGoingCatalogue(routes, apiV2)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
 			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
@@ -786,7 +787,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
 			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
-		t.Cleanup(func() { delete(goingToolRoutesV2, "dispatch_search") })
+		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
 		_, err := buildGoingCatalogue(routes, apiV2)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)

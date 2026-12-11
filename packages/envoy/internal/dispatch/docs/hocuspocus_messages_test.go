@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -13,6 +14,43 @@ import (
 
 // The messages a page's provider sends a room, and the documents the socket tests size, which the
 // tests of both builds share: none of them names a test hook, so this file carries no build tag.
+
+// rowDeadline is the deadline every wait of these rows takes: the test binary's, less
+// roomWaitMargin for the failed row's cleanups (settlement_credit_test.go). A binary run with no
+// deadline (-timeout 0) gives the zero time, which puts no deadline on a socket's reads.
+func rowDeadline(t *testing.T) time.Time {
+	t.Helper()
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return time.Time{}
+	}
+	return deadline.Add(-roomWaitMargin)
+}
+
+// readUntil reads the room's messages, until rowDeadline, until it sends one of kind
+// (Hocuspocus's message type), and returns the rest of that message.
+func readUntil(t *testing.T, connection *gws.Conn, kind uint64) *encoding.Decoder {
+	t.Helper()
+	_ = connection.SetReadDeadline(rowDeadline(t))
+	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
+	for {
+		_, message, err := connection.ReadMessage()
+		if err != nil {
+			t.Fatalf("read the room's messages for one of type %d: %v", kind, err)
+		}
+		decoder := encoding.NewDecoder(message)
+		if _, err := decoder.ReadVarString(); err != nil {
+			t.Fatalf("read the Hocuspocus document name: %v", err)
+		}
+		got, err := decoder.ReadVarUint()
+		if err != nil {
+			t.Fatalf("read the Hocuspocus message type: %v", err)
+		}
+		if got == kind {
+			return decoder
+		}
+	}
+}
 
 // sendToken sends token in a Hocuspocus authentication message, as the provider does once its
 // socket opens.

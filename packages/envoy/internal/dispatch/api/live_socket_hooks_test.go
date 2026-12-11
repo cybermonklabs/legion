@@ -16,7 +16,7 @@ import (
 func requireTheHookClosesEverySocket(t *testing.T, hook string, code int, reason string) {
 	t.Helper()
 	rig := newLiveSocketRig(t, testServerOptions{testHooks: true}, nil)
-	person := rig.dial(t, asUser("alice"))
+	person := rig.dialBuild(t, "dev", asUser("alice"))
 	agent := rig.dial(t, withBearer("agent-token"))
 	rig.sockets(t, 2)
 
@@ -29,7 +29,7 @@ func requireTheHookClosesEverySocket(t *testing.T, hook string, code int, reason
 		}
 	}
 
-	again := rig.dial(t, asUser("alice"))
+	again := rig.dialBuild(t, "dev", asUser("alice"))
 	again.send(t, LiveUnsubscribe{Type: "unsubscribe"})
 	again.refusal(t, "", "INVALID_FRAME")
 }

@@ -18,9 +18,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // versionBlocksAnswer is what a version read with ?blocks=true answers, as a reader of the plan
@@ -284,12 +287,12 @@ func versionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, fu
 		once.Do(func() {
 			end()
 			background.Wait()
-			if err := service.Shutdown(context.Background()); err != nil {
+			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Errorf("shut down the process's document service: %v", err)
 			}
 		})
 	}
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	return mux, stop
 }
 
@@ -340,21 +343,22 @@ func sameVersionRead(fixture, answer []byte) bool {
 	return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
 }
 
-// requireVersionBlocksFixture writes answer to the fixture name under -update (updateFixtures),
-// indented and ending in one line feed, and otherwise requires the committed fixture and answer
-// to be the same answer by same. The answer's own trailing white space, the line feed a JSON
-// encoder ends a body with, is dropped before the indent, which would keep it.
-func requireVersionBlocksFixture(t *testing.T, name string, answer []byte, same func(fixture, answer []byte) bool) {
+// requireCommittedFixture writes answer, a JSON value, to the fixture name in dir under -update
+// (updateFixtures), indented and ending in one line feed, and otherwise requires the committed
+// fixture and that written form to be the same answer by same. The answer's own trailing white
+// space, the line feed a JSON encoder ends a body with, is dropped before the indent, which would
+// keep it.
+func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same func(fixture, answer []byte) bool) {
 	t.Helper()
-	path := filepath.Join(versionBlocksFixtures, name)
+	path := filepath.Join(dir, name)
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, bytes.TrimSpace(answer), "", "  "); err != nil {
+		t.Fatalf("indent the answer for %s: %v", name, err)
+	}
+	indented.WriteByte('\n')
 	if *updateFixtures {
-		var indented bytes.Buffer
-		if err := json.Indent(&indented, bytes.TrimSpace(answer), "", "  "); err != nil {
-			t.Fatalf("indent the answer for %s: %v", name, err)
-		}
-		indented.WriteByte('\n')
-		if err := os.MkdirAll(versionBlocksFixtures, 0o755); err != nil {
-			t.Fatalf("make the fixture directory: %v", err)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("make the fixture directory %s: %v", dir, err)
 		}
 		if err := os.WriteFile(path, indented.Bytes(), 0o644); err != nil {
 			t.Fatalf("write %s: %v", path, err)
@@ -366,7 +370,7 @@ func requireVersionBlocksFixture(t *testing.T, name string, answer []byte, same 
 	if err != nil {
 		t.Fatalf("read %s, which -update writes: %v", path, err)
 	}
-	if !same(fixture, answer) {
-		t.Fatalf("%s is not what this build answers. Write it again with -update.\nfixture: %s\nanswer:  %s", path, fixture, answer)
+	if !same(fixture, indented.Bytes()) {
+		t.Fatalf("%s is not what this build answers. Write it again with -update.\nfixture: %s\nanswer:  %s", path, fixture, indented.Bytes())
 	}
 }

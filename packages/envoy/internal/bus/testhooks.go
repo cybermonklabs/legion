@@ -67,6 +67,14 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 // clientSeams holds the hooks that the Client's ...ForTest methods run. The production build's
 // clientSeams is struct{}.
 type clientSeams struct {
+	// beforeStoredSend runs after sendStored reads its first JetStream context (resend false),
+	// and before its closed-connection retry waits for a connection (resend true).
+	// Nothing outside a test sets it.
+	beforeStoredSend func(resend bool)
+	// beforeRequestSend runs on a request's goroutine after any default-policy connection wait
+	// and after the connection watch is taken, before the send begins. A test sets it to drop
+	// the connection in that window and check that a refused send waits and goes out once.
+	beforeRequestSend func()
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
 	// mu (afterInstallForTest). A test sets it to deliver a connection event in that moment.
 	afterInstall func(*nats.Conn)
@@ -130,5 +138,21 @@ func WithAfterPublishTransport(after func(topic string, jetStream bool)) Connect
 func (c *Client) beforeSubjectsKeptForTest() {
 	if c.seams.beforeSubjectsKept != nil {
 		c.seams.beforeSubjectsKept()
+	}
+}
+
+// beforeStoredSendForTest runs the client's beforeStoredSend hook at the first send or the
+// closed-connection retry. The production build's twin does nothing.
+func (c *Client) beforeStoredSendForTest(resend bool) {
+	if c.seams.beforeStoredSend != nil {
+		c.seams.beforeStoredSend(resend)
+	}
+}
+
+// beforeRequestSendForTest runs the client's beforeRequestSend hook once a request has its
+// connection watch and before its send. The production build's twin does nothing.
+func (c *Client) beforeRequestSendForTest() {
+	if c.seams.beforeRequestSend != nil {
+		c.seams.beforeRequestSend()
 	}
 }

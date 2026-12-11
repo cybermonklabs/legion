@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,12 +42,28 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			_, err := service.Blocks(ctx, artifactID)
 			return err
 		}},
+		{"GET text with blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, _, err := service.TextWithBlocks(ctx, artifactID)
+			return err
+		}},
+		{"GET text with token and blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, _, _, err := service.TextWithTokenAndBlocks(ctx, artifactID)
+			return err
+		}},
+		{"GET kept text", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, err := service.KeptText(ctx, artifactID, true)
+			return err
+		}},
 		{"GET block path", func(ctx context.Context, service *Service, artifactID, headingID string) error {
 			_, err := service.BlockPath(ctx, artifactID, headingID)
 			return err
 		}},
 		{"rendered text", func(ctx context.Context, service *Service, artifactID, _ string) error {
 			_, err := service.Text(ctx, artifactID)
+			return err
+		}},
+		{"admission held tree", func(ctx context.Context, service *Service, artifactID, _ string) error {
+			_, _, err := service.heldTree(ctx, artifactID)
 			return err
 		}},
 		{"quote's block", func(ctx context.Context, service *Service, artifactID, _ string) error {
@@ -99,10 +116,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// A version's capture reads the room inside the Apply that holds it, between a transaction's
 	// database work and the version's, so a run counts as overlapping only when the first peer's
 	// update reached the room after the capture held the room (afterReadWarm), and its document
-	// leads with a longer run of rules, as settlement's does. A capture that walks the room's
-	// replica holds the replica's lock across the walk, which the update observer of a peer's
-	// update takes next, so each peer lands at most one update in that walk: a second peer types
-	// beside the first.
+	// leads with a longer run of rules, as settlement's does. A second peer types beside the first.
 	t.Run("version capture", func(t *testing.T) {
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
 		// The hook is set before the peers type, as settlement's are.
@@ -213,8 +227,47 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		})
 	})
 
-	// The room's own update observer renders the room after each update, while another peer's
-	// update can be applying.
+	// TextWithAsks on an ask-holding resident room beside a peer that inserts and deletes a second
+	// ask block: each answer's asks must name exactly the ask blocks of its own markdown read back
+	// with pmdoc.ParseRendering, proving the tree and rendering come from one generation.
+	t.Run("TextWithAsks", func(t *testing.T) {
+		askSeed := "# Heading\n\n" + rules(200) +
+			":::ask{#ask-kept urgency=\"high\" multiple=\"false\"}\n" +
+			"Keep this ask?\n\n" +
+			"* Yes: Keep\n" +
+			"* No: Drop\n" +
+			":::\n\n" +
+			"after\n"
+		service, artifactID, serverURL := newPeeredService(t, askSeed)
+		peer := toggleAskInDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		ctx := context.Background()
+		overlapping(t, func() bool {
+			before := peerApplied(service, artifactID, peer)
+			answer, err := service.TextWithAsks(ctx, artifactID, true)
+			if err != nil {
+				t.Fatalf("TextWithAsks: %v", err)
+			}
+			parsed, err := pmdoc.ParseRendering(answer.Markdown)
+			if err != nil {
+				t.Fatalf("parse TextWithAsks markdown: %v\n%s", err, answer.Markdown)
+			}
+			var want []string
+			pmdoc.WalkAskBlocks(parsed, func(id string) {
+				want = append(want, id)
+			})
+			got := make([]string, len(answer.Asks))
+			for index, ask := range answer.Asks {
+				got[index] = ask.BlockID
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("TextWithAsks asks = %q, want markdown's ask blocks %q", got, want)
+			}
+			return peerApplied(service, artifactID, peer) > before
+		})
+	})
+
+	// The room's own commit note renders the room under the write lock while another peer's
+	// update can be waiting to apply.
 	t.Run("update observer", func(t *testing.T) {
 		service, artifactID, serverURL := newPeeredService(t, seeded)
 		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)

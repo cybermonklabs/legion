@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,7 +52,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// reach it. The lock the test holds ends the statement only through the bound, however fast the
 	// machine runs, so no verdict depends on the bound's length.
 	const bound = 100 * time.Millisecond
-	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound))
+	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
 	blocked := func() int {
 		t.Helper()

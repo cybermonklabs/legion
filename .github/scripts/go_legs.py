@@ -51,7 +51,6 @@ The repository is the one this script sits in, so a copy of it in a fixture tree
 tree's file and module.
 """
 
-import os
 import re
 import subprocess
 import sys
@@ -59,6 +58,7 @@ import zlib
 from pathlib import Path
 
 import yaml
+from go_build_tags import go_environment, toolchain_go
 
 import go_build_tags
 
@@ -296,8 +296,13 @@ def go_packages(module: str) -> list:
     """The packages `go list ./...` prints in the module, as directories under it. It lists them as
     `go list -e -find -f {{.Dir}} ./...` with GOPROXY=off and GOFLAGS empty, as
     go_build_tags.compiled does, under the module's base tag (go_build_tags.BASE_TAGS) where it has
-    one. `-find` names each package without loading its imports, so an import no module cache holds
-    fails nothing. Module mode still resolves imports, and in a
+    one and under go_build_tags.go_environment(): the caller's toolchain,
+    platform and flag settings and `go env -w` file change no listing.
+    Resolve the module's toolchain before setting GOPROXY=off, so a bootstrap go can fetch it
+    through the machine's proxy if needed. The listing runs that binary under GOTOOLCHAIN=local,
+    so it neither switches toolchain nor fetches one (go_build_tags.toolchain_go).
+    `-find` names each package without loading its imports, so an
+    import no module cache holds fails nothing. Module mode still resolves imports, and in a
     workspace it downloads a module the cache lacks and writes its checksum into go.work.sum when a
     proxy answers, so GOPROXY=off is what keeps the listing offline: a cold machine, the changes
     job's, lists the module with no network and writes nothing. -e keeps a package with an error of
@@ -307,9 +312,10 @@ def go_packages(module: str) -> list:
     file carries the base tag is one."""
     directory = ROOT / module
     tag = go_build_tags.BASE_TAGS.get(module)
-    listing = subprocess.run(["go", "list", "-e", "-find", *(["-tags", tag] if tag else []), "-f", "{{.Dir}}", "./..."],
+    listing = subprocess.run([toolchain_go(directory), "list", "-e", "-find",
+                              *(["-tags", tag] if tag else []), "-f", "{{.Dir}}", "./..."],
                              cwd=directory, capture_output=True, text=True,
-                             env={**os.environ, "GOPROXY": "off", "GOFLAGS": ""})
+                             env={**go_environment(), "GOPROXY": "off", "GOFLAGS": "", "GOTOOLCHAIN": "local"})
     if listing.returncode != 0:
         sys.stderr.write(listing.stderr)
         raise RuntimeError(f"`go list ./...` in {module} failed (its errors are above), so which packages the "
@@ -326,10 +332,14 @@ def go_packages(module: str) -> list:
 
 def go_tests(module: str, package: str, flags: list) -> list:
     """The top-level tests `go test -list .` prints for the package under the leg's build flags,
-    the module's base tag among them (base_flags): each name -run matches, a benchmark's apart."""
+    the module's base tag among them (base_flags): each name -run matches, a benchmark's apart.
+    It runs under go_build_tags.go_environment() too, so a caller's GOTOOLCHAIN or GOFLAGS changes
+    no listing, and on the binary of the module's own toolchain under GOTOOLCHAIN=local
+    (go_packages says why)."""
+    directory = ROOT / module
     target = package_argument(package)
-    listing = subprocess.run(["go", "test", "-list", ".", *flags, target], cwd=ROOT / module,
-                             capture_output=True, text=True)
+    listing = subprocess.run([toolchain_go(directory), "test", "-list", ".", *flags, target], cwd=directory,
+                             capture_output=True, text=True, env={**go_environment(), "GOTOOLCHAIN": "local"})
     if listing.returncode != 0:
         sys.stderr.write(listing.stdout + listing.stderr)
         raise RuntimeError(f"`go test -list . {' '.join(flags + [target])}` in {module} failed (its output is "

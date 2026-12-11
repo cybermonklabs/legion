@@ -1,0 +1,202 @@
+package bus
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// A request made while the connection is down waits for it and sends once it is back, in each
+// of the three request forms (requestConfirmed, RequestCore, RequestOnConnection).
+func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testing.T) {
+	t.Parallel()
+	testRequestRefusedBeforeSend(t, "made_while_down", nil)
+}
+
+// testRequestRefusedBeforeSend runs each request form while the connection is down, or with
+// beforeSend installing a hook that drops it between the connection wait and the send.
+func testRequestRefusedBeforeSend(t *testing.T, name string, beforeSend func(func()) ConnectOption) {
+	t.Helper()
+	droppedAfterWait := beforeSend != nil
+	const wantReply = "answered"
+
+	type requestForm struct {
+		name string
+		call func(ctx context.Context, client *Client, conn *nats.Conn, subject string, calls *atomic.Int64) (*nats.Msg, error)
+	}
+	forms := []requestForm{
+		{
+			name: "requestConfirmed",
+			call: func(ctx context.Context, client *Client, _ *nats.Conn, subject string, _ *atomic.Int64) (*nats.Msg, error) {
+				return client.requestConfirmed(ctx, subject, []byte("probe"))
+			},
+		},
+		{
+			name: "RequestCore",
+			call: func(ctx context.Context, client *Client, conn *nats.Conn, subject string, _ *atomic.Int64) (*nats.Msg, error) {
+				return client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"refused-send"}})
+			},
+		},
+		{
+			name: "RequestOnConnection",
+			call: func(ctx context.Context, client *Client, conn *nats.Conn, subject string, calls *atomic.Int64) (*nats.Msg, error) {
+				return RequestOnConnection(ctx, client, func(requestCtx context.Context) (*nats.Msg, error) {
+					calls.Add(1)
+					return conn.RequestWithContext(requestCtx, subject, nil)
+				})
+			},
+		},
+	}
+
+	for _, form := range forms {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				uri := testnats.URL(t)
+				subject := "bus.refused-send." + form.name + "." + name
+
+				relay := testnats.StartUnansweredRelayOn(t, uri, subject)
+				proxy := testnats.StartProxy(t, relay.URL())
+
+				responder := testnats.Connect(t, uri)
+				if _, err := responder.Subscribe(subject, func(msg *nats.Msg) {
+					_ = msg.Respond([]byte(wantReply))
+				}); err != nil {
+					t.Fatalf("subscribe the direct responder on %s: %v", subject, err)
+				}
+				if err := responder.Flush(); err != nil {
+					t.Fatalf("flush the direct responder on %s: %v", subject, err)
+				}
+
+				ctx, cancel := context.WithCancel(testwait.Context(t))
+				t.Cleanup(cancel)
+
+				var (
+					cutOnce  sync.Once
+					hookConn atomic.Pointer[nats.Conn]
+				)
+				options := []ConnectOption{
+					WithStreamSubjectsRefresh(time.Hour),
+					WithReconnectWait(shortReconnectWait),
+				}
+				if droppedAfterWait {
+					options = append(options, beforeSend(func() {
+						conn := hookConn.Load()
+						if conn == nil {
+							return
+						}
+						cutOnce.Do(func() {
+							reconnecting := conn.StatusChanged(nats.RECONNECTING)
+							defer conn.RemoveStatusListener(reconnecting)
+							proxy.Cut()
+							if conn.Status() == nats.RECONNECTING {
+								return
+							}
+							select {
+							case <-reconnecting:
+							case <-ctx.Done():
+							}
+						})
+					}))
+				}
+
+				client, err := Connect([]string{proxy.URL()}, answered(t, options...)...)
+				if err != nil {
+					t.Fatalf("connect through the proxy and relay: %v", err)
+				}
+				t.Cleanup(client.Close)
+				conn := client.Connection()
+				if conn == nil {
+					t.Fatalf("client has no NATS connection after Connect")
+				}
+
+				relay.Arm(0)
+				if droppedAfterWait {
+					hookConn.Store(conn)
+				} else {
+					reconnecting := conn.StatusChanged(nats.RECONNECTING)
+					proxy.Cut()
+					if conn.Status() != nats.RECONNECTING {
+						testwait.Receive(t, "the connection to report RECONNECTING after Cut", reconnecting)
+					}
+					conn.RemoveStatusListener(reconnecting)
+				}
+
+				waitsBefore := client.reconnectWaits.Load()
+				var requestCalls atomic.Int64
+
+				type answer struct {
+					body string
+					err  error
+				}
+				answers := make(chan answer, 1)
+				done := make(chan struct{})
+				t.Cleanup(func() {
+					cancel()
+					proxy.Restore()
+					testwait.Receive(t, "the request goroutine to finish during cleanup", done)
+				})
+				go func() {
+					defer close(done)
+					reply, callErr := form.call(ctx, client, conn, subject, &requestCalls)
+					var body string
+					if reply != nil {
+						body = string(reply.Data)
+					}
+					answers <- answer{body: body, err: callErr}
+				}()
+
+				failIfAnsweredWhileDown := func() {
+					t.Helper()
+					select {
+					case got := <-answers:
+						if droppedAfterWait {
+							t.Fatalf("the %s answered %q, %v after its connection dropped between its wait and its send; want it to wait for the connection and send once it is back", form.name, got.body, got.err)
+						}
+						t.Fatalf("the %s answered %q, %v while the connection was down; want it to wait for the connection and send once it is back", form.name, got.body, got.err)
+					default:
+					}
+				}
+
+				requireNothingSentWhileDown := func() {
+					t.Helper()
+					failIfAnsweredWhileDown()
+					if !droppedAfterWait {
+						if calls := requestCalls.Load(); calls > 0 {
+							t.Fatalf("RequestOnConnection made its request %d times while the connection was down; want none before the reconnect", calls)
+						}
+					}
+					if sends := relay.Sent(); sends > 0 {
+						t.Fatalf("the server had %d sends of the %s while the connection was down; want none", sends, form.name)
+					}
+				}
+
+				testwait.Until(t, "reconnectWaits to rise while the connection is down", func() (uint64, bool) {
+					requireNothingSentWhileDown()
+					waits := client.reconnectWaits.Load()
+					return waits, waits > waitsBefore
+				})
+
+				requireNothingSentWhileDown()
+
+				proxy.Restore()
+
+				got := testwait.Receive(t, "the request to answer once the connection is back", answers)
+				if got.err != nil || got.body != wantReply {
+					t.Fatalf("the %s answered %q, %v once the connection was back; want %q, nil", form.name, got.body, got.err, wantReply)
+				}
+				if sends := relay.Sent(); sends != 1 {
+					t.Fatalf("the server had %d sends of the %s once the connection was back; want one", sends, form.name)
+				}
+			})
+		})
+	}
+}

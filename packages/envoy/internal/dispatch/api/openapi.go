@@ -79,9 +79,9 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 	}
 	files := make([]OpenAPIFile, 0, len(documents)+1)
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		rendered, err := encodeOpenAPI(documents[version].spec)
+		rendered, err := encodeOpenAPISpec(version, documents[version].spec)
 		if err != nil {
-			return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+			return nil, err
 		}
 		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
 	}
@@ -106,6 +106,17 @@ func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
 		return nil, err
 	}
 	return rendered.Bytes(), nil
+}
+
+// encodeOpenAPISpec writes the public document of version as encodeOpenAPI does, and names the
+// version when it fails. The committed entries assemble to these bytes and the served document
+// shares them, so a server answers the document its committed entries assemble to, byte for byte.
+func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error) {
+	rendered, err := encodeOpenAPI(spec)
+	if err != nil {
+		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+	}
+	return rendered, nil
 }
 
 // openAPIDocumentPathOf is the aggregate output path for version's public document.
@@ -825,6 +836,17 @@ func (e *openAPIEmitter) operation(route apiRoute) (*openapi31.Operation, error)
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
 	}
+	if route.Version == apiV2 {
+		switch {
+		case len(route.CLI) > 0:
+			extensions["x-cli"] = map[string]any{"bindings": route.CLI}
+		case route.NoCommand != "":
+			extensions["x-cli"] = map[string]any{"no_command": route.NoCommand}
+		}
+		if len(route.DataChecks) > 0 {
+			extensions["x-data-checks"] = route.DataChecks
+		}
+	}
 	operation.WithMapOfAnything(extensions)
 
 	parameters, err := e.parameters(route, shape)
@@ -919,10 +941,11 @@ var callerCodes = []apicode.Code{
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
-//   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
-//     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route
-//     that does not state ResultsScope, which is every /api/v2 route: RESULTS_ONLY_TOKEN; a route
-//     the approve list does not name whole: APPROVE_ONLY_TOKEN;
+//   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
+//     a read without that mark that holds no history (asOfNoHistory), which refuses a token
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route without the mark that does not state
+//     ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark that the approve list does not
+//     name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
@@ -956,24 +979,26 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	// A route the approve list names whole never answers it; one it names by state answers it for
-	// every other state (apiRoute.ApproveStates).
-	if !route.ApproveOnly || len(route.ApproveStates) > 0 {
-		codes = append(codes, apicode.ApproveOnlyToken)
+	if !route.CallerIntrospection {
+		// A route the approve list names whole never answers it; one it names by state answers it for
+		// every other state (apiRoute.ApproveStates).
+		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
+			codes = append(codes, apicode.ApproveOnlyToken)
+		}
+		// The limited-token gate answers a results token on every route that states neither
+		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
+		if !route.ResultsScope {
+			codes = append(codes, apicode.ResultsOnlyToken)
+		}
+		if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {
+			codes = append(codes, apicode.ReadOnlyToken)
+		}
+		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
+			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
 	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
-	}
-	// The limited-token gate answers a results token on every route that does not state
-	// ResultsScope (refuseLimitedToken), which no /api/v2 row does.
-	if !route.ResultsScope {
-		codes = append(codes, apicode.ResultsOnlyToken)
-	}
-	if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {
-		codes = append(codes, apicode.ReadOnlyToken)
-	}
-	if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
-		codes = append(codes, apicode.AsOfTokenNotServed)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
 	if route.Auth != authPublic || gated {
