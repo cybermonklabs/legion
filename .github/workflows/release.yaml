@@ -43,15 +43,14 @@ on:
       - "packages/pi-shared/**"
       - "skills/**"
       # Shared plugin prepack, third-party notices and Go target list.
+      - "scripts/pi-plugin-prepack.sh"
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
-      # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
-      # the worker image, which reads both (worker_image below).
+      # Daemon API contract scripts and worker-image inputs.
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below).
       - ".omp-pin"
       - ".bun-version"
       - ".dockerignore"
