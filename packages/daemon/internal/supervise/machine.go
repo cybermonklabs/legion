@@ -1948,6 +1948,9 @@ var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 // cannot be imported back.
 var ErrOtherDelivery = errors.New("the claim's row holds another delivery")
 
+// ErrEvicted means the retired machine is no longer allowed to make decisions.
+var ErrEvicted = errors.New("the retired claim machine was evicted")
+
 // Machine is one claim's decision owner.
 type Machine struct {
 	mu             sync.Mutex
@@ -1956,6 +1959,8 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+	evicted        atomic.Bool
+	onQuiescent    func(*Machine)
 
 	// keptPlace is the position a controller's or operator's suspension or stop kept for this
 	// claim's waiting launch (keepWakePlace), which its next launch takes back (placeFor). The
@@ -2869,6 +2874,9 @@ func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan st
 // joined to whatever else the decision returned. While that read is owed, having failed, no event
 // is decided at all (awaitRead).
 func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}) (err error) {
+	if m.evicted.Load() {
+		return ErrEvicted
+	}
 	// An event is a far side's or an agent's words — a session id, a task, an update round's id
 	// and reasons, a worker's head — and the claim keeps each text as the store keeps it, so the
 	// claim in memory, the store and a restart agree. So the event is given through the store's
@@ -2888,6 +2896,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 	}
 	m.mu.Lock()
+	if m.evicted.Load() {
+		m.mu.Unlock()
+		return ErrEvicted
+	}
 	defer m.unlock()
 	if read != nil {
 		defer read()
@@ -3882,6 +3894,11 @@ func (m *Machine) stoppingProcess() func() {
 // secrets.go. It is that rule a section added later has to keep, rather than this list of the
 // sections there are now.
 func (m *Machine) unlock() {
+	if m.evicted.Load() {
+		m.section = ""
+		m.mu.Unlock()
+		return
+	}
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
 	}
@@ -3897,7 +3914,52 @@ func (m *Machine) unlock() {
 	}
 	m.decide(nil)
 	m.section = ""
+	callback := m.quiescentLocked()
 	m.mu.Unlock()
+	if callback != nil {
+		callback(m)
+	}
+}
+
+func (m *Machine) quiescentLocked() func(*Machine) {
+	if !m.evicted.Load() && m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0 {
+		return m.onQuiescent
+	}
+	return nil
+}
+
+func (m *Machine) finishGoroutine() {
+	m.mu.Lock()
+	m.goroutines--
+	m.idle.Broadcast()
+	callback := m.quiescentLocked()
+	m.mu.Unlock()
+	if callback != nil {
+		callback(m)
+	}
+}
+
+// OnQuiescent installs the callback invoked after an eligible retired decision releases its lock.
+func (m *Machine) OnQuiescent(callback func(*Machine)) {
+	m.mu.Lock()
+	m.onQuiescent = callback
+	m.mu.Unlock()
+}
+
+// Evict refuses while the machine is live, deciding, or still owes a durable write.
+func (m *Machine) Evict() bool {
+	if !m.mu.TryLock() {
+		return false
+	}
+	defer m.mu.Unlock()
+	if m.evicted.Load() {
+		return true
+	}
+	if m.claim.State != StateRetired || m.owedWrite != nil || m.unsaved || m.rereadOwed != "" || m.goroutines != 0 {
+		return false
+	}
+	m.evicted.Store(true)
+	return true
 }
 
 // OnDurableState installs the daemon callback for the durable transitions it acts on: ready,

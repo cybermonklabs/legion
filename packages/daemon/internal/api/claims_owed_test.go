@@ -1200,7 +1200,7 @@ func TestClaimOwedWhenTheStepRowNamesNoClaimIsThePhaseOfTheRolesOwn(t *testing.T
 // open already (newLiveClaim's launch opens it).
 func liveClaimOnRole(t *testing.T, h *harness, issue string, token claim.Token, role claim.Role) liveClaim {
 	t.Helper()
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role,
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role,
 		State: supervise.StateQueued}, "role prompt")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)

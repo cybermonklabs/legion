@@ -3888,7 +3888,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
-	machine, found := r.supervisor.Machine(token)
+	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return fmt.Errorf("read claim %s: %w", token, err)
+	}
+	if release != nil {
+		defer release()
+	}
 	switch payload.Op {
 	case "start":
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
@@ -4117,12 +4123,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.provisionWorkspace(ctx, issue); err != nil {
 				return err
 			}
-			machine, _, err = r.supervisor.Create(ctx, supervise.Claim{
+			var releaseCreated func()
+			machine, releaseCreated, _, err = r.supervisor.Create(ctx, supervise.Claim{
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
 			}, "")
 			if err != nil {
 				return fmt.Errorf("create claim %s: %w", token, err)
 			}
+			defer releaseCreated()
 			// The create may race a leave or a linger, so the issue is read again now
 			// (retireUnstartedOfLeftIssue, which says why): the new claim, and any other no start
 			// has run against, is retired where the issue has left the workflow or its tree lingers.

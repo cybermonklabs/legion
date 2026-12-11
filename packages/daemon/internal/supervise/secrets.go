@@ -512,12 +512,7 @@ func podTokenExpiry(token string) (time.Time, bool) {
 func (m *Machine) revoke(e Enrollment) {
 	m.goroutines++
 	go func() {
-		defer func() {
-			m.mu.Lock()
-			m.goroutines--
-			m.idle.Broadcast()
-			m.mu.Unlock()
-		}()
+		defer m.finishGoroutine()
 		RevokeEnrollment(m.ctx, m.deps, m.log, e)
 	}()
 }

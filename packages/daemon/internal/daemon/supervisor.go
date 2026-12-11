@@ -54,26 +54,28 @@ type supervisor struct {
 	mu      sync.RWMutex
 	stopped bool
 	feeding sync.WaitGroup
-	// members is each claim's member by its token (claim.Token to *member). add stores each member
-	// once, under mu, and nothing deletes one, so a reader that holds mu sees no add while it reads;
-	// supervisedMachine reads it without mu. A key written once and read many times is the use
-	// sync.Map is made for.
+	// members and issues contain only machines still supervised. Readers use immutable snapshots
+	// so a decision holding a machine lock never takes mu.
 	members sync.Map
-	// all is every machine, in the order they were added, and nothing removes one. add, its one
-	// writer, under mu, appends the new machine with append's own growth and stores the longer
-	// list, so a boot that restores n claims copies O(n) pointers. An append into the list's spare
-	// capacity writes past the length of every list a reader holds, and a reader reads no further
-	// than its own list's length, so that write races with no read. Every reader but add reads the
-	// list through supervised, without mu, which Create holds across Store.AdmitClaim; claimInTurn
-	// has a second reason, since mu taken there would take mu and a machine's lock in both orders.
+	issues  sync.Map
+	// all is a copy-on-write snapshot of supervised machines, in creation order.
 	all atomic.Pointer[[]*supervise.Machine]
+	// loading serializes a token's store read or admission without holding mu over I/O.
+	loading map[claim.Token]chan struct{}
 }
 
-// member is one claim's machine, the queue its events wait in, and the issue the claim is of.
+// issueMembers holds an immutable snapshot of the members of one issue.
+type issueMembers struct {
+	members atomic.Pointer[[]*member]
+}
+
+// member is one claim's machine, its event queue, and its lookup pins.
 type member struct {
+	token   claim.Token
 	machine *supervise.Machine
 	inbox   *inbox
 	issue   string
+	pins    int // protected by supervisor.mu
 }
 
 func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
@@ -97,6 +99,57 @@ func (s *supervisor) everyMember(yield func(claim.Token, *member) bool) {
 	s.members.Range(func(token, held any) bool {
 		return yield(token.(claim.Token), held.(*member))
 	})
+}
+
+func (s *supervisor) issueMembers(issue string) []*member {
+	group, ok := s.issues.Load(issue)
+	if !ok {
+		return nil
+	}
+	if members := group.(*issueMembers).members.Load(); members != nil {
+		return *members
+	}
+	return nil
+}
+
+// addIssueLocked and removeIssueLocked replace snapshots while holding s.mu.
+func (s *supervisor) addIssueLocked(held *member) {
+	if held.issue == "" {
+		return
+	}
+	raw, _ := s.issues.LoadOrStore(held.issue, &issueMembers{})
+	group := raw.(*issueMembers)
+	var old []*member
+	if members := group.members.Load(); members != nil {
+		old = *members
+	}
+	next := make([]*member, len(old)+1)
+	copy(next, old)
+	next[len(old)] = held
+	group.members.Store(&next)
+}
+
+func (s *supervisor) removeIssueLocked(held *member) {
+	raw, ok := s.issues.Load(held.issue)
+	if !ok {
+		return
+	}
+	group := raw.(*issueMembers)
+	old := group.members.Load()
+	if old == nil {
+		return
+	}
+	next := make([]*member, 0, len(*old)-1)
+	for _, member := range *old {
+		if member != held {
+			next = append(next, member)
+		}
+	}
+	if len(next) == 0 {
+		s.issues.Delete(held.issue)
+		return
+	}
+	group.members.Store(&next)
 }
 
 // Machine is the claim's machine, if the daemon supervises the claim.
@@ -125,8 +178,8 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 	if issue == "" {
 		return "", false
 	}
-	for _, machine := range s.supervised() {
-		view := machine.View()
+	for _, held := range s.issueMembers(issue) {
+		view := held.machine.View()
 		if view.Token == except || view.Issue != issue {
 			continue
 		}
@@ -155,8 +208,8 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (sup
 		return awaiting, nil
 	}
 	now := s.deps.Clock.Now()
-	for _, machine := range s.supervised() {
-		c := machine.Published()
+	for _, held := range s.issueMembers(issue) {
+		c := held.machine.Published()
 		if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
 			continue
 		}
@@ -222,9 +275,9 @@ func (s *supervisor) wakeIssue(token claim.Token) {
 	if !ok || ended.issue == "" {
 		return
 	}
-	for other, m := range s.everyMember {
-		if other != token && m.issue == ended.issue {
-			m.inbox.put(supervise.IssueTurnEnded{Claim: other})
+	for _, held := range s.issueMembers(ended.issue) {
+		if held.token != token {
+			held.inbox.put(supervise.IssueTurnEnded{Claim: held.token})
 		}
 	}
 }
@@ -239,39 +292,131 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
-// Create stores a new claim, queued, and supervises it. An explicit operator prompt is kept
-// under the state directory as a test override; ordinary claims have no override and the specs
-// composer supplies their role prompt parts. A claim the daemon already supervises is returned as
-// it is.
-func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+// Create returns a pinned existing machine, or admits and pins a new one. The caller releases the pin.
+func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
+	m, release, _, created, err := s.acquire(ctx, c.Token, &c, rolePrompt)
+	return m, release, created, err
+}
+
+// MachineOf pins a supervised machine or reconstructs it from this project's stored claim.
+func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, release, found, _, err := s.acquire(ctx, token, nil, "")
+	return m, release, found, err
+}
+
+// acquire shares one token's read or admission between Create and MachineOf.
+func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, bool, error) {
+	for {
+		s.mu.Lock()
+		if s.stopped {
+			s.mu.Unlock()
+			return nil, nil, false, false, errors.New("the daemon is stopping")
+		}
+		if held, ok := s.supervisedMember(token); ok {
+			release := s.pinLocked(token, held)
+			s.mu.Unlock()
+			return held.machine, release, true, false, nil
+		}
+		if ready := s.loading[token]; ready != nil {
+			s.mu.Unlock()
+			select {
+			case <-ready:
+				continue
+			case <-ctx.Done():
+				return nil, nil, false, false, ctx.Err()
+			}
+		}
+		if s.loading == nil {
+			s.loading = make(map[claim.Token]chan struct{})
+		}
+		ready := make(chan struct{})
+		s.loading[token] = ready
+		s.mu.Unlock()
+
+		var c supervise.Claim
+		var found, created bool
+		var err error
+		if s.store != nil {
+			c, found, err = s.store.ClaimOfProject(ctx, s.project, token)
+		}
+		if err == nil && !found && create != nil {
+			if rolePrompt != "" {
+				path := rolePromptPath(s.stateDir, token)
+				if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+					err = os.WriteFile(path, []byte(rolePrompt), 0o600)
+				}
+				if err != nil {
+					err = fmt.Errorf("keep the role prompt of %s: %w", token, err)
+				}
+			}
+			if err == nil {
+				c, err = s.deps.Store.AdmitClaim(ctx, *create)
+				found, created = err == nil, err == nil
+			}
+		}
+		var machine *supervise.Machine
+		if err == nil && found {
+			machine, err = supervise.NewMachine(s.ctx, s.deps, c)
+		}
+		s.mu.Lock()
+		delete(s.loading, token)
+		if s.stopped && err == nil {
+			err = errors.New("the daemon is stopping")
+		}
+		var release func()
+		if err == nil && found {
+			s.add(token, machine)
+			held, _ := s.supervisedMember(token)
+			release = s.pinLocked(token, held)
+		}
+		close(ready)
+		s.mu.Unlock()
+		return machine, release, found && err == nil, created && err == nil, err
+	}
+}
+
+func (s *supervisor) pinLocked(token claim.Token, held *member) func() {
+	held.pins++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if current, ok := s.supervisedMember(token); ok && current == held {
+				held.pins--
+				if held.pins == 0 {
+					s.evictLocked(token, held)
+				}
+			}
+		})
+	}
+}
+
+func (s *supervisor) evict(machine *supervise.Machine) {
+	token := machine.View().Token
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if existing, ok := s.supervisedMember(c.Token); ok {
-		return existing.machine, false, nil
+	if held, ok := s.supervisedMember(token); ok && held.machine == machine {
+		s.evictLocked(token, held)
 	}
-	if s.stopped {
-		return nil, false, errors.New("the daemon is stopping")
+}
+
+func (s *supervisor) evictLocked(token claim.Token, held *member) {
+	if held.pins != 0 || !held.machine.Evict() {
+		return
 	}
-	if rolePrompt != "" {
-		path := rolePromptPath(s.stateDir, c.Token)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
+	s.members.Delete(token)
+	s.removeIssueLocked(held)
+	if old := s.all.Load(); old != nil {
+		next := make([]*supervise.Machine, 0, len(*old)-1)
+		for _, machine := range *old {
+			if machine != held.machine {
+				next = append(next, machine)
+			}
 		}
-		if err := os.WriteFile(path, []byte(rolePrompt), 0o600); err != nil {
-			return nil, false, fmt.Errorf("keep the role prompt of %s: %w", c.Token, err)
-		}
+		s.all.Store(&next)
 	}
-	bound, err := s.deps.Store.AdmitClaim(ctx, c)
-	if err != nil {
-		return nil, false, err
-	}
-	c = bound
-	m, err := supervise.NewMachine(s.ctx, s.deps, c)
-	if err != nil {
-		return nil, false, err
-	}
-	s.add(c.Token, m)
-	return m, true, nil
+	held.inbox.close()
 }
 
 // ShownClaims is the set shown by the operator's unfiltered list.
@@ -377,8 +522,11 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 // add supervises m, starting the goroutine that feeds it. The caller holds mu.
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
+	m.OnQuiescent(s.evict)
 	queue := newInbox()
-	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})
+	held := &member{token: token, machine: m, inbox: queue, issue: m.Claim().Issue}
+	s.members.Store(token, held)
+	s.addIssueLocked(held)
 	var all []*supervise.Machine
 	if held := s.all.Load(); held != nil {
 		all = *held

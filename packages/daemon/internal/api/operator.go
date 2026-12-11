@@ -132,11 +132,12 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m, created, err := s.supervisor.Create(ctx, c, req.Prompt)
+	m, release, created, err := s.supervisor.Create(ctx, c, req.Prompt)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
+	defer release()
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.

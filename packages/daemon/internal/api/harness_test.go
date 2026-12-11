@@ -138,27 +138,35 @@ func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
+func (s *testSupervisor) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
 	if hook := s.once(&s.beforeCreate); hook != nil {
 		hook()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
-		return m, false, nil
+		return m, func() {}, false, nil
 	}
 	bound, err := s.deps.Store.AdmitClaim(ctx, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	c = bound
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	s.machines[c.Token] = m
 	s.prompts[c.Token] = rolePrompt
-	return m, true, nil
+	return m, func() {}, true, nil
 }
 
 // restart rebuilds a claim's machine from the store, as a daemon restart re-adopting it does:
@@ -468,7 +476,7 @@ func (h *harness) launchAs(tree, issue string, role claim.Role, token claim.Toke
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		h.t.Fatalf("open the lifecycle of %s: %v", tree, err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {

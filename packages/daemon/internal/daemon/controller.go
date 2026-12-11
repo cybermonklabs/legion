@@ -115,16 +115,15 @@ func (k *controllerKeeper) keep() error {
 	// own, which its create and its request share as they run one after another.
 	ctx := store.ForConcurrentWorker(k.ctx)
 	token := k.token()
-	m, ok := k.supervisor.Machine(token)
-	if !ok {
-		created, _, err := k.supervisor.Create(ctx, supervise.Claim{
-			Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
-		}, "")
-		if err != nil {
-			return fmt.Errorf("create the controller's claim: %w", err)
-		}
+	m, release, created, err := k.supervisor.Create(ctx, supervise.Claim{
+		Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
+	}, "")
+	if err != nil {
+		return fmt.Errorf("create the controller's claim: %w", err)
+	}
+	defer release()
+	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
-		m = created
 	}
 	var request supervise.Event
 	state := m.Claim().State
@@ -173,7 +172,7 @@ func (k *controllerKeeper) keep() error {
 		// machine and boot's reconciliation own those.
 		return nil
 	}
-	err := m.Handle(ctx, request)
+	err = m.Handle(ctx, request)
 	// A retry resumes the recorded session (R5 of dispatch://INFRA-4508): the run of refused turns
 	// no longer starts a new one, and the machine starts one only after the session's launches keep
 	// ending (supervise's SessionRun, dispatch://INFRA-2045 R1) or when the session is older than

@@ -108,7 +108,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			if _, err := h.store.OpenTreeLifecycle(ctx, testProject, "LEGION-208", treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("open the lifecycle of LEGION-208: %v", err)
 			}
-			m, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+			m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 				Role: claim.RoleTester, State: supervise.StateQueued}, "role prompt")
 			if err != nil {
 				t.Fatalf("create key a's claim: %v", err)
@@ -226,7 +226,7 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 			}
 			machines := map[claim.Token]*supervise.Machine{}
 			for token, role := range map[claim.Token]claim.Role{keyed: claim.RoleTester, own: claim.RoleTester, "legion-legion-legion-209-reviewer": claim.RoleReviewer} {
-				m, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+				m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 					Role: role, State: supervise.StateQueued}, "role prompt")
 				if err != nil {
 					t.Fatalf("create %s: %v", token, err)

@@ -66,7 +66,7 @@ func (h *harness) restartAPI(controllerLaunched bool) {
 func (h *harness) launchController() (claim.Token, string) {
 	h.t.Helper()
 	token := claim.ControllerToken(testProject)
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, State: supervise.StateQueued,
 	}, "")
 	if err != nil {

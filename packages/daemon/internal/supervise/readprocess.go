@@ -113,6 +113,9 @@ const processReadBound = 5 * time.Second
 func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 	m.mu.Lock()
 	defer m.unlock()
+	if m.evicted.Load() {
+		return ProcessUnanswered
+	}
 	m.section = "ReadProcess"
 	// While a read of the claim's row is owed after a refused claim write, the claim decides
 	// nothing and asks the runtime nothing (Machine.rereadOwed): the answer is no statement about

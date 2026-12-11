@@ -262,6 +262,9 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) rereadWait() error {
+	if m.evicted.Load() {
+		return ErrEvicted
+	}
 	if m.rereadOwed == "" {
 		return nil
 	}
