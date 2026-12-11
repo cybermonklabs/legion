@@ -40,8 +40,55 @@ const rateReadingCaller = "rate_reading"
 // scheduled before a reset, and whether the reading succeeded or failed: a failed reading there is
 // a before_reset line carrying its error. It runs until ctx ends.
 //
-// log is a JSON logger of its own (main's slog.NewJSONHandler on stderr), not the process's text
-// logger, so that the line is one JSON object a log store reads field by field.
+// The reading logs one INFO github_rate_reading line for each installation listed, as JSON on
+// stderr through log, a logger of its own beside the process's text lines. The fields are program
+// ("dispatch"), process (the host name), project (empty), app_id and app_slug (the App's id and
+// current slug as the installation list names them for each installation, with GET /app read
+// only where the list names neither, and its failure failing no reading), owner, installation_id,
+// installations (how many the list held), permissions (each permission the installation grants
+// the App and its access, as GET /app/installations named them, {} where it named none, on error
+// lines too; a value that is not text is left out) and before_reset, then core_used, core_limit,
+// core_reset, core_own, graphql_used, graphql_limit, graphql_reset and graphql_own.
+// A reading that fails carries error in place of the counters: a refused token mint (which
+// github_rate_limits still holds under the App's scope), a secondary limit that holds the
+// installation, a read GitHub did not answer or answered with no counter, GET /rate_limit refused,
+// or a counter that reset before the own-call snapshot. The error holds at most 1,024 bytes
+// (githubrate.ErrorLimit): a longer one is cut at a whole character and ends with the length it
+// was cut from. A pass logs as many lines as the list held. A list that fails or holds no
+// installation logs one line with its error, which names no installation and carries no
+// permissions.
+//
+// core_own and graphql_own are this process's own calls on that counter since its last reset, by
+// caller kind. The process's three GitHub clients that call with an installation token count on
+// one githubrate.Counter (githubapp.WithRateCounter): the API's, which the architecture importer
+// and the delivery intakes and reconcile share, the CI reconcile's, and the merge-group cancel
+// App's (githubapp.NewCancelClient, built only where DISPATCH_MERGE_GROUP_CANCELS names an entry).
+// It learns each token a client mints with its installation, and each call counts under the kind
+// its context carries.
+//
+// The kinds are architecture_import, delivery_reconcile and ci_reconcile for those leased passes
+// (the one githubreads.Begin of each pass names its read and tags its calls), webhook_intake for
+// the two delivery intakes, api for the API's routes and the GitHub proxy, merge_window for every
+// call of the merge window's reconcile and evaluator, the reads that confirm the conflict
+// worker's token mints among them (mergewindow.GitHubCaller), rate_reading for the reading itself,
+// merge_group_cancel for the merge-group cancel's worker, and other for a call nothing tagged.
+// webhook_redelivery would appear only were the sweep to call with an installation token, and
+// it calls with the App's JWT alone.
+//
+// The reading prints no line of the cancel App's installation: it lists the primary App's
+// installations alone. The counter counts each call under the installation of its token, so the
+// cancel's merge_group_cancel calls, all made with the cancel App's tokens, are counted and never
+// printed. Its "dispatch: merge group cancel request" lines carry its calls and their rate
+// headers instead.
+//
+// A call under the App's JWT is in neither own count, since GitHub charges it to no installation:
+// the webhook redelivery sweep's calls, installation lookups and token mints. Neither is GitHub's
+// GET /rate_limit endpoint, at the API root or at a GitHub Enterprise Server's /api/v3 root, which
+// costs nothing, nor an answer of 304 Not Modified, which GitHub charges an authenticated request
+// nothing for. A read of a repository named rate_limit is counted like any other.
+// The used counts are REST requests or GraphQL points, while the own counts are answered calls:
+// a GraphQL query can cost several points, and a refused REST call can cost nothing, so
+// subtracting the own counts does not measure every other holder's use.
 //
 // It runs in every process and takes no lease: the own counts are the process's, the used count
 // is every holder's, and each process's lines name it by its host name. A pass costs each

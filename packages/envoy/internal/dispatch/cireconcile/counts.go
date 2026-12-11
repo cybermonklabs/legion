@@ -126,9 +126,10 @@ func (c *counts) mark(head pullHead) {
 // OpenAPI documents' PassCounts) for counts the line already carries. Last, what this process's
 // verify loop spent on the listener's read requests since the line before (read_requests_read,
 // read_request_requests). Read requests another process answers are on that process's verify
-// lines ("ci verify read a held head from GitHub", requests), and the hourly check of the App's
-// installations (checkApp) is counted under the CI reconcile's caller kind in the rate reading,
-// not here.
+// lines ("ci verify read a held head from GitHub", requests). A process that answers read requests
+// and runs no pass writes no pass line, so each answer's requests are also on its own INFO line.
+// The hourly check of the App's installations (checkApp) is counted only in the rate reading
+// under ci_reconcile, not in this pass line.
 func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 	attrs := []any{
 		"heads_unread", c.unread,
