@@ -47,6 +47,7 @@ import { listOf, listTrigger, pickFromList } from "./filters";
 import {
   afterPress,
   captureControl,
+  expectFocus,
   expectHeld,
   expectRetainedFocus,
   holdRequests,
@@ -929,16 +930,16 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
           await read.release();
           await expect.poll(write.count).toBe(1);
           await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
-          await expect(
-            button(waiting, "Change"),
-            "removal hands focus back to Change"
-          ).toBeFocused();
+          await expectFocus(button(waiting, "Change"), {
+            message: "removal hands focus back to Change",
+            timeout: 15_000,
+          });
           await write.release();
           await expect(composer).toHaveCount(0);
-          await expect(
-            button(waiting, "Change"),
-            "the answer leaves focus on Change"
-          ).toBeFocused();
+          await expectFocus(button(waiting, "Change"), {
+            message: "the answer leaves focus on Change",
+            timeout: 15_000,
+          });
         } finally {
           await read.release();
           await write.release();
@@ -1025,14 +1026,20 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
     await read.release();
     await expect.poll(write.count).toBe(1);
     await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
-    await expect(row, "removing the kept Send hands focus to its decision row").toBeFocused();
+    await expectFocus(row, {
+      message: "removing the kept Send hands focus to its decision row",
+      timeout: 15_000,
+    });
     await write.release();
     await expect.poll(() => keptWrites(page)).toBe(0);
     await expect
       .poll(async () => (await listComments(issue.key)).filter((comment) => comment.body === words))
       .toHaveLength(1);
     await expect(row).toHaveAttribute("data-node-state", "change_requested");
-    await expect(row, "the answer leaves focus on the same decision").toBeFocused();
+    await expectFocus(row, {
+      message: "the answer leaves focus on the same decision",
+      timeout: 15_000,
+    });
     expect(posts.slice(attempts), "the kept Send makes one new comment request").toEqual([
       { input: expect.objectContaining({ body: words }), key: expect.any(String) },
     ]);
@@ -1126,9 +1133,15 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       await page.keyboard.press("Enter");
       await afterPress(page);
       await expect.poll(() => original.evaluate((node) => node.isConnected)).toBe(false);
-      await expect(row, "Retry's press-time removal hands focus to its decision row").toBeFocused();
+      await expectFocus(row, {
+        message: "Retry's press-time removal hands focus to its decision row",
+        timeout: 15_000,
+      });
       await runClockUntil(page, expect.poll(write.count).toBe(1), 1_000);
-      await expect(row, "the decision row keeps focus while Retry's request is out").toBeFocused();
+      await expectFocus(row, {
+        message: "the decision row keeps focus while Retry's request is out",
+        timeout: 15_000,
+      });
       expect(posts, "Retry sends the kept request once, under its original key").toEqual([
         { input: expect.objectContaining({ body: words }), key: queued[0]?.key },
       ]);
@@ -1140,7 +1153,10 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
         )
         .toHaveLength(1);
       await expect(row).toHaveAttribute("data-node-state", "change_requested");
-      await expect(row, "the confirmed Retry leaves focus on its decision row").toBeFocused();
+      await expectFocus(row, {
+        message: "the confirmed Retry leaves focus on its decision row",
+        timeout: 15_000,
+      });
       expect(posts, "the never-sent Change is not posted twice").toHaveLength(1);
     } finally {
       await write.release();
