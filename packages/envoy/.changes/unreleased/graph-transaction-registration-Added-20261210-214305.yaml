@@ -4,8 +4,11 @@ body: |-
   transaction identity. Document gates retain their strongest declared mode, and later batches
   can lock new document nodes only inside a document already held exclusively.
   Pool transactions seal opened graph identities only after BeforeCommit and immediately before
-  commit or the prepared-transaction test helper's PREPARE. Early constraint firing, savepoint
-  writes, foreign graph transactions, plan expansion and batches after the seal are refused.
+  commit or the prepared-transaction test helper's PREPARE. Early constraint firing, enabled
+  graph writes in savepoints, foreign graph transactions, plan expansion and batches after
+  the seal are refused. Non-enabled transactions retain their existing savepoint writes.
+  Foreground document transactions record the resolved person or session writer and credential
+  identifiers, never credential secrets. Background passes keep their service identity.
   Other tracked transactions keep their existing non-opening behavior. Rolling back a savepoint of
   a pool transaction now also releases it, so later statements of that transaction run at its own
   level. The advertised graph protocol remains 0, and graph close publishes no position, tuple

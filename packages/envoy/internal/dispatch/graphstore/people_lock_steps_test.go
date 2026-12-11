@@ -230,14 +230,14 @@ func settleWrite(session string, who model.Actor, receipt int64) func(context.Co
 // knows the backend it has to watch, and answers that connection, its backend and the channel the
 // write's result arrives on. The backend is read before the write starts, because a write that
 // does not wait hands its connection back to the pool before the test could read it there.
-func startPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, write func(context.Context, pgx.Tx) error) (lockConnection, uint32, chan error) {
+func startPeopleWrite(t *testing.T, ctx context.Context, database *store.Store, write func(context.Context, pgx.Tx) error) (*pgx.Conn, uint32, chan error) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the store transaction: %v", err)
 	}
-	conn := lockConnection{tx.Conn()}
-	pid := conn.Conn().PgConn().PID()
+	conn := tx.Conn()
+	pid := conn.PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
 		defer tx.Rollback(ctx)

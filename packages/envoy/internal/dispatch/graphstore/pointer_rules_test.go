@@ -412,14 +412,13 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 		if err := Write(ctx, holder, nil, []Tuple{pointerTuple(KindLens, lensKindless, TupleHasKind, KindLensKind, kindInversion)}); err != nil {
 			t.Fatalf("the first write of the lens's kind: %v", err)
 		}
-		conn, err := database.Pool.Begin(ctx)
+		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the second write: %v", err)
 		}
-		observed := lockConnection{conn.Conn()}
+		observed := tx.Conn()
 		done := make(chan error, 1)
 		go func() {
-			tx := conn
 			defer tx.Rollback(ctx)
 			if err := Write(ctx, tx, nil, []Tuple{pointerTuple(KindLens, lensKindless, TupleHasKind, KindLensKind, kindTradeOff)}); err != nil {
 				done <- err

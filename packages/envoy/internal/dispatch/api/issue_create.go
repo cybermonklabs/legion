@@ -461,7 +461,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		markdown = *input.Spec
 	}
-	documentCtx, ledger := s.deps.Docs.Join(store.WithGraphWriter(r.Context(), graphstore.WriterOf(actor)), tx)
+	graphWriter := graphstore.WriterOf(actor)
+	documentCtx, ledger := s.deps.Docs.Join(store.WithGraphWriter(r.Context(), graphWriter), tx)
 	defer ledger.Discard()
 	// The issue's row and its spec's artifacts row are both written below, after the document
 	// work, so what they will hold is recorded for the reads of this transaction that need it.
@@ -588,7 +589,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}, nil)
 	// This inline batch precedes the ledger's block-index batch. Declare the new spec
 	// exclusively now, so that batch may lock its block nodes lazily without adding a gate.
-	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+	if err := store.EnableGraphTransaction(tx, graphWriter); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

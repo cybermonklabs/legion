@@ -1161,6 +1161,7 @@ go_test(
         "golden_delivery_test.go",
         "gone_subtree_test.go",
         "graph_node_kinds_test.go",
+        "graph_transaction_writer_test.go",
         "growth_test.go",
         "handler_errors_test.go",
         "handoff_bodies_test.go",

@@ -316,3 +316,219 @@ func (t *graphCommitTrace) statements() []string {
 	defer t.mu.Unlock()
 	return slices.Clone(t.queries)
 }
+
+// The blanket-refusal mutant differs only in putting the savepoint refusal before the enabled
+// check. The same boundary assertion must reject it, not merely accept the corrected prefix.
+func TestTheLegacySavepointBoundaryRejectsABlanketRefusal(t *testing.T) {
+	t.Parallel()
+	check := func(prefix func(pgx.Tx, graphRegistration) (*pgx.QueuedQuery, error)) error {
+		top := new(trackedTx)
+		nested := &savepointTx{top: top}
+		query, err := prefix(nested, graphRegistration{nodes: []GraphNode{{Kind: "person", ID: "legacy"}}})
+		if err != nil {
+			return err
+		}
+		if query != nil {
+			return errors.New("a non-enabled savepoint opened a graph identity")
+		}
+		return nil
+	}
+	if err := check(graphPrefix); err != nil {
+		t.Fatalf("legacy savepoint boundary: %v", err)
+	}
+	blanketRefusal := func(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, error) {
+		if _, place := graphPlaceOf(tx); place == graphSavepoint && registration.registered() {
+			return nil, ErrGraphWriteInSavepoint
+		}
+		return graphPrefix(tx, registration)
+	}
+	if err := check(blanketRefusal); !errors.Is(err, ErrGraphWriteInSavepoint) {
+		t.Fatalf("blanket savepoint refusal escaped the boundary assertion: %v", err)
+	}
+}
+
+func TestLazyGraphLocksKeepTheirRefusalOrderAndEmptyCall(t *testing.T) {
+	t.Parallel()
+	state := graphState{
+		documents: map[string]bool{"d": true},
+		nodes:     []GraphNode{{Kind: "person", ID: "held"}},
+		lazy:      map[GraphNode]struct{}{{Kind: "block", ID: "d#held"}: {}},
+	}
+	registration := graphRegistration{nodes: []GraphNode{
+		{Kind: "person", ID: "held"}, {Kind: "session", ID: "z"},
+		{Kind: "block", ID: "wrong#z"}, {Kind: "block", ID: "wrong#a"},
+		{Kind: "block", ID: "d#held"}, {Kind: "block", ID: "wrong#a"},
+	}}
+	_, err := state.lock(registration)
+	var refusal *GraphPlanError
+	if !errors.As(err, &refusal) || refusal.Kind != "block" || refusal.ID != "wrong#a" ||
+		refusal.Error() != `store: a later batch writes node block/wrong#a, which its graph transaction neither declared nor holds the document of exclusively` {
+		t.Fatalf("lazy refusal = %v; want the first unheld inadmissible node in byte order", err)
+	}
+	query, err := state.lock(graphRegistration{nodes: []GraphNode{{Kind: "person", ID: "held"}, {Kind: "block", ID: "d#held"}}})
+	if err != nil || query == nil || query.SQL != graphLockStatement {
+		t.Fatalf("held-only batch lost its real empty lazy-lock call: query=%v error=%v", query, err)
+	}
+	for _, argument := range query.Arguments {
+		array, ok := argument.([]string)
+		if !ok || array == nil || len(array) != 0 {
+			t.Fatalf("held-only lazy lock argument = %#v; want a non-nil empty array", argument)
+		}
+	}
+}
+
+func TestTransactionInstrumentationRefusesAnythingButAFreshPoolTransaction(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	ctx := context.Background()
+	for _, before := range []string{"savepoint", "foreign", "nil", "cut", "enabled", "exec", "query", "query row", "batch", "copy", "prepare", "large objects", "connection", "commit", "rollback"} {
+		t.Run(before, func(t *testing.T) {
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			candidate := tx
+			switch before {
+			case "savepoint":
+				candidate, err = tx.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer candidate.Rollback(ctx)
+			case "foreign":
+				candidate = tx.(*trackedTx).Tx
+			case "nil":
+				candidate = nil
+			case "cut":
+				candidate = &cutTx{Tx: tx}
+			case "enabled":
+				err = EnableGraphTransaction(tx, ServiceGraphWriter("instrument-refusal"))
+			case "exec":
+				_, err = tx.Exec(ctx, "select 1")
+			case "query":
+				var rows pgx.Rows
+				rows, err = tx.Query(ctx, "select 1")
+				if err == nil {
+					rows.Close()
+				}
+			case "query row":
+				var one int
+				err = tx.QueryRow(ctx, "select 1").Scan(&one)
+			case "batch":
+				var batch pgx.Batch
+				batch.Queue("select 1")
+				err = tx.SendBatch(ctx, &batch).Close()
+			case "copy":
+				_, err = tx.CopyFrom(ctx, pgx.Identifier{"graph_document_gates"}, []string{"document_id"}, pgx.CopyFromRows([][]any{{"instrument-refusal"}}))
+			case "prepare":
+				_, err = tx.Prepare(ctx, "instrument_refusal", "select 1")
+			case "large objects":
+				_ = tx.LargeObjects()
+			case "connection":
+				_ = tx.Conn()
+			case "commit":
+				err = tx.Commit(ctx)
+			case "rollback":
+				err = tx.Rollback(ctx)
+			}
+			if err != nil {
+				t.Fatalf("prepare the %s control: %v", before, err)
+			}
+			called := false
+			err = InstrumentTransactionForTest(candidate, func(driver pgx.Tx) pgx.Tx {
+				called = true
+				return driver
+			})
+			if !errors.Is(err, ErrNotInstrumentableForTest) || called {
+				t.Fatalf("%s instrumentation = %v (wrapper called %t); want the named refusal without calling it", before, err, called)
+			}
+		})
+	}
+}
+
+type instrumentedCommitTx struct {
+	pgx.Tx
+	atCommit func() error
+	seen     *graphCommitTrace
+}
+
+func (t instrumentedCommitTx) Commit(ctx context.Context) error {
+	if err := t.atCommit(); err != nil {
+		return err
+	}
+	t.seen.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{SQL: "commit"})
+	return t.Tx.Commit(ctx)
+}
+
+func (t instrumentedCommitTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	t.seen.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{SQL: sql, Args: args})
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t instrumentedCommitTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	t.seen.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{Batch: batch})
+	return t.Tx.SendBatch(ctx, batch)
+}
+
+func TestTransactionInstrumentationRetainsTheTrackedGraphCommitPath(t *testing.T) {
+	t.Parallel()
+	trace := new(graphCommitTrace)
+	db := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	beforeCommit := false
+	ctx := WithBeforeCommit(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+		beforeCommit = true
+		_, err := tx.Exec(ctx, "select 'instrumented before commit'")
+		return err
+	})
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	top := tx.(*trackedTx)
+	committed := false
+	seen := new(graphCommitTrace)
+	if err := InstrumentTransactionForTest(tx, func(driver pgx.Tx) pgx.Tx {
+		return instrumentedCommitTx{Tx: driver, seen: seen, atCommit: func() error {
+			queries := seen.statements()
+			if !beforeCommit || !top.graph.sealed || len(queries) == 0 || queries[len(queries)-1] != graphSealStatement {
+				return fmt.Errorf("driver COMMIT reached without BeforeCommit and the last-statement seal: %v", queries)
+			}
+			committed = true
+			return nil
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableGraphTransaction(tx, ServiceGraphWriter("instrumented-commit")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		batch := NewWriteBatch(ctx)
+		batch.RegisterGraphNode("person", "instrumented")
+		batch.Queue("", "select 1")
+		if err := batch.Send(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !committed || tx.(*trackedTx) != top {
+		t.Fatal("instrumentation replaced the pool transaction or did not delegate its commit")
+	}
+	var identities int
+	if err := db.Pool.QueryRow(context.Background(), `select count(*) from graph_transactions where service='instrumented-commit'`).Scan(&identities); err != nil || identities != 1 {
+		t.Fatalf("instrumented commit stored %d graph identities, %v; want one", identities, err)
+	}
+	queries := trace.statements()
+	for _, statement := range []string{graphOpenStatement, graphLockStatement, graphSealStatement, "commit"} {
+		if !slices.Contains(queries, statement) {
+			t.Fatalf("the real driver did not see %q: %v", statement, queries)
+		}
+		if !slices.Contains(seen.statements(), statement) {
+			t.Fatalf("the instrument did not see %q: %v", statement, seen.statements())
+		}
+	}
+}

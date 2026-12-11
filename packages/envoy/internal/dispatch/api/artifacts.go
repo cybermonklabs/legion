@@ -844,7 +844,7 @@ func (s *server) storeArtifact(
 	// The upload runs in two phases (write_queue.go): every lock, read and the document work run
 	// here, holding no transaction id, and each write - the artifact, the document's, the version,
 	// the event - is queued at the point it is made, for Commit to run back to back.
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
@@ -1900,7 +1900,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 	if err != nil {
@@ -2123,7 +2123,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)

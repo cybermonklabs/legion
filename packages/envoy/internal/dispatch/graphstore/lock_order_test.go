@@ -296,10 +296,10 @@ func requireTheLowestNodeIsTakenFirst(t *testing.T, ctx context.Context, f *lock
 // write that does neither fails at the shared wait's give-up, which names the locks its backend
 // waited for at the last read.
 func waitForTheHolderItWaitsOn(
-	t *testing.T, ctx context.Context, first, second pgx.Tx, conn interface{ Conn() *pgx.Conn }, done chan error, what string,
+	t *testing.T, ctx context.Context, first, second pgx.Tx, conn *pgx.Conn, done chan error, what string,
 ) (behindFirst, behindSecond bool) {
 	t.Helper()
-	pid := conn.Conn().PgConn().PID()
+	pid := conn.PgConn().PID()
 	var answer error
 	answered := false
 	testwait.Until(t, what+" to queue behind either holder, or to answer", func() (string, bool) {
@@ -429,7 +429,7 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 		step.hold(t, ctx, holder)
 		conn, done := startStoreWrite(t, ctx, f, []Node{nodeProjected})
 		requireQueued(t, holder, conn, done, "the write stopped at "+step.name)
-		pid := conn.Conn().PgConn().PID()
+		pid := conn.PgConn().PID()
 		running := runningStatement(t, ctx, f.database, pid)
 		locked := tablesLocked(t, ctx, f.database, pid)
 		t.Logf("held at %s, the write waits on: %s", step.name, running)
@@ -536,7 +536,7 @@ func requireTheNodesBeforeTheTuples(t *testing.T, ctx context.Context, f *lockOr
 		if err != nil {
 			t.Fatalf("begin a transaction for %s: %v", writer.name, err)
 		}
-		conn := lockConnection{tx.Conn()}
+		conn := tx.Conn()
 		done := make(chan error, 1)
 		go func() {
 			defer tx.Rollback(ctx)
@@ -773,24 +773,17 @@ func lockNodeRow(t *testing.T, ctx context.Context, holder pgx.Tx, node Node) {
 	}
 }
 
-// lockConnection keeps the backend observable after pgx has released its transaction handle.
-// It is only an observer; writers receive the store transaction, never this raw connection.
-type lockConnection struct{ connection *pgx.Conn }
-
-func (c lockConnection) Conn() *pgx.Conn { return c.connection }
-
 // startStoreWrite runs one store write on a connection of its own, so the test knows the backend
 // it has to watch, and answers that connection and the channel the write's result arrives on.
-func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nodes []Node) (lockConnection, chan error) {
+func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nodes []Node) (*pgx.Conn, chan error) {
 	t.Helper()
 	tx, err := f.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the store transaction: %v", err)
 	}
-	conn := lockConnection{tx.Conn()}
+	conn := tx.Conn()
 	done := make(chan error, 1)
 	go func() {
-		defer tx.Rollback(ctx)
 		done <- f.storeWrite(ctx, tx, nodes)
 	}()
 	return conn, done
@@ -799,9 +792,9 @@ func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nod
 // requireQueued waits for the write's own backend to queue behind holder, and fails when the
 // write answered first: such a write never waited at the step under test, so what the step
 // claims about it was never put to the test.
-func requireQueued(t *testing.T, holder pgx.Tx, conn interface{ Conn() *pgx.Conn }, done chan error, what string) {
+func requireQueued(t *testing.T, holder pgx.Tx, conn *pgx.Conn, done chan error, what string) {
 	t.Helper()
-	answer, answered := storetest.WaitForQueuedBehind(t, holder, conn.Conn().PgConn().PID(), done)
+	answer, answered := storetest.WaitForQueuedBehind(t, holder, conn.PgConn().PID(), done)
 	if answered {
 		t.Fatalf("%s finished without waiting for the lock a holder has: %v%s", what, answer, deadlockNote(answer))
 	}

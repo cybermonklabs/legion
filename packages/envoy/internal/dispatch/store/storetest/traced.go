@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,6 +69,25 @@ func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[s
 			config.ConnConfig.RuntimeParams[name] = value
 		}
 	})
+}
+
+// RecordedWriteBatch runs write through a real pool transaction on a store of its own, records
+// each batch's SQL and bound arguments in send order, and rolls it back. Nothing it writes
+// reaches a store whose statements the caller explains, so that store's analyzed statistics
+// remain unchanged.
+func RecordedWriteBatch(t testing.TB, write func(*store.WriteBatch) error) []explaintest.Statement {
+	t.Helper()
+	ctx := context.Background()
+	recorder := new(explaintest.BatchRecorder)
+	tx, err := Traced(t, Open(t).Pool, recorder, nil).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the recorded write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.RunWrite(ctx, tx, write); err != nil {
+		t.Fatalf("run the recorded write: %v", err)
+	}
+	return recorder.Statements()
 }
 
 // StatementCounter counts every statement started on the pool it traces (Traced).

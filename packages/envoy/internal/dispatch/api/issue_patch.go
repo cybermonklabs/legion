@@ -425,7 +425,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// steer it (a component or blocker refusal, a URL another issue took after the read phase read
 	// the links' owners) or the issue it reads back before the commit holds them (its external
 	// links, one batch of their own: writeExternalLinks).
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.joinDocuments(ctx, tx, actor)
 	defer ledger.Discard()
 
 	// A write that asks for the open-child check of an acceptance is a dependency write too: the

@@ -39,7 +39,7 @@ const (
 // the batch once and graph_nodes through its primary key alone, one probe per node
 // (explaintest.RequireEachRowProbedOnce).
 //
-// The statement is the one the writer itself queued, with the arguments it bound (queuedBy), run
+// The statement is the one the writer itself queued, with its bound arguments (storetest.RecordedWriteBatch), run
 // after the node write the same writer queued before it, in a transaction rolled back. Each
 // control is that statement with one of its two joins of the batch to graph_nodes as it stood
 // before (markedBefore, settledBefore), written with the helpers the append is written with and
@@ -111,7 +111,7 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 		},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			queued := queuedBy(t, writer.write)
+			queued := storetest.RecordedWriteBatch(t, writer.write)
 			if len(queued) != 4 {
 				t.Fatalf("the writer queued %d statements, want the supertag check, the node write's two and the append", len(queued))
 			}
@@ -168,7 +168,7 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 				At: at, Who: who, SourceEvent: cause,
 			})
 	}
-	prior := queuedBy(t, func(b *store.WriteBatch) error {
+	prior := storetest.RecordedWriteBatch(t, func(b *store.WriteBatch) error {
 		QueueWrite(b, nil, logged)
 		return nil
 	})
@@ -196,26 +196,6 @@ func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 // index a probe of it must take where it has one: graph_nodes its primary key, graph_tuples any
 // index whose first column the probe keys (explaintest.UnprobedReads).
 var storeKeys = map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
-
-// queuedBy is every statement write queues on a write phase's batch, with the arguments it bound,
-// as the store sends them: write runs in a transaction of a store of its own, on a pool traced by
-// explaintest.BatchRecorder, which it rolls back, so nothing it writes reaches the store the test
-// explains its statements on, whose statistics stay what the migrations left.
-func queuedBy(t *testing.T, write func(*store.WriteBatch) error) []explaintest.Statement {
-	t.Helper()
-	ctx := context.Background()
-	recorder := new(explaintest.BatchRecorder)
-	pool := storetest.Traced(t, storetest.Open(t).Pool, recorder, nil)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the write's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.RunWrite(ctx, tx, write); err != nil {
-		t.Fatalf("queue the write: %v", err)
-	}
-	return recorder.Statements()
-}
 
 // appendControl is one part of the append as queueAppend wrote it before its probe, given the
 // parameters the append binds its mark and its sentinel at (appendMark, appendSentinel).

@@ -496,7 +496,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	defer tx.Rollback(r.Context())
 	// The answer of the open approval request and the review are this route's writes, queued on
 	// the ledger in the order it makes them and sent as one batch by Commit.
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
@@ -740,7 +740,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// are this route's writes, queued on the ledger in the order it makes them and sent as one
 	// batch by Commit. Everything the request is decided on - the document, its settled version,
 	// the open request and the turn it waits on - is read before the first of them.
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
@@ -1371,7 +1371,7 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	defer tx.Rollback(r.Context())
 	// The review is this route's one write, queued on the ledger and sent by Commit; everything
 	// it is decided on - the document, its owner and its settled versions - is read before it.
-	_, ledger := s.deps.Docs.Join(r.Context(), tx)
+	_, ledger := s.joinDocuments(r.Context(), tx, actor)
 	defer ledger.Discard()
 	artifact, err := s.loadArtifact(r.Context(), tx, r.PathValue("id"))
 	if err != nil {

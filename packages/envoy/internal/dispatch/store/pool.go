@@ -1416,6 +1416,10 @@ type trackedTx struct {
 	graph        graphState
 	// savepoints numbers the savepoints this transaction opens (trackedTx.savepoint).
 	savepoints int
+	// sent is whether the transaction has sent a statement past its BEGIN, or ended:
+	// InstrumentTransactionForTest instruments only a transaction that has not, so the
+	// instrument sees every statement of it.
+	sent bool
 }
 
 // Commit takes the BeforeCommit step, then seals an opened graph transaction, then commits. A
@@ -1424,6 +1428,7 @@ type trackedTx struct {
 // returns that failure.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
+	t.sent = true
 	if err := t.prepareCommit(ctx); err != nil {
 		return err
 	}
@@ -1464,6 +1469,7 @@ func (t *trackedTx) sealGraphTransaction(ctx context.Context) error {
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
+	t.sent = true
 	return t.Tx.Rollback(ctx)
 }
 
@@ -1477,6 +1483,7 @@ func (t *trackedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 // with a savepoint of pgx's own nested transactions or of a statement the caller sends itself.
 func (t *trackedTx) savepoint(ctx context.Context) (pgx.Tx, error) {
 	t.savepoints++
+	t.sent = true
 	name := "store_savepoint_" + strconv.Itoa(t.savepoints)
 	if _, err := t.Tx.Exec(ctx, "savepoint "+name); err != nil {
 		return nil, err
@@ -1488,11 +1495,51 @@ func (t *trackedTx) savepoint(ctx context.Context) (pgx.Tx, error) {
 // by its Go error (classifyGraphError): a SET CONSTRAINTS that fires the close before the seal
 // answers ErrGraphClosedEarly beside the database's error.
 func (t *trackedTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	t.sent = true
 	tag, err := t.Tx.Exec(ctx, sql, arguments...)
 	if err != nil && t.graph.identity != "" {
 		err = classifyGraphError(err)
 	}
 	return tag, err
+}
+
+// Query, QueryRow, SendBatch, CopyFrom, Prepare and LargeObjects are the transaction's own,
+// marking it as one that has sent a statement (sent).
+func (t *trackedTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
+	t.sent = true
+	return t.Tx.Query(ctx, sql, arguments...)
+}
+
+func (t *trackedTx) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
+	t.sent = true
+	return t.Tx.QueryRow(ctx, sql, arguments...)
+}
+
+func (t *trackedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	t.sent = true
+	return t.Tx.SendBatch(ctx, batch)
+}
+
+func (t *trackedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	t.sent = true
+	return t.Tx.CopyFrom(ctx, table, columns, source)
+}
+
+func (t *trackedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
+	t.sent = true
+	return t.Tx.Prepare(ctx, name, sql)
+}
+
+func (t *trackedTx) LargeObjects() pgx.LargeObjects {
+	t.sent = true
+	return t.Tx.LargeObjects()
+}
+
+func (t *trackedTx) Conn() *pgx.Conn {
+	// Once a raw connection has escaped, a later instrument cannot know whether the caller
+	// already sent a statement on it.
+	t.sent = true
+	return t.Tx.Conn()
 }
 
 // end clears the caller's mark, when the pool tracks one.

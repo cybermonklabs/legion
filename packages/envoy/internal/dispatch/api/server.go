@@ -2772,6 +2772,12 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
+// joinDocuments carries the resolved write actor into the document ledger's graph transaction.
+// Only the ledger's context changes: later background passes keep their own service identity.
+func (s *server) joinDocuments(ctx context.Context, tx pgx.Tx, actor model.Actor) (context.Context, *docs.Ledger) {
+	return s.deps.Docs.Join(store.WithGraphWriter(ctx, graphstore.WriterOf(actor)), tx)
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *server) readyPool() (*store.Pool, error) {

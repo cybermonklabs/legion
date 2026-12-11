@@ -457,9 +457,9 @@ type namedStatement struct{ name, sql string }
 // a debt (oweDocumentIndexStatement, refs.RebuildMarkStatement), the condition under which a build
 // lists a marked document as owed (refs.OwedMarkListed), which the owed listing, its re-read under
 // the owner's lock and the backlog all read, and the revision fence that decides whether a pass
-// wins and clears a mark (refs.RevisionFenceStatement). The two refs functions that send
-// statements are run against a stand-in that records what they send and answers nothing, so no
-// copy of their text is read.
+// wins and clears a mark (refs.RevisionFenceStatement). The read is recorded without running it,
+// and CommentWrite.Queue's real producer queues its statements on a batch whose SQL is inspected
+// without sending it. No copy of their text or fake successful transaction is used.
 func markingStatements(t *testing.T) []namedStatement {
 	t.Helper()
 	ctx := context.Background()
@@ -483,17 +483,13 @@ func markingStatements(t *testing.T) []namedStatement {
 		write.Nodes = append(write.Nodes, authors...)
 		write.Tuples = append(write.Tuples, facts...)
 	}
-	sent := &recordedBatch{}
-	if err := store.RunWrite(ctx, sent, func(b *store.WriteBatch) error {
-		write.Queue(b)
-		return nil
-	}); err != nil {
-		t.Fatalf("read refs.CommentWrite.Queue's statements: %v", err)
-	}
-	if len(sent.sql) == 0 {
+	batch := store.NewWriteBatch(ctx)
+	write.Queue(&batch)
+	sent := store.WriteBatchStatementsForTest(&batch)
+	if len(sent) == 0 {
 		t.Fatalf("refs.CommentWrite.Queue queued no statement")
 	}
-	for index, sql := range sent.sql {
+	for index, sql := range sent {
 		statements = append(statements, namedStatement{fmt.Sprintf("refs.CommentWrite.Queue %d", index), sql})
 	}
 	return append(statements,
@@ -528,26 +524,6 @@ func (r *recordedQueries) QueryRow(_ context.Context, sql string, _ ...any) pgx.
 type recordedRow struct{}
 
 func (recordedRow) Scan(...any) error { return errRecorded }
-
-// recordedBatch is a transaction that records the statements of each batch a write phase sends
-// it (store.WriteBatch.Send) and runs none of them. It holds no transaction: Send calls nothing
-// of it but SendBatch.
-type recordedBatch struct {
-	pgx.Tx
-	sql []string
-}
-
-func (r *recordedBatch) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
-	for _, queued := range batch.QueuedQueries {
-		r.sql = append(r.sql, queued.SQL)
-	}
-	return recordedResults{}
-}
-
-// recordedResults is the results of a batch recordedBatch ran none of: closing it reads nothing.
-type recordedResults struct{ pgx.BatchResults }
-
-func (recordedResults) Close() error { return nil }
 
 // restateAsThePreviousRelease has the stand-in for the release before this one write document's
 // text again as its next version and index it, as that release's settlement and index pass do

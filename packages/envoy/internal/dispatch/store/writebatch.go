@@ -49,7 +49,10 @@ type WriteBatch struct {
 // from-end of a tuple they append. A node of a document - an artifact, a block - takes its
 // document's gate shared unless the batch registers that document exclusively.
 func (b *WriteBatch) RegisterGraphNode(kind, id string) {
-	b.graph.nodes = append(b.graph.nodes, GraphNode{Kind: kind, ID: id})
+	node := GraphNode{Kind: kind, ID: id}
+	if nodes := b.graph.nodes; len(nodes) == 0 || nodes[len(nodes)-1] != node {
+		b.graph.nodes = append(nodes, node)
+	}
 }
 
 // RegisterGraphDocument registers on the batch the gate of one document, by its document id (an

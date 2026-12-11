@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -100,4 +101,66 @@ func ledgerIdentityProof(t *testing.T, independent bool) error {
 		return fmt.Errorf("identity metadata: rows=%d positions=%d protocol=%d discovery=%q service=%q", identities, positions, protocol, discovery, serviceName)
 	}
 	return nil
+}
+
+func TestALedgerRefusesAnInvalidNonzeroGraphWriter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	service := new(Service)
+	invalid := store.PersonGraphWriter("", "credential-without-person", "", false)
+	_, ledger := service.Join(store.WithGraphWriter(ctx, invalid), tx)
+	defer ledger.Discard()
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		b.RegisterGraphNode("person", "never-written")
+		b.Queue("", "select 1 / 0")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); !errors.Is(err, store.ErrGraphWriterMissing) {
+		t.Fatalf("invalid writer = %v; want ErrGraphWriterMissing rather than a docs fallback", err)
+	}
+	var identities int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from graph_transactions`).Scan(&identities); err != nil || identities != 0 {
+		t.Fatalf("invalid writer stored %d identities, %v; want none", identities, err)
+	}
+}
+
+func TestABackgroundDocumentIndexRecordsItsServiceWriter(t *testing.T) {
+	t.Parallel()
+	db, service := blockIndexService(t)
+	document := createOwedDocument(t, db, service, "CORE-1", "", "service-writer", nestedSpec("service-writer"), "")
+	settle(t, db, document)
+	// The foreground fixture is already durable. Only this real background index pass runs
+	// after the snapshot; its graph write must not reuse a document author's provenance.
+	var before []string
+	if err := db.Pool.QueryRow(context.Background(), `select coalesce(array_agg(id::text), '{}'::text[]) from graph_transactions`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	drainBlockIndex(t, service, "service writer")
+	var count, protocol int
+	var kind, name, discovery string
+	if err := db.Pool.QueryRow(context.Background(), `
+		select count(*), min(writer_kind), min(service), min(protocol), min(discovery)
+		from graph_transactions where id::text <> all($1::text[])
+	`, before).Scan(&count, &kind, &name, &protocol, &discovery); err != nil {
+		t.Fatal(err)
+	}
+	if count == 0 || kind != "service" || name != "docs" || protocol != 0 || discovery != "scan" {
+		t.Fatalf("background index: rows=%d kind=%q service=%q protocol=%d discovery=%q; want the docs service's protocol-0 scan", count, kind, name, protocol, discovery)
+	}
+	var other int
+	if err := db.Pool.QueryRow(context.Background(), `
+		select count(*) from graph_transactions where id::text <> all($1::text[])
+		  and (writer_kind <> 'service' or service is distinct from 'docs' or person_id is not null
+		       or session_id is not null or session_proven or acting_credential_id is not null)
+	`, before).Scan(&other); err != nil || other != 0 {
+		t.Fatalf("background index stored %d identities with foreground provenance, %v; want none", other, err)
+	}
 }

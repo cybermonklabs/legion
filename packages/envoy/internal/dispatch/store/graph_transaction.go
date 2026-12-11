@@ -21,8 +21,8 @@ import (
 //
 // The pool wraps every transaction it begins (trackedTx), since it cannot know at begin whether
 // a transaction will open. A transaction opens only once a writer names its typed writer
-// (EnableGraphTransaction) and then sends a write batch that registers graph nodes
-// (WriteBatch.RegisterGraphNode): that first graph batch sends the open as its first statement,
+// (EnableGraphTransaction) and then sends a write batch that registers graph nodes or documents
+// (WriteBatch.RegisterGraphNode, WriteBatch.RegisterGraphDocument): that batch sends the open first,
 // with the union of what it registered, and every later graph batch of the transaction reuses
 // the identity and the held set. A later batch may lock a node lazily only inside a document
 // the transaction holds exclusively (graph_tx_lock_nodes); any other node or gate it did not
@@ -53,9 +53,10 @@ var (
 	// Pool.BeginTx (pgx.BeginFunc and pgx.BeginTxFunc over a *Pool among their callers) begin
 	// a transaction whose commit path seals.
 	ErrGraphForeignTransaction = errors.New("store: a graph transaction opens only on a transaction this pool began (Pool.Begin or Pool.BeginTx)")
-	// ErrGraphWriteInSavepoint refuses a graph write, and an open, inside a savepoint: the
-	// close reads the transaction's writes by its top-level transaction id, and a write under a
-	// subtransaction id is one it cannot see.
+	// ErrGraphWriteInSavepoint refuses an open, or an enabled graph write, inside a savepoint:
+	// the close reads the transaction's writes by its top-level transaction id, and a write
+	// under a subtransaction id is one it cannot see. Non-enabled transactions keep their
+	// existing savepoint writes.
 	ErrGraphWriteInSavepoint = errors.New("store: a graph write never runs inside a savepoint")
 	// ErrGraphTransactionSealed refuses a batch sent once the commit path has sealed the graph
 	// transaction: nothing is sent between the seal and COMMIT.
@@ -310,18 +311,18 @@ func (g *graphState) lock(registration graphRegistration) (*pgx.QueuedQuery, err
 			return nil, &GraphPlanError{Document: document.id, Exclusive: document.exclusive}
 		}
 	}
-	nodes := registration.nodes
-	slices.SortFunc(nodes, compareGraphNodes)
-	nodes = slices.Compact(nodes)
-	lazy := nodes[:0]
-	for _, node := range nodes {
-		if g.holds(node) {
-			continue
+	nodes := registration.nodes[:0]
+	for _, node := range registration.nodes {
+		if !g.holds(node) {
+			nodes = append(nodes, node)
 		}
+	}
+	slices.SortFunc(nodes, compareGraphNodes)
+	lazy := slices.Compact(nodes)
+	for _, node := range lazy {
 		if document, ok := node.document(); !ok || !g.documents[document] {
 			return nil, &GraphPlanError{Kind: node.Kind, ID: node.ID}
 		}
-		lazy = append(lazy, node)
 	}
 	kinds, ids := graphNodeArrays(lazy)
 	query := &pgx.QueuedQuery{SQL: graphLockStatement, Arguments: []any{kinds, ids}}
@@ -405,8 +406,8 @@ func EnableGraphTransaction(tx pgx.Tx, writer GraphWriter) error {
 // graphPrefix is the statement a write batch sends first in tx, for what it registered: the open
 // for the first graph batch of an enabled transaction, the lazy lock for each later one, and none
 // for a batch that registers nothing or a transaction that does not open. It refuses any batch
-// once the transaction is sealed, a graph batch in a savepoint, and a later graph batch that
-// leaves the plan (GraphPlanError), before anything is sent.
+// once the transaction is sealed, a registered graph batch on a foreign transaction, an enabled
+// graph batch in a savepoint, or a later batch that leaves the plan, before anything is sent.
 func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, error) {
 	tracked, place := graphPlaceOf(tx)
 	switch {
@@ -416,12 +417,12 @@ func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, e
 		return nil, ErrGraphTransactionSealed
 	case !registration.registered():
 		return nil, nil
-	case place == graphSavepoint:
-		return nil, ErrGraphWriteInSavepoint
 	case place == graphForeign:
 		return nil, ErrGraphForeignTransaction
 	case !tracked.graph.enabled:
 		return nil, nil
+	case place == graphSavepoint:
+		return nil, ErrGraphWriteInSavepoint
 	case tracked.graph.identity == "":
 		return tracked.graph.open(registration), nil
 	}
@@ -454,9 +455,9 @@ func classifyGraphError(err error) error {
 	return fmt.Errorf("%w: %w", named, err)
 }
 
-// savepointTx is a savepoint of a transaction this pool began, which knows that transaction: a
-// graph write in it is refused by name (ErrGraphWriteInSavepoint), its own savepoints are
-// savepoints of the same transaction, and each statement runs on that transaction. Commit releases
+// savepointTx is a savepoint of a transaction this pool began, which knows that transaction: an
+// enabled graph write in it is refused by name (ErrGraphWriteInSavepoint), its own savepoints
+// are savepoints of the same transaction, and each statement runs on that transaction. Commit releases
 // the savepoint, and Rollback rolls back to it and then releases it, in one round trip, so either
 // way the transaction goes on at its own level. pgx's nested transaction rolls back to its
 // savepoint and keeps it: every statement the transaction sent afterwards ran in a subtransaction
@@ -500,7 +501,7 @@ func (t *savepointTx) Exec(ctx context.Context, sql string, arguments ...any) (p
 	if t.closed {
 		return pgconn.CommandTag{}, pgx.ErrTxClosed
 	}
-	return t.Tx.Exec(ctx, sql, arguments...)
+	return t.top.Exec(ctx, sql, arguments...)
 }
 
 func (t *savepointTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
@@ -552,6 +553,7 @@ func PrepareTransaction(ctx context.Context, tx pgx.Tx, gid string) error {
 	case graphAtCut, graphForeign:
 		return ErrGraphForeignTransaction
 	}
+	tracked.sent = true
 	if err := tracked.prepareCommit(ctx); err != nil {
 		return err
 	}

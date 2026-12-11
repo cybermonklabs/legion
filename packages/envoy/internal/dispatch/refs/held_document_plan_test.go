@@ -72,22 +72,10 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 				At: at, Who: who, SourceEvent: cause, Asserted: true,
 			})
 	}
-	recorder := new(explaintest.BatchRecorder)
-	recording, err := storetest.Traced(t, storetest.Open(t).Pool, recorder, nil).Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed's transaction: %v", err)
-	}
-	if err := store.RunWrite(ctx, recording, func(b *store.WriteBatch) error {
+	seed := storetest.RecordedWriteBatch(t, func(b *store.WriteBatch) error {
 		graphstore.QueueWrite(b, nodes, tuples)
 		return nil
-	}); err != nil {
-		_ = recording.Rollback(ctx)
-		t.Fatalf("queue the seed: %v", err)
-	}
-	if err := recording.Rollback(ctx); err != nil {
-		t.Fatalf("roll the seed back: %v", err)
-	}
-	seed := recorder.Statements()
+	})
 	keyed := map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 
 	// open is a store of t's own with graph_nodes and graph_tuples analyzed while they hold the

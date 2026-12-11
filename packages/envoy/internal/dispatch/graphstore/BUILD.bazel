@@ -55,6 +55,7 @@ go_test(
         "graphstoretest_copies_test.go",
         "history_test.go",
         "index_plan_test.go",
+        "legacy_transaction_test.go",
         "lock_order_test.go",
         "node_write_plan_test.go",
         "parties_test.go",

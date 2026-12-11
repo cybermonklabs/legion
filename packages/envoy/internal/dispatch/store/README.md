@@ -103,13 +103,14 @@ A savepoint such a transaction opens (`tx.Begin`, or `pgx.BeginFunc` over the tr
 `Commit` releases it, and `Rollback` rolls back to it and then releases it in one round trip, so the transaction continues at its own level either way.
 pgx's nested transaction rolls back to its savepoint and keeps it, so every later statement of the transaction ran in a subtransaction.
 A later graph open would then insert its identity under a subtransaction id, which the open's top-level check refuses (`GX004`).
-The write advice's discarded savepoint reads before an upload's or an edit's commit were such statements.
 
 `GraphWriter` has private fields and only person, session and service constructors: `PersonGraphWriter`, `SessionGraphWriter` and `ServiceGraphWriter`.
 `WithSummary` adds a summary.
 `WithGraphWriter` carries a writer on a context, and `GraphWriterFrom` reads it.
 The document ledger captures that writer when it joins, or records service `docs` when none was supplied.
-`graphstore.WriterOf` builds the typed writer from a recorded actor, keeping the credential identifier but no credential secret.
+Foreground API joins pass `graphstore.WriterOf` the resolved write actor and carry its result through `WithGraphWriter`.
+This keeps the known person or session, its proof mark and acting credential identifier without storing a credential secret.
+An invalid nonzero writer is refused, not replaced with service `docs`.
 No typed writer can select migration, noted discovery or a protocol above 0.
 
 Graph writers register each node row they write and each tuple or claim from-end on the write batch through `RegisterGraphNode(kind, id)`.
@@ -135,7 +136,9 @@ Ordinary batches never seal.
 The close remains inert, so these commits allocate no position, publish no head revision and link no tuple or event.
 
 `ErrGraphForeignTransaction` refuses opening or a registered graph batch on a transaction the pool did not begin.
-`ErrGraphWriteInSavepoint` refuses opening or a graph batch in a nested transaction.
+`ErrGraphWriteInSavepoint` refuses every open in a nested transaction, and a registered graph batch there when its top-level transaction is enabled.
+A non-enabled pool transaction keeps its existing savepoint writes: it opens no graph identity and runs no close.
+For registered batches the foreign-transaction refusal precedes this legacy allowance, and the enabled-savepoint refusal follows it.
 `GraphPlanError`, which unwraps to `ErrGraphPlanExpanded`, refuses a later batch that expands the plan.
 `ErrGraphWriterMissing` refuses an empty typed writer.
 `ErrGraphTransactionSealed` refuses a later batch after the seal.
@@ -147,6 +150,12 @@ The consumer invariants are in `graphstore/transaction_plan_test.go`.
 The real-ledger identity proof is `docs#TestLedgerBatchesShareIdentity`; it stays outside graphstore's test binary so that importing the document service does not change that binary's closed read-registry fixture.
 `store#TestOnlyTheCommitPathsSealAGraphTransaction` inventories Go and SQL seal callers and rejects sender aliases; it walks packages/envoy and opens no database, so it runs with the module's tree among the store's module-wide source guards (`store_source_guards_test`), and refuses a tree in which it does not find the seal's one Go definition, Go sender and SQL definition.
 `store#TestTheCommitPathsSealLastBeforeCommitOrPrepare` traces the real driver's commit, `pgx.BeginFunc`, prepare, rollback, failed `BeforeCommit` and no-open paths against a database.
+
+`InstrumentTransactionForTest` instruments only a fresh top-level pool transaction, before any statement, raw connection escape or graph enabling.
+It replaces only the private driver delegate; the caller keeps the same tracked transaction, graph state, `BeforeCommit` step, hold and commit-only seal.
+Its named refusal, `ErrNotInstrumentableForTest`, also rejects cuts, savepoints, foreign transactions and nil.
+Test adapters use it for synchronous statement faults and cancellation immediately after a successful driver commit; no production caller uses it.
+`WriteBatchStatementsForTest` reads queued SQL without running a transaction, for the marking-rule digest.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
