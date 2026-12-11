@@ -16,7 +16,7 @@ body: |-
   letter between two letters no longer `a_b_c`, each of which read back as text. The headless
   writer writes each strong or emphasis mark with the marker the mark holds, as the editor does,
   so a bold typed with `_` beside one typed with `*` is no longer written `**Zed****More**`. The
-  renderer version is now 9, so Dispatch renders a stored rendering of an earlier version again
+  renderer version is now 10, so Dispatch renders a stored rendering of an earlier version again
   when it reads it.
 time: 2026-12-10T23:40:36Z
 custom:
