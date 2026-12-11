@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { unrealReader } from "./proc-root";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import { plainPathDirectories, shellQuote } from "./script-functions";
 
@@ -36,6 +37,14 @@ const bin = join(dir, "bin");
 // refuses any character in that path but letters, digits and `_ . / -`. So it comes from a base
 // that holds no other (plainPathDirectories); every other path of this file stays under `dir`.
 const scratchDirectory = plainPathDirectories("claude-backend-key-runner-tmp");
+// The proc root refuse_leftovers reads in prerequisites (`${proc_root:-/proc}`). Over the host's
+// /proc it reads every process the host has, so the host's process count sets the row's time, and
+// a process an earlier run of the proof left anywhere on the host, its driver gone, fails the row.
+// Every process the run has started by then, such as the transcript's tee, belongs to its live
+// driver or names no run, so refuse_leftovers names none of them. No earlier run's process is the
+// row's: the root holds one unreal pid whose command line refuse_leftovers reads (unrealReader).
+// The teardown's stop_marked_processes reads the same root and finds no process naming this run.
+const proc = join(dir, "proc");
 // Where the stand-in `secrets` records that it was asked.
 const asked = join(dir, "secrets-asked");
 const keyFile = join(dir, "anthropic-key");
@@ -111,7 +120,8 @@ const tools = [
 // The gate is given every name: it walks each one and names the missing ones in its warning.
 // `found` is the run's own walk, whose real binaries the stand-in PATH below is built from.
 const found = new Map(tools.map((name) => [name, hostTool(name)] as const));
-const host = hostGate({ programs: tools });
+// mkfifo serves unrealReader only and is not part of the run's PATH.
+const host = hostGate({ programs: [...tools, "mkfifo"] });
 
 // Nothing below is read by a run that will not happen, so a host that skips builds none of it;
 // and it is built in a hook, below the one the reservation registered, so a run that selects no
@@ -119,6 +129,7 @@ const host = hostGate({ programs: tools });
 beforeAll(() => {
   if (host.missing) return;
   mkdirSync(bin);
+  mkdirSync(proc);
   // The stand-ins the prerequisites need only find: each prints nothing and exits 0.
   const quiet = ["go", "docker", "ss", "tmux", "mise", "gh", "jj", "pgrep", "claude", "python3"];
   for (const name of quiet) stub(name, "exit 0");
@@ -157,11 +168,13 @@ host.test(
   "the prerequisites reach both Apps' credentials and never ask the box's own secrets store",
   () => {
     const scratch = scratchDirectory();
+    const walked = unrealReader(proc);
     const run = Bun.spawnSync(["bash", script], {
       env: {
         HOME: dir,
         PATH: bin,
         TMPDIR: scratch,
+        proc_root: proc,
         LEGION_E2E_MODEL_ROUTE: "key-file",
         LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile,
         // The review App's key command, which prerequisites requires and has no default for
@@ -180,6 +193,10 @@ host.test(
       killSignal: "SIGKILL",
     });
     const output = run.stdout.toString() + run.stderr.toString();
+    expect(
+      walked(),
+      `refuse_leftovers read no entry of the proc root it was given:\n${output}`
+    ).toBe(true);
     // read_app_logins passed, so every assertion below is about a run that resolved both App
     // credentials rather than one a stand-in stopped before them.
     expect(output).toContain(
