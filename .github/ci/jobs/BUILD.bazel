@@ -462,6 +462,7 @@ job_steps_test(
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
 )
 
@@ -1088,6 +1089,7 @@ job_steps_test(
         "//:.github/ci-images.yaml",
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
+        "//:github_docker",
         "//:github_pgvector_textsearch",
     ],
 )
@@ -1230,6 +1232,7 @@ job_steps_test(
         "//:.github/workflows/ci-image-build.yaml",
         "//.github/scripts:ci_images.py",
         "//:github_docker",
+        "//:github_pgvector_textsearch",
     ],
 )
 

@@ -3842,8 +3842,10 @@ No placeholder row or guessed digest is needed.
 
 The carrier shares `.github/docker` with the browser recipe.
 Adding or editing it changes the browser recipe hash too, so the subsequent pin update must record the browser digest that the same publishing workflow reports.
-Both prepared image-step targets declare the complete `//:github_docker` context.
-The pgvector-textsearch target declares only its separate `//:github_pgvector_textsearch` context.
+All three prepared image-step targets declare both `//:github_docker` and `//:github_pgvector_textsearch`.
+The declared-read checker treats every Dockerfile filename literal in the shared `ci_images.py` registry as an input to each reader.
+This is a coarse declared-input boundary, not a combined recipe: `recipe_sha256` hashes the requested Dockerfile's own context, its path, registered platforms and the shared build workflow.
+Browser and tar-build share a recipe context; pgvector-textsearch hashes its separate context.
 The gate and image-policy harnesses already declare both context directories.
 
 ## Why the CI images build on native runners
