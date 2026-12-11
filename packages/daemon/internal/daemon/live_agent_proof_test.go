@@ -238,17 +238,18 @@ func proofCheckoutRoot(t *testing.T) string {
 	return root
 }
 
-// buildProofLegion builds the `legion` every pane's shim and every operator command of a live
-// proof is, from this checkout.
+// buildProofLegion builds both commands from this checkout for the live proof.
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
-	binary := filepath.Join(work, "legion")
-	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
-	build.Dir = filepath.Join(root, "packages", "daemon")
-	build.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build legion from %s: %v\n%s", build.Dir, err, out)
+	for _, name := range []string{"legion", "legiond"} {
+		build := exec.Command("go", "build", "-o", filepath.Join(work, name), "./cmd/"+name)
+		build.Dir = filepath.Join(root, "packages", "daemon")
+		build.Env = append(os.Environ(), "GOFLAGS=")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build %s from %s: %v\n%s", name, build.Dir, err, out)
+		}
 	}
+	binary := filepath.Join(work, "legion")
 	return binary
 }
 

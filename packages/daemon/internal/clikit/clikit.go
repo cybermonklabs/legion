@@ -4,29 +4,25 @@ package clikit
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 )
 
-// Sibling finds an executable beside this binary, then searches PATH.
+// Sibling finds an executable beside this binary, without accepting another release on PATH.
 func Sibling(name string) (string, error) {
-	self, selfErr := os.Executable()
-	var beside string
-	if selfErr == nil {
-		beside = filepath.Join(filepath.Dir(self), name)
-		if info, err := os.Stat(beside); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
-			return beside, nil
-		}
+	self, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find %s beside this executable: %w", name, err)
 	}
-	path, err := exec.LookPath(name)
-	if err == nil {
-		return path, nil
+	path := filepath.Join(filepath.Dir(self), name)
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("find %s at %s: %w", name, path, err)
 	}
-	if selfErr != nil {
-		return "", fmt.Errorf("find %s beside this executable (%v) or on PATH: %w", name, selfErr, err)
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return "", fmt.Errorf("find %s at %s: not an executable regular file", name, path)
 	}
-	return "", fmt.Errorf("find %s at %s or on PATH: %w", name, beside, err)
+	return path, nil
 }
 
 // ExecSibling replaces this process, preserving its invocation name, environment and streams.
@@ -35,5 +31,10 @@ func ExecSibling(name string, args ...string) error {
 	if err != nil {
 		return err
 	}
+	return Exec(path, args...)
+}
+
+// Exec replaces this process with the already resolved executable.
+func Exec(path string, args ...string) error {
 	return syscall.Exec(path, append([]string{os.Args[0]}, args...), os.Environ())
 }

@@ -405,7 +405,7 @@ func TestADaemonWithNoAppsOrNoLeakCheckSettingHasNoLeakCheckSource(t *testing.T)
 func TestTheLeakCheckSettingReachesEitherRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, LeakCheck: leakCheckSetting}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).LeakCheckManifestSHA256; got != leakCheckSetting.ManifestSHA256 {
+	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger(), "/test/legion").LeakCheckManifestSHA256; got != leakCheckSetting.ManifestSHA256 {
 		t.Errorf("tmux LeakCheckManifestSHA256 = %q, want the deployment's manifest digest %q", got, leakCheckSetting.ManifestSHA256)
 	}
 	k := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -425,7 +425,7 @@ func TestTheSessionBudgetReachesEitherRuntime(t *testing.T) {
 	k := kubernetesConfig(t, "https://127.0.0.1:1")
 	for _, budget := range []int{ghconfig.DefaultSessionRESTBudget, 731} {
 		cfg.GitHubSessionRESTBudget = budget
-		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).GitHubSessionRESTBudget; got != budget {
+		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger(), "/test/legion").GitHubSessionRESTBudget; got != budget {
 			t.Errorf("tmux GitHubSessionRESTBudget = %d, want %d", got, budget)
 		}
 		k.GitHubSessionRESTBudget = budget

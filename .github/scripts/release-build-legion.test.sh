@@ -264,6 +264,38 @@ run_mode "$root" link linux/amd64
 check "piEnvoyVersion declared any, which compiles: exits non-zero with the linker's refusal (got $status)" \
   "$(is "$([ "$status" -ne 0 ] && echo failed)|$(contains "$err" 'cannot set with -X: not a var of type string')" 'failed|true')"
 
+echo "case: smoke checks both binaries' versions and contract ordering"
+root=$(fixture smoke)
+mkdir -p "$root/out/legion-linux-amd64" "$root/packages/contracts/fixtures/daemon-api"
+printf '[1]\n' > "$root/packages/contracts/fixtures/daemon-api/released-contracts.json"
+cat > "$root/out/legion-linux-amd64/legion" <<'SH'
+#!/usr/bin/env bash
+name=${0##*/}
+if [ "${2-}" = --contracts ]; then
+  if [ "$name" = legiond ] && [ "${BROKEN_DAEMON_CONTRACT-}" = 1 ]; then
+    printf 'contract 3\norder id\n10 2 first\n11 3 second\n'
+  else
+    printf 'contract 3\norder stamped\n10 2 first\n11 3 second\n'
+  fi
+else
+  printf '%s v1.2.3 commit abc\nplugins @sjawhar/pi-legion 0.4.0 @sjawhar/pi-envoy 0.5.0\n' "$name"
+fi
+SH
+chmod +x "$root/out/legion-linux-amd64/legion"
+cp "$root/out/legion-linux-amd64/legion" "$root/out/legion-linux-amd64/legiond"
+set +e
+out=$(cd "$root" && env VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
+  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 .github/scripts/release-build-legion.sh smoke 2>&1)
+status=$?
+set -e
+check "matching versions and contracts pass" "$(is "$status" 0)"
+set +e
+out=$(cd "$root" && env VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
+  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 BROKEN_DAEMON_CONTRACT=1 .github/scripts/release-build-legion.sh smoke 2>&1)
+status=$?
+set -e
+check "a mismatched daemon contract fails" "$([ "$status" -ne 0 ] && echo true || echo false)"
+
 echo "case: a mode it does not know, one without its target, or link given more than its target"
 root=$(fixture usage)
 run_mode "$root" bogus

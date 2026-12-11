@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -80,7 +81,7 @@ func pluginsLine(cfg config.Config) string {
 // file written, and no process but `mise where <tool>` when a tmux configuration's omp_invocation
 // names a mise tool. Under dispatch_token_broker it reads the transition token's file where the
 // file names one, and no identity variable: the trade at the secrets broker is boot's alone
-// (dispatch://INFRA-4425 R1). Each refusal is written to stderr through printRefusal, as `legion
+// (dispatch://INFRA-4425 R1). Each refusal is written to stderr through redact.PrintRefusal, as `legion
 // start` writes its own, so a URL a refusal quotes loses its query and its userinfo in both
 // commands. The OK line names the design-gate steps the file resolved to, in the order it named
 // them (`design-gate-steps=`, `none` for a deployment that gates none), each NATS nkey seed's
@@ -152,7 +153,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
 	}
 	if err != nil {
-		printRefusal(stderr, "legion config check", err)
+		redact.PrintRefusal(stderr, "legion config check", err)
 		return 1
 	}
 	ok := "Config OK: project=" + cfg.Project + " design-gate-steps=" + designGateSteps(cfg.Gates.Steps())

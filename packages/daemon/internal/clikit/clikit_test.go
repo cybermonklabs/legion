@@ -37,7 +37,7 @@ func TestSiblingPrefersTheExecutableBesideThisBinary(t *testing.T) {
 	}
 }
 
-func TestSiblingFallsBackToPathAndNamesBothLocationsOnFailure(t *testing.T) {
+func TestSiblingRefusesAnExecutableOnlyOnPath(t *testing.T) {
 	// Not parallel: PATH is process-wide.
 	dir := t.TempDir()
 	name := "legiond-sibling-lookup-fixture"
@@ -46,20 +46,13 @@ func TestSiblingFallsBackToPathAndNamesBothLocationsOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	got, err := Sibling(name)
-	if err != nil || got != path {
-		t.Fatalf("PATH fallback = %q, %v; want %q", got, err, path)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = Sibling(name)
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(filepath.Dir(self), name)) || !strings.Contains(err.Error(), "PATH") {
-		t.Fatalf("missing sibling refusal = %v", err)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(filepath.Dir(self), name)) {
+		t.Fatalf("missing sibling refusal = %v; must not use %s", err, path)
 	}
 }
 

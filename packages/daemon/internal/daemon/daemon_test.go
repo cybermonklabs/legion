@@ -2710,14 +2710,25 @@ func workflowNATS(t *testing.T) string {
 func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
+	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger(), "/test/legion").TakeOver; got != tmux.TakeOverKubernetes {
 		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
 	}
 	for _, block := range []*config.Tmux{nil, {}} {
 		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).TakeOver; got != "" {
+		if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger(), "/test/legion").TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
+	}
+}
+
+func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {
+	t.Parallel()
+	opts := tmuxOptions(config.Config{}, "test", nil, "", "", quietLogger(), "/test/legion")
+	if opts.Executable == nil {
+		t.Fatal("tmux has no pane legion executable and would use the daemon executable")
+	}
+	if got, err := opts.Executable(); err != nil || got != "/test/legion" {
+		t.Fatalf("pane executable = %q, %v; want /test/legion", got, err)
 	}
 }
 

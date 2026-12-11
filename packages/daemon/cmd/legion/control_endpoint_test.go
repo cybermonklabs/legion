@@ -314,6 +314,53 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	t.Run("restart", testRestartStartsTheConfigurationAfterControlStop)
 }
 
+func TestRestartWithoutLegiondLeavesDaemonRunning(t *testing.T) {
+	// Not parallel: the registry home is process-wide.
+	path := legionState(t)
+	dir := testtmp.Dir(t, control.SocketName)
+	child := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
+	child.Env = append(os.Environ(), "CONTROL_ENDPOINT_TEST_CHILD="+dir)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	t.Cleanup(func() { _ = child.Process.Kill() })
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	socket := filepath.Join(dir, control.SocketName)
+	var id control.Identity
+	for {
+		var err error
+		id, err = control.Ask(ctx, socket)
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("child control endpoint: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	entry := registry.Entry{Team: "LEGION", PID: child.Process.Pid, ProcessStart: id.ProcessStart, StateDir: dir, Control: socket, Revision: id.Revision, ConfigPath: legionConfig(t, "LEGION", 13370)}
+	claim(t, path, entry)
+	binary := legionForForwardTest(t)
+	restart := exec.CommandContext(ctx, binary, "restart", "LEGION")
+	restart.Env = append(os.Environ(), "PATH="+filepath.Dir(binary))
+	out, err := restart.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "legiond") {
+		t.Fatalf("restart = %v, %s", err, out)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("missing legiond stopped daemon: %v", err)
+	default:
+	}
+	if _, err := control.Ask(ctx, socket); err != nil {
+		t.Fatalf("daemon no longer answers: %v", err)
+	}
+}
+
 func TestAControlSocketPathOverTheLimitIsRefusedBeforeTheStore(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	legionState(t)

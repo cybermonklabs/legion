@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -66,8 +70,8 @@ func TestLegionStartWithoutLegiondNamesWhereItLooked(t *testing.T) {
 	if err == nil {
 		t.Fatalf("start without legiond succeeded: %s", out)
 	}
-	if !strings.Contains(string(out), filepath.Join(filepath.Dir(binary), "legiond")) || !strings.Contains(string(out), "PATH") {
-		t.Fatalf("refusal does not name the sibling and PATH: %s", out)
+	if !strings.Contains(string(out), filepath.Join(filepath.Dir(binary), "legiond")) {
+		t.Fatalf("refusal does not name the sibling: %s", out)
 	}
 	control := exec.Command(binary, "version")
 	control.Env = cmd.Env
@@ -86,6 +90,62 @@ func TestForwardedCommandsKeepLegionUsageErrors(t *testing.T) {
 		want := "legion " + strings.Join(args[:len(args)-1], " ") + `: unexpected argument "broken.yaml"; name the configuration with --config <file>`
 		if !ok || exit.ExitCode() != 2 || !strings.Contains(string(out), want) {
 			t.Fatalf("legion %q: %v, %q; want exit 2 and %q", args, err, out, want)
+		}
+	}
+}
+
+func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
+	if kind := os.Getenv("FORWARD_CANCEL_CHILD"); kind != "" {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		want := error(context.Canceled)
+		if kind == "term" {
+			cancel(errors.New(syscall.SIGTERM.String() + " signal received"))
+			want = exitCode(128 + int(syscall.SIGTERM))
+		} else {
+			cancel(context.Canceled)
+		}
+		root := newRoot(os.Stdout, os.Stderr, processWorkspace())
+		root.SetArgs([]string{"start"})
+		if err := root.ExecuteContext(ctx); err != want {
+			os.Exit(2)
+		}
+		return
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(dir, "test-binary")
+	src, err := os.Open(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(child, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "executed")
+	if err := execfile.Write(filepath.Join(dir, "legiond"), []byte("#!/bin/sh\ntouch \"$FORWARD_MARKER\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"cancel", "term"} {
+		cmd := exec.Command(child, "-test.run=^TestCancelledForwardDoesNotExecLegiond$")
+		cmd.Env = append(os.Environ(), "FORWARD_CANCEL_CHILD="+kind, "FORWARD_MARKER="+marker)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s forward: %v\n%s", kind, err, out)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("%s forward executed legiond: %v", kind, err)
 		}
 	}
 }

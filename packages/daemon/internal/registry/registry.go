@@ -54,6 +54,15 @@ func Path(env func(string) string, home string) string {
 	return filepath.Join(stateHome, "legion", FileName)
 }
 
+// UserPath is the current user's registry path.
+func UserPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find the home directory the legions registry lives under: %w", err)
+	}
+	return Path(nil, home), nil
+}
+
 // Read is every legion the registry records, in team order. A registry no legion has written yet
 // is no legions, not an error; a registry of another shape is refused by name, because this file
 // is the Go daemon's alone and a foreign shape in it is a bug to read out loud.

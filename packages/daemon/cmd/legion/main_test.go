@@ -1519,7 +1519,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 // operator bearer's file, the Dispatch bearer's file, the instructions file, the OMP invocation, the
 // real gh every pane's `legion gh` runs, which a script heading PATH (a gh wrapper) is not, and a
 // postgres_dsn pgx cannot parse. Each is refused in boot's words, written through the URL rule boot
-// writes its own refusals through (printRefusal), so the refusal of such a DSN names neither the
+// writes its own refusals through (redact.PrintRefusal), so the refusal of such a DSN names neither the
 // DSN's user name nor its query. No App key command runs, and no state directory is made.
 func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
@@ -2392,7 +2392,7 @@ func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
 	}
 }
 
-// `legion stop` prints the loader's refusal as `legion start` does (printRefusal): a URL pasted
+// `legion stop` prints the loader's refusal as `legion start` does (redact.PrintRefusal): a URL pasted
 // where a key goes, made-up user name and password in its userinfo, is refused as an unknown key
 // by its line alone, since a name of no key's shape is no typo of a key. A password holding a "'",
 // which ends a URL for the URL rule, is the case no rule on the text could cut.
@@ -2422,7 +2422,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 }
 
 // The operator's commands print the loader's refusal of `--config` as `legion start` does
-// (printRefusal), and a URL pasted where a key goes, a made-up user name and password in its
+// (redact.PrintRefusal), and a URL pasted where a key goes, a made-up user name and password in its
 // userinfo, is named by its line alone: `legion state --config` here.
 func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).

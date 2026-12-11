@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
 
 const (
@@ -90,9 +90,7 @@ var release string
 // versions this release published, linked in by the release workflow with
 // `-ldflags "-X main.piLegionVersion=<version> -X main.piEnvoyVersion=<version>"` beside
 // revision and release; both empty in every other build. They are this binary's own plugin
-// pair for a stale-plugin relaunch under Kubernetes (LEGION-164) when `legion.yaml` names none
-// (`runtime.kubernetes.plugins`) — `legion version`'s second line, and start's and
-// `legion config check`'s resolution of the pair to install (applyLinkedPlugins, daemon.ResolvedPlugins).
+// pair shown by `legion version`. The daemon's own linked pair is set in internal/app.
 var piLegionVersion, piEnvoyVersion string
 
 // helpRequested says whether a pass-through command's first argument asks for its usage: such a
@@ -113,43 +111,13 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
 	cmd.RunE = runs(func(context.Context, []string) int {
 		if *contracts {
-			printContracts(stdout)
-			return 0
-		}
-		version := "(devel)"
-		if release != "" {
-			version = release
-		} else if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-			version = info.Main.Version
-		}
-		if revision != "" {
-			fmt.Fprintf(stdout, "legion %s commit %s\n", version, revision)
+			versioninfo.Contracts(stdout)
 		} else {
-			fmt.Fprintf(stdout, "legion %s\n", version)
-		}
-		if piLegionVersion != "" && piEnvoyVersion != "" {
-			fmt.Fprintf(stdout, "plugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s\n", piLegionVersion, piEnvoyVersion)
+			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
 		}
 		return 0
 	})
 	return cmd
-}
-
-// printContracts is `legion version --contracts`: `contract <n>`, this build's own contract;
-// `order stamped` for a build whose entries are numbered in the merge order its stamp gives
-// (api.ContractOrderStamped), `order id` for one that ranks them by id; and then one line
-// `<id> <number> <slug>` for each entry, in the build's order. An operator reads an entry's
-// number in the build they run here, since no file holds it.
-func printContracts(stdout io.Writer) {
-	fmt.Fprintf(stdout, "contract %d\n", api.DaemonAPIVersion())
-	order := "id"
-	if api.ContractOrderStamped() {
-		order = "stamped"
-	}
-	fmt.Fprintf(stdout, "order %s\n", order)
-	for _, entry := range api.NumberedEntries() {
-		fmt.Fprintf(stdout, "%d %d %s\n", entry.ID, entry.Number, entry.Slug)
-	}
 }
 
 // configOnly refuses a word: the configuration is named only by --config, since a file given as
@@ -160,16 +128,6 @@ func configOnly(_ *cobra.Command, args []string) error {
 		return usageError{fmt.Errorf("unexpected argument %q; name the configuration with --config <file>", args[0])}
 	}
 	return nil
-}
-
-// printRefusal writes prefix, ": ", err's text through the URL rule (redact.URLCredentials) and a
-// newline to stderr. Every command's stderr passes the rule already (newRoot) but the three that
-// hand it to a child, `legion claude-bridge` among them, which writes its refusals through here:
-// an error can wrap a *url.Error, which keeps the URL's query and its user name (Go's client masks
-// only a password). A postgres_dsn pgx cannot parse is named by its key with none of pgx's text
-// (pgdsn.ConnectError).
-func printRefusal(stderr io.Writer, prefix string, err error) {
-	fmt.Fprintf(stderr, "%s: %s\n", prefix, redact.URLCredentials(err.Error()))
 }
 
 func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -188,7 +146,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
-		printRefusal(stderr, "legion stop", err)
+		redact.PrintRefusal(stderr, "legion stop", err)
 		return 1
 	}
 	entry, found, err := findLegion(cfg.Project)
@@ -204,7 +162,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 	// A daemon that died without cleaning up leaves an entry naming a pid nothing holds: the
 	// stop is that record's repair, not an error.
 	if !registry.Alive(entry) {
-		legions, err := registryPath()
+		legions, err := registry.UserPath()
 		if err != nil {
 			fmt.Fprintf(stderr, "legion stop: %v\n", err)
 			return 1
@@ -1359,7 +1317,7 @@ func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func runLegions(asJSON bool, stdout, stderr io.Writer) int {
-	legions, err := registryPath()
+	legions, err := registry.UserPath()
 	if err != nil {
 		fmt.Fprintf(stderr, "legion legions: %v\n", err)
 		return 1
@@ -1465,6 +1423,11 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "legion restart: no legion is registered for %s\n", team)
 		return 1
 	}
+	executable, err := clikit.Sibling("legiond")
+	if err != nil {
+		fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
 	if registry.Alive(entry) {
 		if _, err := stopRegistered(ctx, entry); err != nil {
 			fmt.Fprintf(stderr, "legion restart: %v\n", err)
@@ -1473,7 +1436,15 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 	}
 	// The restarted legion is this process, started from the configuration the stopped one
 	// recorded: a restart changes the process, never the deployment.
-	if err := clikit.ExecSibling("legiond", "start", "--config", entry.ConfigPath); err != nil {
+	signal.Reset(os.Interrupt, syscall.SIGTERM)
+	if status, ok := signalled(ctx); ok {
+		return status
+	}
+	if err := ctx.Err(); err != nil {
+		fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
+	if err := clikit.Exec(executable, "start", "--config", entry.ConfigPath); err != nil {
 		fmt.Fprintf(stderr, "legion restart: %v\n", err)
 		return 1
 	}
@@ -1489,7 +1460,7 @@ func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 	if err := control.Stop(ctx, entry.Control, want); err != nil {
 		if errors.Is(err, control.ErrNotAnswering) {
 			if !registry.Alive(entry) {
-				path, err := registryPath()
+				path, err := registry.UserPath()
 				if err != nil {
 					return false, err
 				}
@@ -1516,16 +1487,8 @@ func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 	return false, nil
 }
 
-func registryPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("find the home directory the legions registry lives under: %w", err)
-	}
-	return registry.Path(nil, home), nil
-}
-
 func findLegion(team string) (registry.Entry, bool, error) {
-	legions, err := registryPath()
+	legions, err := registry.UserPath()
 	if err != nil {
 		return registry.Entry{}, false, err
 	}

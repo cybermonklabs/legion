@@ -76,9 +76,9 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 		}
 		code, err := controllerStart(ctx, *configPath, *daemonURL, stderr, attempts)
 		if err != nil {
-			// Through the URL rule (printRefusal): a refusal that names the daemon names daemon_url
+			// Through the URL rule (redact.PrintRefusal): a refusal that names the daemon names daemon_url
 			// as written, and a *url.Error masks only its password.
-			printRefusal(stderr, "legion controller start", err)
+			redact.PrintRefusal(stderr, "legion controller start", err)
 			return 1
 		}
 		return code

@@ -112,6 +112,7 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/versioninfo",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",

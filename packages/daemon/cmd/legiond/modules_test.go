@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -181,16 +183,42 @@ sigs.k8s.io/yaml
 
 func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 	t.Parallel()
+	dir := testcheckout.Dir(t)
+	mainFile, err := os.ReadFile(filepath.Join(dir, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Count(mainFile, []byte("\n"))
+	if len(mainFile) > 0 && mainFile[len(mainFile)-1] != '\n' {
+		lines++
+	}
+	if lines > 150 {
+		t.Fatalf("legiond main.go has %d lines, want at most 150", lines)
+	}
+	targetFile, err := os.ReadFile(filepath.Join(dir, "..", "..", "..", "..", ".github", "go-release-targets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targets struct {
+		Legiond []string `json:"legiond"`
+	}
+	if err := json.Unmarshal(targetFile, &targets); err != nil || len(targets.Legiond) == 0 {
+		t.Fatalf("read legiond release targets: %v, %v", targets.Legiond, err)
+	}
 	want := strings.Fields(legiondModules)
 	if len(want) == 0 {
 		t.Fatal("no expected daemon modules")
 	}
-	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) {
+	for _, target := range targets.Legiond {
+		goos, goarch, ok := strings.Cut(target, "/")
+		if !ok || goos == "" || goarch == "" || strings.Contains(goarch, "/") {
+			t.Fatalf("invalid legiond release target %q", target)
+		}
+		t.Run(target, func(t *testing.T) {
 			t.Parallel()
 			cmd := exec.Command("go", "list", "-deps", "-json", ".")
-			cmd.Dir = testcheckout.Dir(t)
-			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH=amd64")
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 			stdout, err := cmd.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -237,7 +265,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 			}
 			slices.Sort(got)
 			if !slices.Equal(got, want) {
-				t.Fatalf("%s daemon modules changed\n got %v\nwant %v", goos, got, want)
+				t.Fatalf("%s daemon modules changed\n got %v\nwant %v", target, got, want)
 			}
 		})
 	}

@@ -57,11 +57,9 @@ func buildLegion(t *testing.T) string {
 	}
 	return filepath.Join(dir, "legion")
 }
-func TestASecondDaemonOnOneStateDirectoryIsRefused(t *testing.T) { daemonLifecycle(t) }
 
-func TestLegionStopStopsLegiond(t *testing.T) { daemonLifecycle(t) }
-
-func daemonLifecycle(t *testing.T) {
+// TestLegionStopStopsLegiond also checks that a second daemon cannot hold the state directory.
+func TestLegionStopStopsLegiond(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	fixtureenv.Unset(t, "OMP_CONFIG_ROOT", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_DATA_HOME", "PI_PROFILE")
 	t.Setenv("OMP_PROFILE", "legion")
@@ -237,14 +235,63 @@ func daemonLifecycle(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	stop := exec.CommandContext(ctx, binary, "stop", "--config", second)
+	restart := exec.Command(binary, "restart", "SECOND")
+	restart.Env = append(os.Environ(), "HOME="+home, "LEGION_OMP_PATH="+omp, "LEGION_LISTEN_FD=3")
+	restart.ExtraFiles = []*os.File{fd}
+	restart.Stderr = log
+	if err := restart.Start(); err != nil {
+		t.Fatal(err)
+	}
+	restartedDone := make(chan error, 1)
+	go func() { restartedDone <- restart.Wait() }()
+	t.Cleanup(func() { _ = restart.Process.Kill() })
+	select {
+	case err := <-replacementDone:
+		if err != nil {
+			t.Fatalf("daemon stopped by restart: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("restart did not stop the daemon: %v", ctx.Err())
+	}
+	for {
+		id, err := control.Ask(ctx, filepath.Join(dir, control.SocketName))
+		if err == nil && id.PID == restart.Process.Pid {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, health, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := probe.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					break
+				}
+			}
+		}
+		select {
+		case err := <-restartedDone:
+			t.Fatalf("restart exited before health: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("restarted daemon did not become healthy: %v", ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	const stopTimeout = 30 * time.Second
+	stopCtx, stopCancel := context.WithTimeout(ctx, stopTimeout)
+	defer stopCancel()
+	stop := exec.CommandContext(stopCtx, binary, "stop", "--config", second)
 	stop.Env = append(os.Environ(), "HOME="+home)
 	if output, err := stop.CombinedOutput(); err != nil || !strings.Contains(string(output), "stopped") {
 		t.Fatalf("legion stop = %v, %s", err, output)
 	}
-	if err := <-replacementDone; err != nil {
-		data, _ := os.ReadFile(log.Name())
-		t.Fatalf("replacement stopped: %v\n%s", err, data)
+	select {
+	case err := <-restartedDone:
+		if err != nil {
+			data, _ := os.ReadFile(log.Name())
+			t.Fatalf("replacement stopped: %v\n%s", err, data)
+		}
+	case <-stopCtx.Done():
+		t.Fatalf("replacement did not exit within %s: %v", stopTimeout, stopCtx.Err())
 	}
 	if _, found, err := registry.Find(legions, "SECOND"); err != nil || found {
 		t.Fatalf("stopped daemon remains registered: found=%v, err=%v", found, err)

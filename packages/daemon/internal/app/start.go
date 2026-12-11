@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
@@ -33,7 +34,7 @@ func dispatchRelease() string {
 // start runs a daemon in this process until its context is done.
 //
 // Every error start writes to stderr passes the URL rule the log's handler applies to every
-// record (printRefusal).
+// record (redact.PrintRefusal).
 func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(nil)))
 	slog.SetDefault(log)
@@ -42,7 +43,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// of them inherits its descriptor: from here on only the close-on-exec copy serving it is open.
 	inherited, socket, err := adoptListenFD()
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	if inherited != nil {
@@ -52,7 +53,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	}
 	cfg, err := config.Load(configPath, nil)
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	// Each warning the loader has (config.Config.Warnings) is logged once, here and nowhere
@@ -72,7 +73,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		bind := listenfd.Setting{Name: "bind", Value: cfg.Bind, Set: true}
 		port := listenfd.Setting{Name: "port", Value: strconv.Itoa(cfg.Port), Set: true}
 		if err := socket.CheckAgainst(bind, port); err != nil {
-			printRefusal(stderr, "legion start: "+configPath, err)
+			redact.PrintRefusal(stderr, "legion start: "+configPath, err)
 			return 1
 		}
 	}
@@ -80,27 +81,27 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	cfg.Revision = revision
 	absoluteConfig, err := filepath.Abs(configPath)
 	if err != nil {
-		printRefusal(stderr, "legion start: resolve "+configPath, err)
+		redact.PrintRefusal(stderr, "legion start: resolve "+configPath, err)
 		return 1
 	}
 	processStart, err := registry.ProcessStart(os.Getpid())
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	lock, err := statelock.Acquire(cfg.StateDir, statelock.Holder{PID: os.Getpid(), ProcessStart: processStart, Project: cfg.Project})
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	defer func() {
 		if err := lock.Release(); err != nil {
-			printRefusal(stderr, "legion start: release state lock", err)
+			redact.PrintRefusal(stderr, "legion start: release state lock", err)
 		}
 	}()
-	legions, err := registryPath()
+	legions, err := registry.UserPath()
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 
@@ -120,7 +121,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		Revision:     revision,
 	})
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	if !claimed {
@@ -130,7 +131,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// Only this process's own entry: a daemon that replaced it owns the team now.
 	defer func() {
 		if err := registry.RemoveIf(legions, held); err != nil {
-			printRefusal(stderr, "legion start", err)
+			redact.PrintRefusal(stderr, "legion start", err)
 		}
 	}()
 
@@ -142,23 +143,31 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		cancel()
 	})
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	defer func() {
 		if err := server.Close(); err != nil {
-			printRefusal(stderr, "legion start: close control endpoint", err)
+			redact.PrintRefusal(stderr, "legion start: close control endpoint", err)
 		}
 	}()
 	executable, err := os.Executable()
 	if err != nil {
-		printRefusal(stderr, "legion start", err)
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	log.Info("legiond holds its state directory", "binary", filepath.Base(executable), "revision", revision, "state_dir", cfg.StateDir, "lock", filepath.Join(cfg.StateDir, statelock.FileName), "control", filepath.Join(cfg.StateDir, control.SocketName))
 
-	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
-		printRefusal(stderr, "legion start", err)
+	paneLegion := ""
+	if cfg.Runtime.Name == "tmux" {
+		paneLegion, err = clikit.Sibling("legion")
+		if err != nil {
+			redact.PrintRefusal(stderr, "legion start: resolve pane executable", err)
+			return 1
+		}
+	}
+	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease(), paneLegion); err != nil {
+		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	return 0
@@ -193,16 +202,4 @@ func adoptListenFD() (net.Listener, listenfd.Socket, error) {
 		return nil, listenfd.Socket{}, fmt.Errorf("unset %s once its socket is adopted: %w", listenFDVariable, err)
 	}
 	return listener, socket, nil
-}
-
-func registryPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("find the home directory the legions registry lives under: %w", err)
-	}
-	return registry.Path(nil, home), nil
-}
-
-func printRefusal(stderr io.Writer, prefix string, err error) {
-	fmt.Fprintf(stderr, "%s: %s\n", prefix, redact.URLCredentials(err.Error()))
 }

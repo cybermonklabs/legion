@@ -27,7 +27,7 @@ import (
 // `legion claude-bridge` hands its stderr to Claude Code, and `legion controller start` hands it
 // to its Oh My Pi probe's foreground attempts, where a launch prefix writes its prompt. Each of the
 // three passes its own lines through the rule itself (the launcher's roleLog and its subcommands'
-// writers, the bridge's log and printRefusal, and the controller's lines through this writer).
+// writers, the bridge's log and redact.PrintRefusal, and the controller's lines through this writer).
 // Other streams that go to a child untouched: `legion gh`, `legion git` and `legion jj` give the
 // real command they run this process's own os.Stdout and os.Stderr (what `legion jj`'s push step
 // reads of a jj it runs first, and prints again, passes the rule); `legion worker-shim` gives Oh

@@ -97,7 +97,7 @@ func readSandbox(cfg config.Config, project string, credential sandbox.DispatchC
 }
 
 // PluginsFromFile and PluginsFromBinary name ResolvedPlugins' source: the file's
-// `runtime.kubernetes.plugins`, or the release binary's linked pair (cmd/legion's
+// `runtime.kubernetes.plugins`, or the release binary's linked pair (internal/app's
 // piLegionVersion/piEnvoyVersion, applyLinkedPlugins).
 const (
 	PluginsFromFile   = "legion.yaml"
@@ -106,8 +106,8 @@ const (
 
 // ResolvedPlugins is the plugin pair this Kubernetes daemon installs for a stale-plugin relaunch
 // (LEGION-164), and where it came from: the file's `runtime.kubernetes.plugins` when the file sets
-// one (PluginsFromFile), else the binary's linked pair when main filled cfg.Runtime.Kubernetes.Plugins
-// from it (cmd/legion's piLegionVersion/piEnvoyVersion, PluginsFromBinary field true; PluginsFromBinary
+// one (PluginsFromFile), else the binary's linked pair when internal/app filled cfg.Runtime.Kubernetes.Plugins
+// from it (piLegionVersion/piEnvoyVersion, PluginsFromBinary field true; PluginsFromBinary
 // source), else nil pair and "" source — the daemon knows no plugin versions, and every stale claim is
 // recorded and reported, never relaunched or refused (supervise.Deps.PluginRelaunchable false). Nil
 // under tmux, whose pane always resumes on the plugin installed on the daemon's host. `legion

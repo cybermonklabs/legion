@@ -5,7 +5,7 @@ launches run as the same Unix user on one machine.
 This provides no filesystem boundary between the daemon and its panes.
 Kubernetes deployments (`docs/kubernetes.md`) get a pod boundary instead.
 
-Install `legion` and `legiond` from the same release beside each other, or put both on `PATH`.
+Install `legion` and `legiond` from the same release beside each other.
 The launcher `legion start` replaces itself with `legiond`; a supervisor tracks that same process.
 
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys

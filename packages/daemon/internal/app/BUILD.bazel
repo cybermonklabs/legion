@@ -11,6 +11,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",
+        "//packages/daemon/internal/clikit",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
@@ -21,6 +22,7 @@ go_library(
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/statelock",
+        "//packages/daemon/internal/versioninfo",
         "//packages/envoy/listenfd",
         "@com_github_spf13_cobra//:cobra",
     ],

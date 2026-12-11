@@ -80,7 +80,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 			}
 			token, err := os.ReadFile(*tokenFile)
 			if err != nil {
-				printRefusal(stderr, "launcher", fmt.Errorf("token file %s: %w", *tokenFile, err))
+				redact.PrintRefusal(stderr, "launcher", fmt.Errorf("token file %s: %w", *tokenFile, err))
 				return 1
 			}
 			cfg.Token, cfg.PrivateDir = strings.TrimSpace(string(token)), *privateDir

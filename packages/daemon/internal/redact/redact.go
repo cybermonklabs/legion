@@ -35,6 +35,7 @@ package redact
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
@@ -533,4 +534,9 @@ func textOf(v any) (text string, ok bool) {
 		return v.String(), true
 	}
 	return "", false
+}
+
+// PrintRefusal prints an error after removing URL credentials.
+func PrintRefusal(stderr io.Writer, prefix string, err error) {
+	fmt.Fprintf(stderr, "%s: %s\n", prefix, URLCredentials(err.Error()))
 }

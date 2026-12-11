@@ -2,7 +2,9 @@ package main
 
 import (
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/spf13/cobra"
@@ -27,7 +29,16 @@ func addDaemonForwards(root *cobra.Command) {
 			short = "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting"
 		}
 		cmd := &cobra.Command{Use: words[len(words)-1], Short: short, DisableFlagParsing: true}
-		cmd.RunE = func(_ *cobra.Command, _ []string) error { return clikit.ExecSibling("legiond", os.Args[1:]...) }
+		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+			signal.Reset(os.Interrupt, syscall.SIGTERM)
+			if status, ok := signalled(cmd.Context()); ok {
+				return exitCode(status)
+			}
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
+			return clikit.ExecSibling("legiond", os.Args[1:]...)
+		}
 		parent.AddCommand(cmd)
 	}
 }

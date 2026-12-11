@@ -1447,7 +1447,7 @@ func TestControllerStartUnreachableDaemonIsNamedAndNoOtherAddressTried(t *testin
 }
 
 // A daemon_url with a made-up user name and password in its userinfo: the starting line names the
-// daemon without them, and so does the refusal when the daemon cannot be reached (printRefusal), whose
+// daemon without them, and so does the refusal when the daemon cannot be reached (redact.PrintRefusal), whose
 // *url.Error masks only the password.
 func TestControllerStartNamesTheDaemonWithoutItsUserinfo(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
@@ -1631,7 +1631,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		{"an Oh My Pi that loads the plugin but no pi-envoy", func(c *operatorMachine) { c.loadsEnvoyAt("none") },
 			[]string{"loaded pi-legion but no pi-envoy. Install the @sjawhar/pi-envoy release built from this daemon's commit into the Oh My Pi the controller runs, and check it with `cd ", " && <your omp_launch_prefix> ", "plugin list`"}},
 		// The module URL's query (`?mtime=1`) is kept by the URL rule the refusal is printed through
-		// (printRefusal): a `file:` URL of this machine keeps its query, which holds no credential.
+		// (redact.PrintRefusal): a `file:` URL of this machine keeps its query, which holds no credential.
 		{"an Oh My Pi whose pi-envoy publishes another interface", func(c *operatorMachine) { c.loadsEnvoyAt("2") },
 			[]string{"loaded pi-envoy from file://" + "@HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js?mtime=1, which publishes plugin interface 2, and a pi-legion that speaks 1. Install both releases built from this daemon's commit into the Oh My Pi the controller runs, and check them with `cd ", "plugin list`"}},
 		{"an Oh My Pi that still loads the pre-split package", func(c *operatorMachine) { c.loadsLegacyFrom("file:///plugins/legacy/dist/legion.js") },
