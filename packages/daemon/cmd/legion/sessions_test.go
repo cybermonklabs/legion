@@ -200,54 +200,95 @@ func TestSessionsImportFindsAClosedClaimsSessionByID(t *testing.T) {
 		session          = "01a18950-3b61-70b7-82d4-c80464927f8e"
 		missingSession   = "01a18950-3b61-70b7-82d4-c80464927f8f"
 		duplicateSession = "01a18950-3b61-70b7-82d4-c80464927f90"
+		otherSession     = "01a18950-3b61-70b7-82d4-c80464927f91"
 	)
-	recorded := agentSessions + "/--legion-workspaces-sjawhar-legion-legion-1--/2026-10-29T20-18-19-105Z_" + session + ".jsonl"
-	r := newSessionsImportRig(t, []map[string]string{{"token": token, "tree": "LEGION-1", "session": session, "sessionFile": ""}})
-
-	t.Run("one matching Oh My Pi UUIDv7 file imports it", func(t *testing.T) {
-		content := "{\"type\":\"session\",\"id\":\"" + session + "\"}\n"
-		r.write(recorded, content)
-		code, out, errb := r.run("--tree", "LEGION-1")
-		if code != 0 || errb != "" || !strings.Contains(out, token+" copied ") {
-			t.Fatalf("import = %d, stdout %q, stderr %q; want the closed session copied", code, out, errb)
-		}
-		if held, ok := r.held(recorded); !ok || held != content {
-			t.Fatalf("table holds %q (%t) for the recorded session path, want its file", held, ok)
-		}
-	})
-
-	t.Run("no matching file names the claim and session", func(t *testing.T) {
-		r := newSessionsImportRig(t, []map[string]string{{"token": token, "tree": "LEGION-1", "session": missingSession, "sessionFile": ""}})
-		code, out, _ := r.run("--tree", "LEGION-1")
-		if code != 1 || !strings.Contains(out, token+" failed session "+missingSession) || !strings.Contains(out, "was not found") {
-			t.Fatalf("import = %d, stdout %q; want the missing session named", code, out)
-		}
-	})
-
-	t.Run("multiple matching files refuse them", func(t *testing.T) {
-		r := newSessionsImportRig(t, []map[string]string{{"token": token, "tree": "LEGION-1", "session": duplicateSession, "sessionFile": ""}})
-		first := agentSessions + "/one/2026-10-08T12-00-00-000Z_" + duplicateSession + ".jsonl"
-		second := agentSessions + "/two/2026-10-08T13-00-00-000Z_" + duplicateSession + ".jsonl"
-		r.write(first, "{\"type\":\"session\",\"id\":\""+duplicateSession+"\"}\n")
-		r.write(second, "{\"type\":\"session\",\"id\":\""+duplicateSession+"\"}\n")
-		code, out, _ := r.run("--tree", "LEGION-1")
-		for _, want := range []string{token + " refused session " + duplicateSession, "multiple files", filepath.Join(r.volume, "sessions", "one"), filepath.Join(r.volume, "sessions", "two")} {
-			if !strings.Contains(out, want) {
-				t.Errorf("import output %q does not name %q", out, want)
+	for _, rootCase := range []struct{ name, root, sibling string }{
+		{"unmatched bracket", "r[case", ""},
+		{"backslash character", `r\case`, ""},
+		{"bracket beside sibling", "r[x]", "rx"},
+		{"backslash beside sibling", `r\case`, "rcase"},
+		{"ordinary", "root", ""},
+	} {
+		t.Run(rootCase.name, func(t *testing.T) {
+			recorded := agentSessions + "/--legion-workspaces-sjawhar-legion-legion-1--/2026-10-29T20-18-19-105Z_" + session + ".jsonl"
+			newRig := func(t *testing.T, claims []map[string]string) *sessionsImportRig {
+				t.Helper()
+				r := newSessionsImportRig(t, claims)
+				parent := t.TempDir()
+				r.volume = filepath.Join(parent, rootCase.root)
+				if rootCase.sibling != "" {
+					sibling := *r
+					sibling.volume = filepath.Join(parent, rootCase.sibling)
+					sibling.write(recorded, "{\"type\":\"session\",\"sibling\":true}\n")
+				}
+				return r
 			}
-		}
-		if code != 1 {
-			t.Errorf("import = %d, want 1 for duplicate session files", code)
-		}
-	})
+			r := newRig(t, []map[string]string{{"token": token, "tree": "LEGION-1", "session": session, "sessionFile": ""}})
 
-	t.Run("invalid ids cannot shape the search path", func(t *testing.T) {
-		for _, id := range []string{session + "/../../outside", session + "*"} {
-			if _, err := sessionFileForID(id, r.volume); err == nil || !strings.Contains(err.Error(), "not a UUID") {
-				t.Errorf("sessionFileForID(%q) = %v, want the UUID refusal", id, err)
-			}
-		}
-	})
+			t.Run("one matching Oh My Pi UUIDv7 file imports it", func(t *testing.T) {
+				content := "{\"type\":\"session\",\"id\":\"" + session + "\"}\n"
+				r.write(recorded, content)
+				// Beside it, the file of another session, and a file named by the session alone
+				// with no `<timestamp>_` before it: neither is the claim's session.
+				other := agentSessions + "/--legion-workspaces-sjawhar-legion-legion-1--/2026-10-29T20-18-19-105Z_" + otherSession + ".jsonl"
+				unprefixed := agentSessions + "/--legion-workspaces-sjawhar-legion-legion-1--/" + session + ".jsonl"
+				r.write(other, "{\"type\":\"session\",\"id\":\""+otherSession+"\"}\n")
+				r.write(unprefixed, "{\"type\":\"session\",\"unprefixed\":true}\n")
+				code, out, errb := r.run("--tree", "LEGION-1")
+				if code != 0 || errb != "" || !strings.Contains(out, token+" copied ") {
+					t.Fatalf("import = %d, stdout %q, stderr %q; want the closed session copied", code, out, errb)
+				}
+				if held, ok := r.held(recorded); !ok || held != content {
+					t.Fatalf("table holds %q (%t) for the recorded session path, want its file", held, ok)
+				}
+				for _, path := range []string{other, unprefixed} {
+					if held, ok := r.held(path); ok {
+						t.Errorf("table holds %q for %s, which does not end in _%s.jsonl", held, path, session)
+					}
+				}
+			})
+
+			t.Run("no matching file names the claim and session", func(t *testing.T) {
+				r := newRig(t, []map[string]string{{"token": token, "tree": "LEGION-1", "session": missingSession, "sessionFile": ""}})
+				// The volume holds no sessions directory, which finds no file.
+				if _, err := os.Lstat(filepath.Join(r.volume, "sessions")); !os.IsNotExist(err) {
+					t.Fatalf("the volume's sessions directory: %v, want it missing", err)
+				}
+				code, out, _ := r.run("--tree", "LEGION-1")
+				if code != 1 || !strings.Contains(out, token+" failed session "+missingSession) || !strings.Contains(out, "was not found") {
+					t.Fatalf("import = %d, stdout %q; want the missing session named", code, out)
+				}
+			})
+
+			t.Run("multiple matching files refuse them", func(t *testing.T) {
+				r := newRig(t, []map[string]string{{"token": token, "tree": "LEGION-1", "session": duplicateSession, "sessionFile": ""}})
+				first := agentSessions + "/one/2026-10-08T12-00-00-000Z_" + duplicateSession + ".jsonl"
+				second := agentSessions + "/two/2026-10-08T13-00-00-000Z_" + duplicateSession + ".jsonl"
+				r.write(first, "{\"type\":\"session\",\"id\":\""+duplicateSession+"\"}\n")
+				r.write(second, "{\"type\":\"session\",\"id\":\""+duplicateSession+"\"}\n")
+				code, out, _ := r.run("--tree", "LEGION-1")
+				for _, want := range []string{token + " refused session " + duplicateSession, "multiple files", filepath.Join(r.volume, "sessions", "one"), filepath.Join(r.volume, "sessions", "two")} {
+					if !strings.Contains(out, want) {
+						t.Errorf("import output %q does not name %q", out, want)
+					}
+				}
+				if code != 1 {
+					t.Errorf("import = %d, want 1 for duplicate session files", code)
+				}
+				if want := "multiple files: " + r.onVolume(first) + ", " + r.onVolume(second) + "\n"; !strings.Contains(out, want) {
+					t.Errorf("import output %q does not name the ambiguous session paths in path order as %q", out, want)
+				}
+			})
+
+			t.Run("invalid ids cannot shape the search path", func(t *testing.T) {
+				for _, id := range []string{session + "/../../outside", session + "*"} {
+					if _, err := sessionFileForID(id, r.volume); err == nil || !strings.Contains(err.Error(), "not a UUID") {
+						t.Errorf("sessionFileForID(%q) = %v, want the UUID refusal", id, err)
+					}
+				}
+			})
+		})
+	}
 }
 
 func TestSessionsImportRefusesSymlinkedSessionFiles(t *testing.T) {

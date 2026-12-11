@@ -1,7 +1,6 @@
 package awssdk_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -12,6 +11,7 @@ import (
 	smithylogging "github.com/aws/smithy-go/logging"
 
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestLoadConfigLogsThroughTheBrokersLogger: the AWS configuration the broker loads writes the
@@ -35,7 +35,7 @@ func TestLoadConfigLogsThroughTheBrokersLogger(t *testing.T) {
 	if _, ok := cfg.Logger.(awssdk.Log); !ok {
 		t.Fatalf("the configuration logs through %T, want awssdk.Log", cfg.Logger)
 	}
-	var written bytes.Buffer
+	var written logtest.Buffer
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&written, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	cfg.Logger.Logf(smithylogging.Warn, "falling back to %s", "IMDSv1")

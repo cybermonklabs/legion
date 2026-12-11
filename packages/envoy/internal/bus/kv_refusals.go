@@ -5,6 +5,7 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"time"
@@ -22,23 +23,22 @@ func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T
 }
 
 // watchRefused is watch, the construction of a watcher whose consumer create has the shape create
-// describes, read for the server's refusal of a create of that shape as it arrives
-// (refusedByRecord), in the record of the client that owns kv's connection: a watch the grant
-// refuses ends at once naming its refusal, and one the grant allows returns its own watcher
-// whatever other request on the connection the server refuses meanwhile. A refusal that answers
-// the watch before its construction returns leaves that construction running to its own end, and
-// a watcher it then builds is stopped and read until it closes, since no caller holds it (a grant
-// that refuses a consumer by name is the one way to get there: watchCreate.matches). A handle on a
-// connection no client owns watches as watch does.
-func (kv KeyValue) watchRefused(create watchCreate, watch func() (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
+// describes, made under ctx and held to the request wait of the client that owns kv's connection
+// (watchWithin), read for the server's refusal of a create of that shape as it arrives
+// (refusedByRecord), in that client's record: a watch the grant refuses ends at once naming its
+// refusal, and one the grant allows returns its own watcher whatever other request on the
+// connection the server refuses meanwhile. A refusal that answers the watch before its
+// construction returns leaves that construction running to its own end, which the request wait
+// bounds too, and a watcher it then builds is retired, since no caller holds it (retireWatcher; a
+// grant that refuses a consumer by name is the one way to get there: watchCreate.matches). A
+// handle on a connection no client owns watches as watch does, under ctx.
+func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
 	if kv.owner == nil {
-		return watch()
+		return watch(ctx)
 	}
 	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
-	watcher, err := refusedByRecord(kv.owner, denied, watch, func(watcher jetstream.KeyWatcher) {
-		_ = watcher.Stop()
-		DrainWatcher(watcher)
-	})
+	held := func() (jetstream.KeyWatcher, error) { return kv.watchWithin(ctx, watch) }
+	watcher, err := refusedByRecord(kv.owner, denied, held, kv.retireWatcher)
 	if err == nil && kv.owner.hasBucketRefusalLog.Load() {
 		kv.owner.clearBucketRefusals([]string{create.prefix})
 	}
