@@ -27,6 +27,8 @@
 -- The rollback is this version's .down.sql, run by hand: it puts every project on
 -- 'board_rank_alone' and narrows the check.
 alter table project_rank_orders
+  -- The same ALTER TABLE re-adds the widened check, which still admits every earlier value.
+  -- squawk-ignore ban-drop-constraint
   drop constraint project_rank_orders_rank_order_check,
   add constraint project_rank_orders_rank_order_check
     check (rank_order in ('priority_first', 'board_rank_alone', 'one_board_order')) not valid;

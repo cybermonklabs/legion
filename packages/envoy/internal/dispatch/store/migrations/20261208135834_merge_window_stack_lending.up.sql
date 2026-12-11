@@ -27,10 +27,16 @@
 -- migrations"). Rolling back past it is an image rollback alone.
 create table merge_window_stack_lending (
     repo text not null,
+    -- Pull-request numbers already use integer in pull_request_heads.number.
+    -- squawk-ignore prefer-bigint-over-int
     lower_pr integer not null,
     lower_issue text not null,
+    -- Pull-request numbers already use integer in pull_request_heads.number.
+    -- squawk-ignore prefer-bigint-over-int
     lender_pr integer not null,
     lender_issue text not null,
+    -- Stack numbers already use integer in pull_request_window_facts.stack_number.
+    -- squawk-ignore prefer-bigint-over-int
     stack_number integer not null,
     stack_trunk text not null,
     pass_at timestamptz not null,
