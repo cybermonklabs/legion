@@ -59,7 +59,7 @@ func (s *server) putDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tag, err := tx.Exec(r.Context(), `insert into `+deliveryrank.SettingTable+` (project_key, rank_order) values ($1, $2)
+	tag, err := tx.Exec(r.Context(), `insert into project_rank_orders as rank_setting (project_key, rank_order) values ($1, $2)
 		on conflict (project_key) do update set rank_order = excluded.rank_order
 		where rank_setting.rank_order is distinct from excluded.rank_order`, key, setting)
 	if err != nil {

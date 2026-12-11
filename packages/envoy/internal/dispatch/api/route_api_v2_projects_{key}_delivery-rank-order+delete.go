@@ -44,7 +44,7 @@ func (s *server) deleteDeliveryRankOrder(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var setting string
-	if err := tx.QueryRow(r.Context(), `insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
+	if err := tx.QueryRow(r.Context(), `insert into project_rank_orders as rank_setting (project_key) values ($1)
 		on conflict (project_key) do update set rank_order = default
 		returning `+deliveryrank.SettingColumn, key).Scan(&setting); err != nil {
 		s.writeHandlerError(w, r, err)
