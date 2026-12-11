@@ -190,8 +190,8 @@ wait_job() {
   done
 }
 # pod_of <objects file>: from a listing of one Job's output prefix, sets pod to the pod directory
-# whose result.txt starts with exit=0, else the last pod directory that wrote one, and passed to
-# whether it passed. Each result.txt is read at the generation the list gave. It runs in the
+# whose result.txt starts with exit=0, else the last pod directory by name that wrote one, and
+# passed to whether it passed. Each result.txt is read at the generation the list gave. It runs in the
 # driver's own shell, not in a command substitution, so a failed read reaches the ERR trap.
 pod_of() {
   local object generation
@@ -213,8 +213,8 @@ log "build Job $build_job created"
 wait_job "$build_job" 7200 || log "build Job $build_job did not complete"
 gcs_list "${out_prefix}build/" > "$out/build-objects.txt"
 pod_of "$out/build-objects.txt"
-build_pod=$pod
-[ "$passed" = yes ] || fail "build Job $build_job wrote no passing result under ${out_prefix}build/ (last pod: ${build_pod:-none})"
+build_pod=$pod build_passed=$passed
+[ "$build_passed" = yes ] || fail "build Job $build_job wrote no passing result under ${out_prefix}build/ (last pod: ${build_pod:-none})"
 builds=""
 for name in dist-fixed dist-fixed-timed dist-base dist-base-timed sources-fixed dispatch-bins; do
   generation=$(generation_of "$out/build-objects.txt" "$build_pod/$name.tar.gz")

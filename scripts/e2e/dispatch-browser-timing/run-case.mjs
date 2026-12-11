@@ -57,6 +57,8 @@ async function stop() {
   if (database) {
     const made = database;
     database = undefined;
+    // --force ends the session a stopped server's backend can still hold for a moment after the
+    // harness ends; without it that drop fails and the case's reading is lost.
     for (const name of [made, `${made}_broker`]) {
       const dropped = await command([
         "dropdb",
@@ -67,6 +69,7 @@ async function stop() {
         "-U",
         "legion_test",
         "--if-exists",
+        "--force",
         name,
       ]);
       if (dropped.code !== 0) throw new Error(`Cannot drop ${name}: ${dropped.text}`);
