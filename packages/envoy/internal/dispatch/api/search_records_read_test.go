@@ -461,7 +461,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			t.Fatalf("alice's search answered %v, want %s among its hits", rank, hit)
 		}
 	}
-	served.detached.wait()
+	served.detached.Wait()
 	for _, hit := range []string{hiddenHit, seenHit} {
 		kind, id, _ := strings.Cut(hit, " ")
 		if opened := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": kind, "id": id, "rank": rank[hit]}); opened.Code != http.StatusCreated {
@@ -676,7 +676,7 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	ofTen := searchIDOf(t, "alice's search of the ten ROSTER projects",
 		serveSearch(handler, searchAs("/api/v2/search-results?"+ten.Encode(), "alice", "")))
 	ofVault := searchIDOf(t, "alice's search of VAULT", serveSearch(handler, searchAs("/api/v2/search-results?q=vaultkeeper&project=VAULT", "alice", "")))
-	served.detached.wait()
+	served.detached.Wait()
 	now := time.Now().UTC()
 	window := "/api/v2/search-records?" + url.Values{
 		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
@@ -730,7 +730,7 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	throughToken := httptest.NewRequest(http.MethodGet, target, nil)
 	throughToken.Header.Set("Authorization", "Bearer "+token.Token)
 	ofToken := searchIDOf(t, "dave's search through his agent token", serveSearch(handler, throughToken))
-	served.detached.wait()
+	served.detached.Wait()
 	if record := oneSearchRecord(t, database, "id = $1::uuid", ofToken); record.CallerKind != accesslog.KindToken || record.CallerID != dave {
 		t.Fatalf("dave's search through his agent token is recorded as caller %s %q, want %s %q", record.CallerKind, record.CallerID, accesslog.KindToken, dave)
 	}
@@ -782,7 +782,7 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	const target = "/api/v1/search?q=fennelgate&project=ROSTER"
 	ofDave := searchIDOf(t, "dave's search through a broker token", serveSearch(rig.handler, davesMachine.presenting(t, http.MethodGet, target, davesToken, nil)))
 	ofFleet := searchIDOf(t, "the fleet's search through its service token", serveSearch(rig.handler, fleet.presenting(t, http.MethodGet, target, fleetsToken, nil)))
-	rig.served.detached.wait()
+	rig.served.detached.Wait()
 	for id, want := range map[string]string{ofDave: dave, ofFleet: serviceLoginPrefix + brokerTestService} {
 		if record := oneSearchRecord(t, rig.database, "id = $1::uuid", id); record.CallerKind != accesslog.KindBrokerToken || record.CallerID != want {
 			t.Fatalf("search %s is recorded as caller %s %q, want %s %q", id, record.CallerKind, record.CallerID, accesslog.KindBrokerToken, want)
