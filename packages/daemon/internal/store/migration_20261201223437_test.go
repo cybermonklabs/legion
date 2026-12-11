@@ -79,24 +79,9 @@ func (w *wayBackConn) run(t *testing.T, block, project string) ([]string, error)
 
 // runTheWaysBack uses the shared chain runner with this connection's notice capture
 // and failed-transaction cleanup. A zero top includes every migration above below.
-// The plan-role release's two ways back run first, in their prerequisite order, even where
-// their stamps precede another release's. The shared chain still selects every other block.
 func runTheWaysBack(t *testing.T, conn *wayBackConn, below, top int, projects ...string) {
 	t.Helper()
-	var first [2]string
-	for i, version := range [...]int{mergeForwardOwnVersion, planRolesVersion} {
-		if version <= below || (top != 0 && version > top) {
-			continue
-		}
-		first[i] = wayBackOf(t, version, "the plan-role release")
-		if _, err := conn.run(t, first[i], ""); err != nil {
-			t.Fatalf("run the prerequisite way back of %d: %v", version, err)
-		}
-	}
 	testrollback.Run(t, below, top, projects, func(block string) error {
-		if slices.Contains(first[:], block) {
-			return nil // This exact migration-owned block already ran above.
-		}
 		_, err := conn.run(t, block, "")
 		return err
 	})

@@ -261,8 +261,8 @@ var stepRecordsSeven = []stepWant{
 // newest first: the way back of each migration above the key of a phases row by its step
 // (rollBackAboveTheStepKey), then the key by step's (rollBackStepKey), then the roll forward's as
 // its header carries it. Every outbox row and every count stands after the last two as it stood
-// before them. The plan-role release's prerequisite pair runs before the other ways back, except
-// that plan roles' waits until the reads that still need phases.reviewed_heads have finished.
+// before them. Only plan roles' way back waits until the reads that still need
+// phases.reviewed_heads have finished.
 // The earlier release came before the owner's plan and the outbox kinds too, so the rollback also
 // takes their ways back after this release's reads of the walk's rows (rollBackOwnersPlans).
 // Keeping plan rows would leave the task at implementing while the earlier release moves the
@@ -301,7 +301,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// Run the merge-forward-own prerequisite first, then the shared chain above the step key.
+	// Run the shared chain above the step key in reverse recorded application order.
 	// Plan roles' way back waits until the current-record reads below finish: they still name
 	// phases.reviewed_heads. No intervening way back reads plan_roles or that column.
 	// The tree run's restores step_run_witness as the step records' release wrote it.
@@ -475,7 +475,7 @@ func (r *stepRecordsRig) rollBackPlanRoles() {
 }
 
 // rollBackAboveTheStepKey runs the shared migration chain above the key of a phases row by its
-// step, with the merge-forward-own prerequisite first and plan roles deferred to rollBackPlanRoles.
+// step, with only plan roles deferred to rollBackPlanRoles for the current-record reads.
 // Other blocks keep the order migrations.WaysBackAbove gives them, and none is omitted.
 // Project-scoped blocks run for the rig's project; global blocks run once.
 //
@@ -501,13 +501,10 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		}
 		return nil
 	}
-	own, roles := wayBackOf(r.t, "_merge_forward_own.up.sql"), wayBackOf(r.t, planRolesMigration)
-	if err := apply(own); err != nil {
-		r.t.Fatalf("run the merge-forward-own prerequisite: %v", err)
-	}
+	roles := wayBackOf(r.t, planRolesMigration)
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
-		if block == own || block == roles {
-			return nil // own already ran; roles runs after the current-record reads finish.
+		if block == roles {
+			return nil // roles runs after the current-record reads finish.
 		}
 		return apply(block)
 	})

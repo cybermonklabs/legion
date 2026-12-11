@@ -34,14 +34,14 @@ import {
   type StopSignal,
   stopped,
 } from "./live-daemon-proof-fixture";
-import { scriptAssignments, sourcedLibraries } from "./script-functions";
+import { scriptAssignments, shellQuote, sourcedLibraries } from "./script-functions";
 
 // approved-version-news.sh's runs of part one and of both parts, driven whole over
 // lib/live-daemon-proof-fixture.ts's stand-ins, so the script's own end mark is the one under
 // test: its run_end, its finish and the real lib/run-verdict.sh print the last line. The same runs
-// show the base the script finds for part two's base arm and for part one's negative control, in
-// scratch histories of their own. approved-version-news-verdicts.test.ts runs the script's
-// controls, its plan check and its last line by name.
+// show the base inputs passed to part two and part one's negative control, using prompt fixtures
+// owned by this harness. approved-version-news-verdicts.test.ts runs the script's controls, its
+// plan check and its last line by name.
 
 const assignment = scriptAssignments(script);
 const scratch = temporaryDirectories("approved-version-news-run-test");
@@ -156,9 +156,7 @@ const mintedToken = new RegExp(`^${tokenHeader}\\.[A-Za-z0-9_-]+\\.fixtureSignat
 // The value the script assigns to NAME, to the end of its line.
 const scriptValue = (name: string) => assignment(name).slice(`${name}=`.length);
 const repoRoot = join(dirname(script), "..", "..");
-// Part two's driver, which the script reads the news marks from, and the prompts it finds the base
-// by, each at the path the script reads it at.
-const sessionsFile = scriptValue("sessions_file");
+// The historical prompt files part two's base arm extracts.
 const promptsDir = scriptValue("prompts_dir");
 // Part one's driver files, which the control copies from the checkout into the base tree.
 const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map(scriptValue);
@@ -176,24 +174,13 @@ const controlSeamFiles = [
   "serve",
   "repository",
 ].map((seam) => join("scripts", "e2e", "lib", `approved-version-news-control-${seam}.go.txt`));
-// This checkout's sessions_file, line by line.
-const sessionsLines = readFileSync(join(repoRoot, sessionsFile), "utf8").split("\n");
-// The news marks: the text of every sessions…Mark constant of this checkout's part two driver,
-// which the scratch checkout holds as it is here, so a scratch prompt written with them is one the
-// script's own read of that file finds.
-const newsMarks = sessionsLines.flatMap((line) => {
-  const mark = /^\s*sessions\w*Mark\s*=\s*"(.*)"\s*$/.exec(line);
-  return mark === null ? [] : [mark[1]];
-});
-// The two prompt files part two's base arm takes in the scratch checkout, a prompt with no news
-// mark, and the same prompt with every news mark after it.
+// Prompt inputs owned by this harness, not text read from production prompts.
 const reviewerPrompt = join(promptsDir, "roles", "reviewer.md");
 const workerPrompt = join(promptsDir, "go", "worker-common.md");
-const unmarked = "a base prompt\n";
-const marked = `${unmarked}${newsMarks.map((mark) => `${mark}\n`).join("")}`;
-// What the script's refusal of a history with no base says to do.
+const basePrompt = "a base prompt of the script harness\n";
+// What the script's refusal of a missing historical fixture says to do.
 const remedy =
-  "a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>";
+  "fetch the history (git fetch --unshallow for a shallow clone), or, for part one's control alone, name its base with --base-commit <rev>";
 
 // The caller's variables a scratch run drops: a pick of part two's runs or an audience would
 // change the run under test, and git's own would point git away from the scratch checkout.
@@ -231,99 +218,13 @@ function git(checkout: string, ...args: string[]): string {
 }
 
 /**
- * What a History builds with: the scratch checkout's path, git in it, and `commit`, which writes
- * FILES (each a path under the checkout and its text) and commits every change as MESSAGE, and
- * answers the commit.
+ * Lays out a scratch checkout in DIR/checkout. Its base holds the script and its libraries,
+ * part one's three driver files, the control's seams, a placeholder of packages/envoy, and
+ * harness-owned prompt files. HEAD changes one prompt so it cannot stand in for the base.
+ * A git stand-in resolves the historical-fixture lookup to that base, or refuses it when
+ * MISSING_FIXTURE is true; every other git command uses the real repository.
  */
-type Scratch = {
-  checkout: string;
-  git: (...args: string[]) => string;
-  commit: (message: string, files?: Record<string, string>) => string;
-};
-
-/** Builds the history of a scratch checkout on its first commit, BASE, leaves HEAD where the run
- * starts, and answers each commit a test names, by name. */
-type History = (scratch: Scratch, base: string) => Record<string, string>;
-
-/** The base, then the commit that adds the news marks to a prompt file, which is HEAD. */
-const markAdded: History = ({ commit }, base) => ({
-  base,
-  mark: commit("the change", { [workerPrompt]: marked }),
-});
-
-/** The base alone: no commit adds a news mark. */
-const noMark: History = (_, base) => ({ base });
-
-/** markAdded's history, cut where a shallow clone of depth 1 cuts it: git takes each commit
- * .git/shallow names as one whose parents the clone lacks, so HEAD, the commit that adds the
- * marks, has no parent here. */
-const shallowAtMark: History = (scratch, base) => {
-  const commits = markAdded(scratch, base);
-  writeFileSync(join(scratch.checkout, ".git", "shallow"), `${commits.mark}\n`);
-  return commits;
-};
-
-/** A history whose first commit that adds a news mark adds the second mark sessions_file names
- * alone (c1), and whose next commit adds the rest (c2), which is HEAD. The real history adds them
- * the other way round (b537812fb5 the architect's, then 843864d305 the worker's), so this one shows
- * that the base follows the first adder of any mark, not the first mark's adder, whose parent here
- * is c1. */
-const secondMarkFirst: History = ({ commit }, c0) => {
-  const c1 = commit("the change adds the second news mark", {
-    [workerPrompt]: `${unmarked}${newsMarks[1]}\n`,
-  });
-  const c2 = commit("the change adds the other news marks", { [workerPrompt]: marked });
-  return { c0, c1, c2 };
-};
-
-/** The first line of sessionsLines that assigns a news mark in the form the script reads
- * (unreadLine), numbered from 1, with the name of the constant it assigns. */
-const firstMarkIndex = sessionsLines.findIndex((line) =>
-  /^\s*sessions\w*Mark\s*=\s*".*"$/.test(line)
-);
-const unreadLine = {
-  number: firstMarkIndex + 1,
-  name: sessionsLines[firstMarkIndex]?.match(/sessions\w*Mark/)?.[0] ?? "",
-};
-
-/** markAdded's history, whose HEAD also writes sessions_file with a comment after the news mark of
- * unreadLine, a form the script's read of that file does not take. A read that skipped the line
- * would still find the base, by the other marks, and pass. */
-const unreadMark: History = (scratch, base) => {
-  const commits = markAdded(scratch, base);
-  const driver = sessionsLines
-    .map((line, index) => (index === firstMarkIndex ? `${line} // a comment` : line))
-    .join("\n");
-  return {
-    ...commits,
-    driver: scratch.commit("a comment after a news mark", { [sessionsFile]: driver }),
-  };
-};
-
-/** A branch merged forward: main adds the news marks after c0 (c1) and moves on (c2), which
- * origin/main names; the branch forks at c0, makes a commit of its own, and merges c2 forward,
- * and HEAD is that merge. */
-const mergedForward: History = ({ git, commit }, c0) => {
-  const c1 = commit("main adds the news marks", { [workerPrompt]: marked });
-  const c2 = commit("main moves on", {
-    [reviewerPrompt]: `${unmarked}a later sentence of main's\n`,
-  });
-  git("update-ref", "refs/remotes/origin/main", c2);
-  git("checkout", "-q", "-b", "branch", c0);
-  commit("the branch's own change", { "branch-change": "the branch's own change\n" });
-  git("merge", "-q", "--no-ff", "--no-edit", "--no-gpg-sign", c2);
-  return { c0, c1, c2 };
-};
-
-/**
- * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
- * script and the libraries it sources, this checkout's part two driver (sessions_file), part one's
- * three driver files and the Go of each of the control's seams (controlSeamFiles), each at the
- * path it has here, a placeholder of packages/envoy, which the control's base must hold, and the
- * two prompt files part two's base arm takes, with no news mark. HISTORY builds the rest on that
- * commit.
- */
-function scratchCheckout(dir: string, history: History) {
+function scratchCheckout(dir: string, missingFixture = false) {
   const checkout = join(dir, "checkout");
   const place = (path: string) => {
     const to = join(checkout, path);
@@ -336,27 +237,34 @@ function scratchCheckout(dir: string, history: History) {
   for (const path of sourcedLibraries(script)) {
     copyFileSync(path, place(join("scripts", "e2e", relative(dirname(script), path))));
   }
-  for (const path of [sessionsFile, ...partOneDriverFiles, ...controlSeamFiles]) {
+  for (const path of [...partOneDriverFiles, ...controlSeamFiles]) {
     copyFileSync(join(repoRoot, path), place(path));
   }
   write({
     [join("packages", "envoy", "go.mod")]: "module fixture/envoy\n",
-    [reviewerPrompt]: unmarked,
-    [workerPrompt]: unmarked,
+    [reviewerPrompt]: basePrompt,
+    [workerPrompt]: basePrompt,
   });
-  const scratch: Scratch = {
-    checkout,
-    git: (...args) => git(checkout, ...args),
-    commit: (message, files = {}) => {
-      write(files);
-      git(checkout, "add", "-A");
-      git(checkout, "commit", "-q", "--no-gpg-sign", "-m", message);
-      return git(checkout, "rev-parse", "HEAD");
-    },
-  };
   git(checkout, "init", "-q");
-  const base = scratch.commit("the base");
-  return { checkout, commits: history(scratch, base) };
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-q", "--no-gpg-sign", "-m", "the harness base");
+  const base = git(checkout, "rev-parse", "HEAD");
+  write({ [workerPrompt]: "a later prompt of the script harness\n" });
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-q", "--no-gpg-sign", "-m", "the harness head");
+  const gitStandIn = join(dir, "bin", "git");
+  writeFileSync(
+    gitStandIn,
+    `#!/usr/bin/env bash
+if [ "\${3:-} \${4:-} \${5:-}" = 'rev-parse --verify --quiet' ]; then
+  ${missingFixture ? "exit 1" : `printf '%s\\n' '${base}'`}
+  exit 0
+fi
+exec ${shellQuote(gitProgram!)} "$@"
+`
+  );
+  chmodSync(gitStandIn, 0o755);
+  return { checkout, base };
 }
 
 /**
@@ -379,9 +287,9 @@ type KeyRun = {
 
 /**
  * Runs the script, both parts, with the variables PICK sets, over lib/live-daemon-proof-fixture.ts's
- * stand-ins, from a scratch checkout of its own whose history HISTORY builds (scratchCheckout): by
- * default markAdded's, whose first commit is the base. The stand-in driver prints part one's
- * output for part one's test; under -part-two-plan it prints PLANS.full when the run picks nothing
+ * stand-ins, from a scratch checkout of its own (scratchCheckout). MISSING_FIXTURE makes git
+ * refuse the historical-fixture lookup. The stand-in driver prints part one's output for part
+ * one's test; under -part-two-plan it prints PLANS.full when the run picks nothing
  * and PLANS.pick when it picks; and for part two's test it prints PART_TWO's run lines, the count
  * of model calls and the test's ENDED, a FAIL for a driver that stopped at a head run, with that
  * run's status. Part two's test also keeps in `seen/` of the run's directory what it was given as
@@ -393,7 +301,7 @@ type KeyRun = {
  * `curl-calls` and each token it answered in `tokens`, one a line. KEY says where the run takes
  * its model key from (KeyRun). Every line, its stderr's included, is in `out`, the script's own
  * last line is `last`, `dir` is the run's directory, `dsn` is the LEGION_TEST_PG_DSN the run was
- * given, `checkout` is the scratch checkout, and `commits` are the ones HISTORY named.
+ * given, `checkout` is the scratch checkout, and `base` is its harness-owned base commit.
  */
 function bothPartsRun(
   pick: Record<string, string>,
@@ -401,7 +309,7 @@ function bothPartsRun(
   partTwo: string[],
   ended: "PASS" | "FAIL" = "PASS",
   key: KeyRun = {},
-  history: History = markAdded
+  missingFixture = false
 ) {
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: partOneDriver });
@@ -412,7 +320,7 @@ function bothPartsRun(
   Object.assign(env, versionControlEnvironment(join(dir, "home")));
   if (gitProgram !== null)
     env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
-  const { checkout, commits } = scratchCheckout(dir, history);
+  const { checkout, base } = scratchCheckout(dir, missingFixture);
   writeFileSync(join(dir, "full-plan"), `${plans.full}\n`);
   writeFileSync(join(dir, "pick-plan"), `${plans.pick ?? plans.full}\n`);
   const output = [
@@ -505,7 +413,7 @@ printf '%s' "$token"
     dir,
     dsn: env.LEGION_TEST_PG_DSN ?? "",
     checkout,
-    commits,
+    base,
   };
 }
 
@@ -874,10 +782,10 @@ const controlDriver = [
   "FAIL",
 ];
 
-/** Runs the script with --control and no --base-commit over lib/live-daemon-proof-fixture.ts's
- * stand-ins, whose driver prints controlDriver, from a scratch checkout whose history HISTORY
- * builds (scratchCheckout). It answers `code`, `out`, `last` and `commits` as bothPartsRun does. */
-function controlRun(history: History) {
+/** Runs part one's negative control over stand-ins, whose driver prints controlDriver.
+ * An explicit base bypasses the historical-fixture lookup, even when that fixture is missing.
+ * It answers `code`, `out`, `last` and `base` as bothPartsRun does. */
+function controlRun({ missingFixture = false, explicitBase = false } = {}) {
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: controlDriver });
   for (const name of callerVariables) delete env[name];
@@ -887,26 +795,22 @@ function controlRun(history: History) {
   Object.assign(env, versionControlEnvironment(join(dir, "home")));
   if (gitProgram !== null)
     env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
-  const { checkout, commits } = scratchCheckout(dir, history);
+  const { checkout, base } = scratchCheckout(dir, missingFixture);
   env.APPROVED_VERSION_NEWS_EVIDENCE_DIR = join(dir, "evidence");
   const result = Bun.spawnSync(
-    ["bash", join(checkout, "scripts", "e2e", "approved-version-news.sh"), "--control"],
+    [
+      "bash",
+      join(checkout, "scripts", "e2e", "approved-version-news.sh"),
+      ...(explicitBase ? ["--base-commit", base] : ["--control"]),
+    ],
     { env }
   );
   const out = result.stdout.toString() + result.stderr.toString();
-  return { code: result.exitCode, out, last: out.trimEnd().split("\n").at(-1) ?? "", commits };
+  return { code: result.exitCode, out, last: out.trimEnd().split("\n").at(-1) ?? "", base };
 }
 
-// The base part two's base arm and part one's negative control run against where no
-// --base-commit names one: the first parent of the first commit in HEAD's history that adds a news
-// mark. In a branch merged forward past main's commit that adds the marks, the base is that
-// commit's parent, which carries none, while the merge base of HEAD and origin/main, the base
-// before this rule, carries them: the first test shows both, so it fails on the old rule. Where
-// the first commit that adds a mark adds the second mark sessions_file names, and a later one the
-// first, the base is the first one's parent, and not the parent of the first mark's adder. A
-// history in which no commit adds a mark, and one cut where a shallow clone cuts it, are refused
-// with exit 2, naming the remedies. A driver line that assigns a news mark in a form the script
-// does not read fails the run with exit 1, naming the line, where a read that skipped it passed.
+// Base inputs are checked through the script's consumers, without reading production prompt
+// words or asserting the source spelling of its historical revision.
 gitHost.describe("the base", () => {
   /** Each prompt file part two's stand-in driver was given as the base's, by its path in the copy
    * it kept, with its text. */
@@ -919,95 +823,56 @@ gitHost.describe("the base", () => {
     );
   };
 
-  test("is the parent of the first commit that adds a news mark, in a branch merged forward past it", () => {
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, mergedForward);
-    const { c0, c1, c2 } = run.commits;
-    // The test's own control: the old rule's base, the merge base of HEAD and origin/main, is c2,
-    // whose prompts carry the news marks, so a run on that rule fails every check below.
-    expect(git(run.checkout, "merge-base", "HEAD", "origin/main")).toBe(c2);
-    const mainPrompt = git(run.checkout, "show", `${c2}:${workerPrompt}`);
-    expect(newsMarks.length).toBeGreaterThan(0);
-    for (const mark of newsMarks) expect(mainPrompt).toContain(mark);
+  test("passes the resolved fixture's prompt files to part two, not HEAD's", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, fullRun);
     expect(run.code).toBe(0);
-    expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
-    );
-    expect(seen(run.dir, "base-commit")).toBe(`${c0}\n`);
-    const prompts = basePrompts(run.dir);
-    expect(Object.keys(prompts).sort()).toEqual([reviewerPrompt, workerPrompt].sort());
-    for (const text of Object.values(prompts)) {
-      for (const mark of newsMarks) expect(text).not.toContain(mark);
-    }
+    expect(seen(run.dir, "base-commit")).toBe(`${run.base}\n`);
+    expect(basePrompts(run.dir)).toEqual({
+      [reviewerPrompt]: basePrompt,
+      [workerPrompt]: basePrompt,
+    });
+    expect(git(run.checkout, "show", `HEAD:${workerPrompt}`)).not.toBe(basePrompt.trim());
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
   }, 60_000);
 
-  test("is the parent of the first commit that adds any news mark, where that commit adds the second mark", () => {
-    expect(newsMarks.length).toBeGreaterThanOrEqual(2);
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, secondMarkFirst);
-    const { c0, c1, c2 } = run.commits;
-    // The test's own control: the first mark's own adder is c2, whose parent, c1, carries the
-    // second mark, so a base read from the first mark alone fails every check below.
-    expect(
-      git(run.checkout, "log", "--format=%H", `-S${newsMarks[0]}`, "HEAD", "--", promptsDir)
-    ).toBe(c2);
-    expect(git(run.checkout, "show", `${c1}:${workerPrompt}`)).toContain(newsMarks[1]);
-    expect(run.code).toBe(0);
-    expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
-    );
-    expect(seen(run.dir, "base-commit")).toBe(`${c0}\n`);
-    for (const text of Object.values(basePrompts(run.dir))) {
-      for (const mark of newsMarks) expect(text).not.toContain(mark);
-    }
-    expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
-  }, 60_000);
-
-  test("fails the run with exit 1, naming the line, where the driver assigns a news mark in a form the script does not read", () => {
-    expect(unreadLine.name).not.toBe("");
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, unreadMark);
-    const line = `${sessionsLines[firstMarkIndex]?.trimStart()} // a comment`;
-    expect(run.code).toBe(1);
-    expect(run.out).toContain(
-      `FAIL arguments: ${sessionsFile} line ${unreadLine.number} assigns the news mark ${unreadLine.name} in a form this script does not read, so the run would find the base without that mark: write it as ${unreadLine.name} = "<text>", alone on its line; the line reads: ${line}\n`
-    );
-    expect(run.out).not.toContain("the base: ");
-    expect(run.out).not.toContain("== plan");
-    expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
-  }, 60_000);
-
-  test("is refused with exit 2 where no commit in HEAD's history adds a news mark, naming the remedies", () => {
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, noMark);
+  test("refuses a missing historical fixture with exit 2 and names the remedies", () => {
+    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, true);
     expect(run.code).toBe(2);
-    expect(run.out).toContain(
-      `FAIL arguments: no commit in HEAD's history adds a news mark to ${promptsDir}, so this run finds no base for part one's control or part two's base arm: ${remedy}\n`
+    expect(run.out).toMatch(
+      /FAIL arguments: the historical base fixture [0-9a-f]{40} is missing from this clone/
     );
+    expect(run.out).toContain(remedy);
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
   }, 60_000);
 
-  test("is refused with exit 2 where the clone lacks the parent of the first commit that adds a news mark", () => {
-    const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, shallowAtMark);
-    expect(git(run.checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
-    expect(run.code).toBe(2);
-    expect(run.out).toContain(
-      `FAIL arguments: ${run.commits.mark}, the first commit in HEAD's history that adds a news mark to ${promptsDir}, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: ${remedy}\n`
-    );
-    expect(run.out).not.toContain("== plan");
-    expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
-  }, 60_000);
-
-  test("is the same for part one's negative control, --control with no --base-commit", () => {
-    const run = controlRun(mergedForward);
-    const { c0, c1 } = run.commits;
-    expect(run.out).toContain(
-      `\n   the base: ${c0}, the parent of ${c1}, the first commit that adds a news mark\n`
-    );
-    expect(run.out).toContain(`\n   part one's negative control against ${c0}\n`);
+  test("uses the resolved fixture for part one's --control", () => {
+    const run = controlRun();
+    expect(run.out).toContain(`\n   part one's negative control against ${run.base}\n`);
     expect(run.code).toBe(0);
     expect(run.last).toMatch(
       new RegExp(
-        `^approved version news e2e: control bites at ${controlStep} against ${c0} in \\d+s \\(assertions: \\d+/\\d+; part one alone, part two did not run, evidence: `
+        `^approved version news e2e: control bites at ${controlStep} against ${run.base} in \\d+s \\(assertions: \\d+/\\d+; part one alone, part two did not run, evidence: `
       )
     );
+  }, 60_000);
+
+  test("refuses a missing historical fixture for part one's --control too", () => {
+    const run = controlRun({ missingFixture: true });
+    expect(run.code).toBe(2);
+    expect(run.out).toMatch(
+      /FAIL arguments: the historical base fixture [0-9a-f]{40} is missing from this clone/
+    );
+    expect(run.out).toContain(remedy);
+    expect(run.out).not.toContain("== base-tree");
+    expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
+  }, 60_000);
+
+  test("keeps an explicit --base-commit when the historical fixture is missing", () => {
+    const run = controlRun({ missingFixture: true, explicitBase: true });
+    expect(run.code).toBe(0);
+    expect(run.out).toContain(`\n   the base: ${run.base}\n`);
+    expect(run.out).toContain(`\n   part one's negative control against ${run.base}\n`);
+    expect(run.last).toMatch(/^approved version news e2e: control bites at /);
   }, 60_000);
 });

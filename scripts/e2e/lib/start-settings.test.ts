@@ -1912,6 +1912,38 @@ function withoutLines(entries: readonly string[]): string[] {
   return entries.map((entry) => entry.replace(/^([^:]*:)\d+(?=: )/, "$1")).sort();
 }
 
+/** The text of an array refusal that comes before the words that reach the array, as
+ *  readCommand writes it: `"$x": an array whose words come at run time, from "$a" "${!b}"`. */
+const arrayOrigins = ": an array whose words come at run time, from ";
+
+/** `entry` with the words its array refusal names after `from` (arrayOrigins) sorted, and every
+ *  other byte kept; an entry with no such list stays as it is. The reader keeps those words in a
+ *  set (Taint.unread), in the order its rounds reached them, so their order says nothing about
+ *  the checkout, and an edit to another file can move it. Sorting both sides of a comparison
+ *  drops only that order: a word added or removed, or named a second time, still changes the
+ *  entry. The list is read as the arguments of `:`, each one shell word as shfmt parses it, and a
+ *  list that is not those words joined by one space each throws, naming the entry, rather than
+ *  lose a word. */
+function withOriginsSorted(entry: string): string {
+  const at = entry.indexOf(arrayOrigins);
+  if (at === -1) return entry;
+  const head = entry.slice(0, at + arrayOrigins.length);
+  const list = entry.slice(head.length);
+  const source = `: ${list}`;
+  const parsed = parseShellText(`start-settings-origins:${list}`, source);
+  if ("error" in parsed)
+    throw new Error(`the words of ${entry} are not shell words: ${parsed.error}`);
+  const text = Buffer.from(source);
+  const statements = nodes(parsed.tree, "Stmts");
+  const call = child(statements[0], "Cmd");
+  const origins = nodes(call, "Args")
+    .slice(1)
+    .map((word) => sourceOf(text, word));
+  if (statements.length !== 1 || call?.Type !== "CallExpr" || origins.join(" ") !== list)
+    throw new Error(`the words of ${entry} are not shell words joined by one space each`);
+  return `${head}${origins.sort().join(" ")}`;
+}
+
 /** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
  *  is read by every scan of it that runs beside it on another worker, as a script of the tree: the
  *  rows above would report its planted leak or its refused source as real ones, or fail on a file
@@ -2002,100 +2034,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // A new refusal, or an exception no longer refused, fails this row. All files share one
   // namespace, so each group names where its unread words originate.
   // A refusal matches by its file, word and reason (withoutLines): a line written below says
-  // where it was found when it was named, and the row does not check it.
+  // where it was found when it was named, and the row does not check it. In an array's refusal,
+  // the words named after `from` match in any order, each as many times as it is named
+  // (withOriginsSorted).
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
-        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting.",
+        why: "The indirect reads are a port, PID, repository name, required input or caller's DSN; BASH_REMATCH reads a jj version or the cache-summary suffix. psql_env (loopback-dsn.sh:152) gives psql the DSN, which may carry a password, as its first argument: that leak is outside this NAME= setting rule, not a claim that the DSN is public.",
         refused: [
-          ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
-            (line) =>
-              "scripts/e2e/approved-version-news.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/approved-version-news.sh:352: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:354: "$passed": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:420: "$mark": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:423: "$sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:429: "<(printf \'%s\\\\n\' \\"${adders[@]}\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:430: "${adders[*]}": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[431, 432, 433].map(
-            (line) =>
-              "scripts/e2e/approved-version-news.sh:" +
-              line +
-              ': "$first": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/approved-version-news.sh:937: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" \\"$module\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/approved-version-news.sh:970: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" \\"$prompts_dir/roles\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[1483, 1515].map(
-            (line) =>
-              "scripts/e2e/claude-backend-tmux.sh:" +
-              line +
-              ': "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          ...[104, 105, 131].map(
-            (line) =>
-              "scripts/e2e/dispatch-openapi-document.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          ...[84, 86, 88].map(
-            (line) =>
-              "scripts/e2e/dispatch-openapi-document.sh:" +
-              line +
-              ': "$sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/dispatch-search-two-builds.sh:231: "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[151, 178, 181].map(
-            (line) =>
-              "scripts/e2e/dispatch-served-addresses.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          ...[239, 242, 248, 250].map(
-            (line) =>
-              "scripts/e2e/hook-prompt-two-builds.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/issue-pod-start-kind.sh:432: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[34, 41, 59, 63, 66].map(
-            (line) =>
-              "scripts/e2e/lib/run-verdict.sh:" +
-              line +
-              ': "$1": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/lib/run-verdict.sh:66: "$(run_status \\"$1\\")": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[228, 240, 241, 246].map(
-            (line) =>
-              "scripts/e2e/lib/two-builds.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/merger-queued-conflict.sh:185: "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          'scripts/e2e/merger-queued-conflict.sh:187: "$passed": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[390, 391, 392, 394, 395].map(
-            (line) =>
-              "scripts/e2e/merger-queued-conflict.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/plan-pointer-drive.sh:323: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/daemon)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-          ...[323, 324, 325, 326, 343, 351, 352, 368].map(
-            (line) =>
-              "scripts/e2e/plan-pointer-drive.sh:" +
-              line +
-              ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
-          ),
-          'scripts/e2e/plan-pointer-drive.sh:325: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/envoy)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
-        ],
-      },
-      {
-        why: "The indirect reads are a port, PID, repository name, required input or caller's DSN; BASH_REMATCH reads a news-mark name, a jj version or the cache-summary suffix. psql_env (loopback-dsn.sh:152) gives psql the DSN, which may carry a password, as its first argument: that leak is outside this NAME= setting rule, not a claim that the DSN is public.",
-        refused: [
-          'scripts/e2e/approved-version-news.sh:411: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/approved-version-news.sh:414: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
@@ -2271,9 +2217,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "lib/arg-max-force.sh evaluates the old leaking start it must see fail; plan-pointer-drive.sh evaluates its stand-in's recorded arguments. These are controls and recorded command words, not service credentials.",
+        why: "plan-pointer-drive.sh evaluates its stand-in's recorded arguments: recorded command words, not service credentials.",
         refused: [
-          'scripts/e2e/lib/arg-max-force.sh:63: eval "$old": eval runs text this reader does not read',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',
         ],
       },
@@ -2441,7 +2386,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run or repository-cache-burst-run) and its value.",
+        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run, repository-cache-burst-run or review-clone-refs-run) and its value.",
         refused: [
           ...[407, 413].map(
             (line) =>
@@ -2457,6 +2402,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
           ),
           'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/review-clone-refs-job.sh:501: map_yaml "$run_label_key=$run": a setting whose name is a variable, known only at run time',
+          ...[628, 633].map(
+            (line) =>
+              "scripts/e2e/review-clone-refs-job.sh:" +
+              line +
+              ': setsid "$run_label_key=$run": a setting whose name is a variable, known only at run time'
+          ),
         ],
       },
       {
@@ -2467,8 +2419,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
-    expect(withoutLines(unreadableStarts())).toEqual(
-      withoutLines(exceptions.flatMap(({ refused }) => refused))
+    expect(withoutLines(unreadableStarts().map(withOriginsSorted))).toEqual(
+      withoutLines(exceptions.flatMap(({ refused }) => refused).map(withOriginsSorted))
     );
   });
 
@@ -2476,8 +2428,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
   // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
   // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs. (lib/arg-max-force.sh also runs an eval, in a function no script of scripts/e2e
-  // calls, which the walk never reaches.)
+  // longer occurs.
   test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([

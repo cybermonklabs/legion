@@ -76,9 +76,7 @@
 // its own at the end of the snapshot's parts that hold the rules under test (plantHeadMarkers),
 // and the base arm's files then replace those parts. Each run reads the prompt back from the file
 // its pane's own command line names and ends the proof when the arm it ran is not the one it
-// meant: the head arm's prompt carries the part's marker and the base arm's does not. It ends the
-// proof too when a base arm's prompt holds the part's news mark (sessionsArchitectMark,
-// sessionsWorkerMark), words of the rule under test: that base is no control.
+// meant: the head arm's prompt carries the part's marker and the base arm's does not.
 //
 // Three steps, each run three times in each arm it runs in, each run on trees of its own; a4 and
 // answers run in the head arm alone, and off in both:
@@ -230,17 +228,6 @@ const (
 	sessionsLaterAgain  = "A later issue, not this one, adds an export of the pages to CSV and to JSON."
 	sessionsCheck       = "The read answers 200."
 	sessionsCheckAgain  = "The read answers 200 with the page it read."
-)
-
-// The sentences scripts/e2e/approved-version-news.sh finds the base commit by (news_base): the
-// base is the first parent of the first commit in HEAD's history that adds one of them to
-// packages/daemon/internal/prompts. The script reads each from this file, its name, `=` and its
-// text in double quotes alone on its line. checkArm refuses a base arm whose pane's prompt holds
-// the one of the part it reads, the architects' or the phase workers', since that base runs with
-// the rule under test; no check tells the arms apart by them.
-const (
-	sessionsArchitectMark = "Send that news yourself: for a version of a child's documents"
-	sessionsWorkerMark    = "A news task tells you of an approved new version of your tree's design."
 )
 
 // The snapshot's parts that boot plants a marker in (plantHeadMarkers) and checkArm reads a
@@ -705,10 +692,8 @@ func (r *sessionsRun) token(member *sessionsMember, role claim.Role) claim.Token
 // whose files replaced that part, does not. A file that holds no prompt at all, empty or
 // whitespace alone, is neither arm's, so it fails the harness in either arm rather than pass as
 // the base commit's prompt, which would make the control bite for a reason the prompts under test
-// do not give. A base arm's prompt that holds rule, words of the rule under test in part, fails
-// the harness too: that base runs with the rule, so it is no control. The marker alone tells the
-// arms apart, and rule is read in the base arm alone.
-func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, part, rule string) {
+// do not give. The planted marker tells the arms apart without reading production prompt words.
+func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, part string) {
 	r.t.Helper()
 	token := r.token(member, role)
 	prompt := r.launchedPrompt(token)
@@ -720,10 +705,6 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, part, ru
 	if carries != (r.arm == sessionsHead) {
 		r.t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that carries the marker %q planted in the head's %s: %t",
 			r.arm, token, len(prompt), marker, part, carries)
-	}
-	if r.arm == sessionsBase && strings.Contains(prompt, rule) {
-		r.t.Fatalf("the base arm's %s was launched with a prompt of %d bytes that holds %q, words of the rule under test in %s, so its base is no control",
-			token, len(prompt), rule, part)
 	}
 	said := "lacks"
 	if carries {

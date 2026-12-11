@@ -47,14 +47,12 @@
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The
-// base is the parent of the first commit that adds queuedMark to the prompts, which the script
-// finds (scripts/e2e/merger-queued-conflict.sh, queued_base), so its merger prompt has no rule for
-// a queued UNMERGEABLE entry and the base arm is each scenario's control. The run first plants a
-// marker of its own at the end of the snapshot's merger prompt (sessionsRun.boot), reads the
-// launched prompt back and holds it to its arm (sessionsRun.checkArm): the head's holds that
-// marker and the base's, whose merger prompt replaced the marked one, does not. A base arm's
-// launched prompt that holds queuedMark runs with the rule, so that base is no control, and the
-// run fails its harness, which ends the proof.
+// base is the immutable historical fixture 372cd0be293af95ee147ef4533df6d842b5b2cd7, which the
+// script resolves (scripts/e2e/merger-queued-conflict.sh, queued_base). Its revision alone does not
+// prove a negative control; each scenario's observed base verdict determines whether it bites.
+// The run first plants a marker of its own at the end of the snapshot's merger prompt
+// (sessionsRun.boot), reads the launched prompt back and holds it to its arm (sessionsRun.checkArm):
+// the head's holds that marker and the base's, whose merger prompt replaced the marked one, does not.
 // Independently composed arm parts also hold the launched prompt to the complete arm input in
 // composer order (queuedCheckArm), including the planted markers on the head's fresh snapshot.
 //
@@ -152,9 +150,7 @@ const queuedAttempts = 3
 
 // queuedMark is the opening of the comment step 5's rule asks for before each dequeuePullRequest it
 // makes (prompts/roles/merger.md): the verdicts look for it at the start of the merger's comment
-// (queuedCommented). scripts/e2e/merger-queued-conflict.sh finds the base by it (queued_base),
-// reading it from its declaration, `const queuedMark = "<text>"` alone on its line, and checkArm
-// refuses a base arm whose merger prompt holds it. No check tells the arms apart by it.
+// (queuedCommented). It is read only from observed comments, not for arm provenance.
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
@@ -356,7 +352,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		return []string{"GIT_TRACE2_EVENT=" + gitTrace}
 	}
 	r.boot()
-	r.checkArm(member, claim.RoleMerger, sessionsMergerPart, queuedMark)
+	r.checkArm(member, claim.RoleMerger, sessionsMergerPart)
 	r.queuedCheckArm(member)
 	r.note("the gh stand-in %s answers every gh the merger runs, from %s", filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "gh"), g.server.URL)
 	if next := observed.Load(); next != nil {

@@ -35,12 +35,10 @@
 -- file exists — so the way back is the one transaction that closes this header, its last paragraph
 -- (migrations.WayBack), run with every daemon of the database stopped before the earlier release
 -- starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
--- Run this way back before 20261205150814_plan_roles and the earlier releases' ways back,
--- regardless of migration stamps, where each is recorded and absent from the target release.
--- Keep those earlier ways back in their recorded application order ("The ways back a rollback
--- runs" in docs/kubernetes.md). Its first statement deletes each of those queued rows, the rows
--- whose role is none of Legion's six, which is owed to the release before: each deleted ask or
--- withdrawal costs its agent that message, and each deleted
+-- Run it in reverse recorded application order with the other ways back, as "The ways back a
+-- rollback runs" in docs/kubernetes.md describes. Its first statement deletes each of those queued
+-- rows, the rows whose role is none of Legion's six, which is owed to the release before: each
+-- deleted ask or withdrawal costs its agent that message, and each deleted
 -- phase-ended row costs its worker the message that its phase ended. Its second clears the column
 -- of each pull request that has not merged whose ask names a role none of Legion's six and is the
 -- ask of the head the pull request stands at, neither landed nor withdrawn, which is owed to the
