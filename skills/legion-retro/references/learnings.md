@@ -2,7 +2,10 @@
 
 Read this at step 3 of `skill://legion-retro`.
 The learnings are one `dispatch comment` on the issue.
-Its reader is the skill librarian, who turns a point into a rule in a skill, a role prompt or a repository guide.
+Its reader is the daily learnings reader.
+Each day it takes the comments written since its last run.
+A point whose `Belongs in:` names a file by its path becomes one change of method, sent to that file's owner, with duplicates merged into one.
+A point that names no file is not sent.
 
 ## What a point must carry
 
@@ -13,7 +16,8 @@ Its reader is the skill librarian, who turns a point into a rule in a skill, a r
   Never a line number: the next edit above it moves it.
   Where the head no longer shows what your sentence says, quote the text and name the commit you read it at.
 
-- **Where it belongs**: the file a reader would look in; the librarian decides.
+- **Where it belongs**: the path of the file the rule belongs in: a skill, a role prompt or a repository guide.
+  The daily learnings reader sends the point to that file's owner.
 
 - **What it replaces**, when an instruction the repository carries is wrong: quote it and its path.
 
@@ -43,7 +47,7 @@ dispatch comment --issue '<KEY>' --body-file - <<'EOF'
 <the rule, a few imperative lines>
 
 Evidence: <file and symbol, or text quoted from it, of this pull request, and what went wrong>.
-Belongs in: <the skill, prompt or guide>.
+Belongs in: <the path of the file: a skill, a role prompt or a repository guide>.
 Replaces: <the instruction and its path>, or nothing.
 EOF
 ```
