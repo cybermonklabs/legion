@@ -303,12 +303,12 @@ func (s *server) recordCIParity(ctx context.Context, parity *ciParity) {
 // comparison by outcome on Dispatch's metrics registry (envoy_dispatch_ci_parity_total), nil, which
 // counts nothing, where Deps.Metrics is nil; the counts of the hour, which the hour's line logs
 // (startHours), nil, which counts nothing, on a server whose hour's line never runs; and the loop
-// of that line, which wait ends and waits for.
+// of that line, which stopHours ends and waits for.
 type ciParityState struct {
 	total *metrics.Counter
 	hour  *delivery.CIHourCounts
 	// endHours ends the loop of the hour's line before lifetime does, for a background wait that
-	// runs while lifetime lasts (wait).
+	// runs while lifetime lasts (stopHours).
 	endHours context.CancelFunc
 	hours    sync.WaitGroup
 	// logs is the logger the comparison writes its lines to, and slog.Default() as it is at each
@@ -348,10 +348,10 @@ func (c *ciParityState) count(counts [ciParityOutcomes]int64) {
 }
 
 // startHours makes the counts of the hour and starts the loop of their line on on, which runs until
-// lifetime ends, or wait ends it first: one line ci_parity_hour at the end of each hour, every
+// lifetime ends, or stopHours ends it first: one line ci_parity_hour at the end of each hour, every
 // outcome named, at INFO, the level of the parity run's other lines, to the logger log answers at
-// that line (delivery.CIHourCounts.Run). The loop logs nothing as it ends: wait logs the rest of
-// the hour.
+// that line (delivery.CIHourCounts.Run). The loop logs nothing as it ends: flush logs the rest of
+// the hour after HTTP has drained.
 func (c *ciParityState) startHours(lifetime context.Context, on clock.Clock) {
 	c.hour = delivery.NewCIHourCounts(ciParityHourLine, ciParityOutcomeNames[:])
 	hours, end := context.WithCancel(lifetime)
@@ -359,14 +359,19 @@ func (c *ciParityState) startHours(lifetime context.Context, on clock.Clock) {
 	c.hours.Go(func() { c.hour.Run(hours, on, c.log) })
 }
 
-// The loop of the hour's line ends with lifetime, before shutdown drains HTTP, so wait logs the
-// rest of the hour (delivery.CIHourCounts.LogTheRest): the server's background wait calls wait
-// only after shutdown's wait for the HTTP drain (waitBackground), so the line counts every results
-// read that answered by then. A read still in flight when shutdown stops waiting for the drain
-// counts after that line once it answers: its count is on the counter alone, since wait holds for
-// no request.
-func (c *ciParityState) wait() {
-	c.endHours()
+// stopHours ends and joins the hour loop without logging its remaining counts.
+func (c *ciParityState) stopHours() {
+	if c.endHours != nil {
+		c.endHours()
+	}
 	c.hours.Wait()
-	c.hour.LogTheRest()
+}
+
+// flush logs the rest of the hour once HTTP has drained and every read has counted its outcome.
+// A second call logs nothing unless another outcome has been counted since.
+func (c *ciParityState) flush() {
+	c.stopHours()
+	if c.hour != nil {
+		c.hour.LogTheRest()
+	}
 }

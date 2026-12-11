@@ -345,6 +345,7 @@ func TestEachHourLogsItsCountsByOutcome(t *testing.T) {
 		t.Fatalf("the read in flight at the stop answered status=%d body=%s", response.Code, response.Body.String())
 	}
 	waitBackgroundOf(t, rig.served)
+	rig.served.ciParity.flush()
 	wantLine(3, start.Add(2*time.Hour), stopped, map[string]int64{"match": 1})
 }
 

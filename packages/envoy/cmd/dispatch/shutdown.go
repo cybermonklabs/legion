@@ -88,12 +88,12 @@ const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutd
 const silentProbes = 3
 
 // drainPollInterval is how often the last phase asks whether the requests in flight and the
-// connections in use are done, and a deployment's pause between the health probes waitUntilIdle
-// and closePool run (shutdownProbes); a test process's pause is shorter.
+// connections in use are done, and a deployment's pause between the health probes waitUntilIdle,
+// waitUntilDone and closePool run (shutdownProbes); a test process's pause is shorter.
 const drainPollInterval = 250 * time.Millisecond
 
-// silenceBounds time the health probes by which waitUntilIdle and closePool learn that the
-// database has stopped answering (silence): probeTimeout bounds each probe, pause is the wait
+// silenceBounds time the health probes by which waitUntilIdle, waitUntilDone and closePool learn
+// that the database has stopped answering (silence): probeTimeout bounds each probe, pause is the wait
 // between two, and clock is what both run on, with the store's own bound on each probe beneath
 // them (store.Pool.HealthyOn arms it on the same clock). shutdownProbes builds it, every field
 // named, for every process: a deployment's is store.HealthProbeTimeout and drainPollInterval on
@@ -130,6 +130,13 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 // included.
 var processStarted = time.Now()
 
+// afterDrainHooks flushes parity counts and joins late detached work after HTTP has fully drained.
+// Its zero value has no work to do.
+type afterDrainHooks struct {
+	flushParity  func()
+	waitDetached func()
+}
+
 // serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with
 // httpDrain as its drain before the document service and probes timing the health probes that
 // learn whether the database has stopped answering), deregistering it once HTTP has drained. It
@@ -145,7 +152,7 @@ var processStarted = time.Now()
 // queued-message publishes, and lets the pool stop waiting for leases held by cancelled passes.
 // It is returned to main to bound the CI verify watch's end.
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), afterDrain afterDrainHooks, lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
@@ -166,7 +173,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, afterDrain, outboxStopped, httpDrain, exitDeadline, probes)
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -203,7 +210,9 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // once GitHub answered, with its message acknowledged all the same. A hold's finalizer has already
 // released its hold before waitIntakes returns.
 // The database pool closes once every request has answered and no connection of the shared,
-// document-rooms or room-appends pool is in use, and once the events outbox has stopped
+// document-rooms or room-appends pool is in use. At that point afterDrain flushes the final parity
+// counts before joining any detached work started after waitBackground returned. Only then does
+// shutdown wait for the events outbox to stop
 // (outboxStopped closes when its Run returns; nil is a process with no outbox), which it waits for
 // until exitDeadline: the outbox records its last batch and releases the publisher hold through
 // that pool. While the database answers, nothing but the runtime's kill
@@ -223,9 +232,9 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // instead. The HTTP drain's share (httpDrain), the document service's timeout and the wait for
 // the outbox run on c, the wall clock in production (serveUntilStopped), so a test moves a fake
 // clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline); the health
-// probes and the pauses between them (waitUntilIdle, closePool) run on probes.clock, which every
+// probes and the pauses between them (waitUntilIdle, waitUntilDone, closePool) run on probes.clock, which every
 // caller of shutdown sets to the wall clock (shutdownProbes).
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), afterDrain afterDrainHooks, outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -246,6 +255,12 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	waitBackground()
 	waitIntakes()
 	if waitUntilIdle(drained, pool, probes) {
+		if afterDrain.flushParity != nil {
+			afterDrain.flushParity()
+		}
+		if afterDrain.waitDetached != nil && !waitUntilDone(afterDrain.waitDetached, pool, probes) {
+			return
+		}
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		deregister()
 		closePool(pool, probes)
@@ -296,6 +311,38 @@ func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBoun
 	}
 }
 
+// waitUntilDone joins wait unless the database stops answering, by the same probes as closePool.
+// A failed join leaves the pool open for the work still running.
+func waitUntilDone(wait func(), pool *store.Pool, bounds silenceBounds) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait()
+	}()
+	silent := silence{bounds: bounds}
+	for {
+		select {
+		case <-done:
+			return true
+		default:
+		}
+		before := pool.Use()
+		select {
+		case <-done:
+			return true
+		case <-bounds.clock.After(bounds.pause):
+		}
+		select {
+		case <-done:
+			return true
+		default:
+		}
+		if silent.probe(pool, before) {
+			return false
+		}
+	}
+}
+
 // closePool closes the pool (store.Pool.Close) and returns once it has closed, or once the
 // database has stopped answering. waitUntilIdle saw no connection in use, but work shutdown does
 // not stop can take one after that - ygo's persistence worker compacting a room as it exits, which
@@ -330,7 +377,7 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 // silence counts the health probes in a row that have failed with no connection of the shared,
 // document-rooms or room-appends pool taken back meanwhile; silentProbes of them mean the database
 // has stopped answering. bounds is what each probe runs within and on (silenceBounds.probeTimeout
-// and clock): the bounds of waitUntilIdle or closePool, which built it.
+// and clock): the bounds of waitUntilIdle, waitUntilDone or closePool, which built it.
 type silence struct {
 	failed int
 	bounds silenceBounds

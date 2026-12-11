@@ -464,8 +464,7 @@ A comparison that finds a difference records both values in `ci_parity_mismatche
 Those writes run together in a detached transaction bounded at 5 seconds (`githubapp.LimitRecordTimeout`); the request does not wait for them, and a read-only credential makes the same comparison and records the same differences.
 Each new or changed difference logs an INFO line `ci_parity_mismatch` with its issue, check, repository, head, field and both values, each logged value cut to 2,000 runes.
 Each process logs the counts by outcome in `ci_parity_hour` at the end of each hour.
-At shutdown, after it stops waiting for the HTTP drain, it logs the part of the hour since its last line, and only where that part counted an outcome.
-That wait ends once every request has answered or once its time runs out, whichever comes first, so a read can still be in flight then: a read that answers after the line counts only on `envoy_dispatch_ci_parity_total`.
+At shutdown, once HTTP has fully drained, it logs the part of the hour since its last line, and only where that part counted an outcome.
 Failure to record a comparison logs a warning without changing the served answer.
 A read at a cut derives no CI answer, makes no comparison and writes neither table here.
 

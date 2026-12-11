@@ -737,12 +737,11 @@ type RouteMux interface {
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every keyed write's handler and every delivery a handler detached from its
-// request (a broadcast's recipients) has settled, and until the hub, every live socket (and every
-// subscription it ran), the relay and the test hooks' listener have ended, and it logs the results
-// reads' hour line for the part of the hour since its last line, which counts every read that
-// answered before it. Call it only after lifetime has been cancelled and the wait for the HTTP
-// drain is over, and before the database pool closes.
+// Wait joins detached work, the hub, live sockets and their subscriptions, the relay and the test
+// hooks' listener, and stops the results reads' hour loop without flushing it. Call Wait after
+// lifetime is cancelled and the initial HTTP drain wait ends, before closing the database pool.
+// Once HTTP has fully drained, call FlushCIParity, then WaitDetached to join work requests started
+// after Wait returned, before closing the pool.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -754,6 +753,8 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
 		Wait:              s.waitBackground,
+		FlushCIParity:     s.ciParity.flush,
+		WaitDetached:      s.detached.wait,
 		ArmExit:           s.natsExit.arm,
 		ResumeDeliveries:  s.resumeOwedDeliveries,
 		EventHead:         s.eventFeedHead,
@@ -762,11 +763,15 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	}
 }
 
-// Background is the work a registered server does beside answering its requests, for the process
-// that serves it to drive.
+// Background holds a registered server's background work and shutdown hooks for its serving process.
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
+	// FlushCIParity logs the remaining hourly counts after HTTP has fully drained.
+	FlushCIParity func()
+	// WaitDetached joins keyed handlers, deliveries and other work detached from requests,
+	// including work started after Wait returned. Call it after HTTP has fully drained.
+	WaitDetached func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -793,20 +798,14 @@ type Background struct {
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 }
 
-// waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the mention
-// sender's, then for the loop of the results reads' hour line, and logs the part of the hour since
-// its last line (ciParityState.wait), and then waits for the test hooks' listener. The detached
-// work comes first because it is the only work lifetime does not stop: a keyed handler is bounded
-// by keyedHandlerLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for. The hour's loop ends with lifetime, which ends before shutdown
-// drains HTTP, and logs nothing as it ends: shutdown calls this wait only after its wait for the
-// HTTP drain, so the line of the rest of the hour counts every results read that answered by then.
-// A read still in flight when shutdown stops waiting for the HTTP drain counts after that line once
-// it answers: its count is on the counter alone (envoy_dispatch_ci_parity_total), since this wait
-// holds for no request.
+// waitBackground joins detached work, live sockets and their subscriptions, the delivery hub,
+// the event relay, the mention sender, the hour loop and the test hooks' listener. Detached work
+// comes first because lifetime does not stop it: keyed handlers have keyedHandlerLimit and
+// deliveries have listener receipt timeouts. Queued publishes also have the NATS exit deadline,
+// if supplied; no such deadline changes the database work this wait holds the pool open for.
+// This wait can return with HTTP requests still in flight, so it stops the hour loop without
+// flushing its remaining counts. Shutdown flushes them and joins any later detached work once
+// HTTP has fully drained.
 func (s *server) waitBackground() {
 	s.detached.wait()
 	s.liveSockets.wait()
@@ -816,7 +815,7 @@ func (s *server) waitBackground() {
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
-	s.ciParity.wait()
+	s.ciParity.stopHours()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
