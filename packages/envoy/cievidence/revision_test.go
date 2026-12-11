@@ -110,8 +110,10 @@ func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 // head as the contract writes it: a text that does not decompress, a JetStream API answer a caller
 // had the server store there among them, one that decompresses to more than 16 MiB, one with a
 // byte after the end of its compressed stream, a value of another kind, a revision of another
-// head, a member the contract does not know or one it lacks, and a revision that breaks a rule of
-// the contract. A revision whose JSON is exactly 16 MiB decodes.
+// head, a repeated decoded member name in any object at any depth, a member the contract does not
+// know or one it lacks, and a revision that breaks a rule of the contract. A revision whose JSON
+// is exactly 16 MiB, or valid JSON with reordered members, whitespace, and identical member names
+// in separate objects, decodes.
 func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	valid := revisionOf(everyFieldRun(9401))
 	valid.Record.Statuses = []cievidence.Status{everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess)}
@@ -138,6 +140,15 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	}
 	// changed is the valid revision's text with change made to its members.
 	changed := func(change func(members map[string]any)) []byte { return changedOf(text, change) }
+	validPlain := string(inflate(t, text))
+	// withInserted inserts inserted right after the first occurrence of after in validPlain.
+	withInserted := func(after, inserted string) []byte {
+		before, rest, found := strings.Cut(validPlain, after)
+		if !found {
+			t.Fatalf("the encoded revision's JSON does not hold %q", after)
+		}
+		return deflate(t, []byte(before+after+inserted+rest))
+	}
 	record := func(members map[string]any) map[string]any { return members["record"].(map[string]any) }
 	run := func(members map[string]any) map[string]any {
 		return record(members)["check_runs"].([]any)[0].(map[string]any)
@@ -204,6 +215,15 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		{"no JSON", subject, deflate(t, []byte("ENVOY_CI_REVISIONS")), "not one JSON value"},
 		{"two revisions in one message", subject, append(append([]byte{}, text...), text...), "after the end of its compressed stream"},
 		{"a JSON array", subject, deflate(t, []byte("[1]")), "not a JSON object"},
+		{"a repeated top-level kind with invalid before valid", subject, withInserted("{", `"kind":"not-a-revision",`), ".kind is repeated"},
+		{"a repeated top-level kind with valid before invalid", subject, withInserted(`"kind":"ci-revision",`, `"kind":"not-a-revision",`), ".kind is repeated"},
+		{"a repeated top-level kind with equal value", subject, withInserted("{", `"kind":"ci-revision",`), ".kind is repeated"},
+		{"a repeated top-level kind spelled with an escape", subject, withInserted("{", `"\u006bind":"not-a-revision",`), ".kind is repeated"},
+		{"a repeated top-level kind with an escaped equal-value second spelling", subject, withInserted(`"kind":"ci-revision",`, `"\u006bind":"ci-revision",`), ".kind is repeated"},
+		{"a repeated member inside record", subject, withInserted(`"record":{`, `"head":{"owner":"other","repo":"other","sha":"0000000000000000000000000000000000000000"},`), ".record.head is repeated"},
+		{"a repeated member inside record.head", subject, withInserted(`"head":{`, `"repo":"other",`), ".record.head.repo is repeated"},
+		{"a repeated equal-value member inside a check run output", subject, withInserted(`"output":{`, `"title":"The legs passed",`), ".record.check_runs[0].output.title is repeated"},
+		{"a repeated nested member spelled with an escape", subject, withInserted(`"head":{`, `"re\u0070o":"legion",`), ".record.head.repo is repeated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := cievidence.DecodeRevision(tc.subject, tc.text)
@@ -226,6 +246,49 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 		}
 		if !reflect.DeepEqual(decoded, exact) {
 			t.Fatal("the revision of 16 MiB reads back otherwise")
+		}
+	})
+	t.Run("a valid revision with reordered members and whitespace", func(t *testing.T) {
+		var members map[string]any
+		if err := json.Unmarshal(inflate(t, text), &members); err != nil {
+			t.Fatal(err)
+		}
+		formatted, err := json.MarshalIndent(members, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := cievidence.DecodeRevision(subject, deflate(t, formatted))
+		if err != nil {
+			t.Fatalf("a valid revision with reordered members and whitespace is refused: %v", err)
+		}
+		if !reflect.DeepEqual(decoded, valid) {
+			t.Fatalf("the reordered revision read back is\n%+v\nwant\n%+v", decoded, valid)
+		}
+	})
+	t.Run("a valid revision with identical member names in separate objects", func(t *testing.T) {
+		multi := revisionOf(everyFieldRun(9401), everyFieldRun(9402))
+		multi.Record.Statuses = []cievidence.Status{
+			everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess),
+			everyFieldStatus("ci/license", 7202, cievidence.StateError),
+		}
+		multiText, err := cievidence.EncodeRevision(multi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]any
+		if err := json.Unmarshal(inflate(t, multiText), &members); err != nil {
+			t.Fatal(err)
+		}
+		formatted, err := json.MarshalIndent(members, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := cievidence.DecodeRevision(subject, deflate(t, formatted))
+		if err != nil {
+			t.Fatalf("a valid revision with repeated member names across separate objects is refused: %v", err)
+		}
+		if !reflect.DeepEqual(decoded, multi) {
+			t.Fatalf("the multi-object revision read back is\n%+v\nwant\n%+v", decoded, multi)
 		}
 	})
 	held := valid
