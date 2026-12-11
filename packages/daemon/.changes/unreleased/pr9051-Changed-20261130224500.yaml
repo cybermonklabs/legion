@@ -149,4 +149,4 @@ body: |-
     carries it relaunches every registered claim once, onto the plugin of the new number.
 time: 2026-11-30T22:45:00Z
 custom:
-    Issue: INFRA-3930
+    Issue: pr9051

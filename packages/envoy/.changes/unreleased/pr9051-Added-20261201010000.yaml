@@ -12,4 +12,4 @@ body: |-
     URL in a tmux pane's variable through it, so a value that carries a password reaches no pane.
 time: 2026-12-01T01:00:00Z
 custom:
-    Issue: INFRA-3930
+    Issue: pr9051
