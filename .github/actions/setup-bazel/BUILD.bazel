@@ -1,18 +1,5 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-harness_test(
-    name = "runtime_inputs_test",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/actions/setup-bazel",
-        "runtime_inputs_test",
-    ],
-    data = [
-        "runtime_inputs.py",
-        "runtime_inputs_test.py",
-    ],
-)
-
 # Job test (ci-job-test.yaml's native step): the remote cache's decision and sign-in outcome, the
 # real start of a stand-in bazel-remote over owned sockets, its prefix, credentials and HTTPS path,
 # the failed starts that leave Bazel unconfigured, the drain's wait for queued uploads and its count
@@ -27,15 +14,14 @@ harness_test(
     ],
 )
 
-# The checkout-state tool reuses this writer's canonical encoding and preflight verification.
-exports_files(
-    ["runtime_inputs.py"],
-    visibility = ["//visibility:public"],
-)
-
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    data = [
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
+        "//tools/bazelci/inputidentity:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
+    ],
     visibility = ["//visibility:public"],
 )

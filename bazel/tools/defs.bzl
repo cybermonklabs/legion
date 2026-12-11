@@ -19,7 +19,7 @@ TOOLS = {
         data = ["//:bun_install_inputs"],
     ),
     "checkout_state": struct(files = {
-        "LEGION_CHECKOUT_STATE_TOOL": "//.github/actions/setup-bazel:runtime_inputs.py",
+        "LEGION_CHECKOUT_STATE_TOOL": "//tools/bazelci/cmd/runtime-inputs:runtime-inputs",
     }),
     "go": struct(path = ["//bazel/tools:go"]),
     "go_workspace": struct(

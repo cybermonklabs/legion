@@ -1269,8 +1269,8 @@ exports_files(
 # ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
-# The root package's //:dispatch_browser_runtime_inputs also reads ci-tools.sh,
-# dispatch-browser-runtime-inputs.py, and dispatch-browser-shard-by-name.sh.
+# The root package's //:dispatch_browser_runtime_inputs also reads ci-tools.sh
+# and dispatch-browser-shard-by-name.sh.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1307,7 +1307,6 @@ exports_files(
         "dispatch-browser-reading-row-durations.sh",
         "dispatch-browser-reading-rows.sh",
         "dispatch-browser-run-reads.sh",
-        "dispatch-browser-runtime-inputs.py",
         "dispatch-browser-samples.sh",
         "dispatch-browser-shard-by-name.sh",
         "dispatch-browser-shard-record.sh",

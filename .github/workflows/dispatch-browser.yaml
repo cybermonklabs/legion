@@ -263,7 +263,7 @@ jobs:
         id: browser-inputs
         env:
           CONNECTIONS: ${{ needs.binaries.outputs.connections }}
-        run: python3 .github/scripts/dispatch-browser-runtime-inputs.py "${{ inputs.lane }}"
+        run: '"$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" browser --lane "${{ inputs.lane }}" >> "$GITHUB_OUTPUT"'
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget

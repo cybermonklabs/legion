@@ -584,7 +584,6 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
-        "//.github/scripts:dispatch-browser-runtime-inputs.py",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
@@ -626,7 +625,6 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
-        "//.github/scripts:dispatch-browser-runtime-inputs.py",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
@@ -1120,8 +1118,8 @@ job_steps_test(
         "//:.github/workflows/ci-job-pi-legion.yaml",
         "//.github/scripts:pi-legion-runtime-inputs.sh",
         "//packages/daemon:go.mod",
-        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
         "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
     ],
 )
 

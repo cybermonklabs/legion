@@ -362,7 +362,6 @@ jobs:
         //scripts/e2e/lib:typecheck
         //bazel/tools:go_workspace_proxy_test
         //bazel/sh:checkout_test
-        //.github/actions/setup-bazel:runtime_inputs_test
         //.github/ci/jobs:tooling-checks_steps
 
     steps:

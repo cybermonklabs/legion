@@ -47,7 +47,7 @@ if [ -n "${LEGION_OMP_RELEASES:-}" ]; then
 fi
 if [ -n "${LEGION_CHECKOUT_STATE_TOOL:-}" ]; then
   root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
-  python3 "$LEGION_CHECKOUT_STATE_TOOL" checkout --root "$root" --verify
+  "$LEGION_CHECKOUT_STATE_TOOL" checkout --root "$root" --verify
 fi
 
 if [ -n "$go_workspace_proxy" ]; then

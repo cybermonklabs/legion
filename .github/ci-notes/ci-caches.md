@@ -959,10 +959,16 @@ Until both hold, the test stays `external`.
 
 The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
 The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
-`.github/actions/setup-bazel/runtime_inputs.py` is the encoder:
+`//tools/bazelci/inputidentity` exports the shared Go encoder (`Canonical` and `Identity`).
+`//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
 
-- `setup-bazel` calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV`.
-  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, and GCC's explicitly resolved helper programs and support objects.
+- After restoring the caches and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
+  It calls `runner` once with the caller's repeatable `--require` subjects and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV` only after required-input validation.
+  Its opt-in checkout mode also exports `LEGION_CHECKOUT_STATE`; the declared Go tool verifies that inherited value before the native command without refreshing it.
+  Query-only and installation-check jobs skip this build.
+  Later `bazel-test` steps call the copied binary, so they need neither another build nor a host Go toolchain for encoding.
+  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, GCC's selected helpers, startup objects and recursive linker-script dependencies, and its ordered include-root payloads.
+  It also includes the selected OMP executable and dedicated install tree, the isolated Python interpreter's modules, stdlib/extension/PyYAML payloads and actually loaded libpq, and stable Docker engine version/runtime/security settings.
   It does not scan every system library or walk GCC's entire directory; Git's hard-linked helper aliases share one content read.
   The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
   This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
@@ -976,8 +982,11 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 - A caller with additional services outside `job.services` can pass named JSON objects through `service-images` and `service-settings`.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
+  `docker-images` supplies preloaded digest-pinned images through `--docker-images-json`; the writer inspects each platform digest and image defaults, merging same-name run settings as distinct `image` and `run` values.
+  Each external runtime inspection has a ten-second bound.
+  An unavailable optional daemon is null; a required unavailable input or a failed required inspection refuses before any assignment.
 
-- The daily fresh invocation recomputes the two service keys with the same encoder.
+- The daily fresh invocation reads the service keys retained by the first invocation, or computes them with the same encoder if that step did not write them.
   `.bazelrc` passes all three keys under `--config=ci`; the API targets also declare that environment inheritance.
 
 These keys invalidate inputs but confer no cache eligibility.

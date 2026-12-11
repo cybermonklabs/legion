@@ -65,8 +65,13 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
 - `bun_checkout` declares `//:bun_install_inputs`, `@bun_checkout//:install` and the shared `bazel/tools/bun-checkout.sh` helper.
   The repository rule delegates archive creation to the helper's `archive` command.
   It archives the existing frozen, script-free `@bun_deps` install with sorted members and fixed mtimes and owners; the repository rule writes its member list and SHA-256 beside it.
+  After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
+  It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
+  Archive creation and verification never repair the input tree.
   The wrapper delegates to the helper's `publish` command, which publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
-  Verification includes file bytes, modes, links and extra entries; a stale or modified developer install is refused, not trusted or overwritten.
+  Verification includes file bytes, links, extra entries and modes, except the directory setgid bit inherited from some build volumes.
+  It still detects executable-bit changes and setgid changes on regular files.
+  A stale or modified developer install is refused, not trusted or overwritten.
   An undeclared workspace `node_modules` is also refused.
   A workflow whose earlier steps read `node_modules` runs `bazel run //bazel/tools:publish_bun_checkout` first.
   That entry delegates to the same `publish` command for the checkout it runs from and applies the same refusal rules.
@@ -97,8 +102,8 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   `bazel test //bazel/tools:go_workspace_proxy_test` exercises real checksum failures, unchanged source inputs, deterministic proxy publication, native offline list/build/test commands and an absent-module network-fallback control with a tiny local proxy.
   It does not fetch the repository's full module closure.
 
-- `checkout_state` declares the existing runtime input writer as `LEGION_CHECKOUT_STATE_TOOL`.
-  Before invoking Bazel, run `export "$(python3 .github/actions/setup-bazel/runtime_inputs.py checkout --root "$PWD")"`.
+- `checkout_state` declares `//tools/bazelci/cmd/runtime-inputs:runtime-inputs` as `LEGION_CHECKOUT_STATE_TOOL`.
+  After setup installs the writer and before invoking a checkout-reading Bazel target, run `export "$("$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" checkout --root "$PWD")"`.
   The setup action's opt-in `export-checkout-state: 'true'` exports it through `GITHUB_ENV`.
   Only targets whose `env_inherit` names `LEGION_CHECKOUT_STATE` consume that identity; it is not a global test environment setting or part of `LEGION_RUNNER_TOOLS`.
   The identity uses the writer's canonical encoding for actual HEAD, symbolic ref, available history and shallow boundary, semantic index entries, status, tracked diff, nonignored untracked bytes and applicable jj provenance.
@@ -129,8 +134,8 @@ Python payloads include the selected interpreter's complete stdlib and extension
 Native C inputs include compiler-selected helpers, startup objects, linker-script dependencies and ordered system header search payloads, including precompiled headers; compiler banners, temporary object names and `.cache` directories are excluded.
 Runtime probes and Docker inspection commands have a 10-second timeout; an unavailable or timed-out optional daemon remains absent.
 Missing optional tools or an unreachable Docker daemon are recorded as absent; a set but invalid `LEGION_TEST_OMP` is an error.
-The optional `setup-bazel` input `require-tools` takes space-separated tool names, including `omp`, `python`, `libpq` and `docker_daemon`, and fails before tests if any is unavailable (`runtime_inputs.py runner --require <name>` is repeatable).
-For a target-owned container, `runtime_inputs.py services --docker-images-json '{"judge":"example/judge@sha256:<64 lowercase hex digits>"}'` inspects the pinned platform image and hashes its configuration defaults.
+The optional `setup-bazel` input `require-tools` takes space-separated tool names, including `omp`, `python`, `libpq` and `docker_daemon`, and fails before tests if any is unavailable (`runtime-inputs runner --require <name>` is repeatable).
+For a target-owned container, `runtime-inputs services --docker-images-json '{"judge":"example/judge@sha256:<64 lowercase hex digits>"}'` inspects the pinned platform image and hashes its configuration defaults.
 Combine it with `--settings-json '{"judge":{"cpus":"2","memory":"4g","read_only":true}}'` to include run settings under the same logical name; supply no credentials or connection addresses.
 The shared `bazel-test` action's optional `docker-images` input forwards that pinned-image map in both ordinary and daily setup.
 It retains the same effective image/default/settings identities for the paired invocations.
