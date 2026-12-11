@@ -40,8 +40,6 @@ func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
 	return set
 }
 
-// deliveryRankForwardMigrations picks the migrations of deliveryRankForwardFiles out of all, in
-// all's order, and fails t unless every one of them is there.
 func deliveryRankForwardMigrations(t *testing.T, all []pgmigrate.Migration) []pgmigrate.Migration {
 	t.Helper()
 	var forward []pgmigrate.Migration
@@ -244,9 +242,6 @@ func deliveryRankPendingFixture(t *testing.T) *store.Store {
 	return database
 }
 
-// deliveryRankControl is a copy of deliveryRankPendingFixture with both forward files pending, the
-// set of every up file with added appended to the first forward file, and the two forward
-// migrations as that set holds them.
 func deliveryRankControl(t *testing.T, added string) (*store.Store, fs.FS, []pgmigrate.Migration) {
 	t.Helper()
 	database := deliveryRankPendingFixture(t)
