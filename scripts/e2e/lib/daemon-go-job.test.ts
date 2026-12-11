@@ -3,7 +3,6 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-const script = join(import.meta.dir, "..", "daemon-go-job.sh");
 const scratch = temporaryDirectories("daemon-go-job");
 const root = join(import.meta.dir, "../../..");
 const runner = join(import.meta.dir, "daemon-go-job-run.sh");
@@ -48,8 +47,9 @@ function checkout(dir: string): string {
 }
 
 function run(...args: string[]) {
-  return Bun.spawnSync(["bash", script, ...args], {
-    cwd: join(import.meta.dir, "../../.."),
+  const repo = checkout(scratch());
+  return Bun.spawnSync(["bash", join(repo, "scripts/e2e/daemon-go-job.sh"), ...args], {
+    cwd: repo,
     env: { ...process.env, LEGION_BUILD_JOB_SETTINGS: "" },
     stdout: "pipe",
     stderr: "pipe",
@@ -103,6 +103,7 @@ test("the client refuses a missing settings file", () => {
 
 test("the client refuses a settings file missing a required key", () => {
   const dir = scratch();
+  const repo = checkout(dir);
   const settings = join(dir, "settings.json");
   writeFileSync(
     settings,
@@ -117,7 +118,7 @@ test("the client refuses a settings file missing a required key", () => {
   const result = Bun.spawnSync(
     [
       "bash",
-      script,
+      join(repo, "scripts/e2e/daemon-go-job.sh"),
       "--ref",
       "HEAD",
       "--command",
@@ -128,7 +129,7 @@ test("the client refuses a settings file missing a required key", () => {
       join(dir, "out"),
     ],
     {
-      cwd: root,
+      cwd: repo,
       env: { ...process.env, LEGION_BUILD_JOB_SETTINGS: settings },
       stdout: "pipe",
       stderr: "pipe",
@@ -524,6 +525,7 @@ test("the client refuses a nonempty output directory without changing it", () =>
 
 test("dry-run carries steps, environment and race into its Job", () => {
   const dir = scratch();
+  const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
@@ -551,7 +553,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
   const result = Bun.spawnSync(
     [
       "bash",
-      script,
+      join(repo, "scripts/e2e/daemon-go-job.sh"),
       "--ref",
       "HEAD",
       "--step",
@@ -572,7 +574,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
       out,
     ],
     {
-      cwd: root,
+      cwd: repo,
       env: {
         ...process.env,
         LEGION_BUILD_JOB_SETTINGS: settings,
