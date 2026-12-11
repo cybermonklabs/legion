@@ -981,6 +981,7 @@ Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surr
 - A caller with additional services outside `job.services` can pass named JSON objects through `service-images` and `service-settings`.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
+  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the prepared binaries and their modes, the dashboard, the contracts, the generated API files, the full lane's historical dashboard, the leg's tools and the container's PostgreSQL server with the same readers as `runner`.
 
 - The daily fresh invocation reads the service keys retained by the first invocation.
   `.bazelrc` passes all three keys under `--config=ci`; the API targets also declare that environment inheritance.

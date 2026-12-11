@@ -1927,7 +1927,7 @@ def registered(document, event, ref):
                 step_evaluator = Evaluator(dict(context, env={
                     **context["env"], **evaluated_env(step, evaluator),
                 }))
-                bound = 3 if given["unit"] == "references" else 34 if lane == "full" else 14
+                bound = 5 if given["unit"] == "references" else 34 if lane == "full" else 14
                 assert interpolate(step["timeout-minutes"], step_evaluator) == bound * (2 if daily else 1)
                 if given["unit"] == "references":
                     assert interpolate(step["continue-on-error"], step_evaluator) == (not daily)

@@ -94,7 +94,7 @@ A budget on each would cost the rule's two-minute floor twice, where the steps t
 The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run that passes, and never more than the bound the step's own section derives:
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
-  shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
+  shard            4 s        59 s  1,068 s                21 min     34   3,258 s, 54 min 18 s        56, 102 s left for 3 unread steps
   alone            5 s        62 s    176 s                4 min      4   1,195 s, 19 min 55 s        18, 115 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
@@ -107,15 +107,17 @@ The multiprocess job's browser step runs the two-builds rows, the dashboard rows
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
 Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sections derive; the job sum counts the fetch, the two downloads, the retention, the install and the connections steps at their budgets (2 + 2 + 2 + 3 + 4 + 2 min) and the steps without a budget at 280 s, as its section counts them.
-The shard, alone and visual jobs do not fit.
+The alone and visual jobs do not fit, and whether the shard job fits waits on three steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ordinary ceilings stay 56, 18 and 15 minutes, 9 s, 115 s and 44 s below their sums.
+So the alone and visual ceilings stay 18 and 15 minutes, 115 s and 44 s below their sums, and the shard job's 56 minutes leave 102 s for its three unread steps.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports into Bazel test outputs for restoration before upload, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
-The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
-The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
+The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than what the job's 56 leave beside that step's 5, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
+The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
+Each reference target also starts its own file store and waits for it, runs the final no-growth check, and waits for the store to stop: the store's S3 port opened 16.0 to 23.0 s after its master started in 76 of 77 starts and once 66.2 s ([the readiness wait's section](#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object)), and SeaweedFS 3.97 waits 10 s before it stops, which the wrapper allows 25 s.
+So a reference leg at the hang guard takes up to 176 + 66.2 + 25 = 267.2 s, and the step carries 5 minutes, twice that on scheduled `main`, which runs each target twice for its daily pair.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ordinary ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
@@ -154,7 +156,7 @@ Where they run. A leg of the shard job runs the pull-request rows (the unit `sha
 then run (the unit `references`, the target `e2e_references_shard_<n>`) in a fresh runtime directory
 with their own file store. They run in a step of their own, with the same
 binaries, dashboard, install and Postgres binaries. On ordinary pull requests that step
-carries `continue-on-error` and 3 minutes. Its blob report, row lists, record and traces are
+carries `continue-on-error` and 5 minutes ([Bazel budgets](#bazel-budgets) derives them). Its blob report, row lists, record and traces are
 restored from Bazel test outputs and uploaded as `<job>-references-…` artifacts, and its stacks' buckets are
 `dispatch-e2e-files-references-worker-<n>`, since each stack PUTs its bucket (e2e/harness-pool.ts).
 The stacks are a Playwright run's own, which
@@ -334,6 +336,14 @@ outside the served directory: a process that outlives its timeout cannot alter t
 files. The job moves only the successful attempt's directory into `web/dist`. Its budget
 allows one second for the move, using the shard census's binary placement as a reference.
 No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
+
+The shard job of the full lane reads the historical dashboard the same way: the action writes
+to `packages/dispatch/out/dispatch-e2e-legacy-dashboard-1`, the fallback to
+`dispatch-e2e-legacy-dashboard-2`, each with two minutes, and the step that declares
+DISPATCH_E2E_LEGACY_WEB_DIST names the `web/` of the attempt that completed, beside which the
+artifact's `COMMIT` file stays. Nothing moves it. Each of the five other jobs' second reads of
+the dashboard is the shard job's step itself (the YAML alias `*dashboard_again`), so the six
+stay one step.
 
 ## Shard container
 
@@ -527,11 +537,20 @@ THE BROWSER STEP'S 34 MINUTES, AFTER THAT READING. The browser step's guard was 
 [the step's section](#shard-browser-budget)
 records. Over the 72 legs of that 2026-12-05 census, the steps without a budget of their own
 sum to 424 s with the pull counted at 355 s (the image pull itself took at most 52 s, run
-47489224136, job 145585320707), under the 486 s the job counts. So the job keeps 486 s and
-changes by the browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s,
-or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 to 1,161 s, and
-one first download of the binaries reached its two-minute limit (run 47495844252, job
-145600978524) and its second attempt took 24 s.
+47489224136, job 145585320707), under the 486 s the job counted: the census's 565 s less the
+readiness wait's 35 s, a step with a budget of its own then, and the dashboard build's 45 s, which
+the dashboard job makes, plus 1 s for the dashboard's placement. Each target now starts,
+prepares, checks and stops its own file store inside its browser step, so the readiness wait
+(3 minutes), the no-growth check (2 minutes) and the store's start (1 s) are no steps of this
+job any more; the publish of the declared Bun install replaces `bun install --frozen-lockfile`
+(52 s); and the full lane reads the historical dashboard in two attempts of 2 minutes each. On
+the full lane the job then counts 2,040 + 6 x 120 + (486 - 1 - 52) + 2 (the API types'
+generation) = 3,195 s, and with Bazel's set-up and data build (4 and 59 s, [Bazel
+budgets](#bazel-budgets)) 3,258 s, or 54 min 18 s. That leaves 102 s of the job's 56 minutes for
+the three steps no census has read yet: the publish, the projection of the browser runtime
+inputs and the restore of the target's outputs. The next census of this job's legs reads them.
+Those 72 legs' shard jobs ran 705 to 1,161 s, and one first download of the binaries reached its
+two-minute limit (run 47495844252, job 145600978524) and its second attempt took 24 s.
 
 The rows behind those seconds were the suite of the head those runs measured.
 The earlier census counted 1,427 rows in 194 files. A default listing counted 1,373 rows in
@@ -983,7 +1002,7 @@ artifact holds the same two entries under the same names, which is what
 
 ## What the shard job collects after a run
 
-The target's cleanup prints diagnostics in the job's log and collects them into the directory restored before the `${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}` upload.
+The target's cleanup prints diagnostics in its test log, which the job's log shows only for a target that failed (`--test_output=errors`), and collects them into the directory restored before the `${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}` upload.
 A failed row's trace says what the browser saw; these say what its stack's own servers did, which is
 where a stack-only failure (a port, a migration, a server that never came up) is legible.
 CI read `docker logs dispatch-e2e-files` for the store before this job ran in a

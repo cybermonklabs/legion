@@ -133,8 +133,8 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
-      options: --user 1001 --ipc=host --init
+      image: &browser_image ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
+      options: &browser_options --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && inputs.lane == 'full' && 90 || 56 }}
@@ -227,7 +227,8 @@ jobs:
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
+      - &dashboard_again
+        name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
         timeout-minutes: 2
         env:
@@ -247,21 +248,32 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#shard-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
+      # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
       - name: Download the historical dashboard
+        id: legacy
         if: inputs.lane == 'full'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         timeout-minutes: 2
+        continue-on-error: true
         with:
           name: ${{ inputs.job }}-legacy-dashboard
-          path: packages/dispatch/out/dispatch-e2e-legacy-dashboard
-      - name: Declare the historical dashboard path
+          path: packages/dispatch/out/dispatch-e2e-legacy-dashboard-1
+      - name: Download the historical dashboard again, after a first attempt that did not complete
+        if: inputs.lane == 'full' && steps.legacy.outcome != 'success'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-legacy-dashboard-2 "${{ inputs.job }}-legacy-dashboard"
+      - name: Declare the historical dashboard path of the attempt that completed
         if: inputs.lane == 'full'
-        run: echo "DISPATCH_E2E_LEGACY_WEB_DIST=$GITHUB_WORKSPACE/packages/dispatch/out/dispatch-e2e-legacy-dashboard/web" >> "$GITHUB_ENV"
+        run: echo "DISPATCH_E2E_LEGACY_WEB_DIST=$GITHUB_WORKSPACE/packages/dispatch/out/dispatch-e2e-legacy-dashboard-${{ steps.legacy.outcome == 'success' && '1' || '2' }}/web" >> "$GITHUB_ENV"
       - name: Declare the browser runtime inputs
         id: browser-inputs
         env:
           CONNECTIONS: &connections ${{ needs.binaries.outputs.connections }}
-        run: python3 .github/scripts/dispatch-browser-runtime-inputs.py "${{ inputs.lane }}"
+          BROWSER_IMAGE: *browser_image
+          BROWSER_CONTAINER_OPTIONS: *browser_options
+        run: $RUNNER_TEMP/legion-runtime-inputs/runtime-inputs browser ${{ inputs.lane }} >> "$GITHUB_OUTPUT"
       - name: &browser_step Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#shard-browser-budget
@@ -340,11 +352,12 @@ jobs:
           path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
       # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the reference rows (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         id: references
         if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
         continue-on-error: &not_daily ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
-        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 6 || 3 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && 10 || 5 }}
         uses: *bazel_test
         env: *pg_connections
         with:
@@ -452,12 +465,7 @@ jobs:
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - *dashboard_again
       - name: Place the dashboard of the attempt that completed
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
@@ -594,12 +602,7 @@ jobs:
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - *dashboard_again
       - name: Place the dashboard of the attempt that completed
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
@@ -738,12 +741,7 @@ jobs:
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - *dashboard_again
       - name: Place the dashboard of the attempt that completed
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
@@ -854,12 +852,7 @@ jobs:
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - *dashboard_again
       - name: Place the dashboard of the attempt that completed
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
@@ -953,12 +946,7 @@ jobs:
         with:
           name: ${{ inputs.job }}-dashboard
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
-      - name: Download the dashboard again, after a first attempt that did not complete
-        if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
+      - *dashboard_again
       - name: Place the dashboard of the attempt that completed
         run: |
           from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}

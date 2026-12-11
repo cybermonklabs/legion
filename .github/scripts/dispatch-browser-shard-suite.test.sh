@@ -52,7 +52,11 @@ case "$1" in
     echo "$$" > "$CONTROL/sampler.pid"
     exec sleep 300
     ;;
-  report) echo "samples: $3" ;;
+  report)
+    # Whether the sampler still wrote when its report read the samples.
+    if kill -0 "$(cat "$CONTROL/sampler.pid")" 2>/dev/null; then echo running; else echo stopped; fi > "$CONTROL/report.sampler"
+    echo "samples: $3"
+    ;;
   *) exit 2 ;;
 esac
 STANDIN
@@ -295,6 +299,7 @@ for lane in full pull-request references; do
     "$(is "$(cat "$dir/control/browser.identity")" "run-$lane|2|shard|GitHub Actions 7|sha-$lane|unset")"
   check 'stops its store' "$(stopped "$dir/control/store.pid")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+  check 'stops its sampler before its report reads the samples' "$(is "$(cat "$dir/control/report.sampler")" stopped)"
   check 'keeps the store log' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
   read -r store_pid store_start < "$dir/outputs/dispatch-e2e-record/weed.pid"
   check 'records the owned store PID and start ticks' \
@@ -444,7 +449,7 @@ for mode in sampler-stubborn sampler-stubborn-failure; do
 done
 
 for mode in store-delayed store-delayed-failure store-delayed-signal store-stubborn store-stubborn-failure store-stubborn-signal; do
-  echo "case: $mode crosses the former 10 s store shutdown boundary"
+  echo "case: $mode outlasts SeaweedFS's 10 s shutdown wait"
   dir=$(fixture "$mode")
   start_suite "$dir" "$mode" full
   case "$mode" in

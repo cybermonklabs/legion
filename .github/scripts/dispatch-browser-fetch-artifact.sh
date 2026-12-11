@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The second read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from
 # its own run, run when actions/download-artifact's first read of it did not complete within its
-# step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
-# the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
-# which the shard, alone, two-process, embedder and visual jobs serve.
+# step's limit. Three artifacts are read this way: the binaries the shard and alone jobs run, the
+# dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call, which
+# the shard, alone, two-process, embedder, ask-card and visual jobs serve, and the historical
+# dashboard the full lane's shard legs serve beside it.
 #
 # Who runs it, and what it takes:
 #
@@ -13,8 +14,9 @@
 # places where the job reads them. It must be absent or empty, so that no file another attempt
 # left there mixes with the artifact's own: one that holds anything is refused before any
 # request. <artifact-name> is the artifact's exact name, as the job that uploads it names it:
-# `${{ inputs.job }}-binaries` or `${{ inputs.job }}-dashboard`, `${{ inputs.job }}` being the id
-# of the job that calls the workflow. Each caller reads its own artifact, even when several
+# `${{ inputs.job }}-binaries`, `${{ inputs.job }}-dashboard` or
+# `${{ inputs.job }}-legacy-dashboard`, `${{ inputs.job }}` being the id of the job that calls
+# the workflow. Each caller reads its own artifact, even when several
 # callers share a run. The name goes into the artifact list's query and into a file name, so
 # only a name of ASCII letters, digits, `_` and `-` that does not start with `-` is read.
 # GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an

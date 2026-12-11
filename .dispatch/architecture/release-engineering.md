@@ -62,8 +62,8 @@ The image's PostgreSQL 18 server, pgvector and pg_textsearch remain the existing
 The publisher never overwrites or repairs an existing member; on a checkout that already holds some members, it may publish the missing ones before verification refuses the mismatched existing install.
 `jobs.dashboard` prepares the pinned historical dashboard once for `full` with `ensureLegacyPre6421WebDist`, and each `full` shard downloads that copy.
 Before the browser tests run, the shard job hashes the actual supplied executables, executable modes, dashboard, contracts, generated API/OpenAPI files and, for `full`, the historical dashboard.
-It uses the shared `runtime_inputs.py` byte readers and canonical encoding, and passes these browser-specific values to the shared `service-images` and `service-settings` inputs.
-The direct-by-name route calls that same shared runtime writer.
+It projects them with `//tools/bazelci/cmd/runtime-inputs browser <lane>`, which reads them with the shared `//tools/bazelci/runtimeinputs` byte readers and writes them with the canonical `//tools/bazelci/inputidentity` encoding, and passes these browser-specific values to the shared `service-images` and `service-settings` inputs.
+The direct-by-name route passes the same values to that program's `services` kind, as `bazel-test` does.
 No browser target inherits the per-run CI identity: each job's "Set up Bazel" step writes it to `$RUNNER_TEMP/run-identity.env`, and the shard, alone, multiprocess, cross-build, embedder and visual targets start their commands with `.github/scripts/dispatch-browser-run-identity.sh`, which exports it from that file when the test runs, so their test action keys do not change from run to run.
 The wrapper starts the file-store readiness check in a session of its own, so stopping that tree at the 180 s deadline never signals the wrapper's own process group.
 

@@ -535,7 +535,6 @@ filegroup(
         "//.github/actions/setup-bazel:all_files",
         "//.github/actions/setup-bun:all_files",
         "//.github/scripts:ci-tools.sh",
-        "//.github/scripts:dispatch-browser-runtime-inputs.py",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],

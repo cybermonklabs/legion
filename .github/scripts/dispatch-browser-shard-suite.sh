@@ -35,7 +35,8 @@
 # as the checkout holding the sampler and prepared binaries. Reports and diagnostic records
 # leave through $TEST_UNDECLARED_OUTPUTS_DIR, not through the caller's temporary directory.
 #
-# Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
+# Run from packages/dispatch, with $RUNNER_TEMP, $GITHUB_WORKSPACE and $TEST_UNDECLARED_OUTPUTS_DIR
+# set, and $DISPATCH_E2E_LEGACY_WEB_DIST too for the full lane:
 #   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
 # (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
@@ -256,10 +257,11 @@ case "$lane" in
     # filter, a regular expression matched against a spec's absolute path, and each
     # matches the one file of that name under e2e/ and no other. The rows' targets name the same
     # data as every lane's (packages/dispatch's :e2e_data), so a file added to this list needs no
-    # entry anywhere else to be read by them, and surface-lists.test.ts holds the list's files to
-    # the sources the covered writing boxes draw. A reading spec this list does not name runs on
-    # no pull request, so the walk's gate reads this arm the same way and
-    # fails naming it (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
+    # entry anywhere else to be read by them. A name here that matches no file would be a filter
+    # that matches nothing, which Playwright does not refuse, so surface-lists.test.ts holds each
+    # name to an existing file. A reading spec this list does not name runs on no pull request, so
+    # the walk's gate reads this arm the same way and fails naming it
+    # (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
     projects="--project=chromium"
     lane_grep=""
     lane_files="e2e/bare-references.e2e.ts e2e/btw.e2e.ts e2e/mention-composer.e2e.ts
@@ -365,6 +367,10 @@ browser=$!
 status=0
 wait "$browser" || status=$?
 stop_browser
+# The sampler's readings end with the suite: its report below, and the uploaded samples a reader
+# takes the same numbers from again, hold no tick of the store's check, its shutdown or the record.
+stop_owned_group "$sampler" TERM 5 sampler
+sampler=
 report_status=0
 wait "$reporter" || report_status=$?
 reporter=

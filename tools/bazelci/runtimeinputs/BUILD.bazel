@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "runtimeinputs",
     srcs = [
+        "browser.go",
         "machine_linux.go",
         "machine_other.go",
         "runner.go",
@@ -10,11 +11,13 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/runtimeinputs",
     visibility = ["//visibility:public"],
+    deps = ["//tools/bazelci/inputidentity"],
 )
 
 go_test(
     name = "runtimeinputs_test",
     srcs = [
+        "browser_test.go",
         "runner_test.go",
         "services_test.go",
     ],

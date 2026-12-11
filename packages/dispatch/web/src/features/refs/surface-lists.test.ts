@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DISPATCH_READING_SURFACES,
@@ -10,6 +10,7 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
+import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
 import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__/tree-pairs";
 
@@ -3021,6 +3022,14 @@ describe("the walk reads the dashboard's source", () => {
     // A guard on the skip list: a reader module renamed or moved would leave a name here that
     // skips nothing, and its new file read as no reader at all.
     expect(READER_MODULES.filter((file) => !SCANNED_FILES.includes(file))).toEqual([]);
+  });
+
+  test("each spec file the references lane names exists", () => {
+    // A name the lane's arm holds that names no file is a filter that matches nothing, which
+    // Playwright does not refuse, so a renamed spec would leave the lane with no test failing.
+    const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);
+    expect(lane.length).toBeGreaterThan(10);
+    expect(lane.filter((file) => !existsSync(join(REPO_ROOT, file)))).toEqual([]);
   });
 });
 
