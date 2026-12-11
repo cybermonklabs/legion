@@ -830,9 +830,10 @@ func recordedBy(recorder *configMapRolloutRecorder, model bool, next http.Handle
 //   - the reads `dispatch read --issue` makes beside the issue and its events, which stay the
 //     board's (envoy-client's readCommand): GET /api/v1/issues/{key}/references?versions=latest
 //     (issueReferencesOrUnavailable, through DispatchClient.getIssueReferences), IssueReferences
-//     with no member and no link; GET /api/v1/references with to or from the issue's address
-//     (graphReferences, through DispatchClient.getReferences), GraphReferences of the issue's
-//     node with no edge; and GET /api/v1/issues/{key}/coverage (issueCoverageOrReason, through
+//     with no member and no link; GET /api/v1/references with to or from the issue's address,
+//     including to with kind=child_of,blocked_by (graphReferences, through
+//     DispatchClient.getReferences), GraphReferences of the issue's node with no edge; and
+//     GET /api/v1/issues/{key}/coverage (issueCoverageOrReason, through
 //     DispatchClient.issueCoverage), IssueCoverage of an issue with no spec, whose one gap is
 //     Dispatch's `the spec marks no requirements`. pi-legion's capability report makes that read
 //     in each of its measurements, up to three in an idle session, 25 seconds apart, until every
@@ -929,8 +930,9 @@ func (d *configMapRolloutDispatch) pluginAnswer(req *http.Request) (string, any)
 		}
 	case path == issue+"/references" && raw == "versions=latest":
 		return "GET /api/v1/issues/{key}/references", map[string]any{"members": []any{}, "truncated": false, "links": []any{}, "linked_from": []any{}}
-	case path == "/api/v1/references" && len(query) == 1 &&
-		(slices.Equal(query["to"], []string{ref}) || slices.Equal(query["from"], []string{ref})):
+	case path == "/api/v1/references" &&
+		(len(query) == 1 && (slices.Equal(query["to"], []string{ref}) || slices.Equal(query["from"], []string{ref})) ||
+			len(query) == 2 && slices.Equal(query["to"], []string{ref}) && slices.Equal(query["kind"], []string{"child_of,blocked_by"})):
 		direction := "to"
 		if query.Has("from") {
 			direction = "from"
