@@ -39,23 +39,10 @@
 -- released claims as failed under `provider_error`, and treats a start row without `decided` as
 -- one that names no decision. It deletes the version row alone, so the roll-forward runs this file
 -- again over what that release wrote meanwhile: a held_for it recorded, and a `decided` it wrote
--- on a start someone decided, which this release's decoder would refuse
--- (docs/rollbacks/20261205174728_release_cyber_policy_holds.md).
+-- on a start someone decided, which this release's decoder would refuse.
 --
--- At a rollback, first run 20261205150818_merge_forward_own, then 20261205150814_plan_roles,
--- where the rollback runs them. Then run 20261208143936_step_commits, where the rollback runs it.
--- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
--- where recorded and absent from the destination release.
--- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
--- and its key substituted for <PROJECT>, before pinning its earlier image.
--- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
--- Next run 20261203182606_release_suspends_claims, then
--- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
--- where the rollback runs them. Next run 20261207001429_production_check_of_each_merge, then
--- 20261205212853_claim_launch_failure_times,
--- then this release-holds way back, before
--- 20261205154717_claim_starting_since, 20261204085751_cap_prompt and the older releases,
--- in that order. Newest means the newest to reach main, not the largest migration stamp.
+-- At a rollback, run this way back in its place among the ways back the store's recorded
+-- application order determines ("The ways back a rollback runs" in docs/kubernetes.md).
 --
 -- begin;
 -- delete from schema_version where version = 20261205174728;

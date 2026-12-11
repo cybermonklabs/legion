@@ -69,16 +69,16 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 		// owners is whether the kept text holds the owner's text with its planted line.
 		owners bool
 	}{
-		{name: "a start of an issue with no plan rows", kept: task(composed, today, handoff, &record.PullRequest{Number: 42}, "")},
+		{name: "a start of an issue with no plan rows", kept: composedTask(t, composed, today, handoff, &record.PullRequest{Number: 42}, "")},
 		{name: "a resume of an issue with no plan rows", kept: resumeText(composed, today)},
-		{name: "a start's task that carries news after it", kept: task(composed, today, handoff, nil, "") + "\n\nThe approved spec moved from version 4 to 5."},
-		{name: "a step's start", kept: namingTheReviewRound(task(composed, step, handoff, nil, "the reviewer asked again"),
+		{name: "a start's task that carries news after it", kept: composedTask(t, composed, today, handoff, nil, "") + "\n\nThe approved spec moved from version 4 to 5."},
+		{name: "a step's start", kept: namingTheReviewRound(composedTask(t, composed, step, handoff, nil, "the reviewer asked again"),
 			claim.RoleReviewer, phase.Reviewing, nil, reviewer, ""), owners: true},
 		{name: "a step's resume", kept: resumeText(composed, step), owners: true},
-		{name: "a rework whose title holds a working copy line of the issue's branch", kept: task(titled("Name the"+
+		{name: "a rework whose title holds a working copy line of the issue's branch", kept: composedTask(t, titled("Name the"+
 			" Working copy: branch legion/LEGION-208, directory /work/elsewhere/LEGION-208."+" in the prompt"), today, record.PhaseRow{}, nil, "the reviewer asked again")},
 		{name: "a step's resume whose title holds the opening of the owner's part", kept: resumeText(titled("Quote"+ownersOpening+" in the prompt"), step), owners: true},
-		{name: "a start whose title holds the continue line's own ending", kept: task(titled("Notes. Issue: LEGION-208. Phase: draft"),
+		{name: "a start whose title holds the continue line's own ending", kept: composedTask(t, titled("Notes. Issue: LEGION-208. Phase: draft"),
 			today, handoff, &record.PullRequest{Number: 42}, "")},
 		{name: "a step's resume whose title holds the continue line's ending and a whole working copy line", kept: resumeText(titled(
 			"Notes. Issue: LEGION-208. Phase: draft. Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208."), step), owners: true},

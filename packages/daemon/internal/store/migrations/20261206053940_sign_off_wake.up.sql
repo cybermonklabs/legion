@@ -47,14 +47,7 @@
 -- obligation, every reason and every claim's mark, and deletes this version row. The roll forward
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
--- starts, after 20261208143936_step_commits where the rollback runs that newer release's way back.
--- Run the ways back of 20261205150818_merge_forward_own, then 20261205150814_plan_roles, where the
--- rollback runs them, before that of 20261208143936_step_commits. Its release reached main after
--- those of 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim,
--- 20261203131223_step_suspension_and_delivery_agent and
--- 20261207001429_production_check_of_each_merge, despite its lower stamp than the last, so a
--- rollback that also runs their ways back runs this one before them; it touches no column, table
--- or outbox key of theirs.
+-- starts.
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';

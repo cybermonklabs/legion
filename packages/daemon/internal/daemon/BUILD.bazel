@@ -202,6 +202,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
+    "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
@@ -321,6 +322,7 @@ go_test(
         "commit_outcome_rename_owner_test.go",
         "commit_outcome_test.go",
         "comparison_rows_test.go",
+        "completion_record_snapshot_test.go",
         "confirmation_tell_failure_test.go",
         "conflict_after_review_live_test.go",
         "conflict_live_test.go",
@@ -402,6 +404,8 @@ go_test(
         "fleet_alerts_test.go",
         "foreground_test.go",
         "forget_wait_test.go",
+        "forward_count_live_test.go",
+        "forward_count_proof_live_test.go",
         "fresh_admission_start_task_test.go",
         "fresh_session_test.go",
         "gated_steps_test.go",
@@ -421,6 +425,7 @@ go_test(
         "held_catch_ups_boot_budget_test.go",
         "held_role_publisher_test.go",
         "held_root_todo_status_test.go",
+        "held_set_back_scratch_dispatch_test.go",
         "held_task_handover_test.go",
         "hold_place_test.go",
         "hold_release_second_hold_test.go",
@@ -620,6 +625,7 @@ go_test(
         "pause_stop_test.go",
         "pause_test.go",
         "pause_unowned_release_test.go",
+        "pending_seed_order_scratch_dispatch_test.go",
         "person_handover_prepare_test.go",
         "person_handover_scratch_dispatch_test.go",
         "phase_ended_test.go",
@@ -759,6 +765,13 @@ go_test(
         "review_round_news_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
+        "rig_daemon_case_repository_test.go",
+        "rig_daemon_live_test.go",
+        "rig_daemon_moments_test.go",
+        "rig_daemon_pane_test.go",
+        "rig_daemon_test.go",
+        "rig_daemon_world_pass_test.go",
+        "rig_github_test.go",
         "rig_launch_test.go",
         "rig_live_test.go",
         "rig_model_test.go",
@@ -802,6 +815,7 @@ go_test(
         "session_conflicts_test.go",
         "session_lost_prompt_test.go",
         "session_timing_test.go",
+        "set_back_seed_test.go",
         "settle_statement_test.go",
         "share_volumes_kind_test.go",
         "share_volumes_live_test.go",
@@ -943,6 +957,7 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/ompsessions",
@@ -987,6 +1002,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
+        "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
@@ -1124,18 +1140,6 @@ go_test_part(
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts/e2e/lib:step-models-check.ts",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "upgrade_architect_entry_way_back_extract.txt",
-        "upgrade_way_back_extract.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

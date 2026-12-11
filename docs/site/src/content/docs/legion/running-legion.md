@@ -160,7 +160,7 @@ decide what they may do there:
 
 | App | Write | Read |
 | --- | --- | --- |
-| **review** (planner, tester, reviewer, architect) | contents, pull requests, checks, actions, issues, code scanning alerts | metadata, packages, statuses, attestations |
+| **review** (planner, tester, reviewer, architect) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
 | **implement** (implementer, merger) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
 
 The implement App cannot create a check run, and a review never comes from the App that wrote the
@@ -925,6 +925,16 @@ What each part is for:
   `legion config check` prints one line
   per configured pair, so you can read back what the daemon will treat as one repository before
   the transfer.
+- **`prepush_repositories`** (optional, Kubernetes pods only) lists the repositories whose pushes
+  from a pod run the push step, which runs each pushed commit's own `bazel/prepush.sh` once on that
+  commit after the leak check clears the push. Each entry is a repository URL. With no key the
+  list is empty, as with `prepush_repositories: []`, and no push runs the step.
+  A github.com URL matches a push to the same owner and name, compared without case, in any
+  spelling git writes it in; another host's URL matches a push to that exact URL alone. The daemon
+  writes the list into every role's gh bundle as the read-only `prepush-repositories.txt`, which no
+  role can change. A pod made before the key existed reads no list and trusts no repository until
+  its next pod. The loader refuses an entry that is no repository URL, naming the key and the
+  entry's place.
 - **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** entry and the
   worker-stream host (**`advertise_host`** when set, **`bind`** otherwise) are handed to pods, so
   none of them may be a loopback or unspecified address. `advertise_host` (optional, Kubernetes

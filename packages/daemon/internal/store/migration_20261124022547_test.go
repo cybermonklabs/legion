@@ -58,11 +58,9 @@ func TestThePlanTasksParentStartsEmptyAndComesBackAfterTheOwnersPlanWayBack(t *t
 		t.Fatalf("the tasks after the release before's insert = %v, want %v: its row reads no parent", got, want)
 	}
 
-	// plan_roles holds a foreign key on issue_plans, so the drop of issue_plans is refused while the
-	// table stands: the rollback runs the way back of plan_roles first, as that migration's header
-	// and docs/kubernetes.md say.
+	// plan_roles holds a foreign key on issue_plans, so its way back runs before issue_plans drops.
 	runPlanRolesWayBack(t, store)
-	exec(strings.ReplaceAll(ownerStepsWayBack(t), "<PROJECT>", "LEGION"))
+	exec(strings.ReplaceAll(wayBackOf(t, ownerStepsVersion, ownerStepsRelease), "<PROJECT>", "LEGION"))
 	const recorded = `select version::text from schema_version where version in (20261117034837, 20261124022547) order by version`
 	if got := rowsAsText(t, store, recorded); len(got) != 0 {
 		t.Fatalf("after the way back of %s the versions %v stay recorded, want neither: a roll forward runs only a migration with no row", ownerStepsMigration, got)

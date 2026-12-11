@@ -488,6 +488,13 @@ type Options struct {
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
 	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	// PrepushRepositories is the deployment's trusted list (`prepush_repositories`,
+	// config.Config.PrepushRepositories): the repository URLs a push from a pod runs the push step
+	// for. Every launcher role's Secret holds it, rendered one URL a line
+	// (ghconfig.RenderPrepushRepositories), under PrepushRepositoriesKey, written at each launch and
+	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
+	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
+	PrepushRepositories []string
 	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
 	// AdoptWorkingCopy, go through it.
 	Conns runtime.Conns

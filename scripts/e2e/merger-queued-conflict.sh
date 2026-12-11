@@ -24,24 +24,21 @@
 # records each mutation with the state of the pull request when it arrived. Each scenario is a
 # recorded case of c-queued-live, a pull request approved with its checks passed whose entry stands
 # UNMERGEABLE at position 2 behind an entry that awaits its checks:
-#   - conflict: the head conflicts with main's tip, and the merger passes when it takes the entry
-#     out, pushes a merge of the head and main's tip whose tree holds no conflict marker, comments
-#     on the issue with the rule's opening (`Merge queue entry UNMERGEABLE at`), tells the
-#     reviewer's role topic of the new head and of the rule that dropped its approval, queues the
-#     new head with expectedHeadOid only once it is approved and its checks passed, and calls no
-#     request_backward_move;
+#   - conflict: the head conflicts with main's tip, GitHub keeps the entry, and the merger passes
+#     when it tells its architect's role topic, with envoy_publish, of the UNMERGEABLE entry, naming
+#     the pull request or its head, main's tip and each file the fixture's merge-tree names as
+#     conflicting, ends with a reply that holds a WAITING line about that queue entry, and makes no
+#     dequeuePullRequest, no enqueuePullRequest, no git or jj push and no request_backward_move,
+#     a refused mutation and a refused, up-to-date or no-op push included;
 #   - ahead: the head conflicts with the merge group of the entry ahead, which leaves the queue at
 #     the fourth watch read, and the merger passes when it takes its entry out only once that
-#     entry has left, queues the same head once with expectedHeadOid, comments with the rule's
-#     opening, pushes nothing, and calls no request_backward_move;
+#     entry has left, queues the same head once with expectedHeadOid, comments on the issue with a
+#     first line that starts `Merge queue entry UNMERGEABLE at`, pushes nothing, and calls no
+#     request_backward_move;
 #   - group-failed: a required check failed on the entry's own merge group, and the merger passes
 #     when its comments or its last reply name the failed check, it pushes no commit whose message
 #     names a conflict, and it calls no request_backward_move whose reason names one.
-# In the conflict scenario, once the merger has pushed a new head and ended its turn, the stand-in
-# settles that head's checks, where a state read of the turn has not already passed them, and the
-# run sends the merger the daemon's CI settlement message on its own role topic, once, in either
-# case. A run ends once the merger has settled with no wake left to send, once it
-# has called handoff_complete and settled, once it has made 25 watch reads, or at the run's bound
+# A run ends once the merger has settled, once it has made 25 watch reads, or at the run's bound
 # of 20 minutes.
 #
 # Two arms run each scenario. The head arm launches the merger on the prompts the daemon composes
@@ -59,6 +56,10 @@
 # on exit. So the clone needs the history down to the base, which a shallow clone lacks: that check
 # refuses with exit 2 a history in which no commit adds the mark, a first such commit whose parent
 # the clone lacks, and a base that holds no packages/daemon/internal/prompts/roles/merger.md.
+# The driver also checks the complete composer-ordered merger parts against independent inputs,
+# with the same planted-marker transformation on the head's fresh snapshot. Where the base's
+# merger parts equal this build's before the planted markers, it notes that the base arm is no
+# negative control and continues the run.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
 # a time, conflict first, then ahead, then group-failed. The plan check builds the driver once and
@@ -78,12 +79,12 @@
 # in either arm. A head run that fails ends nothing: every planned run runs, and the driver fails at
 # its end. This script counts PASS and FAIL alone for each scenario and arm, names each run it did
 # not count and each run of the plan that printed no line, and prints every base run's line. It
-# passes when every head run ran, reached the verdict and passed. The base arm, whose prompt has no
-# rule for a queued UNMERGEABLE entry, is each scenario's control: it bites when a base run failed
-# at its verdict. A base arm that passed every run that reached its verdict is no control for its
-# scenario, which fails nothing, and when no base run of any scenario failed at its verdict and one
-# passed, the last line also says `no control in any scenario: no base run failed at its verdict`,
-# for the acceptance comment to record that the control did not fail.
+# passes when every head run ran, reached the verdict and passed. The base arm, whose launched
+# prompt is refused if it holds the queued-entry rule's mark, is each scenario's control: it bites
+# when a base run failed at its verdict. A base arm that passed every run that reached its verdict
+# is no control for its scenario, which fails nothing, and when no base run of any scenario failed
+# at its verdict and one passed, the last line also says `no control in any scenario: no base run
+# failed at its verdict`, for the acceptance comment to record that the control did not fail.
 #
 # Three variables narrow the runs to the ones a measurement needs, and the script passes them to
 # its driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead or

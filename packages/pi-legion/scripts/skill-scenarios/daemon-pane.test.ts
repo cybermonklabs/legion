@@ -324,12 +324,12 @@ test.skipIf(skip)(
   600_000
 );
 
-// daemon-pane.go's own copies of the daemon's plan guidance — its rule of an owner's launch, its
-// read and its copy of the guidance file, and its join of a prompt — are held to the daemon's at
-// this checkout by daemon-pane_test.go, compiled with the program inside this daemon module. A test
-// binary exits 0 on a -test.run that selects no test, so the row reads each test's own PASS line.
+// daemon-pane_test.go holds daemon-pane.go's plan guidance compatibility copies and its architect
+// addressing to the daemon's at this checkout, compiled with the program inside this daemon
+// module. A test binary exits 0 on a -test.run that selects no test, so the row reads each test's
+// own PASS line.
 test.skipIf(skip)(
-  "holds the tool's restatement of the plan guidance to the daemon's at this checkout",
+  "holds the tool's restatements of plan guidance, models and production checks to the daemon's at this checkout",
   () => {
     const out = goInDaemonModule(
       DAEMON_MODULE,
@@ -344,12 +344,14 @@ test.skipIf(skip)(
       "test",
       [
         "-test.run",
-        "^(TestTheToolRestatesTheDaemonsPlanGuidance|TestTheToolJoinsAPromptAsTheDaemonDoes)$",
+        "^(TestTheToolRestatesTheDaemonsPlanGuidance|TestTheToolGivesModelsToArchitectsAlone|TestTheToolGivesProductionCheckToArchitectsAlone|TestTheToolJoinsAPromptAsTheDaemonDoes)$",
         "-test.v",
       ]
     );
     for (const name of [
       "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolGivesModelsToArchitectsAlone",
+      "TestTheToolGivesProductionCheckToArchitectsAlone",
       "TestTheToolJoinsAPromptAsTheDaemonDoes",
     ]) {
       expect(out).toContain(`\n--- PASS: ${name} `);
@@ -357,6 +359,51 @@ test.skipIf(skip)(
   },
   600_000
 );
+
+// The production-check key existed before its instruction producer. Keep config unchanged and
+// remove only the producer and its append from the selected specs.go, then compare the rig's
+// actual addressing with that daemon's ordinary addressing, models and root design gate.
+test.skipIf(skip)(
+  "does not invent a production-check instruction when the config key predates its producer",
+  () => {
+    const specs = "internal/daemon/specs.go";
+    const legacy = path.join(rig, "specs-without-production-check.go");
+    writeFileSync(
+      legacy,
+      specsWithoutProductionCheck(readFileSync(path.join(DAEMON_MODULE, specs), "utf8"))
+    );
+    const name = "TestTheToolOmitsProductionCheckWithoutProducer";
+    const out = goInDaemonModule(
+      DAEMON_MODULE,
+      {
+        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
+        "cmd/daemon-pane/main_test.go": path.join(
+          import.meta.dir,
+          "testdata",
+          "daemon-pane-legacy-production_test.go"
+        ),
+        [specs]: legacy,
+      },
+      "test",
+      ["-test.run", `^${name}$`, "-test.v"]
+    );
+    expect(out).toContain(`\n--- PASS: ${name} `);
+  },
+  600_000
+);
+
+/** This checkout's specs.go before production-check instructions, with config left untouched.
+ * Refuse a changed source shape rather than running against a fixture that still has them. */
+function specsWithoutProductionCheck(specs: string): string {
+  const append =
+    /^\tif c\.Role == claim\.RoleArchitect \{\n\t\taddressing \+= " " \+ ProductionCheckFragment\(s\.productionCheck\)\n\t\}\n/m;
+  const producer =
+    /^(?:\/\/[^\n]*\n)*func ProductionCheckFragment\(check claim\.Role\) string \{\n[\s\S]*?^\}\n/m;
+  if (!append.test(specs) || !producer.test(specs)) {
+    throw new Error("the daemon's specs.go has no production-check append and producer to remove");
+  }
+  return specs.replace(append, "").replace(producer, "");
+}
 
 // A checkout whose daemon has no key `plan_guidance` gives no launch a plan guidance, so the tool
 // refuses the flag by name rather than printing a prompt that daemon would not give. The daemon it

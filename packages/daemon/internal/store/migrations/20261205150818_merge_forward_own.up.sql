@@ -33,10 +33,14 @@
 -- so it reads a marked ask as it wrote it, and its next write of an ask leaves the mark out. There
 -- is no down file. This directory keeps none — migrations here are forward-only and no .down.sql
 -- file exists — so the way back is the one transaction that closes this header, its last paragraph
--- (migrations.WayBack), run before the release before starts, through
--- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. Its first statement deletes
--- each of those queued rows, the rows whose role is none of Legion's six, which is owed to the
--- release before: each deleted ask or withdrawal costs its agent that message, and each deleted
+-- (migrations.WayBack), run with every daemon of the database stopped before the earlier release
+-- starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
+-- Run this way back before 20261205150814_plan_roles and the earlier releases' ways back,
+-- regardless of migration stamps, where each is recorded and absent from the target release.
+-- Keep those earlier ways back in their recorded application order ("The ways back a rollback
+-- runs" in docs/kubernetes.md). Its first statement deletes each of those queued rows, the rows
+-- whose role is none of Legion's six, which is owed to the release before: each deleted ask or
+-- withdrawal costs its agent that message, and each deleted
 -- phase-ended row costs its worker the message that its phase ended. Its second clears the column
 -- of each pull request that has not merged whose ask names a role none of Legion's six and is the
 -- ask of the head the pull request stands at, neither landed nor withdrawn, which is owed to the
@@ -50,8 +54,8 @@
 -- (pullRequestOpened, Engine.closed) and never reads its ask as open, so it neither asks again nor
 -- holds anybody for it. It keeps every other ask of such a role, a landed one, a withdrawn one and
 -- one of an older head, which the release before neither asks again nor refuses, so a queued
--- `landed` or `hold` row of that pull request and the merger's sentence that a landed merge forward
--- needs no new review stay as they were. The clear costs all the column records of the pull
+-- `landed` or `hold` row of that pull request and the merger's instructions for merging the landed
+-- head stay as they were. The clear costs all the column records of the pull
 -- request's merge forwards: the ask, and the merge forwards that landed before it, so the release
 -- before neither asks that role again nor holds a worker for it, no longer refuses a completion at
 -- a head one of those merge forwards replaced (mergedForwardRefusal), and ends undelivered a queued

@@ -41,9 +41,14 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with the daemon stopped and before the earlier image is
--- pinned, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. A rollback
--- that also goes past the issue plans' tables runs it first, since this table's foreign key stands
--- on issue_plans.
+-- pinned, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. Where the
+-- rollback crosses this release and 20261205150818_merge_forward_own, run merge-forward own's
+-- way back first, then this one, before the earlier releases' ways back regardless of their
+-- migration stamps. Keep those other ways back in their recorded application order
+-- ("The ways back a rollback runs" in docs/kubernetes.md). This table's foreign key stands on
+-- issue_plans, so this way back must run before the issue plans' tables are dropped. As
+-- docs/rollbacks/20261205150814_plan_roles.md says, the operator removes the models key from
+-- legion.yaml before the way back, since the release before refuses a file that sets it.
 --
 -- begin;
 -- drop table if exists plan_roles;

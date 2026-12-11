@@ -325,8 +325,10 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
 				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
 		}
-		// The bundle's pairs file in the root, which every launch holding a directory projects.
-		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		// The bundle's pairs file and the trusted list in the root, which every launch holding a
+		// directory projects.
+		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 		if gh == nil || gh.SecretName != roleSecretName(l.name, role) || !slices.Equal(gh.Items, want) || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
 			t.Errorf("%s's gh volume projects %+v, want %s's %+v, read-only", role, gh, roleSecretName(l.name, role), want)
 		}
@@ -346,6 +348,56 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 		if start[name] != want {
 			t.Errorf("the launching role's agent is told %s=%q, want %q", name, start[name], want)
 		}
+	}
+}
+
+// Every role's gh volume projects its role Secret's trusted list into the bundle's root as
+// prepush-repositories.txt, after renames.txt, at the volume's own mode 0440 and no mode of the
+// item's own, so no file of the volume is more than readable. The roles container mounts each
+// role's volume read-only at the role's gh directory, which role-init binds at GHConfigDir, the
+// list's fixed path being GHConfigDir's prepush-repositories.txt; the controller's pod projects
+// the list the same way and mounts its volume read-only at GHConfigDir itself.
+func TestTheGhVolumeProjectsThePrepushListReadOnly(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path := GHConfigDir + "/" + ghconfig.PrepushRepositoriesFile; path != "/var/run/legion/gh/prepush-repositories.txt" {
+		t.Fatalf("the list's fixed path is %s, want /var/run/legion/gh/prepush-repositories.txt", path)
+	}
+	item := corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile}
+	projected := func(t *testing.T, pod corev1.PodSpec, role claim.Role) {
+		t.Helper()
+		var gh *corev1.SecretVolumeSource
+		for _, volume := range pod.Volumes {
+			if volume.Name == roleVolume(claim.SlotVolumeGH, role) {
+				gh = volume.Secret
+			}
+		}
+		if gh == nil || len(gh.Items) == 0 || gh.Items[len(gh.Items)-1] != item || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
+			t.Fatalf("%s's gh volume projects %+v, want its Secret's %s last, as %s, at the volume's mode 0440", role, gh, item.Key, item.Path)
+		}
+		if at := slices.IndexFunc(gh.Items, func(each corev1.KeyToPath) bool { return each.Key == GitHubPairsKey }); at != len(gh.Items)-2 {
+			t.Errorf("%s's gh volume projects %+v, want the trusted list right after the pairs file", role, gh.Items)
+		}
+	}
+	issue := r.podTemplate(launchOf(t, r, rootSpec(t))).Spec
+	for _, role := range podKindFor(claim.RoleArchitect).roles(r.issueRoles) {
+		projected(t, issue, role)
+		dir := roleDir(role) + "/" + launcher.RoleGHDir
+		if mount := mountHolding(containerNamed(t, issue, workerContainer), dir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+			mount.Name != roleVolume(claim.SlotVolumeGH, role) || mount.MountPath != dir || !mount.ReadOnly {
+			t.Errorf("the roles container mounts %+v over %s's list, want its gh volume read-only at %s", mount, role, dir)
+		}
+	}
+	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
+	projected(t, controller, claim.RoleController)
+	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), GHConfigDir+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
+		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
+		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, GHConfigDir)
 	}
 }
 

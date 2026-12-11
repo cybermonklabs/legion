@@ -31,8 +31,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"/api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker "+
 			"token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. Each stored pair "+
 			"records whether a daemon's own token wrote it, the issue's own daemon's or another project's daemon's, a "+
-			"pair the write keeps unchanged included, and only "+
-			"such a pair names an architect whose write R26 lets through. The body is the "+
+			"pair the write keeps unchanged included. With DISPATCH_LEGION_STATUS_SCOPE on, only a marked pair "+
+			"can identify an architect for the exception that permits a status write on a Legion issue. The pair "+
+			"must name the architect's proved session on an ancestor in the same project. The body is the "+
 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
 			"not name holds no role of the issue, two writes at once store the set of the one that finishes last, "+
 			"and a pair that did not change keeps its recorded_at. A write that changes the fold appends one "+

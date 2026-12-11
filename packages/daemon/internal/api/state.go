@@ -1121,6 +1121,24 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+	// CompletionPhase is the phase a completion by the claim the caller of the issue record names
+	// (`GET /legion/v1/issues/{key}/record?claim=<token>`) is of: the completion route's rule
+	// (selectCompletion) for the role that claim is stored with, where its task stands
+	// (completionStanding), read in the record's own snapshot (recordState). It describes the
+	// completion and grants no right to complete it. Only that route writes it, and only for a
+	// stored claim of the issue in this daemon's project on an issue's role, so it is absent from
+	// every issue of the state and from a record whose caller names no such claim. Absent from every
+	// issue of the body the route serves a caller below completionPhaseContract (shapeIssue,
+	// withoutCompletionMetadata).
+	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
+	// CompletionRetroReport says whether the named stored claim serves a no-phase retro
+	// (selectCompletion, servedRetroRun). A retained marker can remain true after its report.
+	// The retained-entry fallback, without a marker, becomes false when the retro closes.
+	// False explicitly describes a valid claim serving none. Absence is not a proven false:
+	// there is no matching recorded issue/claim, or the reader predates completionPhaseContract.
+	// No run number or report authority is exposed. The claim and retro share CompletionPhase's
+	// snapshot. Global and unclaimed records omit it (shapeIssue, withoutCompletionMetadata).
+	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
 	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
@@ -2659,8 +2677,14 @@ func ClaimWakes(wakes []WakeWaiting) map[claim.Token]WakeView {
 // equals key's entry in State. The claims it answers beside it are the ones that place caller, the
 // pod of a caller that states no contract (its pod's issue's claims, or the controller's claim),
 // read in the same transaction; caller nil answers none.
+//
+// Claim answers, through the record's transaction, the stored claim of token in this daemon's
+// project in any state, and false where the project holds none: the claim a record request names
+// (`?claim=<token>`), whose completion metadata the record route reads in the same snapshot as the
+// record (issueRecordRoute). It places no caller.
 type StateSource interface {
 	State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)
 	Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (State, []supervise.Claim, error)
+	Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error)
 }

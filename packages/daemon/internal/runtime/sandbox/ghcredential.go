@@ -512,7 +512,10 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 // creation, and the kubelet rewrites that file in place when the Secret changes, so a pair
 // configured after the pod started reaches the wrappers in it without the pod being replaced.
 // What a pod created before the file existed lacks is the projection item itself, which no
-// Update can add and the drift check replaces the pod for (movedGhDirs).
+// Update can add and the drift check replaces the pod for (movedGhDirs). The deployment's trusted
+// list (PrepushRepositoriesKey, ghconfig.PrepushRepositoriesFile) is rewritten the same way where
+// it differs, so a daemon restarted under another list reaches every kept pod that projects it;
+// a pod that projects none reads none until its next pod, and no drift replaces it for that.
 //
 // bundles is the tick's memo for a refresh and r.newGitHubBundles() for a launch. Slots of one
 // App and repository share a bundle within that memo. The controller's bundle is fetched by
@@ -575,6 +578,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		pairs := ghconfig.RenderPairs(bundle.Pairs)
 		stalePairs := string(secret.Data[GitHubPairsKey]) != pairs
+		stalePrepush := string(secret.Data[PrepushRepositoriesKey]) != r.prepushRepositories
 		// A record of the same role stays with the generation that took it. For a later
 		// generation, the refresher then falls back to the stored role, which is the same.
 		record := false
@@ -582,7 +586,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			_, was, ok := readLaunched(secret.Annotations[launchedRoleAnnotation])
 			record = !ok || was != write.launched.role
 		}
-		if len(changed) == 0 && !stalePairs && !record {
+		if len(changed) == 0 && !stalePairs && !stalePrepush && !record {
 			return wrote, role, nil
 		}
 		for _, dir := range changed {
@@ -590,6 +594,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			secret.Data[GitHubHostsKey(dir)], secret.Data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
 		}
 		secret.Data[GitHubPairsKey] = []byte(pairs)
+		secret.Data[PrepushRepositoriesKey] = []byte(r.prepushRepositories)
 		if record {
 			if secret.Annotations == nil {
 				secret.Annotations = map[string]string{}
@@ -601,13 +606,13 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return err
 		})
 		if err == nil {
-			if len(changed) > 0 || stalePairs {
+			if len(changed) > 0 || stalePairs || stalePrepush {
 				message := "sandbox runtime: github credential refreshed"
 				if write.launched != nil {
 					message = "sandbox runtime: a launch wrote its slot's github credential"
 				}
 				r.log.Info(message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
-					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs)
+					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs, "prepushRepositories", stalePrepush)
 			}
 			return wrote, role, nil
 		}

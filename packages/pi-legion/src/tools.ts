@@ -1030,7 +1030,8 @@ export function createLegionTool(deps: {
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, roles of the deployment, " +
         "and, from Dispatch's block schema version 16 on (versions 13 to 15 only read a stored block), roles its `plan_role` blocks define. " +
         "A role block's id is its name, `type` its type, `model` its model and text its prompt. The task holds `implementer` before each " +
-        "`tester`, `reviewer` or `acceptance:owner` step and after each plan role of type implementation. A step may carry a key after its role, " +
+        "`tester`, `reviewer` or `acceptance:owner` step and after each role of the type implementation, whether the deployment or the plan " +
+        "defines it. The task names each role at one step only. A step may carry a key after its role, " +
         "as `planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes. " +
         "Acceptance carries `owner` alone, and any other role any key but `owner` or none. A tester or reviewer that reads the task's work " +
         "gets a key no implementation step holds: an agent passes no work it wrote. You keep that rule, which Legion does not check. " +
