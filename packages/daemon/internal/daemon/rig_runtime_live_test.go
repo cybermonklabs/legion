@@ -379,14 +379,16 @@ func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 // registrations (blockRegistrations): its registration and its role claim
 // (`/v1/interests/subscribe`, `/v1/roles/set`, each naming the session in its body) end with the
 // connection closed and no answer, as a listener the session cannot reach ends them, while every
-// other session and every read go through.
+// other session and every read go through. A check can instead hold a role claim without closing
+// its connection (blockRole), until it releases the request.
 type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
 
 	mu           sync.Mutex
 	blocked      map[string]bool
-	blockedRoles map[string]bool
+	blockedRoles map[string]chan struct{}
+	roleSeen     map[string]bool
 	refused      []rigFrontRefusal
 }
 
@@ -394,7 +396,6 @@ type rigFront struct {
 type rigFrontRefusal struct {
 	at      time.Time
 	session string
-	role    string
 	path    string
 }
 
@@ -410,7 +411,7 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	if err != nil {
 		t.Fatalf("listen for the rig's front to the listener: %v", err)
 	}
-	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]bool{}}
+	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{}}
 	server := httptest.NewUnstartedServer(f)
 	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
 	// reach; that socket is closed unused, and the front serves on its own address.
@@ -418,6 +419,7 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)
+	t.Cleanup(f.unblockAllRoles)
 	f.url = server.URL
 	return f
 }
@@ -438,11 +440,21 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 		f.mu.Lock()
-		blocked := f.blocked[named.SessionID] || f.blockedRoles[named.Role]
+		blocked, roleHold := f.blocked[named.SessionID], f.blockedRoles[named.Role]
 		if blocked {
-			f.refused = append(f.refused, rigFrontRefusal{at: time.Now(), session: named.SessionID, role: named.Role, path: req.URL.Path})
+			f.refused = append(f.refused, rigFrontRefusal{at: time.Now(), session: named.SessionID, path: req.URL.Path})
+		}
+		if roleHold != nil {
+			f.roleSeen[named.Role] = true
 		}
 		f.mu.Unlock()
+		if roleHold != nil && !blocked {
+			select {
+			case <-roleHold:
+			case <-req.Context().Done():
+				return
+			}
+		}
 		if blocked {
 			// The connection is closed with nothing written on it, as an unreachable listener
 			// leaves the request. A writer that cannot be hijacked is aborted instead, which the
@@ -473,23 +485,36 @@ func (f *rigFront) unblock(session string) {
 	delete(f.blocked, session)
 }
 
-// blockRole ends claims of role until the proof lets the role through.
+// blockRole holds claims of role until the proof lets them through.
 func (f *rigFront) blockRole(role claim.Token) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.blockedRoles[string(role)] = true
+	f.blockedRoles[string(role)] = make(chan struct{})
+	delete(f.roleSeen, string(role))
 }
 
 func (f *rigFront) unblockRole(role claim.Token) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.blockedRoles, string(role))
+	if held := f.blockedRoles[string(role)]; held != nil {
+		delete(f.blockedRoles, string(role))
+		close(held)
+	}
 }
 
-func (f *rigFront) refusedRole(role claim.Token) bool {
+func (f *rigFront) unblockAllRoles() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.ContainsFunc(f.refused, func(refusal rigFrontRefusal) bool { return refusal.role == string(role) })
+	for role, held := range f.blockedRoles {
+		delete(f.blockedRoles, role)
+		close(held)
+	}
+}
+
+func (f *rigFront) heldRole(role claim.Token) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.roleSeen[string(role)]
 }
 
 // refusals is every request the front ended for session, oldest first.

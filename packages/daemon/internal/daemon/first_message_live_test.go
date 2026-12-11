@@ -120,7 +120,7 @@ func firstMessageAwaitBlockedStart(t *testing.T, r *rig, token claim.Token) {
 	r.await("taskless worker to reach its held role registration", 3*time.Minute, func() bool {
 		view, found := r.heldClaim(token)
 		pane := r.rt.current(token)
-		if !found || pane == nil || !r.front.refusedRole(token) {
+		if !found || pane == nil || !r.front.heldRole(token) {
 			return false
 		}
 		if view.Pending != nil {
