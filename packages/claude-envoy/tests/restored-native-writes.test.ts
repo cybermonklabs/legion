@@ -401,6 +401,33 @@ test("a restored Send whose tagged row the bridge writes after the restore's tra
   }
 })
 
+// The restore's read of the bridge transcript fails, so the restored Send A of attempt 7 waits
+// unknown, and a Stop withdraws A meanwhile. The next pass's read finds A's tagged row, and
+// records no take of A: the state names no withdrawn attempt as written evidence
+// (`UserTurnState.newWrittenEvidence`), so the answers reader does not list a Send its Stop
+// withdrew.
+test("a restored Send a Stop withdrew before a later transcript read found its tagged row records no take from that read", async () => {
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    const failedReads = pane.reads.length
+    expect(failedReads).toBeGreaterThanOrEqual(1)
+    await routing.state.withdraw(SEND_KEY, "stopped")
+    expect(routing.state.withdrawal(SEND_KEY)).toBeDefined()
+    await writeFile(pane.transcript, sendRow(SEND, 7))
+    await routing.router.recover()
+    expect(pane.reads.length).toBe(failedReads + 1)
+    expect(pane.takes).toEqual([])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
 const COMMAND = "native-command"
 const COMMAND_KEY = `${COMMAND}#1`
 const WITHDRAWN = "native-withdrawn"
