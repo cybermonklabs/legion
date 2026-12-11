@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { stepsFromResponse, statusSpansFromEvents, changesFromEvents, asksFromResponse } from './dispatch';
+import { madeChange } from '../ledger/turns';
 
 test('keeps returned-to step numbers from the response', () => {
   expect(stepsFromResponse({issue:'ACME-1', tasks:[{steps:[{id:'s',task:'work',step:3,role:'reviewer',returned_to:1}]}]})[0].returned_to).toBe(1);
@@ -18,12 +19,34 @@ test('makes backlog and resumed status spans', () => {
   ]);
 });
 
-test('selects document versions and worker-session comments', () => {
+test('selects document versions and worker result comments, not acknowledgements', () => {
   expect(changesFromEvents('ACME-1',[
     {type:'artifact.version',created_at:'a'},
-    {type:'comment.created',created_at:'b',actor:{kind:'session',id:'worker'}},
-    {type:'message.created',created_at:'c',actor:{kind:'session',id:'other'}},
+    {type:'comment.created',created_at:'b',actor:{kind:'session',id:'worker'},payload:{body:'Done: https://github.com/example/app/commit/abcdef123456'}},
+    {type:'comment.created',created_at:'c',actor:{kind:'session',id:'worker'},payload:{body:'Thanks, I will take a look.'}},
+    {type:'message.created',created_at:'d',actor:{kind:'session',id:'other'},payload:{body:'https://github.com/example/app/pull/42'}},
   ], ['worker']).map(row => row.at)).toEqual(['a','b']);
+});
+
+test('accepts each result reference and a worker step report', () => {
+  const actor={kind:'session',id:'worker'};
+  const events=[
+    {type:'comment.created',created_at:'a',actor,payload:{body:'https://github.com/example/app/commit/abcdef123456'}},
+    {type:'comment.created',created_at:'b',actor,payload:{body:'https://github.com/example/app/pull/42'}},
+    {type:'message.created',created_at:'c',actor,payload:{body:'https://github.com/example/app/actions/runs/123'}},
+    {type:'comment.created',created_at:'d',actor,payload:{body:'dispatch://ACME-1/result/result-id'}},
+    {type:'comment.created',created_at:'e',actor,payload:{body:'dispatch://ACME-1/artifact/spec-md@v2'}},
+    {type:'result.recorded',created_at:'g',actor,payload:{id:'result-one'}},
+    {type:'handoff.recorded',created_at:'f',actor,payload:{handoff_id:'report-one'}},
+  ];
+  expect(changesFromEvents('ACME-1',events,['worker'],['report-one']).map(row=>row.at)).toEqual(['a','b','c','d','e','g','f']);
+});
+
+test('an acknowledgement inside a turn does not make it a change', () => {
+  const events=[{type:'comment.created',created_at:'2026-12-10T12:00:30Z',actor:{kind:'session',id:'worker'},payload:{body:'Thanks, I will take a look.'}}];
+  const changes=changesFromEvents('ACME-1',events,['worker']).map(event => ({at:event.at,kind:event.kind,session:event.actor}));
+  const turn={session:'worker',started_at:'2026-12-10T12:00:00Z',ended_at:'2026-12-10T12:01:00Z',calls:[]};
+  expect(madeChange(turn,changes,[]).made).toBe(false);
 });
 
 test('dates an ask from creation to answer or resolution', () => {

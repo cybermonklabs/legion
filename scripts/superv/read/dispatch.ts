@@ -30,11 +30,20 @@ export function statusSpansFromEvents(issue: string, events: readonly Event[]): 
   }
   return spans;
 }
-export function changesFromEvents(issue: string, events: readonly Event[], sessions: readonly string[]) {
+const resultLink=/https?:\/\/github\.com\/[^\s/()]+\/[^\s/()]+\/(?:commit\/[0-9a-f]{7,40}\b|pull\/\d+\b|actions\/runs\/\d+\b|runs\/\d+\b)|dispatch:\/\/[A-Za-z0-9-]+\/(?:result\/[^\s)]+|artifact\/[^\s)@]+@v\d+\b)|https?:\/\/[^\s)]+\/api\/v1\/results\/[^\s)]+/i;
+
+export function changesFromEvents(issue: string, events: readonly Event[], sessions: readonly string[], reportIds:readonly string[] = []) {
   const workers = new Set(sessions);
-  return events.filter(event => event.type === 'artifact.version' ||
-    (['comment.created', 'message.created'].includes(event.type) && event.actor?.kind === 'session' && workers.has(event.actor.id)))
-    .map(event => ({ issue, at: event.created_at, kind: event.type, actor: event.actor?.id ?? null, event }));
+  const reports = new Set(reportIds);
+  return events.filter(event => {
+    if (event.type === 'artifact.version') return true;
+    if (event.type === 'handoff.recorded' && typeof event.payload?.handoff_id === 'string' && reports.has(event.payload.handoff_id)) return true;
+    if (event.actor?.kind !== 'session' || !workers.has(event.actor.id)) return false;
+    if (event.type === 'result.recorded') return true;
+    if (event.type !== 'comment.created' && event.type !== 'message.created') return false;
+    if (typeof event.payload?.id === 'string' && reports.has(event.payload.id)) return true;
+    return typeof event.payload?.body === 'string' && resultLink.test(event.payload.body);
+  }).map(event => ({ issue, at: event.created_at, kind: event.type, actor: event.actor?.id ?? null, event }));
 }
 async function api<T>(path: string): Promise<T> {
   const process = Bun.spawn(['dispatch', 'api', '--path', path], { stdout: 'pipe', stderr: 'pipe' });
@@ -51,8 +60,8 @@ export async function readEvents(client: DispatchClient, key: string): Promise<E
 export async function readStatusSpans(client: DispatchClient, key: string) {
   return statusSpansFromEvents(key, await readEvents(client, key));
 }
-export async function readChanges(client: DispatchClient, key: string, sessions: readonly string[]) {
-  return changesFromEvents(key, await readEvents(client, key), sessions);
+export async function readChanges(client: DispatchClient, key: string, sessions: readonly string[], reportIds:readonly string[] = []) {
+  return changesFromEvents(key, await readEvents(client, key), sessions, reportIds);
 }
 export async function readAsks(key: string) {
   return asksFromResponse(key,await api<AskRecord[]>(`/api/v1/issues/${encodeURIComponent(key)}/asks`));

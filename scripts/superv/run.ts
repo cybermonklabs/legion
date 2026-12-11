@@ -228,7 +228,8 @@ async function recordIssue(db:Store,item:Prepared,prs:CachedPr[] | null,prsReaso
     step.cause=cause.cause;
     return {step:step.id,...cause};
   });
-  const changes=changesFromEvents(issue.key,events,sessions.map(session => session.session_id)).map(change => ({at:change.at,kind:change.kind,session:change.kind === 'artifact.version' ? null : change.actor}));
+  const reports=item.steps.flatMap(step => typeof step.report === 'string' ? [step.report] : []);
+  const changes=changesFromEvents(issue.key,events,sessions.map(session => session.session_id),reports).map(change => ({at:change.at,kind:change.kind,session:change.kind === 'artifact.version' ? null : change.actor}));
   const pushes=transcripts.flatMap(transcript => pushesFromTranscripts(issue.key,transcript.calls,transcript.messages));
   const recordedHeads=applyTranscriptPushes(prs?.flatMap(entry => entry.heads ?? []) ?? [],pushes);
   let headOffset=0;
