@@ -60,7 +60,7 @@ type podRole struct {
 func podHarness(t *testing.T, phaseWorker claim.Role) *harness {
 	t.Helper()
 	h := newBareHarness(t)
-	gate := NewPodStarts(h.clock)
+	gate := NewPodStarts(h.clock, 0)
 	gate.post = h.clock.whenStill
 	h.deps.PodStarts = gate
 	if phaseWorker != "" {

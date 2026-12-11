@@ -262,10 +262,12 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // boot starts the whole daemon on the store as it stands, as the step records' rig boots it
 // (stepRecordsRig.boot), over tasksPod and the rig's GitHub. The machines read the wall clock: the
 // pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
-// on a timer of that clock, and the next role of the pod starts only then. The outbox sweeps its
-// lanes every second, as the idle rig's does. The first boot makes the pod; a boot after a restart
-// (restartAttestation) keeps it, so each issue's pod, its disk and the runtime's record of each
-// launch outlive the daemon, as a deployment's restart leaves them.
+// on a timer of that clock, and the next role of the pod starts only then. The rig sets that
+// settle to one second rather than the production 30 s: no tasks-rig test reads how long a start
+// waits, and at 30 s each role start of a walk would wait out the whole settle.
+// The outbox sweeps its lanes every second, as the idle rig's does. The first boot makes the pod;
+// a boot after a restart (restartAttestation) keeps it, so each issue's pod, its disk and the
+// runtime's record of each launch outlive the daemon, as a deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -279,6 +281,7 @@ func (r *tasksRig) boot() {
 	o := fakeRuntime(r.pod, r.built)
 	o.clock = nil
 	o.outboxSweep = time.Second
+	o.podLoadSettle = time.Second
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
