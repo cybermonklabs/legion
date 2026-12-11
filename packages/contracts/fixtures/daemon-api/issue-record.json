@@ -178,7 +178,8 @@
   "slot": {
     "index": 0,
     "admittedAt": "2126-09-21T18:42:11Z",
-    "state": "working"
+    "state": "working",
+    "since": "2126-09-22T09:14:00Z"
   },
   "memoryGroup": "memory",
   "memoryDrawMode": "random",

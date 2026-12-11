@@ -49,7 +49,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],

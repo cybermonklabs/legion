@@ -56,6 +56,7 @@ func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", fmt.Sprintf("owner-backlog-%s-%d", key, shown.LastSeq), backlog, handlers...); err != nil {
 		t.Fatalf("apply the owning architect's backlog of %s: %v", key, err)
 	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
 	if got := recordedChild(t, h, key); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != shown.LastSeq {
 		t.Fatalf("%s after its owning architect's backlog = %#v, want it out of the workflow at phase done, status backlog, at the write's sequence %d",
 			key, got, shown.LastSeq)

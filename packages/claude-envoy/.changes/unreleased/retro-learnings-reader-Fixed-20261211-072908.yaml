@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The retro guide in the bundled Legion skills names the daily learnings reader as the reader
+    of a retro's learnings, not a skill librarian, and says what that reader does with a point.
+    The `Belongs in:` line of the learnings comment asks for the path of the file the point
+    changes.
+time: 2026-12-11T07:29:08Z
+custom:
+    Issue: retro-learnings-reader

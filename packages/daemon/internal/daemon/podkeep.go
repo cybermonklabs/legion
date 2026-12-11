@@ -90,9 +90,10 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 }
 
 // podKeepStands is the one statement of when a decline of pod, the issue's pod, holds back at now
-// the round that only a start or a claim that waits on the pod would open (waitingStartDrift,
-// rolesDrift): a round over drift that breaks nothing, whose read would keep a pod that holds work
-// (roundKeeps). The decline holds that round back where both are so:
+// the round that only a start or a claim that waits on the pod would open
+// (waitingStartDrift, rolesDrift): a round over drift that breaks nothing, whose read would keep a
+// pod that holds work (roundKeeps). The decline holds that round back where both
+// are so:
 //
 //   - the decline still stands for pod (pods.IdleDecline.Stands, which says what ends one): a
 //     round opened before it ends would ask every role again, and its read would find the same

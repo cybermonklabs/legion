@@ -28,6 +28,7 @@ import type {
   ReferenceTarget,
   ReferenceTargets,
 } from "../../api/types";
+import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";
@@ -35,6 +36,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { DecisionCard, DecisionList } from "./DecisionCard";
+import { MarginProvider, useMargin } from "./margin-context";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -528,6 +530,166 @@ test("the decisions' region follows its card's height when the card resizes, wit
   } finally {
     view.unmount();
     resize.restore();
+  }
+});
+
+/** What a row reads of the margin `ReportedDecisions` draws in: the publish the editor makes at
+ *  each placement report, and how many times `ReportedDecisions` has drawn, which it does each
+ *  time the margin's value changes, as `ProofDocument`, which reads that value too, does. */
+interface ReportingMargin {
+  publish: ((placements: ReadonlyMap<string, MarkPlacement>) => void) | undefined;
+  renders: number;
+}
+
+/** The decisions as `CommentsTab` draws them, at the block placements the margin holds, and the
+ *  block they stand beside, as the editor draws it on the same page. */
+function ReportedDecisions({
+  decisions,
+  margin,
+}: {
+  decisions: readonly DecisionMarginItem[];
+  margin: ReportingMargin;
+}): ReactNode {
+  const { blockPlacements, setBlockPlacements } = useMargin();
+  margin.publish = setBlockPlacements;
+  margin.renders += 1;
+  return (
+    <>
+      <p data-block-id="p-plan">The plan.</p>
+      <DecisionList
+        blockPlacements={blockPlacements}
+        decisions={decisions}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </>
+  );
+}
+
+// A decision card stands where the page draws its block now, against where the Decisions region
+// starts, so it follows the block when either moves while the block's placement stays the same:
+// a region opened above the Decisions moves the region down, and content above the editor moves
+// the block. The editor reports after each change, a remote character among them, and a report
+// that repeats the placements the margin holds leaves the margin's value as it was, so the
+// document that reads it draws nothing again; the card is placed again all the same.
+test("each placement report places a decision card again where its block and its region stand, and an equal report leaves the margin's value as it was", () => {
+  let blockTop = 500;
+  let origin = 100;
+  // Stubbed on Element, the prototype that owns the method (`Margin.landing.test.tsx` says why).
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top =
+      this.getAttribute("data-block-id") === "p-plan"
+        ? blockTop
+        : this.getAttribute("aria-label") === "Decisions"
+          ? origin
+          : 0;
+    return { bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top } as DOMRect;
+  });
+  const margin: ReportingMargin = { publish: undefined, renders: 0 };
+  const decisions = [item({})];
+  // Each report is a new map, as the editor reads one at each report, holding the same placement.
+  const report = (): void => {
+    const { publish } = margin;
+    if (publish === undefined) throw new Error("the margin drew no list");
+    act(() => publish(new Map([["p-plan", { pos: 5, top: 120 }]])));
+  };
+  const view = render(
+    <MemoryRouter>
+      <MarginProvider>
+        <ReportedDecisions decisions={decisions} margin={margin} />
+      </MarginProvider>
+    </MemoryRouter>
+  );
+  try {
+    report();
+    const wrapper = screen.getByRole("article", {
+      name: "Decision: Store notices in a table.",
+    }).parentElement;
+    expect(wrapper?.style.top).toBe(`${500 - 100}px`);
+    const renders = margin.renders;
+
+    // A region opened above the Decisions moves the region down, the block where it was.
+    origin = 150;
+    report();
+    expect(wrapper?.style.top).toBe(`${500 - 150}px`);
+
+    // Content above the editor moves the block down, the region where it was.
+    blockTop = 560;
+    report();
+    expect(wrapper?.style.top).toBe(`${560 - 150}px`);
+
+    // The reports after the first each repeated the placement the margin held.
+    expect(margin.renders).toBe(renders);
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+  }
+});
+
+// A reader's selection in a decision's passage stays on its words while the margin draws the card
+// again for what is not its text: the block it stands beside moved by the document's layout, the
+// pointer over it, the card selected. A decision whose words change still draws them.
+test("a selection in a decision's passage outlasts the card's move, hover and selection, and new words still draw", async () => {
+  const shown = item({});
+  // `useMarginItems` makes a new item for each placement it reads, holding the same entry.
+  const list = (top: number, hovered?: string, selected?: string, entry = shown) => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={new Map([["p-plan", { pos: 5, top }]])}
+        decisions={[{ ...entry }]}
+        hoveredItemId={hovered}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={selected}
+      />
+    </MemoryRouter>
+  );
+  const passage = "A table keeps them through a restart.";
+  const picked = "keeps them";
+  const selection = document.getSelection() as Selection;
+  const view = render(list(120));
+  try {
+    const card = screen.getByRole("article", { name: "Decision: Store notices in a table." });
+    const said = (await within(card).findByText(passage)).firstChild;
+    if (!(said instanceof Text)) throw new Error("the passage holds no words");
+    const start = said.data.indexOf(picked);
+    act(() => {
+      selection.setBaseAndExtent(said, start, said, start + picked.length);
+    });
+    expect(selection.toString()).toBe(picked);
+    // Both ends of the selection stand in the passage the page draws now, round the same words.
+    const kept = (): void => {
+      const drawn = within(card).getByText(passage);
+      expect(drawn.contains(selection.anchorNode)).toBe(true);
+      expect(drawn.contains(selection.focusNode)).toBe(true);
+      expect(selection.toString()).toBe(picked);
+    };
+
+    view.rerender(list(300));
+    expect(card.parentElement?.style.top).toBe("300px");
+    kept();
+    view.rerender(list(300, shown.id));
+    expect(card.className).toContain(selectedCardBg);
+    kept();
+    view.rerender(list(300, shown.id, shown.id));
+    expect(card).toHaveAttribute("aria-current", "true");
+    kept();
+
+    const changed = words.replace("through a restart.", "through a restart and a deploy.");
+    view.rerender(list(300, shown.id, shown.id, item({ text: changed })));
+    expect(
+      await within(card).findByText("A table keeps them through a restart and a deploy.")
+    ).toBeDefined();
+    expect(within(card).queryByText(passage)).toBeNull();
+  } finally {
+    view.unmount();
+    selection.removeAllRanges();
   }
 });
 

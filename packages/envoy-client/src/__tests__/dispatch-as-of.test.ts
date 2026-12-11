@@ -316,12 +316,11 @@ describe("each read command with and without --as-of", () => {
     ]);
   });
 
-  test("search at a cut names the broadened query and an ask hit's link and snippet left out", async () => {
+  test("search at a cut names an ask hit's link and snippet left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.search, {
       noHistory: [],
       parts: [],
       fields: [
-        "the broadened query",
         "the link of each ask hit whose document changed since",
         "the snippet of each ask hit whose wording a restore changed",
       ],

@@ -1,7 +1,7 @@
 # The operations of your tree's work
 
-Read this on a `provider-errors` wake, when an agent of your tree needs an action or another role writes you a clear defect, before you re-run a CI run of your tree or enqueue a pull request of your tree that no merger merges, and when your `gh` refuses a GitHub write.
-The re-run, the enqueue and the write are yours: ask no other session, the controller included, to make them.
+Read this on a `provider-errors` wake, for an agent action or clear defect in your tree, before re-running its CI or merging or enqueueing a pull request no merger merges, and after a refused GitHub write.
+Make these CI and side-PR writes yourself, never through another session or the controller.
 An action on an agent is the controller's alone.
 
 ## An agent of your tree that needs an action
@@ -49,48 +49,67 @@ It changes the root spec only where it changes the Summary, a requirement, a che
 
 ## Your GitHub writes
 
-Your own `gh` makes three GitHub writes of your tree's work:
-a re-run of your tree's CI run, the enqueue, arming, dequeue or disarming of a pull request no merger merges, and a comment on a pull request.
-Any other write your `gh` cannot make is a finding (`skill://legion-worker/references/findings.md`).
+Your `gh` writes tree CI re-runs, eligible side-PR merges, enqueues, dequeues or disarms (below), and pull request comments.
+Other unavailable writes are findings, as below.
 
-Pass `-f owner=<owner>` to `gh api graphql`, including a mutation whose only input otherwise is a node ID.
-An opaque node ID or an owner written only inside the query text does not select the credential's owner.
-Legion's `gh` resolves the owner from command arguments or the working repository before its `GH_CONFIG_DIR` fallback.
-Thus the working repository can override `GH_CONFIG_DIR` alone.
-The extra `owner` field is accepted even when the GraphQL document does not declare an `$owner` variable.
+Pass `-f owner=<owner>` to `gh api graphql`, even for node-ID-only mutations.
+A node ID or an owner inside the query text does not select credentials.
+Checkout remotes take precedence over `GH_CONFIG_DIR`.
+The `owner` field need not be a declared variable.
 
-- Where your `gh` refuses one of the three for a permission, the refusal is a missing grant of the auth shim, which gives your `gh` its credential: report it as a finding with the call and GitHub's answer, and make the write no other way.
+- Report permission refusals as findings (`skill://legion-worker/references/findings.md`): call, GitHub's answer and resolved working directory, if retained.
+  Verify the routed owner and capability before diagnosing a missing auth-shim grant.
+  Try no alternate endpoint or credential.
 
 - Any other 4xx is final.
-  After a 5xx, make the write once more at a later wake, and never otherwise.
-  Name a refusal or a second failure in your summary.
+  After a 5xx, retry once on a later wake, never otherwise.
+  Name a refusal or second failure in your summary.
 
 ## A pull request no merger merges
 
-An issue's merger merges the pull request its issue records, and no other.
-Enqueue a pull request of your tree only when its head branch is your tree's (`<root key, lower case>/…`, or `legion/<KEY>` of an issue of your tree), no issue's `read_record` names it as `pullRequest`, a review approves its head, and the merge window does not hold that head (read `skill://legion-architect/references/merge-window.md` before you enqueue it or turn its auto-merge on).
-The controller holds no enqueue: it writes its own request, or a person's in the person's words, to you by a mention.
+An issue's merger merges only its recorded pull request.
+Merge or enqueue only a tree pull request (`<root key, lower case>/…` or `legion/<KEY>` of an issue of your tree) that no issue's `read_record` names as `pullRequest`.
+Require current-head approval.
+The controller holds no merge or enqueue: it writes its request, or a person's in their words, by mention.
 
-1. `gh pr view <n> -R <owner>/<repo> --json id,title,state,headRefName,headRefOid,autoMergeRequest`.
+1. Before reads or waits, `envoy_subscribe` to `notifications.github.<owner>.<repo>.pr.<n>` and its `.>` wildcard (including `.checks`).
+   Encode owner/repo and resolve subscription warnings as `skill://envoy` says.
+   `gh pr view <n> -R <owner>/<repo> --json id,title,state,author,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,autoMergeRequest`.
    `headRefOid` is `<head sha>`.
-   A `state` other than `OPEN` ends the procedure.
-   A non-null `autoMergeRequest` was armed at a head you did not read: turn it off (step 6), then begin again.
+   Stop unless `state` is `OPEN`.
+   Disarm any `autoMergeRequest` (step 7), then restart.
 
-2. `gh api --paginate repos/<owner>/<repo>/pulls/<n>/reviews`:
-   the head is approved when an `APPROVED` review's Legion footer names `<head sha>`, or, with no footer, its `commit_id` does (`skill://legion-worker/references/merge-gate.md`).
-   Else enqueue nothing.
+2. `gh api --paginate 'repos/<owner>/<repo>/pulls/<n>/reviews?per_page=100'`:
+   require current, non-dismissed `APPROVED` from a nonauthor.
+   Its Legion footer names `<head sha>`, or, with no footer, its `commit_id` does.
+   Else wait as step 3 says.
 
-3. Read the base's rules (`gh api --paginate repos/<owner>/<repo>/rules/branches/<base>`) and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`).
-   On a `merge_queue` base whose setting is `COMMIT_MESSAGES`, enqueue nothing and open a `dispatch ask` on your root: only a person changes the setting.
+3. Read escaped base rules, classic protection and head checks (all check-run and commit-status pages, 100/page) per `skill://legion-worker/references/merge-gate.md`.
+   Read `allow_squash_merge` and `squash_merge_commit_message` (`gh api repos/<owner>/<repo>`).
+   On a `merge_queue` base with `COMMIT_MESSAGES`, enqueue nothing and open a root `dispatch ask`: only a person changes it.
+   On a non-queue base, pending, missing or failed required checks or unmet rules block merging.
+   Wait for subscribed PR events, then restart step 1.
+   Ignore `.checks` events whose `sha` differs from `<head sha>`.
+   Never poll or arm auto-merge.
 
-4. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql -f owner=<owner>`.
-   On any other base, post `enablePullRequestAutoMerge` with `gh api graphql -f owner=<owner>` at that head, with `mergeMethod: SQUASH`, `commitHeadline: "<title> (#<n>)"` and an empty `commitBody`.
-   An `errors` array in the answer is GitHub's refusal.
-   A refusal for a repository setting is a `dispatch ask` on your root; one for a permission is a missing grant of the auth shim, as above.
+4. Re-read the head and merge window (`skill://legion-architect/references/merge-window.md`) before either operation.
+   A changed head restarts step 1.
+   A held or unread window permits neither merge nor enqueue.
 
-5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
+5. On a merge-queue base, post `enqueuePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>})` with `gh api graphql -f owner=<owner>`.
+   Otherwise, require `MERGEABLE` and `allow_squash_merge: true`.
+   Post `mergePullRequest(input:{pullRequestId, expectedHeadOid: <head sha>, mergeMethod: SQUASH, commitHeadline: "<title> (#<n>)", commitBody: ""})` with `gh api graphql -f owner=<owner>`.
+   Use the PR's key-free title without issue keys or session trailers.
+   Never run `gh pr merge`, whatever `autoMergeAllowed` says.
+   An `errors` array is a refusal under "Your GitHub writes".
+   Ask for a repository setting only when the permitted route requires it.
 
-6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` with `gh api graphql -f owner=<owner>` at once, then begin again at step 1.
+6. Read again (`state`, `mergedAt`, `headRefOid`, `mergeQueueEntry`, `autoMergeRequest`).
+   `MERGED` ends the procedure.
+   A changed head takes step 7.
+   Otherwise wait as step 3 says.
+
+7. Cancel any queue entry (`dequeuePullRequest`) or auto-merge (`disablePullRequestAutoMerge`) with `gh api graphql -f owner=<owner>`, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 

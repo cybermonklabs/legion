@@ -61,6 +61,26 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe("meaning_timeout");
   });
 
+  test("a busy search's answer prints the keyword-only warning that released clients print", () => {
+    // A search that found every meaning-search slot held answers its keyword hits alone, marked
+    // with the value Dispatch answers it with (packages/envoy's
+    // TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly). Clients already released look
+    // `degraded` up in a map of two values, the one below and meaning_timeout, with the words
+    // below, and drop any other value from both their text and their details, so a value of its
+    // own would reach them as no warning at all. This formatter keeps that map and that lookup
+    // unchanged, so what it prints here is what they print.
+    const busy = "embedder_unavailable";
+    const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded: busy };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text.split("\n").slice(0, 2)).toEqual([
+      '1 result for "astrolabe" (9 ms)',
+      "Searched by keyword only: meaning search was unavailable for this request.",
+    ]);
+    expect(details.degraded).toBe(busy);
+    // The constant Dispatch's Go value is generated from is that released string.
+    expect(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE).toBe(busy);
+  });
+
   test("labels keyword results at a cut after the meaning statement times out", () => {
     // `dispatch search --as-of` hands searchAnswer the cut; a search at a cut whose meaning
     // statement ran out answers its keyword hits at the cut marked as one of the present does.
@@ -428,5 +448,37 @@ describe("searchAnswer: the id of the search's record", () => {
     expect(searchAnswer(carrying, "astrolabe", undefined, "http://dispatch.test")).toEqual(
       searchAnswer(without, "astrolabe", undefined, "http://dispatch.test")
     );
+  });
+});
+
+describe("searchAnswer: a count that stopped at its cap", () => {
+  // Dispatch counts matches up to its cap and sets total_capped where more match, so the text
+  // shows the count as the cap and more, and the details carry the flag beside the total.
+  const page = { total: 1000, reachable: 300, limit: 20, offset: 0, took_ms: 9 } as const;
+
+  test("shows the count as 1000+ and carries total_capped in the details", () => {
+    const search: SearchResponse = { ...fakeSearchResponse([hit], page), total_capped: true };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 1000+, 9 ms)',
+      "Each kind lists only its best 100 matches, so 300 of the 1000+ can be paged to; narrow the query or name a project to reach the rest.",
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+      "Next page: offset 1.",
+    ]);
+    expect(details).toMatchObject({ total: 1000, total_capped: true, reachable: 300 });
+  });
+
+  test("an exact count of the same size shows no + and its details carry no total_capped", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], page),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n")[0]).toBe('1 result for "astrolabe" (showing 1-1 of 1000, 9 ms)');
+    expect(text).not.toContain("1000+");
+    expect(details).not.toHaveProperty("total_capped");
   });
 });

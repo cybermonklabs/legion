@@ -279,11 +279,12 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // (relaunchAfterFailure, launchAfter, runWake) and so the one to try again, and kind the wake kind
 // the refused launch waits under, which the retry records with it (relaunchLater): the lane's own
 // kind for a launch of the stale-plugin lane, WakeLaunch for every other. A claim that records
-// its process, or runs none — a spawn, a resume, a retry — is left exactly as it was: the error
-// goes back to whoever asked for it, and this writes nothing, arms nothing and starts nothing.
+// its process, or runs none — a spawn, a resume, a retry — is left as it was: the error goes back
+// to whoever asked for it, and this arms nothing and starts nothing, and writes nothing but the end
+// of the start it was owed (below).
 //
 // A claim that records its process is left stored working over it where a death or a
-// displacement raised the relaunch, and nothing of the claim is written to say so: this
+// displacement raised the relaunch, and nothing of its process is written to say so: this
 // refusal is one of the windows Claim.ProcessGone is read for, and what that field is and
 // what reads it is written there. It is no record this refusal makes, and none it clears —
 // the report that raised the relaunch made it, and the next report of the same process, the
@@ -349,8 +350,17 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
 // retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
 // the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
+//
+// A claim that keeps its process keeps it as it stands. Only the tree's own refusal ends the
+// start it was owed: reserved cleanup, a stale epoch, a closed lifecycle or an absent lifecycle.
+// That cancellation is written alone (persistSpentStart), so no restart restores its queue time
+// for unrelated work. A store that did not answer leaves the start owed for the next report.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
+		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
+			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
+			return errors.Join(err, m.persistSpentStart(ctx))
+		}
 		return err
 	}
 	if errors.Is(err, treelifecycle.ErrCleanupReserved) {

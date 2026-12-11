@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import { inboxQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -659,10 +660,10 @@ export function useMarginItems(
     /** The decisions beside the spec's blocks, in the spec's order. */
     decisions,
     /** One attempt of an edit's save, as the composer's press made it (`SaveCommentEdit`): what
-     *  it saved is read again once it lands. */
-    editComment: (async (_id, save) => {
+     *  it saved is read again once it lands (`readAfterOwnEdit`). */
+    editComment: (async (id, save) => {
       const saved = await save();
-      void queryClient.invalidateQueries({ queryKey: commentsQueryKey });
+      void readAfterOwnEdit(queryClient, commentsQueryKey, id);
       return saved;
     }) satisfies SaveCommentEdit,
     items,

@@ -275,6 +275,7 @@ func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error 
 	// The end closes the turn (Claim.LastTurnEnd), as a death's does (chargeDeath): a death of the
 	// relaunched agent is then judged on the turn it finds rather than charged against this one
 	// (turnOpen).
+	m.clearTurnUndo()
 	m.claim.LastTurnEnd = now
 	end, err := m.replaceProcess(ctx, "the daemon ended a controller turn that stayed open past its bound", ordinaryEnd, endedPastBound(ev.Bound))
 	switch {

@@ -115,6 +115,10 @@ Another row compares each complete finding, its carrier included, with the [no-c
 The source scan reads scripts in name order.
 Its separate row permits only `plan-pointer-drive.sh`'s eval of a stand-in's recorded arguments, so an unread source elsewhere fails.
 
+The composed command strings used by `shared-review-kind.sh` are named exceptions, not programs the reader follows.
+The namespace entry comes from `lib/role-namespaces.sh`; `agent_bash` replays the actual captured agent environment and `agent_proc_bash` reads process metadata.
+Their listed refusals are no claim that these programs were read or that the agent environment is credential-free.
+
 ### Limits and the real scripts
 
 An expansion with no write in a scanned file carries nothing known to this reader.

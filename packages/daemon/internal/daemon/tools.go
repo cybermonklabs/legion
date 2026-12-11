@@ -85,6 +85,17 @@ func resolveTool(lookupEnv func(string) (string, bool), tool string) (string, er
 	return "", nil
 }
 
+// resolveReviewGit keeps a compiled Git selected by boot. A shell wrapper can still serve
+// workspace commands, but the verified reader needs the compiled executable behind it.
+func resolveReviewGit(preferred, searchPath string) string {
+	if filepath.IsAbs(preferred) && isExecutable(preferred) {
+		if _, compiled, err := lookpath.Kind(preferred); err == nil && compiled {
+			return preferred
+		}
+	}
+	return lookpath.CompiledOn(searchPath, "git")
+}
+
 // RefuseScriptGH refuses gh, the first gh on PATH, when it is a script, a file whose first two
 // bytes are `#!`. The real gh is a compiled program, so a script there is a gh wrapper: a
 // machine's own shim, which picks a token of its own (or loops back through the `legion gh`
