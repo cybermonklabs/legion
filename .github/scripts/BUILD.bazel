@@ -1310,6 +1310,7 @@ exports_files(
         "harness-pool.sh",
         "harness_line_times.py",
         "install-frozen-bun.sh",
+        "check-intake-receiver-image.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",

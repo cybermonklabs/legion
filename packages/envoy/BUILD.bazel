@@ -923,6 +923,34 @@ step_test(
     ],
 )
 
+# The receiver image's exact Dockerfile inputs, with Go's own dependency closure.
+# keep
+step_test(
+    name = "intake_receiver_image",
+    timeout = "long",
+    command = [
+        "docker", "buildx", "build", "--load", "--provenance=false",
+        "--tag", "$${INTAKE_RECEIVER_IMAGE}",
+        "--file", "packages/envoy/docker/intake-receiver.Dockerfile", ".",
+    ],
+    data = [
+        "docker/intake-receiver.Dockerfile",
+        "go.mod",
+        "go.sum",
+        ":intake_receiver_go_srcs",
+        "//:.dockerignore",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+    ],
+    tags = ["no-sandbox", "requires-network"],
+)
+
+# keep
+go_srcs(
+    name = "intake_receiver_go_srcs",
+    deps = ["//packages/envoy/cmd/intake-receiver"],
+)
+
 # Job envoy-smoke: its step "Build the listener image the smoke test runs against"
 # (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
 # build: loaded into the runner's Docker under the job's tag (--test_env=ENVOY_SMOKE_IMAGE), which

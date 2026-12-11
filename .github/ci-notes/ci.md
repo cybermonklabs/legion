@@ -4458,3 +4458,21 @@ the files at its commit, never from the job.
 
 A dispatch that names `migration-base` checks the fragments added since that commit.
 That is the base the changes job measured the dispatch against, and the script reads the input only from `MIGRATION_BASE`.
+
+## The intake receiver's image
+
+The `intake-images` job builds `packages/envoy/docker/intake-receiver.Dockerfile` on native amd64 and arm64 standard runners.
+Its `intake_receiver_image` Bazel target declares each Dockerfile input and the command's transitive `go_srcs`.
+The router selects it through Bazel, with no second path selector.
+The job exports and lists the image's files, requires its one Envoy binary and exact entrypoint, and runs `--help` without service configuration.
+Its result is a dependency of `ci-ok`.
+It pushes nothing.
+
+The new job has no observed run duration or p90 yet.
+Each selected CI event starts two runner jobs; measured selected-event frequency and rounded job minutes determine gross daily cost.
+Standard hosted runners on this public repository have a net GitHub bill of $0, not a gross resource cost of $0.
+
+The receiver and merge-window image jobs share `ci-job-merge-window-image.yaml`, selected by its `job` input, so the router adds no reusable workflow.
+Native fallback admission uses event and lane policy, never graph reach; native image admission excludes specialized alone dispatches, not unreached targets.
+The changes job restores main's objects one commit deep, then fetches only what the tested commit adds.
+

@@ -1,11 +1,10 @@
 # A Slack app manifest for Legion's Slack app (Slack: Create New App > From a manifest).
 #
-# The app sends each @Legion mention to the Envoy listener's /webhook/slack, which publishes it on
-# notifications.slack.<team>.<channel>.mention for the project's controller; the controller replies
-# in the thread with slack_post, which posts as this app's bot. Replace request_url with your
-# listener's public address. After installing the app:
-#   - set the listener's ENVOY_SLACK_SIGNING_SECRET to the app's signing secret (Basic Information)
-#     and list `slack` in its ENVOY_WEBHOOKS;
+# The app sends each @Legion mention to the receiver's /webhook/slack, which verifies and stores
+# it before answering. The private processor publishes notifications for the project's controller;
+# the controller replies in the thread with slack_post as this app's bot.
+# Replace request_url with the receiver's public address. After installing the app:
+#   - set the receiver's ENVOY_SLACK_SIGNING_SECRET to the app's signing secret (Basic Information);
 #   - store the Bot User OAuth Token (xoxb-…) in the secrets broker as LEGION_SLACK_BOT_TOKEN, owner
 #     shared, tier agent;
 #   - invite the app to every channel a project's slack_channels names (`/invite @Legion`).

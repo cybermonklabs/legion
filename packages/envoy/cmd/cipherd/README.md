@@ -45,6 +45,12 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+The NATS auth service also admits a standalone webhook receiver through
+`BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
+This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
+Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
+The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
+
 
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the

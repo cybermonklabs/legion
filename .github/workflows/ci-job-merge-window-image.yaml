@@ -1,8 +1,7 @@
 name: CI job merge-window-image
 
-# The steps of `.github/workflows/ci.yaml#merge-window-image` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The merge window and intake image callers share this file to stay within the reusable-workflow cap.
+# Each passes its own job ID; only that job runs here. ci.yaml owns target selection.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -17,6 +16,10 @@ name: CI job merge-window-image
 on:
   workflow_call:
     inputs:
+      job:
+        description: "The caller's job ID: merge-window-image or intake-images"
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -26,6 +29,7 @@ on:
 
 jobs:
   merge-window-image:
+    if: inputs.job == 'merge-window-image'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -61,5 +65,55 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: merge-window-image
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  intake-images:
+    if: inputs.job == 'intake-images'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    env:
+      JOB_TIMEOUT_MINUTES: 15
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+      BAZEL_UNIT: intake-images/intake-images
+      BAZEL_TARGETS: >-
+        //packages/envoy:intake_receiver_image
+        //.github/ci/jobs:intake-images_steps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: intake-images
+      # why: .github/ci-notes/ci.md#the-intake-receivers-image
+      - name: Build the receiver image
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: intake-images
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: intake-images
+          flags: --test_env=INTAKE_RECEIVER_IMAGE
+      - name: List files and check the receiver entrypoint
+        run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

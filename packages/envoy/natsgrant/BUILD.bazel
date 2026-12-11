@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "natsgrant",
     srcs = [
+        "intake.go",
         "lanes.go",
         "natsgrant.go",
         "privatehub.go",
@@ -26,6 +27,9 @@ go_test(
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
+        "intake_calls_test.go",
+        "intake_scope_test.go",
+        "intake_test.go",
         "lanes_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
@@ -48,6 +52,8 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/intake/bodies",
+        "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/topology",

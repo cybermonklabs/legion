@@ -289,6 +289,13 @@ packages/envoy:
       - internal/ghrename
       - internal/logging
       - internal/verify
+      - cmd/intake-receiver
+      - internal/intake/receiver
+      - internal/intake/delivery
+      - internal/intake/bodies
+      - internal/intake/stores
+      - internal/intake/intaketest
+      - internal/intake/importtest
       - roleholder
       - internal/metrics
       - internal/testport
