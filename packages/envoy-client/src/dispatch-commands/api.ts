@@ -77,10 +77,10 @@ export interface WriteRoute {
  * and `results/dry-run` all the same, and lets only `markdown/round-trip` through
  * ({@link ROUND_TRIP}). A write method of `DispatchClient` that no command calls has no row, and
  * neither has `sendRoute`, which sends the route its caller names. Config's setting routes are
- * added by `writeRoute` from the shared declaration. `dispatch-api-routes.test.ts` names each
+ * generated from the shared declaration. `dispatch-api-routes.test.ts` names each
  * method with no command in its `NO_COMMAND` and holds the table to every write `DispatchClient` sends.
  */
-export const WRITE_ROUTES: readonly WriteRoute[] = [
+const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
   { method: "PATCH", pattern: "/api/v1/issues/{key}", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
@@ -176,35 +176,27 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   },
 ];
 
-/** Each row of {@link WRITE_ROUTES} in its order, with its pattern split at `/` once, here. */
-const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
-const SETTING_WRITE_SEGMENTS = Object.values(DISPATCH_SETTINGS).flatMap((entry) => {
+const SETTING_WRITE_ROUTES: WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap((entry) => {
   if (!("write" in entry)) return [];
   const pattern = `/api/v1${entry.write}`;
-  return [{ entry, pattern, segments: pattern.split("/") }];
+  const rows: WriteRoute[] = [{ method: "PUT", pattern, commands: ["config"] }];
+  if (entry.unset === "delete" || entry.unset === "source")
+    rows.push({ method: "DELETE", pattern, commands: ["config"] });
+  return rows;
 });
 
-/** The first matching named write and any matching config setting; `{name}` matches one segment. */
+export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
+const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
+
+/** The first matching write; `{name}` matches one nonempty segment. */
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
   const segments = path.split("/");
-  const matches = (parts: readonly string[]): boolean =>
-    parts.length === segments.length &&
-    parts.every((part, at) => (part.startsWith("{") ? segments[at] !== "" : part === segments[at]));
-  const setting = SETTING_WRITE_SEGMENTS.find(
-    ({ entry, segments: parts }) =>
-      (method === "PUT" ||
-        (method === "DELETE" && (entry.unset === "delete" || entry.unset === "source"))) &&
-      matches(parts)
-  );
-  if (!setting)
-    return WRITE_ROUTE_SEGMENTS.find(
-      ({ row, segments: parts }) => row.method === method && matches(parts)
-    )?.row;
-  return {
-    method: method as DispatchApiMethod,
-    pattern: setting.pattern,
-    commands: ["config"],
-  };
+  return WRITE_ROUTE_SEGMENTS.find(
+    ({ row, segments: parts }) =>
+      row.method === method &&
+      parts.length === segments.length &&
+      parts.every((part, at) => (part.startsWith("{") ? segments[at] !== "" : part === segments[at]))
+  )?.row;
 }
 
 /**

@@ -77,10 +77,11 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     }
   }
   expect(rowless).toEqual([]);
-  // Each row is a route some method sends: a row no method sends, or a method the walk no longer
-  // reaches, shows here.
+  // Config uses sendRoute; the separate test below checks those rows.
   expect([...reached].sort()).toEqual(
-    WRITE_ROUTES.map((row) => `${row.method} ${row.pattern}`).sort()
+    WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
+      .map((row) => `${row.method} ${row.pattern}`)
+      .sort()
   );
 });
 
@@ -92,4 +93,53 @@ test("settings write routes name dispatch config", () => {
     "config"
   );
   expect(writeRoute("DELETE", "/api/v1/settings/delivery")).toBeUndefined();
+});
+
+test("config writes are rows in the shared route table", () => {
+  const rows = [
+    ["PUT", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
+    ["DELETE", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
+    [
+      "PUT",
+      "/api/v1/projects/CORE/default-repository",
+      "/api/v1/projects/{key}/default-repository",
+    ],
+    ["PUT", "/api/v1/projects/CORE/default-assignee", "/api/v1/projects/{key}/default-assignee"],
+    ["PUT", "/api/v1/projects/CORE/proven-sessions", "/api/v1/projects/{key}/proven-sessions"],
+    ["DELETE", "/api/v1/projects/CORE/proven-sessions", "/api/v1/projects/{key}/proven-sessions"],
+    [
+      "PUT",
+      "/api/v1/projects/CORE/architecture-sources/acme/repo",
+      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
+    [
+      "DELETE",
+      "/api/v1/projects/CORE/architecture-sources/acme/repo",
+      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
+    [
+      "PUT",
+      "/api/v1/projects/CORE/spec-sources/acme/repo",
+      "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+    ],
+    [
+      "DELETE",
+      "/api/v1/projects/CORE/spec-sources/acme/repo",
+      "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+    ],
+    [
+      "PUT",
+      "/api/v1/projects/CORE/delivery-rank-order",
+      "/api/v1/projects/{key}/delivery-rank-order",
+    ],
+    ["PUT", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
+    ["DELETE", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
+    ["PUT", "/api/v1/settings/delivery", "/api/v1/settings/delivery"],
+  ] as const;
+  for (const [method, path, pattern] of rows) {
+    const row = { method, pattern, commands: ["config"] };
+    expect(WRITE_ROUTES).toContainEqual(row);
+    expect(writeRoute(method, path)).toEqual(row);
+  }
+  expect(writeRoute("PUT", "/api/v1/projects/CORE/gated-steps")).toBeUndefined();
 });
