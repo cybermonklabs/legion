@@ -40,7 +40,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 14. `src/dispatch-marks.ts`'s `dispatchAsk` schema declares `excludes: ''`, so two readers' asks may cover the same text; `removeAskMark` removes that mark's instance by id, not every `dispatchAsk` over its range, and the parse runner closes its own span of nested asks, not every open ask.
 
-15. `src/dispatch-mark-events.ts` reads the mark a click or a hover names from `./record-mark-target` instead of taking the innermost mark span.
+15. `src/dispatch-mark-events.ts` reads the mark a hover names from `./record-mark-target` instead of taking the innermost mark span, and takes its press handlers from `./mark-press` (`markPressProps`) in place of its own `handleClick`.
+    They report the mark a press names, read from `./record-mark-target` too, for a press ProseMirror counts as a click, and for one without Shift that it counts as the second or third click of a double or a triple click.
 
 16. `src/dispatch-action-bar.ts`'s Comment, Suggest and Ask buttons and its exported `commentOnSelection` take one path, `ActionBarController.act`, which marks nothing for an empty or stale range or a read-only view, and `src/lib.ts` exposes `commentOnSelection` on the handle.
 

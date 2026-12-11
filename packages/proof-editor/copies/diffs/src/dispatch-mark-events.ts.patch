@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/dispatch-mark-events.ts
 +++ b/src/dispatch-mark-events.ts
-@@ -1,27 +1,22 @@
+@@ -1,38 +1,30 @@
  /**
   * Margin-mode mark events: when a host renders comment threads itself it passes `onMarkClick`
   * and/or `onMarkHover`; this plugin replaces the mark popover. A click inside a proof or
@@ -17,6 +17,7 @@
 +
  import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 +import { $prose } from "@milkdown/kit/utils";
++import { markPressProps } from "./mark-press";
 +import { markIdAt } from "./record-mark-target";
  
  const markEventsKey = new PluginKey("dispatch-mark-events");
@@ -37,3 +38,15 @@
  export const dispatchMarkEventsPlugin = (options: MarkEventsOptions) =>
    $prose(
      () =>
+       new Plugin({
+         key: markEventsKey,
+         props: {
+-          handleClick(view, _pos, event) {
+-            const id = markIdAt(view, event.target);
+-            if (id && options.onMarkClick) options.onMarkClick(id);
+-            return false;
+-          },
++          ...markPressProps(options),
+           handleDOMEvents: {
+             mouseover(view, event) {
+               const id = markIdAt(view, event.target);

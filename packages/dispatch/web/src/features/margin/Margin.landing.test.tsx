@@ -1986,6 +1986,61 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
   });
 }
 
+for (const remount of [false, true]) {
+  test(`a restored Thread needs a new mark press to reopen Details (${remount ? "remounted" : "same"} margin)`, async () => {
+    const fixture = await closeFixture("Thread", { inDetails: true, markDocument: true });
+    try {
+      pressMarkOf(fixture, "m-1");
+      await marginSettled();
+      expect(
+        fixture.dialog.querySelector("[data-margin-item]")?.getAttribute("data-margin-item"),
+        "the first mark press selected another Thread"
+      ).toBe(comment.id);
+      await fixture.user.click(screen.getByTestId("details-shade"));
+      expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+      fixture.controls.openings?.splice(0);
+
+      act(() => {
+        fixture.client.setQueryData(["comments", issue.key], []);
+      });
+      await waitFor(() => expect(screen.queryByTestId(`margin-comment-${comment.id}`)).toBeNull());
+      expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+      expect(fixture.controls.openings, "removing the selected Thread opened Details").toEqual([]);
+      if (remount) {
+        act(() => fixture.controls.remountMargin?.());
+        await nextFrame();
+        await nextFrame();
+        expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+        expect(fixture.controls.openings, "the remount opened Details without a card").toEqual([]);
+      }
+
+      act(() => {
+        fixture.client.setQueryData(["comments", issue.key], [comment]);
+      });
+      await screen.findByTestId(`margin-comment-${comment.id}`);
+      await marginSettled();
+      expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+      expect(fixture.controls.openings, "restoring the Thread replayed the old mark press").toEqual(
+        []
+      );
+
+      pressMarkOf(fixture, "m-1");
+      const thread = await screen.findByRole("dialog", { name: "Thread" });
+      expect(
+        thread.querySelector("[data-margin-item]")?.getAttribute("data-margin-item"),
+        "the new mark press reopened another Thread"
+      ).toBe(comment.id);
+      await marginSettled();
+      expect(screen.getByTestId("desktop-margin-shell")).not.toHaveAttribute("hidden");
+      expect(fixture.controls.openings, "one new press did not open Details exactly once").toEqual([
+        "reader",
+      ]);
+    } finally {
+      fixture.restore();
+    }
+  });
+}
+
 for (const close of ["Close", "shade", "Escape", "Shift+M"] as const) {
   test(`the reader's phone Details ${close} keeps its return`, async () => {
     const fixture = await closeFixture("Details");

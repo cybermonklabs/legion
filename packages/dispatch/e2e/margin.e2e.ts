@@ -1,5 +1,6 @@
 /** @stack real two contexts, live document marks, suggestion accepts */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   acceptSuggestion,
   createAsk,
@@ -23,13 +24,22 @@ import {
   marginCard,
   markSpan,
   needsYouCards,
+  openedThreadCard,
   selectEditorText,
   setSheet,
 } from "./editor";
+import { nextFrames } from "./frames";
+import { detailsClose, marginShell } from "./issue-page";
+import { nodeRow } from "./issue-page-g";
+import { caretInRowBlock, openPreset } from "./issue-page-i";
+import { statementBlock } from "./issue-page-j";
+import { withIssuePage } from "./issue-page-option";
 import { commentWithBody } from "./margin-helpers";
+import { closeMarginThread } from "./reference-surfaces";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const session = {
@@ -567,6 +577,197 @@ test("a document mark opens its thread in the margin and stays on the document",
     await expect(deepLinked).toContainText("focus this");
   } finally {
     await alice.close();
+  }
+});
+
+// @phone: the selected Thread covers Details' Close until Back exposes the drawer's head.
+// SLOW(>=2s): a live document, two anchored comments and three mark presses across drawer closes.
+test("pressing the selected document mark again reopens Details @phone", async ({
+  context,
+  page,
+}, testInfo) => {
+  await withIssuePage(context, "alice");
+  await createProject({ key: "FOCUS", name: "Focus marks" });
+  const issue = await createIssue({
+    project: "FOCUS",
+    spec: statementBlock("r1", initialMarkdown),
+    title: "Reopen the selected thread",
+  });
+  const reads = watchApiRequests(page);
+  await openPreset(page, issue.key, "spec");
+  await expectLoadSettled(reads);
+  const statement = nodeRow(page, blockNodeId("spec", "r1")).first();
+  await statement.focus();
+  await expect(statement).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => caretInRowBlock(page, "r1"), {
+      message: "Enter on the statement puts the caret in its document block",
+    })
+    .toBe(true);
+  const editor = documentEditor(page);
+  await expect(editor).toContainText(initialMarkdown);
+  const mountedEditor = await editor.evaluateHandle((element) => element);
+  const first = await createComment(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "brown" }, body: "focus this again" },
+    session
+  );
+  if (first.anchor === null) {
+    throw new Error("The first focus comment has no anchor.");
+  }
+  await expectMark(page, first.anchor.mark_id, "brown");
+  const card = openedThreadCard(page, testInfo.project.name, first.id);
+  for (const press of ["first", "second"]) {
+    await markSpan(page, first.anchor.mark_id).click();
+    await expect(marginShell(page), `${press} press opens Details`).toBeVisible();
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("focus this again");
+    await expect(card).toContainText("brown");
+    await expect(card).toBeInViewport();
+    await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+
+    // Back exposes Close on a phone without changing which card is selected.
+    await closeMarginThread(page, testInfo.project.name);
+    await expect(marginCard(page, first.id)).toHaveAttribute("aria-current", "true");
+    await detailsClose(page).click();
+    await expect(marginShell(page)).toBeHidden();
+    await expect(marginCard(page, first.id)).toHaveAttribute("aria-current", "true");
+  }
+
+  // A new server-created mark must reach the same live editor after both Details closes.
+  const second = await createComment(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "quick" }, body: "focus the other comment" },
+    session
+  );
+  if (second.anchor === null) {
+    throw new Error("The second focus comment has no anchor.");
+  }
+  await expectMark(page, second.anchor.mark_id, "quick");
+  expect(
+    await editor.evaluate(
+      (current, original) => original.isConnected && current === original,
+      mountedEditor
+    ),
+    "Details closes keep the live row editor mounted"
+  ).toBe(true);
+  await mountedEditor.dispose();
+
+  await markSpan(page, second.anchor.mark_id).click();
+  await expect(marginShell(page)).toBeVisible();
+  const other = openedThreadCard(page, testInfo.project.name, second.id);
+  await expect(other).toBeVisible();
+  await expect(other).toContainText("focus the other comment");
+  await expect(other).toContainText("quick");
+  await expect(other).toBeInViewport();
+  if (testInfo.project.name === "iphone") {
+    await expect(card).toBeHidden();
+  } else {
+    await expect(other).toHaveAttribute("aria-current", "true");
+    await expect(card).not.toHaveAttribute("aria-current", "true");
+  }
+  await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+});
+
+// SLOW(>=2s): a live row editor entered from its statement and an anchored comment reaching it.
+test("a Shift double click extends the document selection without opening Details", async ({
+  context,
+  page,
+}) => {
+  await withIssuePage(context, "alice");
+  await createProject({ key: "SHIFT", name: "Shift marks" });
+  const issue = await createIssue({
+    project: "SHIFT",
+    spec: statementBlock("r1", initialMarkdown),
+    title: "Extend the selection into a mark",
+  });
+  const reads = watchApiRequests(page);
+  await openPreset(page, issue.key, "spec");
+  await expectLoadSettled(reads);
+  const statement = nodeRow(page, blockNodeId("spec", "r1")).first();
+  await statement.focus();
+  await expect(statement).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => caretInRowBlock(page, "r1"), {
+      message: "Enter on the statement puts the caret in its document block",
+    })
+    .toBe(true);
+  await expect(documentEditor(page)).toContainText(initialMarkdown);
+  const comment = await createComment(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "brown" }, body: "select across this" },
+    session
+  );
+  if (comment.anchor === null) {
+    throw new Error("The Shift comment has no anchor.");
+  }
+  const markId = comment.anchor.mark_id;
+  await expectMark(page, markId, "brown");
+  await expect(marginCard(page, comment.id)).toHaveCount(1);
+  await expect(marginShell(page)).toHaveCount(1);
+  await expect(marginShell(page), "Details opened before the Shift double click").toBeHidden();
+
+  // Shift extends the selection from the caret Enter left to the pressed point, and the second
+  // press, which the editor counts as a double click, keeps that extension rather than selecting
+  // the pressed word. Where in the mark the press lands depends on the font.
+  const caret = await page.evaluateHandle(() => {
+    const selection = window.getSelection();
+    return { node: selection?.anchorNode ?? null, offset: selection?.anchorOffset ?? null };
+  });
+  const selectionFacts = () =>
+    documentEditor(page).evaluate(
+      (editor, probe) => {
+        const selection = editor.ownerDocument.getSelection();
+        const spans = [...editor.querySelectorAll(`[data-id="${CSS.escape(probe.markId)}"]`)];
+        const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        return {
+          caretInEditor: probe.caret.node !== null && editor.contains(probe.caret.node),
+          caretInMark: spans.some((span) => span.contains(probe.caret.node)),
+          collapsed: selection?.isCollapsed ?? null,
+          editorFocused: editor.contains(editor.ownerDocument.activeElement),
+          focusInMark: spans.some((span) => span.contains(selection?.focusNode ?? null)),
+          fromCaret:
+            selection?.anchorNode === probe.caret.node &&
+            selection?.anchorOffset === probe.caret.offset,
+          meetsMark: range !== null && spans.some((span) => range.intersectsNode(span)),
+          ranges: selection?.rangeCount ?? 0,
+        };
+      },
+      { caret, markId }
+    );
+  try {
+    await expect
+      .poll(selectionFacts, { message: "Enter left no collapsed caret outside the mark" })
+      .toEqual({
+        caretInEditor: true,
+        caretInMark: false,
+        collapsed: true,
+        editorFocused: true,
+        focusInMark: false,
+        fromCaret: true,
+        meetsMark: false,
+        ranges: 1,
+      });
+
+    await markSpan(page, markId).dblclick({ modifiers: ["Shift"] });
+    await nextFrames(page);
+    await expect(marginShell(page), "a Shift double click on the mark opened Details").toBeHidden();
+    await expect
+      .poll(selectionFacts, { message: "the selection does not run from the caret into the mark" })
+      .toEqual({
+        caretInEditor: true,
+        caretInMark: false,
+        collapsed: false,
+        editorFocused: true,
+        focusInMark: true,
+        fromCaret: true,
+        meetsMark: true,
+        ranges: 1,
+      });
+  } finally {
+    await caret.dispose();
   }
 });
 

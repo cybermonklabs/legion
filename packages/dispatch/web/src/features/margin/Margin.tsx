@@ -76,7 +76,7 @@ export function Margin({
   // Each new showing of a compose opens the rail; collapsing it while that compose is on
   // screen keeps it collapsed. In the issue page's frame, a new reader request opens Details,
   // while a stored compose's return preserves the following's explicit reader close.
-  const { grantComposeFocus, shownCompose } = useMargin();
+  const { focusRequest, grantComposeFocus, shownCompose } = useMargin();
   const handledCompose = useRef(shownCompose);
   useEffect(() => {
     if (shownCompose === handledCompose.current) return;
@@ -96,29 +96,32 @@ export function Margin({
   // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
   // stays as it was (R20). A press on the mark of the card already selected picks that card again
   // with no change of selection, so the press itself is read: a newer press than this margin has
-  // seen, which the margin has resolved to that selected card (`selection.focus`). A press seen
-  // when this margin mounted, a press on a mark with no card, and a press that selects another
-  // card are not read as such: the last opens Details through its change of selection, once.
+  // seen, which the margin has resolved to that selected card (`selection.focus`). Keep the last
+  // resolved sequence while its card is absent: the card's return must not replay that press.
+  // A press present when this margin mounted, a press on a mark with no card, and a press that
+  // selects another card are not read as such: the last opens Details through its change of
+  // selection, once. The provider's last request initializes the sequence even if its card is
+  // absent when the margin mounts, so a remount cannot replay that request either.
   // Every other page has no drawer, and nothing here runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
   const pressedCard = model.selection.focus?.itemId;
   const press = model.selection.focus?.seq;
-  const handledPress = useRef(press);
+  const handledPress = useRef(focusRequest?.seq);
   const landedCard = model.selection.landedCard;
   const handledLanding = useRef<string | undefined>(undefined);
   useEffect(() => {
     const picked =
       pickedCard !== handledCard.current && pickedCard !== undefined && pickedCard !== routeMarked;
-    const pickedAgain =
-      press !== handledPress.current && pressedCard !== undefined && pressedCard === pickedCard;
+    const freshPress = press !== undefined && press > (handledPress.current ?? 0);
+    const pickedAgain = freshPress && pressedCard !== undefined && pressedCard === pickedCard;
     const landed =
       landedCard !== handledLanding.current &&
       landedCard !== undefined &&
       addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
-    handledPress.current = press;
+    if (freshPress) handledPress.current = press;
     handledLanding.current = landedCard;
     if ((picked || pickedAgain || landed) && drawer !== undefined && !drawer.open)
       drawer.setOpen(true, picked || pickedAgain ? "reader" : "automatic");
