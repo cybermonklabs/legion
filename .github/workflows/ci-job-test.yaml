@@ -350,6 +350,8 @@ jobs:
         //scripts/approval-eval:lint
         //scripts/approval-eval:typecheck
         //scripts/e2e/lib:typecheck
+        //bazel/tools:go_workspace_proxy_test
+        //.github/actions/setup-bazel:runtime_inputs_test
         //.github/ci/jobs:tooling-checks_steps
 
     steps:

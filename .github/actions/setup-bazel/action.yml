@@ -23,7 +23,9 @@ description: >-
   builds and sandboxed test results have matching inputs; external tests always execute.
   It also exports versioned input identities: LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
-  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty and
+  compiler/linker support and system headers, OMP payloads, Python modules and libpq,
+  and Docker daemon settings;
+  LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty and
   bazel-test replaces them with the effective services of its caller. Connection
   addresses never identify a service, and these keys grant no cache eligibility.
 inputs:
@@ -45,6 +47,12 @@ inputs:
       for Bazel no-sandbox tests that invoke the host go command.
     required: false
     default: "false"
+  require-tools:
+    description: >-
+      Space-separated runner input names that must be available before tests run.
+      Unavailable optional inputs are recorded as absent when not required.
+    required: false
+    default: ""
   restore-cache:
     description: >-
       'false' to skip restoring the Actions caches (for jobs that only verify the installed
@@ -65,6 +73,7 @@ runs:
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+        REQUIRE_TOOLS: ${{ inputs.require-tools }}
         JOB: ${{ inputs.job }}
         RESTORE_CACHE: ${{ inputs.restore-cache }}
         RESTORE_DISK_CACHE: ${{ inputs.restore-disk-cache }}
@@ -139,7 +148,12 @@ runs:
           chmod +x "$bin/bazel-diff"
         fi
         echo "$bin" >> "$GITHUB_PATH"
-        python3 "$GITHUB_ACTION_PATH/runtime_inputs.py" runner >> "$GITHUB_ENV"
+        runner_args=(runner)
+        read -r -a required_tools <<< "$REQUIRE_TOOLS"
+        for tool in "${required_tools[@]}"; do
+          runner_args+=(--require "$tool")
+        done
+        python3 "$GITHUB_ACTION_PATH/runtime_inputs.py" "${runner_args[@]}" >> "$GITHUB_ENV"
         # The caches every Bazel command of this job reads: `common` applies an option to each
         # command that takes it (Bazel 8), so a query uses the repository cache and a test the disk
         # cache as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps

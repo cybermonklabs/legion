@@ -1,3 +1,18 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+harness_test(
+    name = "runtime_inputs_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/actions/setup-bazel",
+        "runtime_inputs_test",
+    ],
+    data = [
+        "runtime_inputs.py",
+        "runtime_inputs_test.py",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
