@@ -2533,13 +2533,14 @@ func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 			recorded := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
 			held := 0
 			for _, line := range recorded {
-				argv, reads, _ := strings.Cut(line, "\t")
-				if !strings.HasPrefix(argv, strings.Join(isolatedGit[1:], " ")) && slices.Contains([]string{"init", "config"}, gitSubcommand(strings.Fields(argv))) {
+				argv, record, _ := strings.Cut(line, "\t")
+				subcommand, reads, _ := strings.Cut(record, ";")
+				if !strings.HasPrefix(argv, strings.Join(isolatedGit[1:], " ")) && slices.Contains([]string{"init", "config"}, subcommand) {
 					continue
 				}
 				held++
 				want := windows
-				if slices.Contains(strings.Fields(argv), "repack") {
+				if subcommand == "repack" {
 					want = callerWins
 				}
 				// git takes a key's last line, which got keeps.
@@ -2572,26 +2573,8 @@ func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 	}
 }
 
-// gitSubcommand is the subcommand of the git arguments args: the first that is neither a `-c`
-// pair nor a --git-dir.
-func gitSubcommand(args []string) string {
-	pair := false
-	for _, arg := range args {
-		switch {
-		case pair:
-			pair = false
-		case arg == "-c":
-			pair = true
-		case strings.HasPrefix(arg, "--git-dir="):
-		default:
-			return arg
-		}
-	}
-	return ""
-}
-
 // recordPackWindows gives run a recording git through its tools, without changing PATH.
-// Each line records the arguments and the command's four pack settings with their scopes.
+// Each line records the arguments for display, the subcommand and the four pack settings with their scopes.
 // Fixture commands continue to run the real git.
 func recordPackWindows(t *testing.T, run *recordingRunner) string {
 	t.Helper()
@@ -2614,13 +2597,14 @@ func recordPackWindows(t *testing.T, run *recordingRunner) string {
 		"    elif [ -n \"$ahead\" ] && [ \"${arg#--git-dir=}\" != \"$arg\" ]; then\n" +
 		"      set -- \"$@\" \"$arg\"\n" +
 		"    else\n" +
+		"      if [ -n \"$ahead\" ]; then printf '%s\\n' \"$arg\"; fi\n" +
 		"      ahead=\n" +
 		"    fi\n" +
 		"  done\n" +
 		"  " + shellprefix.Literal(realGit) + " \"$@\" config --show-scope --get-regexp '^(" + strings.Join(keys, "|") + ")$'\n" +
 		"}\n" +
-		"reads=$(scoped \"$@\" | tr '\\t\\n' ' ;')\n" +
-		"printf '%s\\t%s\\n' \"$*\" \"$reads\" >> " + shellprefix.Literal(sink) + "\n" +
+		"record=$(scoped \"$@\" | tr '\\t\\n' ' ;')\n" +
+		"printf '%s\\t%s\\n' \"$*\" \"$record\" >> " + shellprefix.Literal(sink) + "\n" +
 		"exec " + shellprefix.Literal(realGit) + " \"$@\"\n"
 	if err := execfile.Write(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)

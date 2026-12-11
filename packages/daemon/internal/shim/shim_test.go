@@ -1989,7 +1989,7 @@ func TestAdoptWorkingCopyNamesTheStaleGitLockItFailedOn(t *testing.T) {
 			return "#!/bin/sh\nPATH=\"${PATH#*:}\" exec " + shellprefix.Literal(jj) + " \"$@\"\n"
 		}},
 		{"a git jj ran", func(_, lock string) string {
-			return "#!/bin/sh\necho \"fatal: Unable to create '" + lock + "': File exists.\" >&2\nexit 1\n"
+			return "#!/bin/sh\nprintf '%s\\n' " + shellprefix.Literal("fatal: Unable to create '"+lock+"': File exists.") + " >&2\nexit 1\n"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2072,7 +2072,7 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 	}
 	bin := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\n"+
-		"echo >&2\necho \"fatal: Unable to create '%s': File exists.\" >&2\nexit 1\n", 2*shimwire.MaxFrameBytes, lock)
+		"echo >&2\nprintf '%%s\\n' %s >&2\nexit 1\n", 2*shimwire.MaxFrameBytes, shellprefix.Literal("fatal: Unable to create '"+lock+"': File exists."))
 	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
