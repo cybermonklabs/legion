@@ -457,7 +457,7 @@ func TestTargetedReadsRejectNonUUIDIDsWithA400(t *testing.T) {
 }
 
 // An id written in RFC 4122's URN form is a whole uuid to Go's uuid.Parse, so requireUUIDPath
-// lets it through and the prefix layer leaves it as written (text.IsIDPrefix refuses the colons).
+// lets it through and the prefix layer leaves it as written (mentions.IsIDPrefix refuses the colons).
 // What the route must not do is send those characters to Postgres, which refuses them
 // ("invalid input syntax for type uuid", SQLSTATE 22P02) and makes the read answer 500. The same
 // defect was fixed for a document's reference key in this change by sending the canonical uuid;
