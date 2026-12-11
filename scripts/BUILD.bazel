@@ -140,8 +140,8 @@ filegroup(
     name = "apt_lock_replay_inputs",
     srcs = [
         "apt-install-locked.sh",
-        "apt-lock-lib.sh",
         "apt-lock.sh",
+        "apt-lock-lib.sh",
         "testdata/apt-lock/replay-command.sh",
         "testdata/apt-lock/replay-lib.sh",
         "testdata/apt-lock/replay-test.sh",
