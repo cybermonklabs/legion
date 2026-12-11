@@ -364,10 +364,9 @@ describe("free-element props", () => {
 
   test("local and imported data bindings shadow import-free React type names", () => {
     const result = census({
-      "data.ts": [
-        'export type ReactNode = "note" | "task";',
-        "export type FC = string;",
-      ].join("\n"),
+      "data.ts": ['export type ReactNode = "note" | "task";', "export type FC = string;"].join(
+        "\n"
+      ),
       "Card.tsx": [
         'import type { FC } from "./data";',
         'import type * as React from "./data";',

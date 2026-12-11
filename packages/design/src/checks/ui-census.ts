@@ -503,16 +503,20 @@ function freeTypeResolver(
       const parsed =
         config === undefined
           ? undefined
-          : ts.getParsedCommandLineOfConfigFile(config, {}, {
-              ...ts.sys,
-              // Only resolution options are needed; do not enumerate a compiler program.
-              readDirectory: () => [],
-              onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
-                throw new Error(
-                  `${config}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`
-                );
-              },
-            });
+          : ts.getParsedCommandLineOfConfigFile(
+              config,
+              {},
+              {
+                ...ts.sys,
+                // Only resolution options are needed; do not enumerate a compiler program.
+                readDirectory: () => [],
+                onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+                  throw new Error(
+                    `${config}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`
+                  );
+                },
+              }
+            );
       const options = { ...defaults, ...parsed?.options };
       setting = {
         options,
@@ -573,8 +577,13 @@ function freeTypeResolver(
         ? "./index"
         : `./${specifier.slice("@legion/design/".length)}`
       : specifier;
-    let resolved = ts.resolveModuleName(resolveName, resolveFrom, options, ts.sys, cache)
-      .resolvedModule;
+    let resolved = ts.resolveModuleName(
+      resolveName,
+      resolveFrom,
+      options,
+      ts.sys,
+      cache
+    ).resolvedModule;
     const packageName = specifier.startsWith("@")
       ? specifier.split("/").slice(0, 2).join("/")
       : specifier.split("/")[0];
@@ -583,8 +592,13 @@ function freeTypeResolver(
       // Self-name resolution reads a workspace's own exports even in an uninstalled checkout.
       const own = join(workspace, "index.ts");
       const setting = settingsAt(own);
-      resolved = ts.resolveModuleName(specifier, own, setting.options, ts.sys, setting.cache)
-        .resolvedModule;
+      resolved = ts.resolveModuleName(
+        specifier,
+        own,
+        setting.options,
+        ts.sys,
+        setting.cache
+      ).resolvedModule;
     }
     if (resolved) {
       const file = physical(resolved.resolvedFileName);
@@ -616,12 +630,20 @@ function freeTypeResolver(
     return scope;
   };
   type Found =
-    | { readonly kind: "declaration"; readonly scope: TypeScope; readonly declaration: TypeDeclaration }
+    | {
+        readonly kind: "declaration";
+        readonly scope: TypeScope;
+        readonly declaration: TypeDeclaration;
+      }
     | { readonly kind: "react"; readonly name: string }
     | { readonly kind: "module"; readonly file: string; readonly binding: TypeBinding }
     | { readonly kind: "opaque" };
   const opaque: Found = { kind: "opaque" };
-  const bindingAt = (scope: TypeScope, binding: TypeBinding, visiting: Set<string>): Found | undefined => {
+  const bindingAt = (
+    scope: TypeScope,
+    binding: TypeBinding,
+    visiting: Set<string>
+  ): Found | undefined => {
     if (binding.specifier === undefined) return local(scope, binding.name, visiting);
     if (binding.specifier === "react") return { kind: "react", name: binding.name };
     const file = moduleFile(scope.file, binding);
@@ -671,8 +693,7 @@ function freeTypeResolver(
     for (const member of rest) {
       if (found?.kind === "module")
         found =
-          exported(found.file, member, new Set()) ??
-          unread({ ...found.binding, name: member });
+          exported(found.file, member, new Set()) ?? unread({ ...found.binding, name: member });
       else if (found?.kind === "react")
         found = {
           kind: "react",
@@ -741,11 +762,7 @@ function freeTypeResolver(
       return freeDeclaration(found.scope, found.declaration, visiting);
     if (found?.kind === "react") return freeTypes.has(found.name);
     const head = parts[0];
-    if (
-      scope.declarations.has(head) ||
-      scope.opaque.has(head) ||
-      scope.imports.has(head)
-    )
+    if (scope.declarations.has(head) || scope.opaque.has(head) || scope.imports.has(head))
       return false;
     return freeTypes.has((head === "React" ? parts.slice(1) : parts).join("."));
   };
@@ -769,8 +786,7 @@ function freeTypeResolver(
     )
       return freeIn(type.type, scope, visiting);
     if (ts.isArrayTypeNode(type)) return freeIn(type.elementType, scope, visiting);
-    if (ts.isTupleTypeNode(type))
-      return freeAny(type.elements, scope, visiting);
+    if (ts.isTupleTypeNode(type)) return freeAny(type.elements, scope, visiting);
     if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type))
       return freeAny(type.types, scope, visiting);
     if (ts.isFunctionTypeNode(type) || ts.isConstructorTypeNode(type))
@@ -1112,8 +1128,7 @@ function inspectSource(
       componentName(node) &&
       (ts.isFunctionDeclaration(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node))
     ) {
-      for (const parameter of node.parameters)
-        if (parameter.type) props(parameter.type);
+      for (const parameter of node.parameters) if (parameter.type) props(parameter.type);
     }
     if (
       ts.isVariableDeclaration(node) &&
@@ -1343,7 +1358,9 @@ function allowedCssPart(part: string): boolean {
 export function runUiCensus(options: UiCensusOptions): UiCensusResult {
   const baseDir = physical(resolve(options.baseDir ?? process.cwd()));
   const designPath = resolve(options.designSourceDir ?? DESIGN_SOURCE);
-  const designSource = ts.sys.directoryExists(designPath) ? physical(designPath) : normalized(designPath);
+  const designSource = ts.sys.directoryExists(designPath)
+    ? physical(designPath)
+    : normalized(designPath);
   const designCss = physical(join(DESIGN_ROOT, "css"));
   const stylesheet = options.stylesheet ? resolve(baseDir, options.stylesheet) : undefined;
   let stylesheetSource: string | undefined;
@@ -1392,7 +1409,11 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
       what,
     });
   };
-  const propsIn = freeTypeResolver(designSource, (node, what) => record("free", node, what), counted);
+  const propsIn = freeTypeResolver(
+    designSource,
+    (node, what) => record("free", node, what),
+    counted
+  );
   const headers = new Map<string, ComponentRef>();
   const tooltips = new Map<string, ComponentRef>();
   const components: {
@@ -1430,25 +1451,19 @@ export function runUiCensus(options: UiCensusOptions): UiCensusResult {
       continue;
     }
     const source = ts.createSourceFile(physical(absolute), text, ts.ScriptTarget.Latest, true);
-    inspectSource(
-      source,
-      colors,
-      record,
-      propsIn(source),
-      (component, node, header, tooltip) => {
-        const key = `${file}:${component}`;
-        const ref = { component, file };
-        if (header) headers.set(key, ref);
-        if (tooltip) tooltips.set(key, ref);
-        components.push({
-          absolute: normalized(absolute),
-          file,
-          component,
-          line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-          header,
-        });
-      }
-    );
+    inspectSource(source, colors, record, propsIn(source), (component, node, header, tooltip) => {
+      const key = `${file}:${component}`;
+      const ref = { component, file };
+      if (header) headers.set(key, ref);
+      if (tooltip) tooltips.set(key, ref);
+      components.push({
+        absolute: normalized(absolute),
+        file,
+        component,
+        line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+        header,
+      });
+    });
   }
   for (const entry of options.headerCards ?? []) {
     const path = normalized(entry.file);
