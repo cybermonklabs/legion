@@ -36,7 +36,6 @@ packages/daemon/**/*_test.go
 # The files `bun run contracts` writes and its stamp, which .gitignore ignores: each image writes
 # its own in the stage that runs that command (docs/contracts.md), and a host's copy, which Docker
 # would otherwise send, could stand in for that stage's or make its freshness check pass.
-packages/contracts/generated/
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 tools/**/*_test.go
