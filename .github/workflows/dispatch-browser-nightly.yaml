@@ -230,7 +230,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget
     timeout-minutes: 63
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:7c4d03e468d209edf2ccbb0f685808b8e13ca1683581aa73f69f8fb359d44ad6
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
       options: --user 1001 --ipc=host --init
     env:
       GOPROXY: https://proxy.golang.org|direct
