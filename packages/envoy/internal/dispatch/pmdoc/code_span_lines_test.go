@@ -159,9 +159,9 @@ func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 // A paragraph's line that a hard break opens with HTML Go's reader refuses as a block is written
 // four spaces in once it ends (indentHTMLLine), which moves every offset recorded on that line
 // (shiftOffsets), the line endings of a code span's text among them (codeBreaks). A lone CR in
-// code opens no line to Go's reader, so its line runs on to the paragraph's end, and the browser
-// editor's reader opens a heading after it: Go writes that CR as a space, where it is written
-// after the four spaces, and reads the paragraph back as the tree it wrote.
+// code is written as a line feed (literalLineFeeds), and the line after it opens a heading, which
+// would change the paragraph: Go writes that line ending as a space, after the four spaces the
+// HTML's line takes, and reads the paragraph back as the tree it wrote.
 func TestCodeSpanLineEndingOnAnIndentedHTMLLineIsWrittenWhereItStands(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{

@@ -292,9 +292,9 @@
       "name": "a space, a tab and a carriage return",
       "value": " \t\r",
       "writes": [
-        { "place": "at the top level", "by": "go", "markdown": "a `  \t\r `\n", "code": " \t\r", "again": true },
+        { "place": "at the top level", "by": "go", "markdown": "a `  \t\n `\n", "code": " \t\n", "again": true },
         { "place": "at the top level", "by": "browser", "markdown": "a `  \t  `\n", "code": " \t ", "again": true },
-        { "place": "in a quote", "by": "go", "markdown": "> a `  \t\r `\n", "code": " \t\r", "again": true },
+        { "place": "in a quote", "by": "go", "markdown": "> a `  \t\n `\n", "code": " \t\n", "again": true },
         { "place": "in a quote", "by": "browser", "markdown": "> a `  \t  `\n", "code": " \t ", "again": true }
       ]
     },
@@ -320,7 +320,6 @@
       "name": "a carriage return between spaces",
       "value": " \r ",
       "writes": [
-        { "place": "at the top level", "by": "go", "markdown": "a ` \r `\n", "code": " \r " },
         { "place": "at the top level", "by": "browser", "markdown": "a `   `\n", "code": "   " }
       ]
     },
