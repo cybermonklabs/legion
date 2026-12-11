@@ -28,9 +28,10 @@ import {
  * fetches it differs. A read is named by the path and query its single read is
  * sent at (`meta.referenceRead`, which each query builder writes), and is answered with that
  * single read's body, or rejected with the `ApiError` its refusal is. A query of such a page
- * that is read again - an event's refresh, a window focus after it failed, the whole-cache
- * refresh after a gap in the live feed, a retry - is read through the page's reads again, so it
- * goes in a read of several too, never alone.
+ * that is read again - an event's refresh, a window focus after it failed, a window focus once a
+ * record no event announces is stale (`readTogetherOptions`), the whole-cache refresh after a gap
+ * in the live feed, a retry - is read through the page's reads again, so it goes in a read of
+ * several too, never alone.
  *
  * Requests. A flush packs what is waiting into requests that each keep both bounds the names read
  * keeps (`referenceTargetBatches` in `api/queries.ts`): at most `REFERENCE_TARGETS_MAX` reads and
@@ -189,15 +190,6 @@ export class ReadsTogether {
     this.#readSeveral = readSeveral;
   }
 
-  /** The answer of the single read at `path`, sent in a read of several with the other reads
-   *  waiting: the member's body, or the `ApiError` of its refusal. `enables` says a reader may
-   *  hold the page's reads until it answers (a question map, a block's graph read), so it leads
-   *  the next request and goes whatever holds. `refresh` says the read fetches a query that
-   *  already holds data - an event's refresh, the refresh after a gap in the feed - which no
-   *  reader waits on to draw: it goes whatever holds, though never before the page has let its
-   *  first wave go, and flushes in a microtask at the end of the synchronous turn that asked it,
-   *  so the refreshes one event batch makes (`refreshQueries`) share one request, sent in that
-   *  same task. */
   read(path: string, enables = false, refresh = false): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
     const pending = this.#pending.get(path);
@@ -297,9 +289,6 @@ export class ReadsTogether {
     ];
     const batches = packBatches(ordered, (read) => read.length);
     batches.forEach((batch, index) => {
-      // The last request waits while a reader holds, unless a reader waits on a read it
-      // carries: it is looked at again as each hold is released. A refresh in it goes now, in a
-      // request of the refreshes alone, and the rest goes on waiting.
       if (held && index === batches.length - 1 && !batch.some((read) => read.enables)) {
         const refreshes = batch.filter((read) => read.refresh);
         if (refreshes.length > 0) this.#send(refreshes);

@@ -535,7 +535,7 @@ Step (6) records the editor before the three writes start, taking one drawing at
 Each edit keeps its own 5-second deadline from the test process's write answer, but its hold is timed by the page's `Date.now()` rather than the delayed answer to a driver reading.
 A drawing counts only if it meets the same changed-title and base-drawing tests and every required read was sent between the write and that drawing.
 The ledger records `held_ms`, `timed_by` and the driver's own first hold time, `read_ms`, plus both clocks at recorder installation, the bounds on the page-minus-process difference, and the normalized drawing history under `s6.drawings`.
-Steps (4) and (6) compare raw `Date.now()` values on the assumption that Chromium and the test process share the same host wall clock; the recorded offset range is diagnostic only, with no offset correction.
+Steps (4) and (6) compare raw `Date.now()` values, and step (6) compares each drawing's page time with each read's browser request start time (`browser_sent_at`, else the driver's send time where Playwright gives none), on the assumption that Chromium and the test process share the same host wall clock; the recorded offset range is diagnostic only, with no offset correction.
 Each recorder stops in its step's `finally`, including on failure; the other steps keep their reading times.
 Step (8) also opens a Conversation-only issue with no document links and no open asks.
 Its failed comment, ask and message references must recover through their own single reads on focus, with no gathered observer that can fill the same cache keys.
