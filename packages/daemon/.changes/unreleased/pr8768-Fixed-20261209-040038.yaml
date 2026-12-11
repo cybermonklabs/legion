@@ -24,12 +24,11 @@ body: |-
   If the run's row is gone or another run holds its lease after the publish, `settleTold` returns `ErrOutboxLeaseLost` without settling.
   The current leased run reads the telling marker and settles the decisions.
 
-  A 401 `BROKER_TOKEN_NOT_ACTIVE` retries only when the daemon's listener credential uses the broker token transport that dropped the refused token.
-  The next permitted attempt uses a freshly traded token.
+  A 401 `BROKER_TOKEN_NOT_ACTIVE` retries only when the daemon's listener credential uses the broker token transport and the refused presentation was invalidated or already superseded; the next request uses the current token and trades only when it must.
   A fixed bearer, an absent credential, a generic 401 and a 403 still end the row.
 
   The cipher client's Retry-After parser moved to `internal/httpwait`.
   The notify publisher shares it, with saturating body-only wait conversion.
 time: 2026-12-09T04:00:38Z
 custom:
-  Issue: outbox-honors-retry-after
+  Issue: pr8768

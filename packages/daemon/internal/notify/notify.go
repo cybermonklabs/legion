@@ -184,8 +184,8 @@ func (e ErrStreamRefused) Error() string {
 type ErrRefused struct {
 	Status int
 	Code   string
-	// TokenInvalidated reports the broker transport's invalidated or already superseded
-	// presentation; the next request uses the current token and trades only when it must.
+	// TokenInvalidated reports that the broker token presentation was
+	// invalidated or already superseded; the next request uses the current token and trades only when it must.
 	TokenInvalidated bool
 }
 

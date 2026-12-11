@@ -9,4 +9,4 @@ body: |-
     bucket and the claim lands. Any other `409` still stops the session.
 time: 2026-11-21T00:27:02Z
 custom:
-    Issue: claim-boot-retries-stream-refusal
+    Issue: pr8768

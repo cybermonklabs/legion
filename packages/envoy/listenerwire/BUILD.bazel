@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "listenerwire",
@@ -15,6 +16,7 @@ go_library(
 go_test(
     name = "listenerwire_test",
     srcs = [
+        "clients_test.go",
         "deps_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
@@ -23,6 +25,7 @@ go_test(
         "outage_test.go",
     ],
     data = [
+        ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
     ],
     embed = [":listenerwire"],
@@ -32,6 +35,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
     ],
 )
@@ -43,4 +47,20 @@ filegroup(
     name = "reads_contracts",
     srcs = ["envelope_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The six client packages clients_test.go inspects with host `go list -deps -export`
+# (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
+# built, so a run of listenerwire_test compiles none of them.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/notify",
+        "//packages/envoy/internal/cipher/wake",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/testnats/cmd/refillrig",
+        "//packages/envoy/loadtest/listenerclient",
+    ],
 )

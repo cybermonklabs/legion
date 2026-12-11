@@ -16,4 +16,4 @@ body: |-
     uses the growing retry backoff and ends with the claim.
 time: 2026-11-21T00:27:02Z
 custom:
-    Issue: claim-boot-retries-stream-refusal
+    Issue: pr8768

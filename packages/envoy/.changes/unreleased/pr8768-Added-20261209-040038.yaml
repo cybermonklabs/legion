@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `cipherclient.TokenInvalidated` reports whether a response came through a `NewTokenTransport` whose exact token presentation, refused with a complete 401 `BROKER_TOKEN_NOT_ACTIVE`, was invalidated or already superseded; the next request uses the current token and trades only when it must. The transport records it on the response's request context under a private key, never in a header or body, and only on that refusal. A transport made another way never reports it. The transport's INFO line for that refusal now says that the next request uses the current token and trades only when it must, where it said that the next request trades again.
+time: 2026-12-09T04:00:38Z
+custom:
+  Issue: pr8768

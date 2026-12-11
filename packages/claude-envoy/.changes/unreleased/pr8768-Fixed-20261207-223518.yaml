@@ -15,8 +15,9 @@ body: |-
     delayed, and the notice is published again at the first reminder at or after the floor. A
     `Retry-After` whose wait is too long for a finite number of milliseconds keeps the largest
     finite not-before time, so a relaunched pane's restored phase-stall file still holds the wait
-    and its architect is not told early. A 401 `BROKER_TOKEN_NOT_ACTIVE` whose token the session's
-    refreshable credential dropped is pending the same way.
+    and its architect is not told early. A 401 `BROKER_TOKEN_NOT_ACTIVE` stays pending when the
+    session's refreshable broker credential reports that the presentation was
+    invalidated or already superseded; the next request uses the current token and trades only when it must.
 time: 2026-12-07T22:35:18Z
 custom:
-    Issue: phase-reminder-final-refusal
+    Issue: pr8768

@@ -88,8 +88,9 @@ func NewDPoPTransport(key *ecdsa.PrivateKey, base http.RoundTripper) http.RoundT
 // NewTokenTransport forwards to internal/cipherclient.NewTokenTransport: a RoundTripper that
 // presents client's token as `Authorization: DPoP <token>` beside a proof of its key on each
 // request it sends through base, sending nothing when the trade fails, and has client drop a
-// token the server answers 401 BROKER_TOKEN_NOT_ACTIVE for (Client.Drop), so the next request
-// trades again.
+// token the server answers 401 BROKER_TOKEN_NOT_ACTIVE for (Client.Drop): the presentation is
+// invalidated or already superseded; the next request uses the current token and trades only
+// when it must.
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
 	return internal.NewTokenTransport(client, base)
 }

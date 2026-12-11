@@ -11,4 +11,4 @@ body: |-
   undecided and retry under their own rules.
 time: 2026-12-07T22:35:18Z
 custom:
-  Issue: publish-tool-stream-refusal
+  Issue: pr8768

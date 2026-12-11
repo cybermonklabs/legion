@@ -6,8 +6,9 @@ body: |-
   with a 4xx, the 409 of a stream that refuses the message among them. Every 429 is sent again
   after the wait it names (the later of a `sender_rate_limited` body's seconds and its HTTP
   `Retry-After`; other 429s wait their existing backoff or the header's floor, whichever is longer), without a refusal-count limit;
-  a 401 `BROKER_TOKEN_NOT_ACTIVE` is sent again only when the session's refreshable credential
-  dropped the refused token. A resend that tells the owner records the owner as told.
+  a 401 `BROKER_TOKEN_NOT_ACTIVE` is sent again only when the session's refreshable broker
+  credential reports that the presentation was invalidated or already superseded; the next request uses the current token and trades only when it must.
+  A resend that tells the owner records the owner as told.
   The overdue notice's re-sends stop once its call has returned or its turn has ended, or
   once the ladder has stopped short, whose own notice supersedes it; the stop's notice is still
   sent again after its call ends. No attempt starts more than 4 minutes after the first, judged
@@ -16,4 +17,4 @@ body: |-
   Before, a failure no rule decides was logged and dropped.
 time: 2026-11-17T20:40:37Z
 custom:
-  Issue: stall-notice-sent-again
+  Issue: pr8768

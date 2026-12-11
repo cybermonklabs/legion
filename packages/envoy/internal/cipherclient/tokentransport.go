@@ -57,8 +57,9 @@ type tokenTransport struct {
 //
 // A trade that fails sends nothing: the request answers Token's error, so no request goes out
 // without a token. A 401 whose JSON code is BROKER_TOKEN_NOT_ACTIVE, which the server answers a
-// token the broker ended before it lapsed, has client drop the token it was presented (Drop), so
-// the next request trades again rather than present a token the server no longer takes until its
+// token the broker ended before it lapsed, has client drop the token it was presented (Drop): the
+// presentation is invalidated or already superseded; the next request uses the current token and
+// trades only when it must, rather than present a token the server no longer takes until its
 // renewal comes due. Every answer is handed on as it came, its body whole.
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
 	if base == nil {
@@ -84,7 +85,7 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := t.signed.RoundTrip(presented)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && refusedAsNotActive(resp) {
 		t.client.Drop(token)
-		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
+		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request uses the current token and trades only when it must",
 			"url", presented.URL.Redacted(), "code", oauthwire.TokenNotActiveCode)
 		answered := resp.Request
 		if answered == nil {
