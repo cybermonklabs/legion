@@ -927,7 +927,9 @@ describe("step-models-check.sh", () => {
 
   test("a keyed agent's step of each role is held to the model the settings give that role", () => {
     const run = check({ [K]: [K1, K2] }, agentsFile("keyed"), { log: keyedLog });
-    expect(run.stdout).toContain(`PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`);
+    expect(run.stdout).toContain(
+      `PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`
+    );
     expect(run.stdout).toContain(
       `PASS: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: ${sonnet}=2`
     );
@@ -944,7 +946,9 @@ describe("step-models-check.sh", () => {
 
   test("a keyed agent's step of a role its agents file gives no model is UNKNOWN", () => {
     const run = check({ [K]: [K1, K2] }, agentsFile("keyed-own-role"), { log: keyedLog });
-    expect(run.stdout).toContain(`PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`);
+    expect(run.stdout).toContain(
+      `PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`
+    );
     expect(run.stdout).toContain(
       `UNKNOWN: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: the agents file gives ${keyed} no model of the role tester`
     );
@@ -956,12 +960,17 @@ describe("step-models-check.sh", () => {
 
   test("a step of the second agent of a role of 31 or 32 bytes is held to that role's model", () => {
     for (const long of longRoles) {
-      const run = check({ [N]: [long.N1] }, agentsFile(`numbered-long-${long.bytes}`), { log: long.log });
+      const run = check({ [N]: [long.N1] }, agentsFile(`numbered-long-${long.bytes}`), {
+        log: long.log,
+      });
       expect(run.stdout, `${long.bytes} bytes`).toContain(
         `PASS: c-real: harness omp: ${N} default 2 step attempt 1: ${omp}=3`
       );
       expect(run.stdout, `${long.bytes} bytes`).not.toContain("FAIL");
-      expect(run.verdicts, `${long.bytes} bytes`).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
+      expect(run.verdicts, `${long.bytes} bytes`).toEqual([
+        "c-real: PASS",
+        "live-at-both-reads: UNKNOWN",
+      ]);
       expect(run.code, `${long.bytes} bytes`).toBe(0);
     }
   });
