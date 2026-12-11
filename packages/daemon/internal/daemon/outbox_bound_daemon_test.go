@@ -24,9 +24,25 @@ import (
 
 // sweepTrace counts the beginnings of the outbox's sweep reads. A subsequent read cannot
 // begin until the previous sweep has finished waking every lane it found.
-type boundDaemonSweepTrace struct{ reads atomic.Int64 }
+type boundDaemonSweepTrace struct {
+	reads      atomic.Int64
+	pause      atomic.Bool
+	blocked    chan struct{}
+	release    chan struct{}
+	resumeOnce sync.Once
+}
 
 func (s *boundDaemonSweepTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "select distinct issue, kind from outbox") && s.pause.Load() {
+		select {
+		case s.blocked <- struct{}{}:
+		default:
+		}
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+		}
+	}
 	if strings.Contains(data.SQL, "select distinct issue, kind from outbox") {
 		s.reads.Add(1)
 	}
@@ -35,21 +51,24 @@ func (s *boundDaemonSweepTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (*boundDaemonSweepTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (s *boundDaemonSweepTrace) resume() { s.resumeOnce.Do(func() { close(s.release) }) }
+
 type boundDaemonGate struct {
-	mu                       sync.Mutex
-	serial                   map[string]chan struct{}
-	started                  chan string
-	bulk                     bool
-	bulkRelease              chan struct{}
-	bulkOnce                 sync.Once
-	active, maximum          int
-	laneMaximum, laneSamples atomic.Int64
-	order                    map[string][]int64
+	mu                                    sync.Mutex
+	serial                                map[string]chan struct{}
+	started                               chan string
+	bulk                                  bool
+	bulkRelease                           chan struct{}
+	bulkOnce                              sync.Once
+	active, maximum                       int
+	laneCurrent, laneMaximum, laneSamples atomic.Int64
+	order                                 map[string][]int64
 }
 
 func (g *boundDaemonGate) openBulk() { g.bulkOnce.Do(func() { close(g.bulkRelease) }) }
 
 func (g *boundDaemonGate) laneCount(n int) {
+	g.laneCurrent.Store(int64(n))
 	g.laneSamples.Add(1)
 	for {
 		maximum := g.laneMaximum.Load()
@@ -94,6 +113,8 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	const secondPlan = "22222222-2222-4222-8222-222222222222"
 	var retryIssue string
 	var refused atomic.Bool
+	trace := &boundDaemonSweepTrace{blocked: make(chan struct{}, 1), release: make(chan struct{})}
+	defer trace.resume()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 			if servedBootCall(t, w, r, project) {
@@ -118,6 +139,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			}
 			if ok && r.Method == http.MethodPost && suffix == "messages" {
 				if issue == retryIssue && refused.CompareAndSwap(false, true) {
+					trace.pause.Store(true)
 					http.Error(w, "temporary refusal", http.StatusServiceUnavailable)
 					return
 				}
@@ -162,7 +184,6 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	rt := fake.NewRuntime()
 	rt.InPod = true
 	g := &boundDaemonGate{serial: map[string]chan struct{}{}, started: make(chan string, 100), bulkRelease: make(chan struct{}), order: map[string][]int64{}}
-	trace := &boundDaemonSweepTrace{}
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerTicks = make(chan time.Time)
@@ -272,6 +293,15 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		err := pool.QueryRow(ctx, "select attempts, next_at from outbox where issue = $1 and kind = $2", retryIssue, string(record.OutboxKindDispatchMessage)).Scan(&attempts, &retryAt)
 		return err == nil && attempts == 7 && time.Until(retryAt) > 0
 	})
+	select {
+	case <-trace.blocked:
+	case <-ctx.Done():
+		t.Fatal("the next outbox sweep did not reach the gate")
+	}
+	testwait.Eventually(t, "retrying lane released its permit before the next sweep", func() bool {
+		return g.laneCurrent.Load() == 0
+	})
+	trace.resume()
 	other := cfg.Project + "-90002"
 	insert(other, 0)
 	testwait.Eventually(t, "another issue posted before the retry", func() bool {
