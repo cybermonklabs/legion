@@ -39,7 +39,7 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 	joinWaits(t, pool, root.Key, root.Generation, "d")
 	apply := applyFactsRaw(t, pool, engine)
 	for _, task := range []string{"y", "d"} {
-		spent(t, "the stop of task "+task, apply("stop-"+task, ownersStop(t, issueOf(t, pool, engine, root.Key), task)))
+		joinFactSpent(t, "the stop of task "+task, apply("stop-"+task, ownersStop(t, issueOf(t, pool, engine, root.Key), task)))
 	}
 	return pool, engine, root, apply
 }
@@ -79,7 +79,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		}
 		assertWaits(t, tasks, "m", stepPlace(1), record.StepWaitNone)
 
-		spent(t, "the end of d's join after its stop", apply("task-joined:stopped", lateEnd(root)))
+		joinFactSpent(t, "the end of d's join after its stop", apply("task-joined:stopped", lateEnd(root)))
 
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
 			t.Fatalf("the tester's starts of %s after the end of d's join of a stopped task = %+v, want none", root.Key, starts)
@@ -93,7 +93,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
 			keyed(t, "e", "", []string{"tester"}, "c"))))
-		spent(t, "the end of the join of d, which version 2 replaced", apply("task-joined:replaced", lateEnd(root)))
+		joinFactSpent(t, "the end of the join of d, which version 2 replaced", apply("task-joined:replaced", lateEnd(root)))
 
 		if _, held := tasksOf(t, pool, engine, root.Key)["d"]; held {
 			t.Fatalf("the plan of %s after version 2 holds task d, want it replaced", root.Key)

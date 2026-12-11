@@ -62,7 +62,7 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 		}
 		return nil
 	})
-	spent(t, "the end of the join of task "+task, applyFactsRaw(t, pool, engine)(id, joined))
+	joinFactSpent(t, "the end of the join of task "+task, applyFactsRaw(t, pool, engine)(id, joined))
 }
 
 // joinsEnd applies the end of the join of each task of key whose step waits for its join (joinEnds),
@@ -306,11 +306,11 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	}
 
 	apply := applyFactsRaw(t, pool, engine)
-	spent(t, "the end of d's join at generation 1", apply("task-joined:1",
+	joinFactSpent(t, "the end of d's join at generation 1", apply("task-joined:1",
 		intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: branch, Needs: []string{"c"}, Attempt: attempt}))
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitJoin)
 
-	spent(t, "the end of d's join at generation 2", apply("task-joined:2",
+	joinFactSpent(t, "the end of d's join at generation 2", apply("task-joined:2",
 		intake.TaskJoined{Issue: root.Key, Generation: root.Generation + 1, Task: "d", Branch: branch, Needs: []string{"c"}, Attempt: attempt}))
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitNone)
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {

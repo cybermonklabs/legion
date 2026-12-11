@@ -565,9 +565,7 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	case "implementer":
 		r.stepOn(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: r.world.head}, next)
 	case "tester":
-		report := testCompletion
-		report.Commit = r.world.head
-		r.stepOn(claim.RoleTester, "test", report, next)
+		r.stepOn(claim.RoleTester, "test", testCompletion(r.world.head), next)
 	case "reviewer":
 		r.reviewOf(r.key, r.number, r.world.head, next)
 	case "acceptance:owner":

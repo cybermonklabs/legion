@@ -49,7 +49,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 		t.Fatalf("d's first start queued join attempt %d, want 1", got)
 	}
 
-	spent(t, "the owner's stop of d", apply("stop-d", ownersStop(t, issueOf(t, pool, engine, root.Key), "d")))
+	joinFactSpent(t, "the owner's stop of d", apply("stop-d", ownersStop(t, issueOf(t, pool, engine, root.Key), "d")))
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), roleBlock("d", "implementer", " Again.", "a", "c"))))
 
@@ -60,7 +60,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 		t.Fatalf("the task_branch rows of %s = %v, want d's attempt 1 and attempt 2, both at generation 1", root.Key, rows)
 	}
 
-	spent(t, "the late end of d's attempt 1", apply("task-joined:1", joinedAt(1)))
+	joinFactSpent(t, "the late end of d's attempt 1", apply("task-joined:1", joinedAt(1)))
 
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitJoin)
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
@@ -68,7 +68,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 	}
 	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 
-	spent(t, "the end of d's attempt 2", apply("task-joined:2", joinedAt(2)))
+	joinFactSpent(t, "the end of d's attempt 2", apply("task-joined:2", joinedAt(2)))
 
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitNone)
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {

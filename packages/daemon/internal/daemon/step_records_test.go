@@ -513,7 +513,7 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 	r.t.Helper()
 	stepKey := r.migrationEnding(phaseStepKeyMigration)
-	commits, runs := r.wayBackEnding("_step_commits.up.sql"), r.wayBackEnding("_step_runs.up.sql")
+	commits, runs := wayBackOf(r.t, "_step_commits.up.sql"), wayBackOf(r.t, "_step_runs.up.sql")
 	columns := r.storeRows(stepRecordsStartColumns)
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
 		before := starts
