@@ -851,6 +851,102 @@ for installed in false true; do
     "$(is "$(contains "$err" 'unexpected curl\|unexpected compiler tool')" false)"
 done
 
+# Fetch a tiny npm tarball from disk, with the standalone tools already installed, so
+# patched-compile refusals exercise the real fetch, extraction and checksum checks.
+patched_compile_installer_fixture() {
+  local root tarball digest artifact quint_install evaluator_install command_name
+  root=$(quint_installer_fixture "$1")
+  for artifact in quint-0.35.0-compact-export.patch patched-files.sha256 quint-0.35.0-package-lock.json; do
+    ln -s "$script_dir/../../$model_tools/$artifact" "$root/$model_tools/$artifact"
+  done
+  ln -sf "$(command -v curl)" "$root/bin/curl"
+  mkdir -p "$root/npm-payload/package" "$root/npm/@informalsystems/quint/-"
+  printf '%s\n' '{"name":"@informalsystems/quint","version":"0.35.0"}' > "$root/npm-payload/package/package.json"
+  tarball="$root/npm/@informalsystems/quint/-/quint-0.35.0.tgz"
+  tar -czf "$tarball" -C "$root/npm-payload" package
+  digest=$(sha256sum -- "$tarball" | cut -d ' ' -f 1)
+  cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: quint-npm
+    version: 0.35.0
+    digest: $digest
+    digest_of: the fixture npm package tarball, whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: npm
+    max_time: 60
+    npm_package: "@informalsystems/quint"
+    npm_member: ""
+YAML
+  quint_install="$root/tools/quint-0.35.0"
+  evaluator_install="$root/tools/quint-home/rust-evaluator-v0.8.0"
+  mkdir -p "$quint_install" "$evaluator_install"
+  touch "$quint_install/quint" "$evaluator_install/quint_evaluator"
+  chmod +x "$quint_install/quint" "$evaluator_install/quint_evaluator"
+  printf '%s\n' "$TOOL" > "$quint_install/.ci-tools-quint"
+  printf '%s\n' "$MISE" > "$quint_install/.ci-tools-quint-aarch64"
+  printf '%s\n' "$JJ" > "$evaluator_install/.ci-tools-quint-evaluator"
+  printf '%s\n' "$BUN" > "$evaluator_install/.ci-tools-quint-evaluator-aarch64"
+  for command_name in node npm; do
+    printf '%s\n' '#!/bin/sh' 'echo "$0" >> "$(dirname "$0")/../compiler-tools"' \
+      'echo "unexpected compiler tool" >&2' 'exit 99' > "$root/bin/$command_name"
+    chmod +x "$root/bin/$command_name"
+  done
+  : > "$root/git-args"
+  printf '%s\n' "$root"
+}
+
+run_patched_compile_installer() {
+  status=0
+  out=$(PATH="$1/bin:$PATH" CI_TOOLS_NPM_BASE="file://$1/npm" \
+    CI_TOOLS_GITHUB_BASE="file://$1/no-source" CI_TOOLS_GHCR_BASE="file://$1/no-source" \
+    CI_TOOLS_URL_BASE="file://$1/no-source" \
+    "$BASH" "$1/$model_tools/install.sh" --patched-compile "$1/tools" 2>"$1/stderr") || status=$?
+  err=$(<"$1/stderr")
+}
+
+echo "case: the patched compiler installer refuses a failed git apply"
+root=$(patched_compile_installer_fixture installer-git-apply-fails)
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" >> "$(dirname "$0")/../git-args"' \
+  'if [ "${1-}" = apply ]; then exit 1; fi' 'echo "unexpected git" >&2' 'exit 99' > "$root/bin/git"
+chmod +x "$root/bin/git"
+run_patched_compile_installer "$root"
+# The installer's errexit propagates the git subshell's exit 1 before npm ci can run.
+check "exits 1 when git apply fails" "$(is "$status" 1)"
+check "stdout stays empty after git apply fails" "$(is "$out" '')"
+check "git apply receives the extracted package's patch command" \
+  "$(is "$(<"$root/git-args")" "$(printf '%s\n' apply -p1 -- "$root/$model_tools/quint-0.35.0-compact-export.patch")")"
+check "neither npm nor node ran after git apply fails" \
+  "$(is "$([[ -e $root/compiler-tools ]] && echo yes || echo no)" no)"
+check "publishes no patched compiler after git apply fails" \
+  "$(is "$([[ -e $root/tools/quint-npm-0.35.0 ]] && echo yes || echo no)" no)"
+check "removes the stage after git apply fails" \
+  "$(is "$(compgen -G "$root/tools/.quint-npm.*" >/dev/null && echo yes || echo no)" no)"
+
+echo "case: the patched compiler installer refuses a successful git apply that changes nothing"
+root=$(patched_compile_installer_fixture installer-git-apply-noop)
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" >> "$(dirname "$0")/../git-args"' \
+  'if [ "${1-}" = apply ]; then exit 0; fi' 'echo "unexpected git" >&2' 'exit 99' > "$root/bin/git"
+chmod +x "$root/bin/git"
+printf '%s\n' '#!/bin/sh' 'if [ "${1-}" = ci ]; then exit 0; fi' \
+  'echo "unexpected compiler tool" >&2' 'exit 99' > "$root/bin/npm"
+chmod +x "$root/bin/npm"
+run_patched_compile_installer "$root"
+check "exits 1 when git apply changes nothing" "$(is "$status" 1)"
+check "stdout stays empty after git apply changes nothing" "$(is "$out" '')"
+check "the no-op git apply receives the extracted package's patch command" \
+  "$(is "$(<"$root/git-args")" "$(printf '%s\n' apply -p1 -- "$root/$model_tools/quint-0.35.0-compact-export.patch")")"
+check "names the patched-files.sha256 refusal on stderr" \
+  "$(is "$([[ $err == *"install-model-tools: quint-npm 0.35.0, patched: a patched file's SHA-256 is not the one $root/$model_tools/patched-files.sha256 gives"* ]] && echo yes || echo no)" yes)"
+check "sha256sum reports the unchanged package.json as FAILED" "$(contains "$err" '^package\.json: FAILED$')"
+check "publishes no patched compiler after git apply changes nothing" \
+  "$(is "$([[ -e $root/tools/quint-npm-0.35.0 ]] && echo yes || echo no)" no)"
+check "removes the stage after git apply changes nothing" \
+  "$(is "$(compgen -G "$root/tools/.quint-npm.*" >/dev/null && echo yes || echo no)" no)"
+
 
 echo "case: the model tools installer refuses a mismatched Quint release pairing"
 root=$(quint_installer_fixture installer-pairing-mismatch 0.35.0 999.0.0)

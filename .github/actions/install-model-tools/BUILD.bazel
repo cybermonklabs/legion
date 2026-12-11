@@ -2,7 +2,9 @@
 exports_files(
     [
         "install.sh",
+        "patched-files.sha256",
         "quint-0.35.0-compact-export.patch",
+        "quint-0.35.0-package-lock.json",
     ],
     visibility = ["//.github/scripts:__pkg__"],
 )
