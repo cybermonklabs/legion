@@ -86,6 +86,7 @@ go_test(
         "handover_repository_test.go",
         "hash_gate_test.go",
         "held_children_statements_test.go",
+        "held_close_source_test.go",
         "held_parent_child_release_test.go",
         "held_parent_release_test.go",
         "held_plan_stalled_test.go",
