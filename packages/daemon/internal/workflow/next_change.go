@@ -840,6 +840,26 @@ func withCarried(reason string, carried []record.Defect) string {
 	return withNamed(reason, "This return carries these defects of the change, which your work takes:", carried)
 }
 
+// readyStartReason is the disclosure of a task's start at its first step (startReady), read only
+// once at least one task is ready. The gate's opening keeps the next change's first-start
+// disclosure (carriedByChange). Every other ready start names only open defects reported in this
+// generation that it already carries (carryReturn), so a restart that waited for unfinished needs
+// tells the fixing worker what its merge will resolve. Later steps read none of these reasons.
+func (e *Engine) readyStartReason(ctx context.Context, tx pgx.Tx, trigger TriggerKind, issue record.Issue) (string, error) {
+	if trigger == TriggerGateOpened {
+		carried, err := e.carriedByChange(ctx, tx, trigger, issue)
+		return withChangeReasons("", carried), err
+	}
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	carried := slices.DeleteFunc(open, func(defect record.Defect) bool {
+		return !record.CarriedNow(defect, issue) || defect.Generation != issue.Generation || defect.Kind != record.DefectKindDefect
+	})
+	return withCarried("", carried), nil
+}
+
 // carriedByChange is each open reason the next change of issue carries (Defect.CarriedBy is the
 // change's generation), of every kind, where trigger is the gate's opening of that change: its first
 // start task names them (withChangeReasons). Every other move names none, so it reads nothing.
