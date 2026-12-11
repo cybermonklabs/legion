@@ -115,7 +115,7 @@ test("the owner-walk world answers genuine API reads and refuses spoofed endpoin
 });
 
 // Catches: a merged world's porcelain record lacking the state fields the skill reads, or the
-// GraphQL read falling through to no route or using the REST record's lowercase "closed" state.
+// GraphQL read falling through to no route.
 test("the owner-walk world answers the canonical GraphQL PR-state read with its merged values", () => {
   setup(stateRun);
   const query =

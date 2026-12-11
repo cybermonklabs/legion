@@ -2991,8 +2991,7 @@ describe("worker_routes", () => {
   // Catches: the two exact GraphQL routes declining the skill's PR-state read even though the
   // worker world holds the PR, so a role that follows the skill ends as a rig error.
   test("the worker world answers the canonical GraphQL PR-state read from its pull request", () => {
-    const query =
-      'query { repository(owner: "example", name: "widgets") { pullRequest(number: 1001) { state headRefOid baseRefName mergeable mergeStateStatus reviewDecision mergeQueueEntry { id } } } }';
+    const query = `query { repository(owner: "example", name: "widgets") { pullRequest(number: ${pr.number}) { state headRefOid baseRefName mergeable mergeStateStatus reviewDecision mergeQueueEntry { id } } } }`;
     expect(gh("api", "graphql", "-f", `query=${query}`)).toEqual({
       code: 0,
       stdout: `${JSON.stringify({

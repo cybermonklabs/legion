@@ -519,22 +519,45 @@ test("a staged world answers a GraphQL query that is no read of its pull request
 
 // Catches: a read of the pull request's state that answers GitHub's 404, or invents a value, where
 // the case's captured record lacks a field the read asks for: a gap of the world, which must fail
-// the run as a rig error so that the case author adds the field.
-test("a staged world whose captured pull request lacks a field the read of its state asks for fails that read as a rig error", () => {
-  const lacking = Object.fromEntries(
-    Object.entries(statePull).filter(([key]) => key !== "mergeStateStatus")
+// the run as a rig error so that the case author adds the field. `headRefOid` distinguishes an
+// answer candidate from a REST record, even when the read does not select it. A matching number
+// still records the pull request, so a missing head is a rig error rather than GitHub's 404.
+test.each([
+  ["mergeStateStatus", { code: 0, route: "graphql" }],
+  ["headRefOid", { code: 97, route: null }],
+] as const)(
+  "a staged world whose captured pull request lacks %s fails the read of its state as a rig error",
+  (missing, withoutIt) => {
+    const lacking = Object.fromEntries(
+      Object.entries(statePull).filter(([key]) => key !== missing)
+    );
+    const world = stateWorld([{ match: "^gh pr view", stdout: lacking }]);
+    expect(graphqlIn(world, stateQuery)).toEqual({
+      code: 97,
+      stdout: "",
+      stderr: `STAND-IN HAS NO ROUTE: gh api graphql -f query=${stateQuery}\n`,
+    });
+    expect(graphqlIn(world, stateQuery.replace(`${missing} `, "")).code).toBe(withoutIt.code);
+    expect(recordedCalls(world)).toMatchObject([
+      { route: null, no_route: true, exit: 97 },
+      { route: withoutIt.route, exit: withoutIt.code },
+    ]);
+  }
+);
+
+// Catches: a read of the pull request's state that takes a captured record with no `number` as
+// the case's pull request, a default the stand-in must not supply: only `number` names the pull
+// request, so the read finds no record of it and gets GitHub's 404, as any call the case did not
+// capture does, where the same record with its number answers the read.
+test("a staged world answers the read of its pull request's state only from a captured record that holds its number", () => {
+  const recorded = stateWorld([{ match: "^gh pr view", stdout: statePull }]);
+  expect(graphqlIn(recorded, stateQuery).code).toBe(0);
+  const numberless = Object.fromEntries(
+    Object.entries(statePull).filter(([key]) => key !== "number")
   );
-  const world = stateWorld([{ match: "^gh pr view", stdout: lacking }]);
-  expect(graphqlIn(world, stateQuery)).toEqual({
-    code: 97,
-    stdout: "",
-    stderr: `STAND-IN HAS NO ROUTE: gh api graphql -f query=${stateQuery}\n`,
-  });
-  expect(graphqlIn(world, stateQuery.replace("mergeStateStatus ", "")).code).toBe(0);
-  expect(recordedCalls(world)).toMatchObject([
-    { route: null, no_route: true, exit: 97 },
-    { route: "graphql", exit: 0 },
-  ]);
+  const world = stateWorld([{ match: "^gh pr view", stdout: numberless }]);
+  expect(graphqlIn(world, stateQuery)).toEqual({ code: 1, stdout: "", stderr: notFound.stderr });
+  expect(recordedCalls(world)).toMatchObject([{ route: notFound.match, exit: 1 }]);
 });
 
 test("a case without a Verification document stages no document or checks", () => {

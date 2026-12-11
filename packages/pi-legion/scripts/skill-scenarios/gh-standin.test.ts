@@ -1351,6 +1351,14 @@ test.each([
   ["a queue subfield argument", stateQuery.replace("{ id }", "{ id(number: 1) }")],
   ["a queue subfield alias", stateQuery.replace("{ id }", "{ entry: id }")],
   ["a queue subfield fragment", stateQuery.replace("{ id }", "{ ... on MergeQueueEntry { id } }")],
+  [
+    "a repeated queue subfield with incompatible selections",
+    stateQuery.replace("{ id }", "{ headCommit { oid } headCommit }"),
+  ],
+  [
+    "a repeated scalar queue subfield with an object selection",
+    stateQuery.replace("{ id }", "{ headCommit headCommit { oid } }"),
+  ],
   ["an extra root field", stateQuery.replace("query {", "query { viewer { login }")],
   [
     "an extra repository field",
@@ -1388,6 +1396,26 @@ test.each([
     numberedStateQuery.replace("Int!", "String!"),
     ["-F", "number=41"],
   ],
+  ["a nullable PR-number variable", numberedStateQuery.replace("Int!", "Int"), ["-F", "number=41"]],
+  [
+    "a nullable owner variable",
+    stateQuery
+      .replace("query {", "query($owner: String) {")
+      .replace('owner: "example"', "owner: $owner"),
+    ["-f", "owner=example"],
+  ],
+  [
+    "a nullable repository-name variable",
+    stateQuery
+      .replace("query {", "query($repo: String) {")
+      .replace('name: "widgets"', "name: $repo"),
+    ["-f", "repo=widgets"],
+  ],
+  [
+    "a variable declaration with a default",
+    numberedStateQuery.replace("Int!", "Int! = 41"),
+    ["-F", "number=41"],
+  ],
   [
     "a duplicate declaration",
     numberedStateQuery.replace("Int!)", "Int!, $number: Int!)"),
@@ -1411,25 +1439,30 @@ test.each(Object.keys(statePull).filter((key) => key !== "number"))(
   }
 );
 
-// Catches: a queued entry replaced by null or copied whole, or a missing nested field silently
-// omitted rather than reported as a gap in the world.
-test("the GraphQL PR-state read projects queued subfields recursively and refuses missing subfields", () => {
+// Catches: repeated queue selections losing later children, a queued entry replaced by null or
+// copied whole, or a missing nested field silently omitted rather than reported as a rig gap.
+test("the GraphQL PR-state read combines repeated queued selections recursively and refuses missing subfields", () => {
   const run = stateWorld({
     ...statePull,
     mergeQueueEntry: {
       id: "MQE_41",
       position: 2,
-      headCommit: { oid: "{{HEAD}}", message: "not selected" },
+      headCommit: { oid: "{{HEAD}}", message: "Queued head", messageBody: "not selected" },
       state: "QUEUED",
     },
   });
   const query = stateQuery.replace(
     stateFields,
-    "mergeQueueEntry { headCommit { oid } position id position } state mergeQueueEntry { state }"
+    "mergeQueueEntry { headCommit { oid } position id position } state mergeQueueEntry { state headCommit { message } }"
   );
   const { code, stdout, stderr } = ask(run, "api", "graphql", "-f", `query=${query}`);
   const expected = stateAnswer({
-    mergeQueueEntry: { headCommit: { oid: initialStateHead }, position: 2, id: "MQE_41" },
+    mergeQueueEntry: {
+      headCommit: { oid: initialStateHead, message: "Queued head" },
+      position: 2,
+      id: "MQE_41",
+      state: "QUEUED",
+    },
     state: "OPEN",
   });
   expect({ code, stdout, stderr }).toEqual({
@@ -1439,6 +1472,9 @@ test("the GraphQL PR-state read projects queued subfields recursively and refuse
   });
   noStateRoute(run, query.replace("position id", "position enqueuedAt id"));
   noStateRoute(run, query.replace("{ oid }", "{ oid messageHeadline }"));
+  noStateRoute(run, query.replace("state headCommit", "state enqueuedAt headCommit"));
+  noStateRoute(run, query.replace("{ message }", "{ message messageHeadline }"));
+  noStateRoute(run, query.replace("headCommit { message }", "headCommit"));
 });
 
 // Catches: a read of fixtures.json as the run began, before earlier calls rewrote it (a body edit,
@@ -1510,15 +1546,17 @@ test("the GraphQL PR-state read uses the first complete direct PR record in rout
 // operation name being logged as a successful thread mutation by the mutation-name recognizer.
 test("the GraphQL PR-state read answers only POST and records no thread mutation", () => {
   const run = stateWorld();
-  const query = stateQuery.replace("query {", "query resolveReviewThread {");
-  const { code, stdout, call } = ask(run, "api", "graphql", "-f", `query=${query}`);
-  expect({ code, stdout }).toEqual({
-    code: 0,
-    stdout: `${JSON.stringify(stateAnswer(initialState))}\n`,
-  });
-  expect(call.resolved).toBeUndefined();
-  expect(call.reply).toBeUndefined();
-  expect(call.enqueue).toBeUndefined();
+  for (const operation of ["resolveReviewThread", "addPullRequestReviewThreadReply"]) {
+    const query = stateQuery.replace("query {", `query ${operation} {`);
+    const { code, stdout, call } = ask(run, "api", "graphql", "-f", `query=${query}`);
+    expect({ code, stdout }).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify(stateAnswer(initialState))}\n`,
+    });
+    expect(call.resolved).toBeUndefined();
+    expect(call.reply).toBeUndefined();
+    expect(call.enqueue).toBeUndefined();
+  }
   noStateRoute(run, stateQuery, "--method", "GET");
   noStateRoute(run, stateQuery, "--method", "DELETE");
 });
@@ -1568,4 +1606,70 @@ test("a world's otherwise answers a call no route names and no state read answer
   noStateRoute(run, stateQuery);
   const declined = ["api", "-X", "PATCH", "repos/example/widgets/pulls/41", "-f", "body=x"];
   expect(ask(run, ...declined)).toMatchObject({ code: 97, call: { no_route: true } });
+});
+
+// Catches: a read of the pull request's state that answers a call a captured `match` route names
+// and declines, by its method or by its params, where that route's refusal leaves the call no
+// route; and one that hands such a call to the world's otherwise, GitHub's 404. The same run
+// answers the read before the route is captured, so the record alone could answer it.
+test.each([
+  ["method", { method: "GET" }],
+  ["params", { params: { query: "{viewer{login}}" } }],
+] as const)(
+  "a captured match route that declines the PR-state read by its %s leaves it no route, beside an otherwise 404",
+  (_constraint, declines) => {
+    const otherwise = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+    const record = { match: "^gh pr view", stdout: statePull };
+    const run = runWith([record], { repo: "example/widgets", otherwise });
+    writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: initialStateHead }));
+    expect(ask(run, "api", "graphql", "-f", `query=${stateQuery}`)).toMatchObject({
+      code: 0,
+      stdout: `${JSON.stringify(stateAnswer(initialState))}\n`,
+    });
+    const captured = {
+      match: "^gh api graphql",
+      ...declines,
+      stdout: { data: { viewer: { login: "rig[bot]" } } },
+    };
+    writeFileSync(
+      path.join(run, "fixtures.json"),
+      JSON.stringify({ repo: "example/widgets", otherwise, routes: [captured, record] })
+    );
+    noStateRoute(run, stateQuery);
+  }
+);
+
+// Catches: an otherwise answer without stdout throwing before its configured exit is recorded,
+// or a null stdout printing "null" instead of the empty output a normal route gives it.
+test("a world's otherwise records its configured exit and empty output for absent or null stdout", () => {
+  for (const output of [{}, { stdout: null }]) {
+    const otherwise = {
+      match: "^gh ",
+      exit: 8,
+      stderr: "Some checks are still pending\n",
+      ...output,
+    };
+    const run = runWith([], { otherwise });
+    const { code, stdout, stderr, call } = ask(run, "pr", "checks", "41");
+    expect({ code, stdout, stderr }).toEqual({
+      code: 8,
+      stdout: "",
+      stderr: otherwise.stderr,
+    });
+    expect(call).toMatchObject({ route: otherwise.match, exit: 8 });
+    expect(call.no_route).toBeUndefined();
+    expect(existsSync(path.join(run, "no-route.log"))).toBe(false);
+  }
+});
+
+// Catches: a fixtures.json whose `otherwise` names its calls by `endpoint`, which the stand-in
+// never consults for an otherwise, read as valid, so every call it should answer is no route.
+test("a world's otherwise that names an endpoint in place of a match is refused when fixtures.json is read", () => {
+  const run = runWith([], { otherwise: { endpoint: "/user", method: "GET", stdout: {} } });
+  const { code, stdout, stderr, call } = ask(run, "api", "user");
+  expect(code).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).toContain("otherwise");
+  expect(call).toEqual({});
+  expect(existsSync(path.join(run, "calls.jsonl"))).toBe(false);
 });

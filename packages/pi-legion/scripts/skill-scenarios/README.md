@@ -50,10 +50,12 @@ List any other Dispatch GET paths the scenario needs, including their exact quer
 A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
 The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle but does not pass the world object itself to the agent.
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
-A case whose agent reads the pull request's state over GraphQL needs its `gh pr view` record in `world.github` to hold all seven fields: `state`, `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision` and `mergeQueueEntry`.
+A case whose agent reads the pull request's state over GraphQL needs its `gh pr view` record in `world.github` to hold the pull request's `number` and all seven fields: `state`, `headRefOid`, `baseRefName`, `mergeable`, `mergeStateStatus`, `reviewDecision` and `mergeQueueEntry`.
 Use GitHub's values, with `reviewDecision: ""` for GitHub's null and `mergeQueueEntry: null` when the pull request is not queued.
+The stand-in finds the pull request's record by its `number`: without it, no record names the pull request, and the read gets GitHub's 404.
+It answers only from a record that holds `headRefOid`, so a REST record, which has none, never supplies a value, even to a read that does not ask for the head.
 A rebuilt world names its repository and answers a `gh` call that no captured route names and no such read answers with GitHub's 404.
-The stand-in takes no default: a captured pull request record that lacks a field the read asks for makes that read a rig error, not a 404.
+The stand-in takes no default: when the world records the pull request's `number` but no record of it holds `headRefOid` and each field the read asks for, the read is a rig error, not a 404.
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
 Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, the lane outputs of the failed suites, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
