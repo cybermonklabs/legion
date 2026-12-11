@@ -268,7 +268,7 @@ func (s *Service) carryBlockReader(ctx context.Context, artifactID string, tree 
 		if write == nil {
 			return nil, fmt.Errorf("%w: the carry verdict reads %d top-level blocks the edit never read, and the transaction holds no write of %s", pmdoc.ErrStandIn, len(unread), artifactID)
 		}
-		blocks, err := s.readTopLevelBlocks(write, tree, unread)
+		blocks, err := s.readTopLevelBlocks(ctx, write, tree, unread)
 		if err != nil {
 			return nil, err
 		}

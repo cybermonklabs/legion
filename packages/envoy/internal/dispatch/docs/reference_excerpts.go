@@ -458,7 +458,7 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 	if len(unread) == 0 {
 		return tree, nil
 	}
-	read, err := s.readTopLevelBlocks(joinedLiveWrite(ctx, artifactID), tree, unread)
+	read, err := s.readTopLevelBlocks(ctx, joinedLiveWrite(ctx, artifactID), tree, unread)
 	if err != nil {
 		return nil, err
 	}

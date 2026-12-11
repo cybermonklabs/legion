@@ -31,7 +31,7 @@ func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*
 	if element == nil {
 		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires an element", ErrSchema)
 	}
-	refused := elementHoldsRefusedText(element)
+	refused := TransactionReaderRefuses(element)
 	block, err := readElementInTransaction(txn, element, 1)
 	if err != nil {
 		return nil, refused, err
@@ -101,7 +101,7 @@ func readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, d
 	return out, nil
 }
 
-// elementHoldsRefusedText reports whether any text under e holds content ReadInTransaction
+// TransactionReaderRefuses reports whether any text under e holds content ReadInTransaction
 // refuses: anything other than a string or a format, which is an embed, binary, Any, JSON, a type
 // or a deleted struct's content, every one of which that reader's delta walk refuses
 // (yTextDeltaInTransaction) and ReadUnshared's walk reads or ignores. It reads each text's content
@@ -111,7 +111,7 @@ func readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, d
 // readElementInTransaction bounds itself): a crafted document can nest elements without end, and
 // a block that nests past that depth is one the read itself refuses, so nothing below the bound
 // reaches a tree the flag is kept for.
-func elementHoldsRefusedText(e *crdt.YXmlElement) bool {
+func TransactionReaderRefuses(e *crdt.YXmlElement) bool {
 	refused := false
 	var fragment func(frag *crdt.YXmlFragment, depth int)
 	fragment = func(frag *crdt.YXmlFragment, depth int) {

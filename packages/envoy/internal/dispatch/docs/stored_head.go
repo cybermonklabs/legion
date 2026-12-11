@@ -225,6 +225,9 @@ func (s *Service) lostAtTheWritesOwnCommit(ctx context.Context, write *liveWrite
 	if head != int64(write.versions[len(write.versions)-1]) {
 		return nil, false, nil
 	}
-	lost, err := lostInState(write.loss, write.private, write.priors())
-	return lost, true, err
+	lost, applyErr, readErr := lostInState(write.loss, write.private, write.priors())
+	if applyErr != nil {
+		return nil, true, applyErr
+	}
+	return lost, true, readErr
 }

@@ -208,26 +208,31 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 	if len(shared) == 0 {
 		return nil, nil
 	}
-	lost, err := lostInState(check, base, shared)
-	if err == nil {
-		return lost, nil
+	lost, applyErr, readErr := lostInState(check, base, shared)
+	if applyErr == nil {
+		return lost, readErr
 	}
 	kept := shared[:0:0]
 	for _, answer := range answers {
 		if len(answer.updates) == 0 {
 			continue
 		}
-		if _, applyErr := lostInState(check, base, append(kept, answer.updates)); applyErr != nil {
+		next, applyErr, readErr := lostInState(check, base, append(kept, answer.updates))
+		if applyErr != nil {
 			logTo(logger).Warn("dispatch: apply another process's not-yet-stored updates to judge a write's loss; judging without them",
 				"room", room, "process", answer.process, "error", applyErr)
 			continue
 		}
+		if readErr != nil {
+			return nil, readErr
+		}
 		kept = append(kept, answer.updates)
+		lost = next
 	}
 	if len(kept) == 0 {
 		return nil, nil
 	}
-	return lostInState(check, base, kept)
+	return lost, nil
 }
 
 // lostSinceTheRead is check's lost operations on the room document resident for write's document
@@ -246,7 +251,11 @@ func (s *Service) lostSinceTheRead(write *liveWrite) ([]int, error) {
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}
-	return lostInState(write.loss, live, s.statePastTheRoom(live, write))
+	lost, applyErr, readErr := lostInState(write.loss, live, s.statePastTheRoom(live, write))
+	if applyErr != nil {
+		return nil, applyErr
+	}
+	return lost, readErr
 }
 
 // statePastTheRoom is what the write holds that live, the room document resident for its
@@ -296,21 +305,18 @@ func (s *Service) lossJudgementDocument(write *liveWrite) (*crdt.Doc, error) {
 // The priors are applied as the document the base judged on applied them: with no format
 // cleanup, which no copy of a room does (newDocumentCopy), and with the pending retry every
 // apply makes, so a change the document holds parked and the priors complete is drained here as
-// it is drained there - a browser's delete waiting on the write's own items among them. The
-// error is the first prior's that does not apply, which leaves the document restored.
-func lostInState(check *lossCheck, doc *crdt.Doc, priors [][]byte) ([]int, error) {
+// it is drained there - a browser's delete waiting on the write's own items among them.
+// The first error is a prior's apply error; the second is the block reader's error. Keeping them
+// separate prevents a schema refusal from being mistaken for a shared update to skip.
+func lostInState(check *lossCheck, doc *crdt.Doc, priors [][]byte) (lost []int, applyErr, readErr error) {
 	if check == nil || doc == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var lost []int
-	var lossErr error
-	if _, err := doc.Speculate(check.client, priors, func(txn *crdt.Transaction) error {
-		lost, lossErr = check.lostInFragment(txn.GetXmlFragment(fragmentName))
+	_, applyErr = doc.Speculate(check.client, priors, func(txn *crdt.Transaction) error {
+		lost, readErr = check.lostInFragment(txn.GetXmlFragment(fragmentName))
 		return nil
-	}, crdt.WithoutFormatCleanup()); err != nil {
-		return nil, err
-	}
-	return lost, lossErr
+	}, crdt.WithoutFormatCleanup())
+	return lost, applyErr, readErr
 }
 
 // lost names the operations whose inserted text doc no longer holds in the block it was written

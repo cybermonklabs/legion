@@ -443,14 +443,11 @@ func (f *agentEditFixture) newDocument(b *testing.B, anchors int) string {
 		`, issueKey, fmt.Sprintf("benchmark-%d", number)).Scan(&artifactID); err != nil {
 			return err
 		}
-		canonical, err := f.service.SeedText(ctx, artifactID, f.markdown, agentEditCommenter)
+		_, err := f.service.SeedText(ctx, artifactID, f.markdown, agentEditCommenter)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-		`, artifactID, canonical)
+		_, err = f.service.SnapshotVersion(ctx, artifactID, agentEditCommenter)
 		return err
 	})
 	if anchors == 0 {

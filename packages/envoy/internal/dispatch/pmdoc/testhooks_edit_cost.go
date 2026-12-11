@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -561,4 +562,92 @@ func goroutineID() uint64 {
 		return 0
 	}
 	return id
+}
+
+// TransactionReaderFlagsForTest lists the flags recorded from the live document's blocks.
+func (l *Layout) TransactionReaderFlagsForTest() []int {
+	if l == nil {
+		return nil
+	}
+	return append([]int(nil), l.readerRefused...)
+}
+
+// AddedBytesForTest reports the storage of the layout's added per-block records. As layoutSize
+// does, it counts slice capacities and retained payloads, not allocator rounding or map slack.
+// Parts that use no resident field (the index streams its rows and pools its permutation)
+// deliberately report zero. Packed flags are charged once, under "reads back".
+func (l *Layout) AddedBytesForTest() (int, map[string]int) {
+	parts := map[string]int{
+		"span charges": 0, "spanless padding": 0, "padding": 0, "weights": 0,
+		"node counts": 0, "task counts": 0, "reads back": 0, "measurement parse": 0,
+		"uncreatable elements": 0, "footnote labels": 0, "stored ask attributes": 0,
+		"ask wording digests": 0, "marked check": 0, "transaction reader": 0,
+		"pointer counts": 0, "mention candidates": 0, "declared question blocks": 0,
+		"since": 0, "cached sums": 0, "node flags": 0, "parents": 0,
+		"changed versions": 0, "other renderer": 0, "joined": 0, "cache stand": 0,
+		"offset permutation": 0, "innermost holders": 0, "re-read cache": 0,
+	}
+	if l == nil {
+		return 0, parts
+	}
+	records := cap(l.blocks)
+	word := int(unsafe.Sizeof(int32(0)))
+	parts["spanless padding"] = records * word
+	parts["padding"] = records * 2 * word
+	parts["weights"], parts["node counts"] = records*word, records*word
+	parts["task counts"] = records * 2 * word
+	parts["reads back"] = records * int(unsafe.Sizeof(blockRecordFlags(0)))
+	parts["cached sums"] = sliceBytesForTest(l.blocks) - records*(7*word+int(unsafe.Sizeof(blockRecordFlags(0))))
+	parts["since"] = sliceBytesForTest(l.since)
+	parts["span charges"] = sliceBytesForTest(l.charges)
+	parts["transaction reader"] = sliceBytesForTest(l.readerRefused)
+	parts["uncreatable elements"] = sliceBytesForTest(l.uncreatable)
+	for _, block := range l.uncreatable {
+		parts["uncreatable elements"] += sliceBytesForTest(block.elements)
+	}
+	parts["footnote labels"] = sliceBytesForTest(l.labels)
+	for _, block := range l.labels {
+		parts["footnote labels"] += stringSliceBytesForTest(block.labels)
+	}
+	parts["stored ask attributes"] = sliceBytesForTest(l.askAttributes)
+	parts["marked check"] = sliceBytesForTest(l.checkMarks)
+	for _, block := range l.checkMarks {
+		parts["marked check"] += stringSliceBytesForTest(block.ids)
+	}
+	parts["mention candidates"] = sliceBytesForTest(l.carried)
+	parts["declared question blocks"] = sliceBytesForTest(l.questions)
+	for _, block := range l.questions {
+		parts["declared question blocks"] += len(block.question.ID) + len(block.question.CopiedFrom)
+	}
+	parts["stored readings"] = sliceBytesForTest(l.stored)
+	for _, block := range l.stored {
+		parts["stored readings"] += sliceBytesForTest(block.found) + stringSliceBytesForTest(block.spreads) +
+			sliceBytesForTest(block.read) + sliceBytesForTest(block.writtenSpreads) + sliceBytesForTest(block.readSpreads)
+		for _, spread := range block.readSpreads {
+			parts["stored readings"] += sliceBytesForTest(spread)
+		}
+	}
+	parts["carry inputs"] = sliceBytesForTest(l.carryUnits)
+	for _, block := range l.carryUnits {
+		unit := block.unit
+		parts["carry inputs"] += int(unsafe.Sizeof(*unit)) + sliceBytesForTest(unit.Nodes) +
+			stringSliceBytesForTest(unit.Defs) + stringSliceBytesForTest(unit.Refs) + sliceBytesForTest(unit.Flip)
+		for _, variant := range unit.V {
+			parts["carry inputs"] += cap(variant)
+		}
+	}
+	return len(l.ends), parts
+}
+
+func sliceBytesForTest[T any](values []T) int {
+	var value T
+	return cap(values) * int(unsafe.Sizeof(value))
+}
+
+func stringSliceBytesForTest(values []string) int {
+	bytes := sliceBytesForTest(values)
+	for _, value := range values {
+		bytes += len(value)
+	}
+	return bytes
 }

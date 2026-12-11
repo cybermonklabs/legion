@@ -1415,6 +1415,13 @@ type batchWrite struct {
 	stored    pmdoc.StoredVerdict
 	cause     string
 	prepared  bool
+	// Database-backed checks are collected inside speculation and run after it restores the
+	// document, before any later refusal or append.
+	tableChecks    []tableAnchorRead
+	tableOperation int
+	dropped        map[string]struct{}
+	dropAfter      *pmdoc.Node
+	by             dropper
 }
 
 func (w *batchWrite) prepareStored(from, now *pmdoc.Layout) error {
@@ -2509,6 +2516,22 @@ type tableAnchorSnapshot struct {
 	markIDs   []string
 }
 
+type tableAnchorRead struct {
+	operation int
+	snapshot  tableAnchorSnapshot
+	marks     []pmdoc.MarkRef
+}
+
+func (w *batchWrite) collectTableAnchor(tree *batchTree, op model.EditOp) error {
+	operation := w.tableOperation
+	w.tableOperation++
+	snapshot, marks, table, err := tableAnchorCheck(tree, op)
+	if err == nil && table {
+		w.tableChecks = append(w.tableChecks, tableAnchorRead{operation: operation, snapshot: snapshot, marks: marks})
+	}
+	return err
+}
+
 // tableRowMarks and tableColumnMarks are the marks a row or column deletion would remove, read
 // over the batch's one validation of its tree (batchTree.validated): the pmdoc functions they
 // replaced validated that tree for themselves, and refuse a tree that is no document with the
@@ -2592,25 +2615,26 @@ func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, 
 // transaction re-derives before it writes (verifyTableAnchors). An agent edit runs it over the
 // sparse document its blocks are read into (prevalidateLiveOperations).
 func (s *Service) prevalidateTableOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, before string) ([]tableAnchorSnapshot, error) {
-	snapshots := make([]tableAnchorSnapshot, 0)
-	_, err := applyBatch(start, ops, func(current *batchTree, op model.EditOp) error {
-		snapshot, marks, table, err := tableAnchorCheck(current, op)
-		if err != nil || !table {
-			return err
-		}
+	checks := &batchWrite{}
+	_, batchErr := applyBatch(start, ops, checks.collectTableAnchor, before)
+	return s.checkTableAnchorReads(ctx, artifactID, checks.tableChecks, batchErr)
+}
+
+// checkTableAnchorReads keeps each database refusal before errors from later operations.
+// Its callers have let go of the Yjs lock before running it.
+func (s *Service) checkTableAnchorReads(ctx context.Context, artifactID string, checks []tableAnchorRead, batchErr error) ([]tableAnchorSnapshot, error) {
+	snapshots := make([]tableAnchorSnapshot, 0, len(checks))
+	for _, check := range checks {
+		snapshot, marks := check.snapshot, check.marks
 		if err := s.rejectLiveTableAnchors(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
-			return err
+			return nil, stampOperation(check.operation, err)
 		}
 		if err := s.rejectUnindexedTableMarks(ctx, artifactID, snapshot.axis, snapshot.index, marks); err != nil {
-			return err
+			return nil, stampOperation(check.operation, err)
 		}
 		snapshots = append(snapshots, snapshot)
-		return nil
-	}, before)
-	if err != nil {
-		return nil, err
 	}
-	return snapshots, nil
+	return snapshots, batchErr
 }
 
 // tableAnchorRecordsQuery lists the mark ids that the asks and comments anchored on the document
@@ -2703,41 +2727,6 @@ func verifyTableAnchors(start *batchTree, ops []model.EditOp, snapshots []tableA
 		return &ErrInvalidOp{Field: "index", Reason: "table anchors changed during validation; retry"}
 	}
 	return nil
-}
-
-func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
-	var (
-		axis  string
-		index int
-		marks []pmdoc.MarkRef
-		err   error
-	)
-	switch op.Op {
-	case "delete_row":
-		if op.Block == "" {
-			return nil
-		}
-		index, err = tree.tableIndexOf(op.Block, "row", op.Index)
-		if err == nil {
-			marks, err = tableRowMarks(tree, op.Block, index)
-		}
-		axis = "row"
-	case "delete_column":
-		if op.Block == "" {
-			return nil
-		}
-		index, err = tree.tableIndexOf(op.Block, "column", op.Index)
-		if err == nil {
-			marks, err = tableColumnMarks(tree, op.Block, index)
-		}
-		axis = "column"
-	default:
-		return nil
-	}
-	if err != nil {
-		return invalidTableIndexOp(err)
-	}
-	return s.rejectLiveTableAnchors(ctx, artifactID, axis, index, marks)
 }
 
 // activeTableAnchorsQuery names every open ask and unresolved comment that is anchored on the

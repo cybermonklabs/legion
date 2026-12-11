@@ -1357,6 +1357,15 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 			if stored != want {
 				t.Fatalf("the version holds %q, want %q, the whole render of the tree the operations leave", stored, want)
 			}
+			var renderer *int
+			if err := service.store.Pool.QueryRow(context.Background(), `
+				select renderer_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+			`, artifactID).Scan(&renderer); err != nil {
+				t.Fatalf("read the stripped version's render stamp: %v", err)
+			}
+			if renderer == nil || *renderer != pmdoc.RendererVersion {
+				t.Errorf("the stripped version's renderer is %v, want %d", renderer, pmdoc.RendererVersion)
+			}
 			for _, block := range []string{"loose", "region"} {
 				t.Logf("the %s ask block opens %q", block, askOpeningLine(stored, block))
 			}
@@ -1760,11 +1769,30 @@ func editCostLayoutFlags(t *testing.T, service *Service, artifactID string) (map
 // stands in.
 func editCostAlphaBlock(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
-	ids := editCostTopLevelIDs(t, service, artifactID)
-	if len(ids) == 0 {
-		t.Fatal("the document holds no identified block")
+	live := service.srv.GetDoc(artifactID)
+	if live == nil {
+		state := readPointStoredState(t, service, artifactID)
+		var err error
+		live, err = buildFork(crdt.NewClientID(), state)
+		if err != nil {
+			t.Fatalf("decode the crafted document to read its first block id: %v", err)
+		}
 	}
-	return ids[0]
+	fragment := live.GetXmlFragment(fragmentName)
+	var id string
+	live.View(func(view *crdt.ApplyView) {
+		fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+			if element, ok := child.(*crdt.YXmlElement); ok {
+				value, _ := view.XMLAttribute(element, pmdoc.BlockIDAttr)
+				id, _ = value.(string)
+			}
+			return false
+		})
+	})
+	if id == "" {
+		t.Fatal("the document holds no identified first block")
+	}
+	return id
 }
 
 // editCostLogFields is the key=value pairs of one line a slog text handler wrote, with each
@@ -1942,6 +1970,11 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			logs, logger := testLogger(slog.LevelInfo)
 			service, artifactID := newTestServiceTo(t, logger)
 			service.settle = stagedAhead
+			// Match document creation: version 1 already has an index. Otherwise this edit
+			// also renders that raw-SQL fixture version to date its previously unindexed text.
+			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+				t.Fatalf("index the fixture's first version: %+v", tick)
+			}
 			seedServiceText(t, service, artifactID, row.document)
 			row.prepare(t, service, artifactID)
 			mark := logs.Len()
@@ -1977,6 +2010,9 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			if fields["whole_causes"] != row.causes {
 				t.Errorf("the line holds whole_causes=%q, want %q", fields["whole_causes"], row.causes)
 			}
+			if got := fields["stored_state_cause"]; got != "" {
+				t.Errorf("the one-operation edit logged stored_state_cause=%q, want no stored-state path", got)
+			}
 			if got := fields["fork_reads"]; got != strconv.FormatUint(reads.read, 10) {
 				t.Errorf("the line holds fork_reads=%q, want %d, the reads forkTrees counted for the edit", got, reads.read)
 			}
@@ -1984,6 +2020,7 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			if !held {
 				t.Fatalf("this tree's *Service holds no BlockWorkForTest method, which the line's counts are compared with: the recorder is the head's (section 3, head only)")
 			}
+			t.Logf("the edit's whole work: %+v", work.Whole)
 			if got := fields["whole_renders"]; got != strconv.Itoa(len(work.Whole)) {
 				t.Errorf("the line holds whole_renders=%q, want %d, what the recorder counted", got, len(work.Whole))
 			}
@@ -1994,6 +2031,36 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a later operation after a disjoint browser commit", func(t *testing.T) {
+		t.Parallel()
+		logs, logger := testLogger(slog.LevelInfo)
+		service, artifactID := newTestServiceTo(t, logger)
+		service.settle = stagedAhead
+		if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+			t.Fatalf("index the fixture's first version: %+v", tick)
+		}
+		seedServiceText(t, service, artifactID, readPointProse)
+		readPointLoadRoom(t, service, artifactID)
+		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+		mark := logs.Len()
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			if err := readPointApply(ctx, service, artifactID, readPointReplaceOp("Alpha paragraph holds", "Alpha paragraph now holds")...); err != nil {
+				return err
+			}
+			editAsPeer(t, service, artifactID, replaceRun("Charlie paragraph holds", "Charlie paragraph still holds"))
+			if err := readPointApply(ctx, service, artifactID, readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds")...); err != nil {
+				return err
+			}
+			_, err := service.SnapshotVersion(ctx, artifactID, readPointAgent)
+			return err
+		}); err != nil {
+			t.Fatalf("write two operations beside the browser: %v", err)
+		}
+		fields, logged := editCostAgentEditLine(t, logs, mark)
+		if !logged || fields["stored_state_cause"] != "changed fragment" {
+			t.Fatalf("the edit logged %v, want stored_state_cause=%q", fields, "changed fragment")
+		}
+	})
 }
 
 // The recorder sees a whole render wherever one is made: a render put at the read-back's place

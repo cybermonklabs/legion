@@ -424,7 +424,11 @@ func countWholeRead(site string) {
 
 // countWholeRead records one whole read of the document on this scope's write.
 func (c *blockWorkScope) countWholeRead(site string) {
-	c.countWhole(site, c.write.wholeCause())
+	cause := c.cause
+	if cause == "" {
+		cause = c.write.wholeCause()
+	}
+	c.countWhole(site, cause)
 	// A cold write's load is read once: the reads its operations make afterwards are their own
 	// work, whatever the load cost (liveWrite.wholeCause).
 	c.write.loadCounted = true

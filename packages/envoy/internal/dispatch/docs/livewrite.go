@@ -271,6 +271,8 @@ type liveWrite struct {
 	// the state the base's fork held; it is nil while the write's operations still run on the
 	// room's own document.
 	storedState *crdt.Doc
+	// storedStateCause names the commit kinds that sent this write to its stored state.
+	storedStateCause string
 	// replayed is where the write's last abandon rebuild stands in updates: the updates before
 	// it are applied to the write's stored state with the default apply, which retries the
 	// pending work as the base's rebuildFork replayed them, and the rest with the parked work
@@ -785,6 +787,14 @@ func (s *Service) loadRendering(write *liveWrite) *layoutRendering {
 	if err != nil {
 		return nil
 	}
+	var refused []int
+	write.private.GetXmlFragment(fragmentName).EachChild(func(index int, child crdt.XMLNode) bool {
+		if element, ok := child.(*crdt.YXmlElement); ok && pmdoc.TransactionReaderRefuses(element) {
+			refused = append(refused, index)
+		}
+		return true
+	})
+	rendering.layout = rendering.layout.WithTransactionReaderRefusals(refused)
 	return rendering
 }
 
@@ -1353,6 +1363,9 @@ func (s *Service) logAgentEdit(write *liveWrite) {
 	}
 	if len(write.wholeCauses) > 0 {
 		fields = append(fields, "whole_causes", strings.Join(write.wholeCauses, ","))
+	}
+	if write.storedStateCause != "" {
+		fields = append(fields, "stored_state_cause", write.storedStateCause)
 	}
 	s.log().Info("dispatch: agent edit", fields...)
 }

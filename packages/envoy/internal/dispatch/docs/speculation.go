@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"github.com/reearth/ygo/crdt"
@@ -129,6 +130,7 @@ func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crd
 		if !stands {
 			return nil, s.releaseLiveOperation(write, releaseAfterAbandon)
 		}
+		write.storedStateCause = "an abandoned operation"
 		return s.writeStoredState(ctx, write)
 	}
 	if stands {
@@ -140,21 +142,41 @@ func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crd
 		return nil, gone
 	}
 	held := write.registration
-	if held == nil || !held.readPoint {
+	if held == nil {
 		return nil, s.releaseLiveOperation(write, releaseNoRegistration)
 	}
-	if held.unknown {
+	counts := held.kindTheRest()
+	if !counts.readPoint {
+		return nil, s.releaseLiveOperation(write, releaseNoRegistration)
+	}
+	if counts.unknown {
 		return nil, s.releaseLiveOperation(write, releaseUnknownCommit)
 	}
-	held.kindTheRest()
-	s.liveWrites.countStoredStatePath(held)
+	s.liveWrites.countStoredStatePath(counts)
+	var causes []string
+	if counts.parked > 0 {
+		causes = append(causes, "parked")
+	}
+	if counts.fragment > 0 {
+		causes = append(causes, "changed fragment")
+	}
+	if counts.margin > 0 {
+		causes = append(causes, "margin only")
+	}
+	write.storedStateCause = strings.Join(causes, ",")
+	if write.storedStateCause == "" {
+		write.storedStateCause = "room replaced"
+		if gone != nil {
+			write.storedStateCause = "room gone"
+		}
+	}
 	doc, err := s.writeStoredState(ctx, write)
 	if err != nil {
 		return nil, err
 	}
 	s.log().Info("dispatch: a live write runs on its stored state",
-		"room", write.artifactID, "commits", held.commits,
-		"parked", held.parked, "changed_fragment", held.changedFragment, "margin_only", held.marginOnly)
+		"room", write.artifactID, "commits", counts.commits,
+		"parked", counts.parked, "changed_fragment", counts.fragment, "margin_only", counts.margin)
 	return doc, nil
 }
 
@@ -395,14 +417,14 @@ func (s *Service) releaseLiveOperation(write *liveWrite, cause string, about ...
 
 // countStoredStatePath counts one write taking its stored state, by each kind of commit its
 // registration saw.
-func (c *liveWriteCounts) countStoredStatePath(held *liveWriteRegistration) {
-	if held.parked > 0 {
+func (c *liveWriteCounts) countStoredStatePath(counts liveWriteCommitCounts) {
+	if counts.parked > 0 {
 		c.storedStateParked.Add(1)
 	}
-	if held.changedFragment > 0 {
+	if counts.fragment > 0 {
 		c.storedStateChangedFragment.Add(1)
 	}
-	if held.marginOnly > 0 {
+	if counts.margin > 0 {
 		c.storedStateMarginOnly.Add(1)
 	}
 }
@@ -429,28 +451,40 @@ func (s *Service) refuseStoredStateConflict(write *liveWrite, touched operationT
 		return nil
 	}
 	held := write.registration
-	if held == nil || held.commits == 0 {
+	if held == nil {
 		return nil
 	}
-	if held.unknown {
-		return s.releaseLiveOperation(write, releaseUnknownCommit)
+	cause, block := func() (string, string) {
+		held.mu.Lock()
+		defer held.mu.Unlock()
+		if held.commits == 0 {
+			return "", ""
+		}
+		if held.unknown {
+			return releaseUnknownCommit, ""
+		}
+		for id := range held.touched {
+			_, changed := touched.ids[id]
+			if _, earlier := write.touched[id]; !changed && !earlier {
+				continue
+			}
+			if _, carried := held.caughtUp[id]; carried {
+				return releaseCountedCatchUp, id
+			}
+			return releaseTargetBlock, id
+		}
+		if (touched.children || write.touchedChildren) && held.children {
+			if held.childrenCaughtUp {
+				return releaseCountedCatchUp, ""
+			}
+			return releaseStructural, ""
+		}
+		return "", ""
+	}()
+	if block != "" {
+		return s.releaseLiveOperation(write, cause, "block", block)
 	}
-	for id := range held.touched {
-		_, changed := touched.ids[id]
-		if _, earlier := write.touched[id]; !changed && !earlier {
-			continue
-		}
-		cause := releaseTargetBlock
-		if _, carried := held.caughtUp[id]; carried {
-			cause = releaseCountedCatchUp
-		}
-		return s.releaseLiveOperation(write, cause, "block", id)
-	}
-	if (touched.children || write.touchedChildren) && held.children {
-		cause := releaseStructural
-		if held.childrenCaughtUp {
-			cause = releaseCountedCatchUp
-		}
+	if cause != "" {
 		return s.releaseLiveOperation(write, cause)
 	}
 	return nil

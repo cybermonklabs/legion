@@ -490,6 +490,21 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		tree = left
 		return nil
 	})
+	// A batch records these checks before its tail, in operation order. Even if that tail
+	// failed, the earlier database refusal must win, as it did before the checks left the
+	// speculation. No update has been appended or published at this point.
+	if refusal := opts.refuse; refusal != nil {
+		for _, check := range refusal.tableChecks {
+			if err := s.rejectLiveTableAnchors(ctx, artifactID, check.snapshot.axis, check.snapshot.index, check.marks); err != nil {
+				return stampOperation(check.operation, err)
+			}
+		}
+		if len(refusal.dropped) > 0 {
+			if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, refusal.dropped, refusal.dropAfter, refusal.by); err != nil {
+				return err
+			}
+		}
+	}
 	// What the operation did to the document's own blocks: the batch's own answer, and for every
 	// other write the difference between the tree it started from and the one it left. A later
 	// operation of a write that no longer runs on the room's own document is released where a
@@ -2387,7 +2402,8 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	if err != nil {
 		return nil, err
 	}
-	var snapshots []tableAnchorSnapshot
+	checks := &batchWrite{}
+	var batchErr error
 	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
 		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), heldLayout(write))
 		if err != nil {
@@ -2397,12 +2413,12 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 		if err != nil {
 			return err
 		}
-		snapshots, err = s.prevalidateTableOperations(ctx, artifactID, sparseBatchTree(sparse), ops, before)
-		return err
+		_, batchErr = applyBatch(sparseBatchTree(sparse), ops, checks.collectTableAnchor, before)
+		return nil
 	}); err != nil {
 		return nil, err
 	}
-	return snapshots, nil
+	return s.checkTableAnchorReads(ctx, artifactID, checks.tableChecks, batchErr)
 }
 
 // tableAskAnchorsQuery and tableCommentAnchorsQuery read each row of their table that is
@@ -2743,11 +2759,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 	if err := validateEditedAskBlocks(sparse.doc, next); err != nil {
 		return refuse(&ErrInvalidAskBlock{Reason: err})
 	}
-	if dropped := droppedAskBlocks(batch.beforeTree, next); len(dropped) > 0 {
-		if err := s.refuseBatchDroppedAskBlocks(ctx, artifactID, dropped, next, by); err != nil {
-			return refuse(err)
-		}
-	}
+	refusal.dropped, refusal.dropAfter, refusal.by = droppedAskBlocks(batch.beforeTree, next), next, by
 	valid, err := pmdoc.ValidateDocument(next, "UpdateDocumentBlocks")
 	if err != nil {
 		return refuse(err)
@@ -2755,7 +2767,13 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 	runs, _ := sparse.runs(next)
 	touched := sparse.touchedBlocks(next, runs)
 	if err := recordInsertedText(ctx, artifactID, "", sparse.fragment, since, touched.ids, batch.writes, func() error {
-		if err := pmdoc.UpdateDocumentBlocks(sparse.txn, sparse.fragment, valid, runs); err != nil {
+		var err error
+		if sparse.layout.TransactionReaderRefused() {
+			err = pmdoc.UpdateDocument(sparse.txn, sparse.fragment, valid)
+		} else {
+			err = pmdoc.UpdateDocumentBlocks(sparse.txn, sparse.fragment, valid, runs)
+		}
+		if err != nil {
 			return err
 		}
 		s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2871,9 +2889,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 	var outcome EditOutcome
 	refusal := &batchWrite{ops: ops}
 	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{refuse: refusal}, nil, func(txn *crdt.Transaction) (pmdoc.ValidDocument, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
-		return s.runEditBatch(ctx, artifactID, txn, ops, nil, nil, func(tree *batchTree, op model.EditOp) error {
-			return s.validateTableEditAnchors(ctx, artifactID, tree, op)
-		}, &outcome, dropperOf(ctx, actor), refusal)
+		return s.runEditBatch(ctx, artifactID, txn, ops, nil, nil, refusal.collectTableAnchor, &outcome, dropperOf(ctx, actor), refusal)
 	})
 	if err != nil {
 		if errors.Is(err, websocket.ErrNoChanges) {
@@ -3349,8 +3365,17 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 // removed the text the write inserted, and the write must not be versioned as applied then
 // (refuseLostWrite).
 func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
-	if _, err := s.writeDocument(ctx, write); err != nil {
-		return renderedTree{}, authorCapture{}, err
+	if write.finished {
+		return renderedTree{}, authorCapture{}, errForkReleased
+	}
+	// Establish a read point only if this write has none. A captured rendering already
+	// describes the write's state; choosing an operation document here can decode the whole
+	// stored state after a browser commit, only to discard it when reuseRendering succeeds.
+	if !write.opened {
+		if err := s.readFork(ctx, write); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
+		write.opened = true
 	}
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)

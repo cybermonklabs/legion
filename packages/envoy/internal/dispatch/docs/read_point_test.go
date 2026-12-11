@@ -51,6 +51,7 @@ func TestALaterOperationSeesTheEarlierOnes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name          string
+		cold          bool
 		first, second []model.EditOp
 		holds, lacks  []string
 	}{
@@ -67,11 +68,22 @@ func TestALaterOperationSeesTheEarlierOnes(t *testing.T) {
 			second: readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds"),
 			holds:  []string{"Alpha paragraph now holds", "Bravo paragraph now holds"},
 		},
+		{
+			name:   "a later cold operation splices into the earlier operation's rendering",
+			cold:   true,
+			first:  readPointReplaceOp("Alpha paragraph holds", "Alpha paragraph now holds a longer opening and"),
+			second: readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds"),
+			holds:  []string{"Alpha paragraph now holds a longer opening and", "Bravo paragraph now holds"},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service, artifactID := readPointWarmService(t, readPointProse)
 			state := readPointRoomState(t, service, artifactID)
+			if row.cold {
+				closeDocumentRoom(t, service, artifactID)
+				state = readPointStoredState(t, service, artifactID)
+			}
 
 			var version int
 			var updates [][]byte

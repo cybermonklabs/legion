@@ -86,6 +86,9 @@ type Layout struct {
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
 	incremental bool
+	// readerRefused holds the top-level indexes whose live text the transaction reader refuses.
+	// It is sparse: documents written by this editor hold none.
+	readerRefused []int
 	// measuredBlocks reports whether blocks holds a measure of each block's bytes: a render of a
 	// document holding text the renderer writes as it stands (blockVerbatimText) measures none,
 	// since no block of it reads as its own bytes alone (readRenderingBlock).
@@ -236,6 +239,22 @@ func (l *Layout) Since(doc *Node) int {
 		since = max(since, int(block))
 	}
 	return since
+}
+
+// WithTransactionReaderRefusals attaches the live reader's flags to an immutable layout.
+// refused is owned by the caller and is not modified after this call.
+func (l *Layout) WithTransactionReaderRefusals(refused []int) *Layout {
+	if l == nil || slices.Equal(l.readerRefused, refused) {
+		return l
+	}
+	next := *l
+	next.readerRefused = refused
+	return &next
+}
+
+// TransactionReaderRefused says this layout holds a block the transaction reader refuses.
+func (l *Layout) TransactionReaderRefused() bool {
+	return l != nil && len(l.readerRefused) > 0
 }
 
 func markerClass(block *Node) blockFlags {
@@ -546,6 +565,9 @@ func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []
 // place of written out where summed says so. cause is the decline, "" where there is none.
 func (l *Layout) spliceDecision(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), agent, summed bool) (*splicedRendering, bool, string) {
 	if agent {
+		if l.TransactionReaderRefused() {
+			return nil, false, "refused content"
+		}
 		if cause := l.verbatimCause(); cause != "" {
 			return nil, false, cause
 		}

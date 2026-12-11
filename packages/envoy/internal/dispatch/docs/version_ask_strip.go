@@ -161,7 +161,7 @@ func (s *Service) strippedAskBlocks(
 	if len(wanted) == 0 {
 		return nil, nil
 	}
-	nodes, err := s.askBlockNodes(rendered, write, wanted)
+	nodes, err := s.askBlockNodes(ctx, rendered, write, wanted)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +225,7 @@ type askBlockRead struct {
 // A block the rendering's tree holds is taken from that tree; a block standing in a top-level
 // block the edit never read (pmdoc.StandIn) is read from the write's own state, inside one
 // speculation that restores the document, one block at a time and no more.
-func (s *Service) askBlockNodes(rendered renderedTree, write *liveWrite, wanted []renderedAskBlock) (map[string]askBlockRead, error) {
+func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, write *liveWrite, wanted []renderedAskBlock) (map[string]askBlockRead, error) {
 	placed, tops := topLevelBlocksOf(rendered.offsets, wanted)
 	if rendered.tree == nil {
 		return nil, fmt.Errorf("the version's ask strip holds no tree of the rendering its %d ask blocks stand in", len(wanted))
@@ -253,7 +253,7 @@ func (s *Service) askBlockNodes(rendered renderedTree, write *liveWrite, wanted 
 	if len(unread) == 0 {
 		return nodes, nil
 	}
-	read, err := s.readTopLevelBlocks(write, rendered.tree, unread)
+	read, err := s.readTopLevelBlocks(ctx, write, rendered.tree, unread)
 	if err != nil {
 		return nil, err
 	}
@@ -278,33 +278,51 @@ func (s *Service) askBlockNodes(rendered renderedTree, write *liveWrite, wanted 
 // the read copies what it reads. Several readers of a version's blocks go through it - the
 // version's ask strip (askBlockNodes) and the approval carry (Service.carryBlockReader) - so
 // its refusals name the read itself and no one of them.
-func (s *Service) readTopLevelBlocks(write *liveWrite, tree *pmdoc.Node, tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+func (s *Service) readTopLevelBlocks(ctx context.Context, write *liveWrite, tree *pmdoc.Node, tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 	if write == nil {
 		return nil, fmt.Errorf("a block read of the version reads a block the transaction never read, and the transaction holds no write")
 	}
-	doc, err := s.speculationDocument(write)
+	doc, err := s.operationDocument(ctx, write)
 	if err != nil {
 		return nil, err
 	}
 	read := make(map[int]*pmdoc.Node, len(tops))
 	if _, _, err := s.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
-		children := txn.GetXmlFragment(fragmentName).Children()
+		wanted := make(map[int]int, len(tops))
 		for top := range tops {
 			live, stands := tree.Children[top].LiveIndex()
-			if !stands || live < 0 || live >= len(children) {
+			if !stands || live < 0 {
 				return fmt.Errorf("%w: a block read of the version stands top-level block %d for no live block", pmdoc.ErrStandIn, top)
 			}
-			element, isElement := children[live].(*crdt.YXmlElement)
+			wanted[live] = top
+		}
+		var readErr error
+		txn.GetXmlFragment(fragmentName).EachChild(func(live int, child crdt.XMLNode) bool {
+			top, wanted := wanted[live]
+			if !wanted {
+				return true
+			}
+			element, isElement := child.(*crdt.YXmlElement)
 			if !isElement {
-				return fmt.Errorf("%w: live top-level child %d is no element", pmdoc.ErrStandIn, live)
+				readErr = fmt.Errorf("%w: live top-level child %d is no element", pmdoc.ErrStandIn, live)
+				return false
 			}
 			block, _, err := pmdoc.ReadBlockInTransaction(txn, element)
 			if err != nil {
-				return documentSchemaError(err)
+				readErr = documentSchemaError(err)
+				return false
 			}
-			id := block.ID()
-			currentBlockWork().readBlock(id)
+			currentBlockWork().readBlock(block.ID())
 			read[top] = block
+			return len(read) < len(tops)
+		})
+		if readErr != nil {
+			return readErr
+		}
+		for top := range tops {
+			if read[top] == nil {
+				return fmt.Errorf("%w: a block read of the version stands top-level block %d for no live block", pmdoc.ErrStandIn, top)
+			}
 		}
 		return nil
 	}); err != nil {

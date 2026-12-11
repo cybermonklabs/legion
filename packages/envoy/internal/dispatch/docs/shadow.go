@@ -125,6 +125,7 @@ func (w *liveWrite) newShadow(service *Service) *roomShadow {
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
 	if state.released || state.failed != nil {
 		shadow.released = true
+		shadow.prefix, shadow.parked, shadow.updates, shadow.measured = 0, nil, nil, nil
 		return
 	}
 	if shadow.cursor == nil {
@@ -135,6 +136,7 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 		}
 		if shadow.cursor == nil && shadow.load == nil {
 			shadow.released = true
+			shadow.prefix, shadow.parked, shadow.updates, shadow.measured = 0, nil, nil, nil
 			return
 		}
 	}
@@ -320,9 +322,7 @@ func (s *Service) measureWindow(write *liveWrite) {
 	if len(taking) > 0 && s.beforeFlushMeasure != nil {
 		s.beforeFlushMeasure(write.artifactID)
 	}
-	for _, class := range taking {
-		shadow.measure(write.artifactID, class, window.repairs)
-	}
+	shadow.measureBatch(write.artifactID, taking, window.repairs)
 	shadow.release()
 }
 
@@ -340,13 +340,25 @@ type storedClass struct {
 // (documentUpdateClass.roomCredit). Every measure a flush makes runs here, before its first
 // append; the publish measures whatever is left of the window (measureWindow).
 func storedClasses(room string, window shadowWindow, classes []*queuedClass) []storedClass {
+	var provisional []*queuedClass
+	for _, class := range classes {
+		if window.shadow != nil && window.provisional(class.cursor, class.seq) {
+			provisional = append(provisional, class)
+		}
+	}
+	var measured []bool
+	if len(provisional) > 0 {
+		measured = window.shadow.measureBatch(room, provisional, window.repairs)
+	}
 	stored := make([]storedClass, len(classes))
+	next := 0
 	for index, class := range classes {
 		stored[index] = storedClass{changed: class.contentChanged, credit: class.credit}
 		if window.shadow == nil || !window.provisional(class.cursor, class.seq) {
 			continue
 		}
-		changed := window.shadow.measure(room, class, window.repairs)
+		changed := measured[next]
+		next++
 		switch {
 		case !changed:
 			stored[index] = storedClass{}
@@ -357,68 +369,81 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 	return stored
 }
 
-// measure reports whether class's update changed the document's rendered markdown, the measure
-// the room's commit note uses (roomRendering.note): true when either side does not render. A
-// class is measured once, and the measure is kept on the class, so a flush that rolled back
-// leaves it for the next.
-//
-// The shadow holds no document between measures (roomShadow): each measure rebuilds the state
-// the write was made on from the write's prefix (rebuilt), applies the window's repairs and the
-// window's classes before the measured one, in commit order, and renders the markdown before
-// and after the measured class. The rebuilt document is dropped as the measure returns, so the
-// shadow holds a document only while it is measuring, and only where a browser committed inside
-// the window.
-//
-// Three cases leave the class as its room's observer recorded it, each counted by its cause
-// (ShadowMeasureCausesForTest). A shadow released since the flush copied the room's window
-// (release) measures nothing, which is what a flush that starts after the drop stores, since it
-// finds no shadow at all (storedClasses). A rebuild whose rows a compaction folded away has no
-// state left to measure on anywhere (errPrefixFolded). And a rebuild that fails otherwise is
-// logged with its error.
+// measure measures one repair through the same ordered path as a flush's batch.
 func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowRepair) bool {
+	return sh.measureBatch(room, []*queuedClass{class}, repairs)[0]
+}
+
+// measureBatch measures classes in sequence order, rebuilding the prefix at most once.
+// The rebuilt document advances through repairs and measured classes and is dropped on return;
+// only each class's verdict and update survive for a later flush that rolled back.
+func (sh *roomShadow) measureBatch(room string, classes []*queuedClass, repairs []shadowRepair) []bool {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	if class.shadowed {
-		return class.shadowChanged
+	changed := make([]bool, len(classes))
+	for _, class := range classes {
+		if !sh.released {
+			sh.keepMeasuredLocked(class)
+		}
 	}
-	// Kept before the measure runs, so a class the measures after it stand on is theirs
-	// whether or not this one reaches an answer of its own.
-	sh.keepMeasuredLocked(class)
-	if sh.released {
-		return sh.departed(class, shadowCauseReleased)
-	}
-	doc, err := sh.rebuilt(room)
-	switch {
-	case errors.Is(err, errPrefixFolded):
-		logTo(sh.logger).Info("dispatch: a compaction folded the rows a live write's shadow measures a room update on; the update keeps the class its room recorded",
-			"room", room, "prefix", int64(sh.prefix), "seq", class.seq)
-		return sh.departed(class, shadowCausePrefixFolded)
-	case err != nil:
-		logTo(sh.logger).Error("dispatch: rebuild a live write's state to measure a room update on it; the update keeps the class its room recorded",
-			"room", room, "error", err)
-		return sh.departed(class, shadowCauseRebuildFailed)
-	}
-	// The window's repairs and the classes before the measured one, in commit order: both runs
-	// are in seq order, so one walk of the two takes them as the room took them, and the
-	// measured class, which keepMeasuredLocked has already put among them, ends it.
+	var doc *crdt.Doc
+	var cause string
+	repairAt, measuredAt := 0, 0
 	applied := true
-	for repairAt, measuredAt := 0, 0; repairAt < len(repairs) || measuredAt < len(sh.measured); {
-		var next shadowRepair
-		if repairAt < len(repairs) && (measuredAt == len(sh.measured) || repairs[repairAt].seq <= sh.measured[measuredAt].seq) {
-			next, repairAt = repairs[repairAt], repairAt+1
-		} else {
-			next, measuredAt = sh.measured[measuredAt], measuredAt+1
+	for index, class := range classes {
+		if class.shadowed {
+			changed[index] = class.shadowChanged
+			continue
 		}
-		if next.seq >= class.seq {
-			break
+		if sh.released {
+			changed[index] = sh.departed(class, shadowCauseReleased)
+			continue
 		}
-		applied = applied && applyToShadow(sh.logger, room, doc, next.update)
+		if doc == nil && cause == "" {
+			var err error
+			doc, err = sh.rebuilt(room)
+			switch {
+			case errors.Is(err, errPrefixFolded):
+				cause = shadowCausePrefixFolded
+				logTo(sh.logger).Info("dispatch: a compaction folded the rows a live write's shadow measures a room update on; the update keeps the class its room recorded",
+					"room", room, "prefix", int64(sh.prefix), "seq", class.seq)
+			case err != nil:
+				cause = shadowCauseRebuildFailed
+				logTo(sh.logger).Error("dispatch: rebuild a live write's state to measure a room update on it; the update keeps the class its room recorded",
+					"room", room, "error", err)
+			}
+		}
+		if cause != "" {
+			changed[index] = sh.departed(class, cause)
+			continue
+		}
+		for repairAt < len(repairs) || measuredAt < len(sh.measured) {
+			repair := repairAt < len(repairs) && (measuredAt == len(sh.measured) || repairs[repairAt].seq <= sh.measured[measuredAt].seq)
+			var next shadowRepair
+			if repair {
+				next = repairs[repairAt]
+			} else {
+				next = sh.measured[measuredAt]
+			}
+			if next.seq >= class.seq {
+				break
+			}
+			if repair {
+				repairAt++
+			} else {
+				measuredAt++
+			}
+			applied = applied && applyToShadow(sh.logger, room, doc, next.update)
+		}
+		was := shadowMarkdown(doc, applied)
+		applied = applied && applyToShadow(sh.logger, room, doc, class.update)
+		now := shadowMarkdown(doc, applied)
+		if measuredAt < len(sh.measured) && sh.measured[measuredAt].seq == class.seq {
+			measuredAt++
+		}
+		changed[index] = was == nil || now == nil || *was != *now
+		class.shadowed, class.shadowChanged = true, changed[index]
 	}
-	was := shadowMarkdown(doc, applied)
-	applied = applied && applyToShadow(sh.logger, room, doc, class.update)
-	now := shadowMarkdown(doc, applied)
-	changed := was == nil || now == nil || *was != *now
-	class.shadowed, class.shadowChanged = true, changed
 	return changed
 }
 

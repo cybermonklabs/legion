@@ -341,14 +341,11 @@ func (f *agentEditRouteFixture) newDocument(b *testing.B, anchors int) string {
 		`, issueKey, fmt.Sprintf("benchmark-%d", number)).Scan(&artifactID); err != nil {
 			return err
 		}
-		canonical, err := f.documents.SeedText(ctx, artifactID, f.markdown, agentEditRouteCommenter)
+		_, err := f.documents.SeedText(ctx, artifactID, f.markdown, agentEditRouteCommenter)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-		`, artifactID, canonical)
+		_, err = f.documents.SnapshotVersion(ctx, artifactID, agentEditRouteCommenter)
 		return err
 	})
 	if anchors == 0 {

@@ -104,6 +104,15 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 	}
 	batch.doc = &pmdoc.Node{Type: "doc", Children: batch.stand}
 	s.countSparseBatchRead()
+	if layout.TransactionReaderRefused() {
+		done := wholeRenderAt("ReadUnshared", "refused content")
+		countWholeRead("ReadUnshared")
+		err := batch.fillAll()
+		done()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return batch, nil
 }
 

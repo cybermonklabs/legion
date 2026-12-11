@@ -290,7 +290,7 @@ func (s *Service) anchorMarks(ctx context.Context, artifactID string, tree *pmdo
 	if write == nil {
 		return nil, fmt.Errorf("refresh the document's anchors: the tree holds a block no read of this transaction filled, and the transaction holds no write of %s", artifactID)
 	}
-	return s.streamAnchorMarks(write, keys)
+	return s.streamAnchorMarks(ctx, write, keys)
 }
 
 // streamAnchorMarks is where each of keys stands in the state write's operations left, read in
@@ -299,11 +299,11 @@ func (s *Service) anchorMarks(ctx context.Context, artifactID string, tree *pmdo
 // by pmdoc.FindMarks' rule (pmdoc.StreamAnchorQuotes), so it reads no block, holds no tree and
 // allocates only in proportion to the anchored text. A key no text item holds is absent, as
 // FindMarks leaves an orphan out.
-func (s *Service) streamAnchorMarks(write *liveWrite, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
+func (s *Service) streamAnchorMarks(ctx context.Context, write *liveWrite, keys []pmdoc.MarkRef) (map[pmdoc.MarkRef]pmdoc.MarkFound, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	doc, err := s.speculationDocument(write)
+	doc, err := s.operationDocument(ctx, write)
 	if err != nil {
 		return nil, err
 	}
