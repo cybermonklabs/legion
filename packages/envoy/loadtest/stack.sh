@@ -3,8 +3,8 @@
 # btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
 # the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
-#   stack.sh setup          build envoy-dispatch, envoy-listener, fixturebuckets and loadgen
-#                           into $LOADTEST_ROOT/bin, install nats-server (the version
+#   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets
+#                           and loadgen into $LOADTEST_ROOT/bin, install nats-server (the version
 #                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
 #                           write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
