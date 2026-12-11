@@ -115,6 +115,7 @@ runs:
         "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
           --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
 
+
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the
     # path holds whatever configuration the unit's flags chose.
     - name: Keep each target's test.xml, test.log and outputs beside the BEP file
@@ -221,8 +222,8 @@ runs:
 
     # include-hidden-files: a target of a package under .github keeps its test.log under
     # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
-    # BEP file, the leg's lists of targets and the testlogs directories the step "Keep each
-    # target's test.xml, test.log and outputs beside the BEP file" copied there.
+    # BEP file, the leg's lists of targets and the testlogs directories the step
+    # "Keep each target's test.xml, test.log and outputs beside the BEP file" copied there.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:

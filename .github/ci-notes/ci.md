@@ -231,7 +231,7 @@ A job split off another keeps its steps in that job's file instead: its caller p
 Caches: no merge queue job saves an Actions cache entry, and a pull request's job saves only
 setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
 request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
-On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
+On dispatch or on a scheduled run, setup-bun can save one.
 The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
@@ -243,10 +243,10 @@ package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
-setup they had in envoy-go-build's job, whose readme-guard job builds the Dispatch server
-twice), go-envoy-test (envoy-go, whose Bazel tests start host go
-builds, the multiprocess
+envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands,
+and envoy-go-checks, whose script tests run under the setup they had in envoy-go-build's job;
+envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
+whose Bazel tests start host go builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
@@ -317,17 +317,21 @@ no job of ci-caches.yaml writes that entry. setup-bun reads and writes its cache
 (.github/actions/setup-bun), and
 not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
 job that called it and passes no-cache for those two on every ref, so a restored Bun cannot
-stand in for the install each of their cases is a reading of. Two more families are the composite
-actions' own: `architecture-check-<os>-<arch>-go<version>-<hash>` is
+stand in for the install each of their cases is a reading of. Two more families belong to the
+standalone composite actions: `architecture-check-<os>-<arch>-go<version>-<hash>` is
 .github/actions/architecture-check's, and
-`spec-check-<os>-<arch>-go<version>-<hash>` is .github/actions/spec-check's; envoy-go-build runs
-both. Each action restores its family and saves it itself, from $RUNNER_TEMP/architecture-check
-or $RUNNER_TEMP/spec-check and not from the Go caches above, keyed on the Go version its own
-setup-go installed and on the SHA-256 of packages/envoy/go.sum (a miss restores the newest entry
-of that Go version), and the ci-caches.yaml job of the action's name fills it on main. Each
-action saves only in a push, schedule or workflow_dispatch run, so within this workflow, which
-runs on no push, only a dispatched or a scheduled run can save it (the bypass check dispatches
-one at main), only on a miss of the exact key, and into the scope of the ref it ran on.
+`spec-check-<os>-<arch>-go<version>-<hash>` is .github/actions/spec-check's.
+Without a `binary` input, each action restores its family and saves it itself, from
+$RUNNER_TEMP/architecture-check or $RUNNER_TEMP/spec-check and not from the Go caches above,
+keyed on the Go version and the SHA-256 of packages/envoy/go.sum (a miss restores the newest
+entry of that Go version).
+Each standalone action saves only on a miss of the exact key in a push, schedule or
+workflow_dispatch run, into the scope of the ref it ran on.
+Other repositories that call these standalone actions fill their entries through those saves.
+ci-caches.yaml fills neither standalone family.
+envoy-go-build instead restores go-envoy before building both commands together and passes their
+binaries to the actions, so those calls restore and save neither standalone family
+(.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
 reads each restore of a composite action once for every call, with that call's inputs or the
 action's defaults, and holds its key and paths to a fill workflow's save of its family.
@@ -1216,6 +1220,10 @@ Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a single configuration in `.github/ci/configurations.json`.
 
+`.github/ci/stable-proofs.json` declares each named test proof with its check `name`, its configured `unit` (a `<caller>/<unit>` source of `.github/ci/configurations.json`), and explicit Bazel `targets`, each mapped to the testcases it must report passed.
+The optional `refuse_name_filters` and `refuse_test_env` fields declare its command-line policy.
+`plan --proof <id>` and `evaluate --proof <id>` take the proof's check name and unit from that declaration.
+
 OpenAPI has no Bazel unit.
 The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
@@ -1225,7 +1233,11 @@ Neither posts a check run: the job's own check is the result, in the suite of it
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
-| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case of `COMPONENT_CASES` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+
+The component proof reads assertion-bearing tests, not a substitute selector.
+Both targets must already be in the configured plan.
+It requires exact subtests, so a parent-only result cannot stand in for the two credential forms or the other-secret mounts.
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1248,7 +1260,7 @@ A planner that failed cannot prove a unit either: a plan whose `planner_failed` 
 An OpenAPI receipt from another run or attempt is refused; configured-plan evidence follows the separate plan-producer and invocation-execution identities below.
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
-`absent`: the unit was not selected, or the selection omitted a required component target.
+`absent`: the unit was not selected, or the selection omitted a required target of the proof.
 The component job is skipped when its plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
@@ -1258,14 +1270,23 @@ A failed planner, unreadable plan or repeated leg returns `refused` and fails th
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
-uploads: its `targets.txt`, `invocation.json`, `bep.json`, `verdict.json` and each target's `test.xml`.
+uploads: its `targets.txt`, `invocation.json`, `bep.json`, `verdict.json` and each target's native report.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
-none, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
+none, so one artifact never proves two planned legs, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
 Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.
 A retained passing leg keeps its original execution attempt; a retried leg records the attempt that executes it.
+How the action downloads them, and why one planned leg downloads by name, is the comment above `.github/actions/ci-unit-result/action.yml#download-leg`.
 A target's result counts as the same pass whether Bazel executed it or reused it, and the result keeps which.
 
-The component proof's guarantee is its case list: every case of `COMPONENT_CASES` must pass, so a test-name filter can drop only tests outside the list.
+For each required target, the evaluator reads that target's own native report: rules_go's `test.xml` or Playwright's `test.outputs/playwright-report.json`.
+Bazel writes a `test.xml` for every result, so the evaluator reads the Playwright report when both reports are listed.
+A target with neither report is refused.
+A Playwright case's name is the report's suite titles and the spec's title joined with ` > `, the same spelling `tools/bazelci/cmd/bazel-cache/playwright.go` uses.
+A row counts as passed when it holds at least one test and every test/project has `expectedStatus` equal to `passed`, aggregate `status` of `expected` or `flaky`, and a nonempty `results` array whose final attempt has actual `status` equal to `passed`.
+A failed attempt followed by a passing retry remains supported.
+Every declared case must be reported passed, and a required target planned but omitted from execution is refused.
+
+The component proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.
 Its command-line check closes only the filter spellings it names.
 They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
 A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
@@ -1275,13 +1296,15 @@ Further logical-unit aggregation uses the same evaluator's `plan --unit <caller>
 The composite action exposes it through `unit: <caller>/<unit>`.
 Provide the immutable configured plan with `--plan`, and execution artifacts with `--evidence`.
 Provide the result of the unit's producing job, `needs.<job>.result`, with `--result`, the action's `result` input.
+Provide the expected GitHub head with `--head`; `--run-id` and `--run-attempt` name the run and attempt, defaulting to `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`.
 This interface evaluates every selected leg without adding the named proofs' command or assertion requirements.
+The generic `--unit` aggregate reads no declarations, so a missing or invalid declarations file does not affect it.
 It proves test units only: each nonempty leg must contain a successful Bazel `test` invocation, not a `build` invocation.
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
 What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
-A new test of the component's packages is outside the proof until its name is added to `.github/scripts/ci_unit_results.py#COMPONENT_CASES`.
+A new test of the component's packages is outside the proof until its name is added to the appropriate target of `.github/ci/stable-proofs.json#component-inputs`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
 The refusal names the list and its file.
@@ -2290,8 +2313,9 @@ internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spe
 cmd/ci-report and cmd/dispatch-readme-guard, whose one run this is (envoy-go's native unit legs leave them out).
 It runs the architecture-note check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
-composite action .github/actions/spec-check,
-both of which other repositories can call. These come back on every push; the slow half, the
+composite action .github/actions/spec-check, passing each its binary from one shared multi-package
+build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
+Both actions remain independently callable. These come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
@@ -3858,10 +3882,10 @@ means a step before it wrote the module cache. Read on 2026-11-24 over the 22 jo
 run 45317043698 (ci.yaml dispatched, every job selected) and the jobs of ci-caches.yaml run
 45323050174, lint's go-notices restore was the only one with such a line. A reading of every step
 before every restore of every workflow file, and of the scripts, actions and test files those steps
-run, found one other step that writes a path its restore names, in the envoy fill below. Two
-earlier go commands write elsewhere: envoy-go-build runs the architecture-note and spec-file
-actions before its restore of the module cache, and their builds keep module and build caches of
-their own under `$RUNNER_TEMP` (.github/scripts/build-envoy-command.sh).
+run, found one other step that writes a path its restore names, in the envoy fill below.
+envoy-go-build restores go-envoy before its paired architecture-note and spec-file build.
+The helper (.github/scripts/build-envoy-command.sh) uses the restored module and build stores,
+then passes the binaries to the actions; no second restore of those stores follows.
 No job restores `~/.bun/install/cache` or `node_modules`.
 The root `postinstall` runs `packages/contracts/scripts/gen-api.ts`, which assembles the two OpenAPI JSON documents under `packages/contracts/schemas/` and writes the two Dispatch API type modules under `packages/contracts/src/`, starting no Go command.
 Those outputs are not restored cache paths, so this `bun install` writes no restored path.

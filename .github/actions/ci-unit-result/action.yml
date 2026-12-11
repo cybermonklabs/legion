@@ -1,8 +1,8 @@
 name: Evaluate one stable CI proof
-description: Judge immutable requested configured groups and their native evidence, retaining component and OpenAPI completeness. This action posts no checks.
+description: Judge immutable requested configured groups and their native evidence for a selected unit or a declared proof over its unit, and OpenAPI completeness. This action posts no checks.
 inputs:
   proof:
-    description: The named proof component-inputs, which judges its required cases after its unit's evaluation. Set this or unit, not both.
+    description: A proof id from .github/ci/stable-proofs.json, which judges its required cases after its unit's evaluation. Set this or unit, not both.
     required: false
     default: ''
   unit:
