@@ -591,6 +591,11 @@ for (const row of STATE_TABLE) {
     const restore = renderMintForm();
     try {
       await drawnSetP0Box("new token");
+      expect(screen.getAllByRole("checkbox")).toEqual(
+        MINT_BOXES.map(([, label]) =>
+          screen.getByRole("checkbox", { exact: true, name: `${label} (new token)` })
+        )
+      );
       expect(formHolds()).toEqual([...DEFAULT_SCOPES]);
       for (const scope of SETUP[row.holds.join(",")] ?? []) {
         await user.click(box(LABELS[scope], "new token"));
@@ -601,7 +606,6 @@ for (const row of STATE_TABLE) {
         await user.click(box(LABELS[scope], "new token"));
       }
       expect(formHolds()).toEqual([...row.result]);
-      expect(screen.queryByRole("checkbox", { name: "Act as you (new token)" })).toBeNull();
       for (const [, drawn] of drawnMintBoxes()) expect(drawn.disabled).toBe(false);
     } finally {
       restore();

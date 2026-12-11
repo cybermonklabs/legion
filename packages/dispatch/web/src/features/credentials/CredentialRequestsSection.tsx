@@ -46,9 +46,9 @@ function requestIdentifiers(row: CredentialPendingRow): string {
 }
 
 /** What every request's first line shows, pending or expired: its kind, what it names, and when
- *  it was asked. A Dispatch sign-in's line also names the scopes it asks for, in the words Settings
- *  uses for them, a word this build does not know as itself, and "no scope" where it asks for
- *  none. */
+ *  it was asked. A Dispatch sign-in's line also names the broker words it asks for by their
+ *  consent labels, not the granular Settings token choices. An unknown word stays literal, and
+ *  an empty list reads "no scope". */
 function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   const asked = signInScopes(row);
   return (

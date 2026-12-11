@@ -49,10 +49,10 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsSubmitButton } from "./classes";
 import {
-  ACT_AS_YOU,
   APPROVE,
   type DispatchScopeChoice,
   READ_ONLY,
+  RESOURCE_SCOPE_CHOICES,
   SET_P0,
 } from "./dispatch-scope-choices";
 
@@ -87,13 +87,15 @@ function lostTokens(
  *  contract's own (`DISPATCH_SCOPES`), so a row cannot offer a scope the server does not mint, and
  *  a row offers no Read only: no token that writes becomes read only (the server refuses it, 400
  *  TOKEN_SCOPES_INPUT), since a person makes a new token for that. */
-const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [ACT_AS_YOU, APPROVE, SET_P0];
+const WRITING_SCOPES: readonly DispatchScopeChoice<DispatchScope>[] = [
+  ...RESOURCE_SCOPE_CHOICES,
+  APPROVE,
+  SET_P0,
+];
 
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
-  ACT_AS_YOU,
-  APPROVE,
-  SET_P0,
+  ...WRITING_SCOPES,
   READ_ONLY,
 ];
 
@@ -111,11 +113,21 @@ const WRITING_SCOPES_WITHOUT_P0 = withoutSetP0(WRITING_SCOPES);
 
 const MINT_SCOPES_WITHOUT_P0 = withoutSetP0(MINT_SCOPES);
 
-/** What a new token holds unless the reader changes it: every scope but `p0`, as a mint that
- *  names none gives. The reader ticks Set P0 for a token that is to hold it. */
-const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = DISPATCH_SCOPES.filter(
-  (scope) => scope !== "p0"
-);
+/** The explicit default grant: the ten resources and approve, independent of the supported
+ *  vocabulary. Set P0 starts clear, and a new supported word grants nothing by default. */
+const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = [
+  "inbox",
+  "asks",
+  "messages",
+  "people",
+  "subscribers",
+  "documents",
+  "comments",
+  "credentials",
+  "claims",
+  "results",
+  "approve",
+];
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
  *  strings; `DISPATCH_TOKEN_SCOPES` is the closed list each is one of, so a word this build does
@@ -129,13 +141,11 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
  *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
  *  Dispatch says the person at the browser holds `p0`, so a change made on a row before then
- *  still sends the `p0` its token holds, and no change drops it in silence. No token holds
- *  `approve` without `person`, so ticking Approve ticks Act as you and clearing Act as you clears
- *  Approve, and leaves Set P0, which needs no other scope; and no token holds `read` beside
- *  `approve` or `p0`, since approving and setting P0 are writes, so ticking Read only clears both
- *  and ticking either clears Read only. The server refuses every such pair (400
- *  TOKEN_SCOPES_INPUT), and a form that offered one would be a refusal waiting to happen. No box
- *  is ever disabled for these rules: each press is taken, and the other boxes follow it. */
+ *  still sends the `p0` its token holds, and no change drops it in silence. Each resource and
+ *  `approve` is independent. No token holds `read` beside `approve` or `p0`, since approving and
+ *  setting P0 are writes, so ticking Read only clears both and ticking either clears Read only.
+ *  The server refuses either pair (400 TOKEN_SCOPES_INPUT). No box is disabled for these rules:
+ *  each press is taken, and the other boxes follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -145,18 +155,13 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
   const next = new Set<DispatchTokenScope>(held);
   if (ticked) {
     next.add(scope);
-    if (scope === "approve") {
-      next.add("person");
-      next.delete("read");
-    }
-    if (scope === "p0") next.delete("read");
+    if (scope === "approve" || scope === "p0") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
     }
   } else {
     next.delete(scope);
-    if (scope === "person") next.delete("approve");
   }
   const drawn = offered.filter((each) => next.has(each.id)).map((each) => each.id);
   const kept = held.filter((each) => next.has(each) && !offered.some(({ id }) => id === each));
@@ -240,7 +245,7 @@ export function AgentTokensSection(): ReactNode {
   // The sign-in guidance shows only where the deployment serves Dispatch sign-ins.
   const signInServed = useDispatchSignIn();
   const [name, setName] = useState("");
-  /** What the mint form's boxes hold: Act as you and Approve until the reader changes them. */
+  /** The mint form starts with the ten resources and approve until the reader changes them. */
   const [newScopes, setNewScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
   /** When the token list was last read again after a mint whose answer was lost. */
@@ -500,8 +505,8 @@ export function AgentTokensSection(): ReactNode {
             Approve the code it prints on <a href="/credentials/machine">Machine login</a>, then
             start each session with <code>AGENT_SECRETS_MACHINE_IDENTITY=device-login</code>.
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
-            session within your projects; {ACT_AS_YOU.label} adds acting as you. To let it make work
-            P0 too, setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
+            session within your projects, and it reads no secret. To let it make work P0 too,
+            setting P0 or moving, clearing or filing work under a P0 issue, run it with{" "}
             <code>--scope person,p0</code> and tick {SET_P0.label} when you approve it. To ask for
             no scope, run it with <code>--scope none</code>.
           </p>

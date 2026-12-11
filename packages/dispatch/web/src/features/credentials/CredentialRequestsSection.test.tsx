@@ -115,10 +115,9 @@ test("renders every pending credential request, linking a secret row to its brok
 });
 
 // A pending Dispatch sign-in is decided on the same page as a machine login, but it is no machine
-// login: its row says what it is and the scopes it asks for, in the words Settings uses for them,
-// a word this build does not know as itself. A sign-in that asks for none says so. A sign-in names
-// no session, so under its line it shows the reason it gave, or that it gave none, never "No
-// session named.".
+// login: its row says what it is and the broker words it asks for by their consent labels, an
+// unknown word as itself. A sign-in that asks for none says so. A sign-in names no session, so
+// under its line it shows the reason it gave, or that it gave none, never "No session named.".
 test("a pending Dispatch sign-in's row names it, the scopes it asks for and its reason", async () => {
   capabilities.mockResolvedValue({ dispatch_sign_in: true, machine_code_page: true });
   renderSection({
@@ -155,7 +154,7 @@ test("a pending Dispatch sign-in's row names it, the scopes it asks for and its 
   });
 
   const person = await screen.findByRole("link", {
-    name: /Dispatch sign-in.*worker-7\.example\.com.*asks for Act as you/s,
+    name: /Dispatch sign-in.*worker-7\.example\.com.*asks for Dispatch actions/s,
   });
   expect(person).toHaveAttribute("href", "/credentials/machine");
   expect(
@@ -165,7 +164,7 @@ test("a pending Dispatch sign-in's row names it, the scopes it asks for and its 
   ).toBeDefined();
   expect(
     screen.getByRole("link", {
-      name: /Dispatch sign-in.*worker-9\.example\.com.*asks for Act as you, triage/s,
+      name: /Dispatch sign-in.*worker-9\.example\.com.*asks for Dispatch actions, triage/s,
     })
   ).toBeDefined();
   expect(screen.queryByText("Machine login")).toBeNull();

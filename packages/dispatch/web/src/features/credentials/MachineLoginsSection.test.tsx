@@ -506,8 +506,8 @@ test("a machine login approved on the page joins the list", async () => {
   }
 });
 
-// A sign-in's approved scopes name it in the list: a scope this build knows by its Settings words,
-// one it does not know as the word itself, and a sign-in that holds none as holding no scope.
+// A sign-in's approved broker words name it in the list: a known word by its consent label,
+// an unknown word as itself, and a sign-in that holds none as holding no scope.
 test("a Dispatch sign-in is marked with its approved scopes, an unknown one as its word", async () => {
   const signIns: LauncherCredentialResp[] = [
     { ...devbox, credential_id: "cred-dispatch", dispatch_scopes: ["person"] },
@@ -521,9 +521,9 @@ test("a Dispatch sign-in is marked with its approved scopes, an unknown one as i
   try {
     renderPage();
     const section = within(await screen.findByRole("region", { name: "Machine logins" }));
-    const row = (await section.findByText("Dispatch sign-in: Act as you")).closest("tr");
+    const row = (await section.findByText("Dispatch sign-in: Dispatch actions")).closest("tr");
     expect(within(row as HTMLElement).getByText("devbox.example.com")).toBeDefined();
-    const newer = section.getByText("Dispatch sign-in: Act as you, triage").closest("tr");
+    const newer = section.getByText("Dispatch sign-in: Dispatch actions, triage").closest("tr");
     expect(within(newer as HTMLElement).getByText("laptop.example.com")).toBeDefined();
     const none = section.getByText("Dispatch sign-in: no scope").closest("tr");
     expect(within(none as HTMLElement).getByText("cluster.example.com")).toBeDefined();
@@ -583,7 +583,7 @@ test("a Dispatch sign-in's row names its reason, and its Revoke asks about the s
     renderPage();
     const section = within(await screen.findByRole("region", { name: "Machine logins" }));
     const row = (await section.findByText("the release tool")).closest("tr") as HTMLElement;
-    expect(within(row).getByText("Dispatch sign-in: Act as you")).toBeDefined();
+    expect(within(row).getByText("Dispatch sign-in: Dispatch actions")).toBeDefined();
     await user.click(within(row).getByRole("button", { name: "Revoke" }));
     expect(confirm.mock.calls).toEqual([
       [

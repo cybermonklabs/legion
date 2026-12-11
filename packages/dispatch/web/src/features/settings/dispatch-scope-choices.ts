@@ -5,25 +5,78 @@ import {
 
 import type { DispatchTokenScope } from "../../api/types";
 
-/** A word a personal token's scopes can hold, as its checkbox reads it: what the reader ticks, and
- *  the line under it saying what a token holding it may do. */
-export interface DispatchScopeChoice<Id extends DispatchTokenScope> {
+/** A token scope or a broker consent word, with its checkbox label and authority.
+ *  Each caller supplies its own vocabulary; broker consent words are not token scopes. */
+export interface DispatchScopeChoice<Id extends string> {
   readonly id: Id;
   readonly label: string;
   readonly allows: string;
 }
 
-export const ACT_AS_YOU: DispatchScopeChoice<"person"> = {
-  allows: "Reads and writes as you: issues, comments, asks, documents and messages.",
-  id: "person",
-  label: "Act as you",
-};
+/** The ten resource choices, in display order. This metadata defines no default grant. */
+export const RESOURCE_SCOPE_CHOICES = [
+  {
+    allows:
+      "Read your Inbox, your answers, your replies, your reviews and the credential requests that wait on you, and keep your read marks, pins, snoozes and dismissals.",
+    id: "inbox",
+    label: "Inbox",
+  },
+  {
+    allows:
+      "Answer and decline asks as you, give an ask to another person, reword or follow another session's ask, ask what an ask's words mean, and have an ask reworded.",
+    id: "asks",
+    label: "Asks",
+  },
+  {
+    allows:
+      "Send direct messages and broadcasts to sessions as you, read any session's direct conversations, watch a session's live view, stop a session's turn, and correct and delete your own messages.",
+    id: "messages",
+    label: "Messages",
+  },
+  {
+    allows:
+      "Read a person's page, read and set each project's default assignee, turn off a project's proven sessions, and remove a project's spec source or move it to another branch.",
+    id: "people",
+    label: "People",
+  },
+  {
+    allows: "Remove another session's subscription to an issue or a document.",
+    id: "subscribers",
+    label: "Subscriptions",
+  },
+  {
+    allows:
+      "Rebuild a document's history, settle or move any proposal, remove a lens, finding, risk or constraint, and remove or retype an answered ask's block.",
+    id: "documents",
+    label: "Documents",
+  },
+  {
+    allows: "Correct and delete your own comments.",
+    id: "comments",
+    label: "Comments",
+  },
+  {
+    allows:
+      "List your credential grants, machine logins, sign-ins, credential capabilities and personal tokens.",
+    id: "credentials",
+    label: "Credential lists",
+  },
+  {
+    allows: "Take an issue's claim from a live holder, and release another holder's claim.",
+    id: "claims",
+    label: "Claims",
+  },
+  {
+    allows: "Retract a check result that another session recorded.",
+    id: "results",
+    label: "Check results",
+  },
+] as const satisfies readonly DispatchScopeChoice<DispatchTokenScope>[];
 
 export const APPROVE: DispatchScopeChoice<"approve"> = {
-  allows:
-    "Reviews documents, answers approvals and keeps decisions for you, and approves the credentials agents ask you for.",
+  allows: "Approve documents and decisions, and decide credentials, sign-ins and personal tokens.",
   id: "approve",
-  label: "Approve and control credentials",
+  label: "Approve documents and decisions",
 };
 
 /** A box sign-in may act on approvals, but its token cannot create or approve credentials. */
@@ -46,12 +99,19 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
-/** What each scope a Dispatch sign-in may ask for is called where a person decides it: the words
- *  Settings gives the same scope on a personal token. Keyed by contracts' own type, so a scope
- *  contracts adds to `DISPATCH_SIGN_IN_SCOPES` fails the build until it has its words here. */
+/** The broker's consentable words, separate from the granular Settings token choices.
+ *  `person` grants the ten resources, never approve. Contracts' own key type requires words for
+ *  every broker choice. */
 const SIGN_IN_SCOPE_CHOICES: Readonly<
   Record<DispatchSignInScope, DispatchScopeChoice<DispatchSignInScope>>
-> = { p0: SET_P0, person: ACT_AS_YOU };
+> = {
+  p0: SET_P0,
+  person: {
+    allows: RESOURCE_SCOPE_CHOICES.map((scope) => scope.allows).join(" "),
+    id: "person",
+    label: "Dispatch actions",
+  },
+};
 
 /** The scopes a Dispatch sign-in may ask a person to approve, in contracts' order
  *  (`DISPATCH_SIGN_IN_SCOPES`, the list the broker and the clients read too), as the consent page
@@ -76,9 +136,9 @@ export function signInScopeStartsTicked(scope: string): boolean {
   return scope !== SET_P0.id && signInScopeChoice(scope) !== undefined;
 }
 
-/** `scopes`, the words a sign-in asked for or was approved, as a line names them: each known scope
- *  by its Settings label and a word this build does not know as itself, so no scope a sign-in
- *  holds goes unnamed; "no scope" where there is none. */
+/** `scopes`, the broker words a sign-in asked for or was approved, as a line names them: each
+ *  known word by its consent label and an unknown word as itself, so no approved word goes
+ *  unnamed; "no scope" where there is none. */
 export function signInScopesText(scopes: readonly string[]): string {
   return scopes.map((scope) => signInScopeChoice(scope)?.label ?? scope).join(", ") || "no scope";
 }

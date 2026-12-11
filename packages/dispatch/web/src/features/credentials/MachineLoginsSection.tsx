@@ -108,10 +108,11 @@ const columns: readonly RevocableColumn<LauncherCredentialResp>[] = [
  * the approver of a person's machine login and anyone but the person of a person's pod login.
  * Rendered on the machine-login page.
  *
- * A Dispatch sign-in is also listed, marked with its approved scopes and the reason its request
- * gave, and its Revoke names it as a sign-in: it writes in Dispatch and works on Envoy as its own
- * session within the viewer's projects, starts no agent session and reads no secret, and only the
- * person who approved it may revoke it, as with a machine login.
+ * A Dispatch sign-in is also listed, marked with its approved broker words through their consent
+ * labels, not the granular Settings token choices, and the reason its request gave. Its Revoke
+ * names it as a sign-in: it writes in Dispatch and works on Envoy as its own session within the
+ * viewer's projects, starts no agent session and reads no secret, and only the person who
+ * approved it may revoke it, as with a machine login.
  */
 export function MachineLoginsSection(): ReactNode {
   const queryClient = useQueryClient();
