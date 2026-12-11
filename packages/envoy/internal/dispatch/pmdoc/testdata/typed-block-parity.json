@@ -4803,6 +4803,72 @@
       "live": "1dc07f224f8acd78b448b767e3899e7def0aea1b8e9af653c35a721da0dd0723"
     },
     {
+      "case": "R2 order: a footnote definition holding a bullet list, inside 1 typed block, then a leaf directive line ::leaf",
+      "markdown": ":::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n::leaf\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike",
+      "readOnly": "6df5626fdb0a99859eb860d2357cba136b8daed74633489263b4b58377453e68",
+      "live": "6df5626fdb0a99859eb860d2357cba136b8daed74633489263b4b58377453e68"
+    },
+    {
+      "case": "R2 order: a leaf directive line ::leaf, then a footnote definition holding a bullet list, inside 1 typed block",
+      "markdown": "::leaf\n\n:::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n",
+      "refusal": "leaf directives (::name) are not supported",
+      "readOnly": "b4583675a26ef12784fc24bfba1229b4e1e38f17e0985c8f0eb0f7d60588e914",
+      "live": "b4583675a26ef12784fc24bfba1229b4e1e38f17e0985c8f0eb0f7d60588e914"
+    },
+    {
+      "case": "R2 order: a footnote definition holding a bullet list, inside 1 typed block, then a malformed directive line ::: bad",
+      "markdown": ":::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n::: bad\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike",
+      "readOnly": "17c40d1fafb2118c9d64e796b96086b2cadc29679ba883a73f792e6125fc11eb",
+      "live": "17c40d1fafb2118c9d64e796b96086b2cadc29679ba883a73f792e6125fc11eb"
+    },
+    {
+      "case": "R2 order: a malformed directive line ::: bad, then a footnote definition holding a bullet list, inside 1 typed block",
+      "markdown": "::: bad\n\n:::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n",
+      "refusal": "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported",
+      "readOnly": "27b23568d2d3657e98181e64dbbd6fa4761faa4df185b866f00cb83c3f18164c",
+      "live": "27b23568d2d3657e98181e64dbbd6fa4761faa4df185b866f00cb83c3f18164c"
+    },
+    {
+      "case": "R2 order: a footnote definition holding a bullet list, inside 1 typed block, then a typed block of an undeclared type",
+      "markdown": ":::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n:::bogus{}\ny\n:::\n",
+      "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike",
+      "readOnly": "00b313ae805373c53f3884a741452c4b4404d5ea7f55d062623b907d9df7e5b1",
+      "live": "00b313ae805373c53f3884a741452c4b4404d5ea7f55d062623b907d9df7e5b1"
+    },
+    {
+      "case": "R2 order: a typed block of an undeclared type, then a footnote definition holding a bullet list, inside 1 typed block",
+      "markdown": ":::bogus{}\ny\n:::\n\n:::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n",
+      "refusal": "unknown typed block \"bogus\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)",
+      "readOnly": "f2afeb437b3c6c887f03259628e5a229ebaae9731ed1e2505b9e60d2ac8e2d4a",
+      "live": "f2afeb437b3c6c887f03259628e5a229ebaae9731ed1e2505b9e60d2ac8e2d4a"
+    },
+    {
+      "case": "R2 order: a footnote definition holding a bullet list, inside 1 typed block, then a typed opening past the nesting bound (inside 32 typed blocks)",
+      "markdown": ":::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n:::::::::::::::::::::::::::::::::::callout{#n1 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::::callout{#n2 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::::callout{#n3 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::callout{#n4 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::callout{#n5 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::callout{#n6 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::callout{#n7 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::callout{#n8 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::callout{#n9 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::callout{#n10 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::callout{#n11 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::callout{#n12 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::callout{#n13 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::callout{#n14 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::callout{#n15 kind=\"note\" title=\"T\"}\n::::::::::::::::::::callout{#n16 kind=\"note\" title=\"T\"}\n:::::::::::::::::::callout{#n17 kind=\"note\" title=\"T\"}\n::::::::::::::::::callout{#n18 kind=\"note\" title=\"T\"}\n:::::::::::::::::callout{#n19 kind=\"note\" title=\"T\"}\n::::::::::::::::callout{#n20 kind=\"note\" title=\"T\"}\n:::::::::::::::callout{#n21 kind=\"note\" title=\"T\"}\n::::::::::::::callout{#n22 kind=\"note\" title=\"T\"}\n:::::::::::::callout{#n23 kind=\"note\" title=\"T\"}\n::::::::::::callout{#n24 kind=\"note\" title=\"T\"}\n:::::::::::callout{#n25 kind=\"note\" title=\"T\"}\n::::::::::callout{#n26 kind=\"note\" title=\"T\"}\n:::::::::callout{#n27 kind=\"note\" title=\"T\"}\n::::::::callout{#n28 kind=\"note\" title=\"T\"}\n:::::::callout{#n29 kind=\"note\" title=\"T\"}\n::::::callout{#n30 kind=\"note\" title=\"T\"}\n:::::callout{#n31 kind=\"note\" title=\"T\"}\n::::callout{#n32 kind=\"note\" title=\"T\"}\n:::callout{#extra kind=\"note\" title=\"T\"}\nb\n:::\n::::\n:::::\n::::::\n:::::::\n::::::::\n:::::::::\n::::::::::\n:::::::::::\n::::::::::::\n:::::::::::::\n::::::::::::::\n:::::::::::::::\n::::::::::::::::\n:::::::::::::::::\n::::::::::::::::::\n:::::::::::::::::::\n::::::::::::::::::::\n:::::::::::::::::::::\n::::::::::::::::::::::\n:::::::::::::::::::::::\n::::::::::::::::::::::::\n:::::::::::::::::::::::::\n::::::::::::::::::::::::::\n:::::::::::::::::::::::::::\n::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::::\n",
+      "refusal": "inside 32 typed blocks; a document nests at most 32 typed blocks",
+      "line": 40,
+      "readOnly": "b4c725b8623932f70f11276e045d9caa31d852bc9a7cd7c8deb52b10cb00db46",
+      "live": "b4c725b8623932f70f11276e045d9caa31d852bc9a7cd7c8deb52b10cb00db46"
+    },
+    {
+      "case": "R2 order: a typed opening past the nesting bound (inside 32 typed blocks), then a footnote definition holding a bullet list, inside 1 typed block",
+      "markdown": ":::::::::::::::::::::::::::::::::::callout{#n1 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::::callout{#n2 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::::callout{#n3 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::callout{#n4 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::callout{#n5 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::callout{#n6 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::callout{#n7 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::callout{#n8 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::callout{#n9 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::callout{#n10 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::callout{#n11 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::callout{#n12 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::callout{#n13 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::callout{#n14 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::callout{#n15 kind=\"note\" title=\"T\"}\n::::::::::::::::::::callout{#n16 kind=\"note\" title=\"T\"}\n:::::::::::::::::::callout{#n17 kind=\"note\" title=\"T\"}\n::::::::::::::::::callout{#n18 kind=\"note\" title=\"T\"}\n:::::::::::::::::callout{#n19 kind=\"note\" title=\"T\"}\n::::::::::::::::callout{#n20 kind=\"note\" title=\"T\"}\n:::::::::::::::callout{#n21 kind=\"note\" title=\"T\"}\n::::::::::::::callout{#n22 kind=\"note\" title=\"T\"}\n:::::::::::::callout{#n23 kind=\"note\" title=\"T\"}\n::::::::::::callout{#n24 kind=\"note\" title=\"T\"}\n:::::::::::callout{#n25 kind=\"note\" title=\"T\"}\n::::::::::callout{#n26 kind=\"note\" title=\"T\"}\n:::::::::callout{#n27 kind=\"note\" title=\"T\"}\n::::::::callout{#n28 kind=\"note\" title=\"T\"}\n:::::::callout{#n29 kind=\"note\" title=\"T\"}\n::::::callout{#n30 kind=\"note\" title=\"T\"}\n:::::callout{#n31 kind=\"note\" title=\"T\"}\n::::callout{#n32 kind=\"note\" title=\"T\"}\n:::callout{#extra kind=\"note\" title=\"T\"}\nb\n:::\n::::\n:::::\n::::::\n:::::::\n::::::::\n:::::::::\n::::::::::\n:::::::::::\n::::::::::::\n:::::::::::::\n::::::::::::::\n:::::::::::::::\n::::::::::::::::\n:::::::::::::::::\n::::::::::::::::::\n:::::::::::::::::::\n::::::::::::::::::::\n:::::::::::::::::::::\n::::::::::::::::::::::\n:::::::::::::::::::::::\n::::::::::::::::::::::::\n:::::::::::::::::::::::::\n::::::::::::::::::::::::::\n:::::::::::::::::::::::::::\n::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::::\n\n:::callout{#d1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n",
+      "refusal": "inside 32 typed blocks; a document nests at most 32 typed blocks",
+      "line": 33,
+      "readOnly": "3add168d2f07c573af912edfd11ec7f3cb3a042da18d9ee17c84777f0f1a7148",
+      "live": "3add168d2f07c573af912edfd11ec7f3cb3a042da18d9ee17c84777f0f1a7148"
+    },
+    {
+      "case": "R3 order: a callout left unclosed directly in the document, holding a typed opening past the nesting bound (inside 32 typed blocks)",
+      "markdown": "::::::::::::::::::::::::::::::::::::callout{#u kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::::callout{#n1 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::::callout{#n2 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::::callout{#n3 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::::callout{#n4 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::::callout{#n5 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::::callout{#n6 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::::callout{#n7 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::::callout{#n8 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::::callout{#n9 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::::callout{#n10 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::::callout{#n11 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::::callout{#n12 kind=\"note\" title=\"T\"}\n::::::::::::::::::::::callout{#n13 kind=\"note\" title=\"T\"}\n:::::::::::::::::::::callout{#n14 kind=\"note\" title=\"T\"}\n::::::::::::::::::::callout{#n15 kind=\"note\" title=\"T\"}\n:::::::::::::::::::callout{#n16 kind=\"note\" title=\"T\"}\n::::::::::::::::::callout{#n17 kind=\"note\" title=\"T\"}\n:::::::::::::::::callout{#n18 kind=\"note\" title=\"T\"}\n::::::::::::::::callout{#n19 kind=\"note\" title=\"T\"}\n:::::::::::::::callout{#n20 kind=\"note\" title=\"T\"}\n::::::::::::::callout{#n21 kind=\"note\" title=\"T\"}\n:::::::::::::callout{#n22 kind=\"note\" title=\"T\"}\n::::::::::::callout{#n23 kind=\"note\" title=\"T\"}\n:::::::::::callout{#n24 kind=\"note\" title=\"T\"}\n::::::::::callout{#n25 kind=\"note\" title=\"T\"}\n:::::::::callout{#n26 kind=\"note\" title=\"T\"}\n::::::::callout{#n27 kind=\"note\" title=\"T\"}\n:::::::callout{#n28 kind=\"note\" title=\"T\"}\n::::::callout{#n29 kind=\"note\" title=\"T\"}\n:::::callout{#n30 kind=\"note\" title=\"T\"}\n::::callout{#n31 kind=\"note\" title=\"T\"}\n:::callout{#extra kind=\"note\" title=\"T\"}\nb\n:::\n::::\n:::::\n::::::\n:::::::\n::::::::\n:::::::::\n::::::::::\n:::::::::::\n::::::::::::\n:::::::::::::\n::::::::::::::\n:::::::::::::::\n::::::::::::::::\n:::::::::::::::::\n::::::::::::::::::\n:::::::::::::::::::\n::::::::::::::::::::\n:::::::::::::::::::::\n::::::::::::::::::::::\n:::::::::::::::::::::::\n::::::::::::::::::::::::\n:::::::::::::::::::::::::\n::::::::::::::::::::::::::\n:::::::::::::::::::::::::::\n::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::\n:::::::::::::::::::::::::::::::::\n::::::::::::::::::::::::::::::::::\n",
+      "refusal": "inside 32 typed blocks; a document nests at most 32 typed blocks",
+      "line": 33,
+      "readOnly": "ad66d1815e95bee6fbaa912a23e48af7eb53baad6a632f80db75e3c6d10754d9",
+      "live": "ad66d1815e95bee6fbaa912a23e48af7eb53baad6a632f80db75e3c6d10754d9"
+    },
+    {
       "case": "R2 before a later refusal: a footnote definition holding a bullet list, inside 1 typed block, then a leaf directive line ::leaf after the typed block",
       "markdown": ":::callout{#n1 kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n\n::leaf\n",
       "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike"
