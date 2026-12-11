@@ -20,31 +20,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// deploymentRolesWayBackExtract is the copy of the outbox's way back that
-// docs/rollbacks/20261130141605_deployment_roles.md gives under
-// "Rolling back the release whose deployment defines roles", which internal/textcheck's
-// TestTheDeploymentRolesWayBackExtractIsTheGuidesBlock holds to the guide's block, byte for byte.
-// This file reads the copy beside it rather than the guide, so the guide stays out of this
-// package's CI filter: a test that read the guide would start the whole daemon Go lane on an edit
-// of the guide alone.
-const deploymentRolesWayBackExtract = "deployment_roles_way_back_extract.txt"
+// deploymentRolesWayBackSource is the operator's outbox cleanup procedure.
+// Read its SQL directly so the behavioral test executes the operator's statements, not a copy.
+//
+//ci:reads docs/rollbacks/20261130141605_deployment_roles.md deploymentRolesWayBack reads its fenced SQL for TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads
+const deploymentRolesWayBackSource = "../../../../docs/rollbacks/20261130141605_deployment_roles.md"
 
-// deploymentRolesWayBack is the block the extract carries: everything under its run of `#` lines,
-// with rollingBackProject where the operator writes the key of the project that rolls back. A copy
-// with nothing under its header stops the test by name: a block this cannot find is a block it
-// would pass while running nothing.
 func deploymentRolesWayBack(t *testing.T) string {
 	t.Helper()
-	text, err := os.ReadFile(deploymentRolesWayBackExtract)
+	text, err := os.ReadFile(deploymentRolesWayBackSource)
 	if err != nil {
 		t.Fatalf("read the outbox's way back of the release whose deployment defines roles: %v", err)
 	}
-	body := string(text)
-	for strings.HasPrefix(body, "#") {
-		_, body, _ = strings.Cut(body, "\n")
+	_, fenced, found := strings.Cut(string(text), "```sql\n")
+	if !found {
+		t.Fatalf("%s carries no SQL block", deploymentRolesWayBackSource)
 	}
-	if body = strings.TrimSpace(body); body == "" {
-		t.Fatalf("%s carries nothing under its `#` header", deploymentRolesWayBackExtract)
+	body, _, closed := strings.Cut(fenced, "\n```")
+	if !closed || strings.TrimSpace(body) == "" {
+		t.Fatalf("%s carries no complete nonempty SQL block", deploymentRolesWayBackSource)
 	}
 	return body
 }
@@ -491,7 +485,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	}
 	if strings.TrimSpace(block) != "" {
 		if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
-			t.Fatalf("run the way back %s carries: %v", deploymentRolesWayBackExtract, err)
+			t.Fatalf("run the way back %s carries: %v", deploymentRolesWayBackSource, err)
 		}
 	}
 
@@ -566,8 +560,8 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 // other row stays as it was queued, a waiting row with its retry state, and the release before then
 // takes each row that stands, as this release reads each as it was queued but for what the way back
 // took out. Another project's daemon on the same database stays on this release, so each of its
-// rows stands as it was. The block is the guide's, as the extract beside this file copies it, run
-// for LEGION as an operator runs it.
+// rows stands as it was. The block is read directly from the operator's procedure and run for
+// LEGION as an operator runs it.
 //
 // The controls come first: the release before refuses each queued row the way back deletes or
 // strips and takes each row it leaves, and takes each stripped row with its role of the deployment
@@ -610,7 +604,7 @@ func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 	}
 	statements := statementsOf(block)
 	if len(statements) == 0 {
-		t.Fatalf("%s carries no statement ending in `;`", deploymentRolesWayBackExtract)
+		t.Fatalf("%s carries no statement ending in `;`", deploymentRolesWayBackSource)
 	}
 	for i, statement := range statements {
 		without := strings.Join(slices.Delete(slices.Clone(statements), i, i+1), "\n")

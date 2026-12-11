@@ -1,5 +1,3 @@
-20261130141605_deployment_roles writes the role checks of `claims`, `phases` and `issue_releases` and the checks `issues_phase_check` and `issues_held_from_check` again, and touches none of the six, so the block holds over it; a rollback past it runs that migration's own way back first ([Rolling back the release whose deployment defines roles](#rolling-back-the-release-whose-deployment-defines-roles)), so that the roll-forward writes the checks again.
-
 # Rolling back the release whose deployment defines roles
 
 This release's migration `20261130141605_deployment_roles.up.sql` writes five checks again.
@@ -91,5 +89,7 @@ where kind = 'role_message' and payload ? 'conflict'
 ```
 
 This block is the one source of its statements.
-`internal/store`'s `TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads` runs it over queued rows of two projects, from the copy `internal/store/deployment_roles_way_back_extract.txt`, reads each row of the project that rolls back with `refusedBeforeTheRoles`, a model written from the code of the release before this one that refuses a row this release queues wherever that release's decode refuses it or its outbox fails it at every attempt, and reads each of the other project's as this release left it; `internal/textcheck`'s `TestTheDeploymentRolesWayBackExtractIsTheGuidesBlock` holds that copy to this block, so change the two in one commit.
+`internal/store`'s `TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads` reads this block directly and runs it over queued rows of two projects.
+Its model, `refusedBeforeTheRoles`, checks each remaining row against the earlier release's decoder and outbox behavior.
+It also checks that the other project's rows stay unchanged.
 Each statement names the project, so a daemon of another project left on this release keeps its rows.

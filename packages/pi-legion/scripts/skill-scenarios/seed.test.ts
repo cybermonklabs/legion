@@ -15,6 +15,7 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import type * as forwardSeedModule from "./forward-seed";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
@@ -27,15 +28,15 @@ import { fileRowLimit } from "./test-limit";
 // what they wait for, set before the hooks below.
 setDefaultTimeout(fileRowLimit());
 
-// e2e/api.ts, which seed.ts, seed-dispatch.ts and owner-walk-seed.ts call, reads its port when it
-// loads: set it as rig.sh's seed_ts does, then load them. PLAYWRIGHT_BASE_URL would point api.ts
-// somewhere else.
+// The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
+// bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
 // Both go back to what the caller held once this file ends: a plain `bun test` runs every file in
 // one process. The names are written, and the modules loaded, in the `beforeAll` below: a
 // `bun test -t <pattern>` that selects no row of this file runs neither that hook nor the
 // `afterEach` and `afterAll` the capture registered, so a write at module scope would stay written
 // for every later file.
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
+let forwardSeed: typeof forwardSeedModule;
 let seed: typeof seedModule;
 let seedDispatch: typeof seedDispatchModule;
 let ownerWalkSeed: typeof ownerWalkSeedModule;
@@ -57,6 +58,7 @@ beforeAll(async () => {
     "seed-dispatch.ts and the modules it imports to load",
     import("./seed-dispatch")
   );
+  forwardSeed = await settled("forward-seed.ts to load", import("./forward-seed"));
   ownerWalkSeed = await settled(
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
@@ -133,6 +135,7 @@ class FakeDispatch {
   calls: Call[] = [];
   project: string | undefined;
   boardOrder: string[] = [];
+  issueKeys: string[] = [];
   issues = new Map<
     string,
     {
@@ -220,6 +223,7 @@ class FakeDispatch {
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
     // Each route: its method and path pattern, and what it answers for the path's captures.
     const routes: [RegExp, (id: string, second: string) => Response][] = [
+      [/^PUT \/api\/v1\/projects\/[^/]+\/default-repository$/, () => json({})],
       [
         /^POST \/api\/v1\/projects$/,
         () => {
@@ -244,26 +248,32 @@ class FakeDispatch {
         /^POST \/api\/v1\/issues$/,
         () => {
           const key =
-            body?.project === this.project && this.project !== undefined
+            this.issueKeys.shift() ??
+            (body?.project === this.project && this.project !== undefined
               ? `${this.project}-${this.issues.size + 1}`
-              : worldIssueKey(this.issues.size + 2);
+              : body?.project === "ACME"
+                ? "ACME-1"
+                : worldIssueKey(this.issues.size + 2));
           const spec = this.issue(key, body?.title, body?.parent ?? null);
           const issue = this.issues.get(key);
           if (issue !== undefined && typeof body?.priority === "number")
             issue.priority = issue.resolved_priority = body.priority;
           const artifact = this.artifacts.find((a) => a.id === spec);
-          if (artifact !== undefined && typeof body?.spec === "string") {
-            artifact.markdown = body.spec;
-            // A spec given at the create is its version 1, which approval-requests reads.
+          if (artifact !== undefined) {
+            // The create writes the primary document's version 1, which approval-requests reads:
+            // the spec given, or an empty document for an issue created without one
+            // (packages/envoy/internal/dispatch/api/issue_create.go).
+            const markdown = typeof body?.spec === "string" ? body.spec : "";
+            artifact.markdown = markdown;
             artifact.versions = [
               {
                 number: 1,
                 created_at: new Date().toISOString(),
                 authors: [actor()],
-                markdown: body.spec,
+                markdown,
               },
             ];
-            const blocks = askBlocks(body.spec);
+            const blocks = askBlocks(markdown);
             artifact.askBlocks = blocks.map((block) => block.block_id);
             if (blocks.length > 0) this.unsettled.set(key, blocks);
           }
@@ -288,6 +298,13 @@ class FakeDispatch {
           }
           return json(issue);
         },
+      ],
+      [
+        /^POST \/api\/v1\/issues\/([^/]+)\/claim$/,
+        (key) =>
+          this.issues.has(key)
+            ? json({ key, claim: { actor: actor() } })
+            : json({ code: "ISSUE_NOT_FOUND" }, 404),
       ],
       [
         /^POST \/api\/v1\/artifacts\/([^/]+)\/approval-requests$/,
@@ -1386,6 +1403,201 @@ describe("tester-proof", () => {
       ["h-test", '{"phase":"test"}'],
       [dispatch.handoffs[0]?.id, '{"phase":"implement"}'],
     ]);
+  });
+});
+
+describe("forward", () => {
+  const requirement = ":::requirement{#goal}\nKeep the recorded goal.\n:::\n";
+  const check = (...targets: string[]) =>
+    `:::check{#verify serves="${targets.map((target) => `${target}#b-goal`).join(" ")}" surface="cli" run="bun test"}\nCheck it.\n:::\n`;
+  const first = {
+    key: "FWD-1",
+    title: "First issue",
+    status: "done",
+    spec: requirement,
+    documents: [],
+    handoffs: [],
+  };
+  const second = { ...first, key: "FWD-2", title: "Second issue" };
+  type Issue = Omit<typeof first, "documents" | "spec"> & {
+    parent?: string;
+    spec?: string;
+    documents: { name: string; markdown: string }[];
+  };
+
+  function forwardWorld(
+    issues: Issue[],
+    issue = first.key,
+    ancestry: { parent?: string; rootIssue?: string } = {}
+  ) {
+    const dir = freshDir("forward");
+    const branch = `legion/${issue}`;
+    const commit = "a".repeat(40);
+    writeFileSync(
+      path.join(dir, "world.json"),
+      JSON.stringify({
+        daemon: "label",
+        scenario: "forward-only",
+        world: "retro-defect",
+        role: "implementer",
+        moment: "retro",
+        issue,
+        title: "Captured issue",
+        steps: ["implementer"],
+        repository: "sample/public-demo",
+        pull: 1,
+        passes: [],
+        item: 1,
+        case: {
+          id: "W1-1-example",
+          source: "example",
+          commit,
+          headCommit: commit,
+          baseCommit: "b".repeat(40),
+          baseBranch: "main",
+          headBranch: branch,
+          capturedStatus: "done",
+        },
+        ...ancestry,
+      })
+    );
+    writeFileSync(path.join(dir, "anchors.json"), JSON.stringify(["verify"]));
+    writeFileSync(
+      path.join(dir, "dispatch.json"),
+      JSON.stringify({ project: { key: "FWD", name: "Forward" }, issues, comments: [] })
+    );
+    dispatch.issueKeys.push(first.key, second.key);
+    return { dir, file: path.join(dir, "fixture.json") };
+  }
+
+  test("posts a document only after the spec of a later-filed issue exists", async () => {
+    const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");
+    const { dir, file } = forwardWorld([
+      {
+        ...first,
+        documents: [
+          { name: "verification.md", markdown },
+          { name: "plan.md", markdown: requirement },
+        ],
+      },
+      second,
+    ]);
+    const fetchWithPointerCheck: typeof dispatch.fetch = async (input, init) => {
+      // Exercise document availability only. The live server checks issue ancestry separately.
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (
+        init?.method === "POST" &&
+        url.pathname === "/api/v1/issues/FWD-1/artifacts" &&
+        JSON.parse(String(init.body)).name === "verification.md" &&
+        (!dispatch.artifacts.some(
+          (a) => a.issue_key === second.key && a.markdown === requirement
+        ) ||
+          !dispatch.artifacts.some((a) => a.issue_key === first.key && a.name === "plan.md"))
+      )
+        return Response.json(
+          { code: "INVALID_MARKDOWN", error: "target document is absent" },
+          { status: 400 }
+        );
+      return dispatch.fetch(input, init);
+    };
+    fetchSpy.mockImplementation(fetchWithPointerCheck as typeof fetch);
+
+    await forwardSeed.forwardIssues(file, dir);
+
+    expect(
+      dispatch.calls
+        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .map(({ path, body }) => [path, body?.title ?? body?.name])
+    ).toEqual([
+      ["/api/v1/issues", first.title],
+      ["/api/v1/issues", second.title],
+      ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
+      ["/api/v1/issues/FWD-1/artifacts", "verification.md"],
+    ]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      issue: first.key,
+      spec: { seeded: 1 },
+    });
+  });
+
+  test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
+    const { dir, file } = forwardWorld(
+      [
+        { ...second, parent: first.key, spec: check("dispatch://FWD-1/artifact/plan-md") },
+        { ...first, documents: [{ name: "plan.md", markdown: requirement }] },
+      ],
+      second.key
+    );
+    await forwardSeed.forwardIssues(file, dir);
+
+    expect(
+      dispatch.calls
+        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .map(({ path, body }) => [path, body?.title ?? body?.name])
+    ).toEqual([
+      ["/api/v1/issues", first.title],
+      ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
+      ["/api/v1/issues", second.title],
+    ]);
+    expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
+  });
+
+  // Catches: a seed that approves only the issues whose captured record holds a spec, leaving an
+  // ancestor the label rig gates a draft in Dispatch, so the daemon never starts the first role;
+  // a walk that stops at the parent below the recorded root; and one that approves an issue the
+  // rig does not gate.
+  test("approves the spec of each ancestor up to the recorded root, a spec-less one too", async () => {
+    const root = first.key;
+    const parent = second.key;
+    const issue = "FWD-3";
+    const child = "FWD-4";
+    const { dir, file } = forwardWorld(
+      [
+        { ...first, spec: undefined },
+        { ...second, parent: root },
+        { ...first, key: issue, title: "Third issue", parent },
+        { ...first, key: child, title: "Fourth issue", parent: issue, spec: undefined },
+      ],
+      issue,
+      { parent, rootIssue: root }
+    );
+    await forwardSeed.forwardIssues(file, dir);
+
+    expect(
+      dispatch.asks
+        .filter((ask) => ask.kind === "approval")
+        .map((ask) => ({
+          issue: ask.issue_key,
+          document: ask.approval?.artifact_id,
+          author: ask.author,
+          state: ask.state,
+          answer: ask.answer && { user: ask.answer.user, selected: ask.answer.selected },
+        }))
+    ).toEqual(
+      [root, parent, issue].map((key) => ({
+        issue: key,
+        document: dispatch.issues.get(key)?.spec_artifact,
+        author: { kind: "session", id: "rig-forward-only-seed" },
+        state: "answered",
+        answer: { user: "alice@example.invalid", selected: ["Approve"] },
+      }))
+    );
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      issue,
+      spec: { artifact: dispatch.issues.get(issue)?.spec_artifact, seeded: 1 },
+    });
+  });
+
+  test("refuses a dependency cycle before writing to Dispatch", async () => {
+    const { dir, file } = forwardWorld([
+      { ...first, spec: check("dispatch://FWD-2/spec") },
+      { ...second, spec: check("dispatch://FWD-1/spec") },
+    ]);
+    await expect(forwardSeed.forwardIssues(file, dir)).rejects.toThrow(
+      "captured issue/document dependency cycle: FWD-1 waits for FWD-2; FWD-2 waits for FWD-1"
+    );
+    expect(dispatch.calls).toEqual([]);
+    expect(existsSync(file)).toBe(false);
   });
 });
 

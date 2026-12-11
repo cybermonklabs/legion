@@ -34,11 +34,12 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { OWNER_WALK_STAGES } from "./owner-walk";
+import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { SCORED_SCENARIOS } from "./run-names";
 import { BOUND_CLAUSE, modelProblem, SEPARATE_POD_CLAUSES, transcriptModels } from "./scored-runs";
-import { RunRow } from "./scored-runs-contracts";
+import { FORWARD_SCENARIOS, RunRow } from "./scored-runs-contracts";
 import { SEPARATE_POD_NEED } from "./separate-pod";
 import {
   JUDGE_IMAGE,
@@ -839,11 +840,10 @@ describe("safe_url", () => {
 const withoutPython = skipWithout("python3");
 const withoutLibpq =
   !withoutPython &&
-  Bun.spawnSync([
-    "python3",
-    "-c",
-    "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)",
-  ]).exitCode !== 0;
+  Bun.spawnSync(
+    ["python3", "-c", "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)"],
+    { timeout: REQUEST_TIMEOUT_MS }
+  ).exitCode !== 0;
 if (withoutLibpq) {
   console.warn(
     `Skipped the services_up rows in ${import.meta.path}. services_up reads a given Postgres ` +
@@ -4236,8 +4236,9 @@ function jsonLines(file: string): Record<string, unknown>[] {
 
 /**
  * A label's repository of two commits, the files a manifest names beside it, and a manifest that
- * uses each of C4's six verbs once. The checkout holds what cmd_profile reads of one, each a
- * stand-in: the plugin installer, the home maker, the pin, the pin's archive digest and a skill.
+ * uses each of parseManifest's six verbs once. The checkout holds what cmd_profile reads of one,
+ * each a stand-in: the plugin installer, the home maker, the pin, the pin's archive digest and a
+ * skill.
  */
 function labelRepo() {
   const repo = freshDir("label-repo");
@@ -4889,6 +4890,7 @@ describe("a label older than its entry", () => {
           "fail",
           "service_value",
           "launch_request",
+          "label_failure_reason",
           "label_texts",
           "map_run",
           "scored_rig_error"
@@ -5114,6 +5116,7 @@ describe("owner_launch", () => {
           "base_env",
           "service_value",
           "launch_request",
+          "label_failure_reason",
           "label_texts",
           "launch_env",
           "owner_launch"
@@ -5293,6 +5296,123 @@ describe("role_pane", () => {
       first: "LEGION_ROLE=tester",
     });
   });
+});
+
+test("start_dispatch gives only comment worlds the batch's listener and NATS", () => {
+  const dir = freshDir("dispatch-comments");
+  const checkout = path.join(dir, "label checkout");
+  const harness = path.join(checkout, "packages/dispatch/e2e/run-server.sh");
+  const binary = path.join(checkout, "packages/envoy/dispatch-e2e");
+  const tokenFile = path.join(dir, "listener token");
+  const services = path.join(dir, "services");
+  mkdirSync(path.dirname(harness), { recursive: true });
+  mkdirSync(path.dirname(binary), { recursive: true });
+  mkdirSync(path.join(dir, "logs"));
+  const token = fixtureSecret("batch");
+  writeFileSync(tokenFile, `${token}\n`);
+  writeFileSync(
+    services,
+    `ENVOY_URL=http://127.0.0.1:1234\nENVOY_NATS_URL=nats://127.0.0.1:5678\nENVOY_TOKEN_FILE=${tokenFile}\n`
+  );
+  writeFileSync(
+    harness,
+    `printf 'listener port: %s\\n' "$FAKE_ENVOY_PORT"
+[ -n "$DISPATCH_E2E_SERVER_BIN" ] || exit 0
+DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE=fake-token-file exec "$DISPATCH_E2E_SERVER_BIN"
+`
+  );
+  // start_dispatch hands every world the label's prebuilt server; only a comment world reaches it
+  // through the driver that gives it the batch bearer and NATS.
+  writeFileSync(
+    binary,
+    `#!/usr/bin/env bash
+if [ "$ENVOY_TOKEN" = "${token}" ] && [ -z "\${ENVOY_ACCOUNT_TOKEN_FILE+x}" ] &&
+  [ "$NATS_URLS" = nats://127.0.0.1:5678 ] && [ -z "\${DISPATCH_NATS_DISABLED+x}" ]; then
+  echo 'batch bearer and NATS'
+elif [ "\${ENVOY_TOKEN:-}" != "${token}" ] && [ "$ENVOY_ACCOUNT_TOKEN_FILE" = fake-token-file ] &&
+  [ "$DISPATCH_NATS_DISABLED" = 1 ]; then
+  echo 'fake bearer, NATS off'
+fi
+`,
+    { mode: 0o755 }
+  );
+  const result = bash(
+    [
+      defs("fail", "service_value", "start_dispatch"),
+      "unset DISPATCH_E2E_SERVER_BIN RIG_DISPATCH_NATS_URL",
+      "R=$1 evidence=$1 services_env=$2 dispatch_pid=1",
+      'start_process() { shift; "$@" || exit 1; }',
+      "flock() { :; }",
+      "await_start() { :; }",
+      "report_port() { echo 43210; }",
+      'start_dispatch postgres://localhost/test "$3"',
+      'start_dispatch postgres://localhost/test "$3" with-comments',
+    ].join("\n"),
+    [dir, services, checkout]
+  );
+  expect(result.code).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe(
+    "listener port: 1\nfake bearer, NATS off\nlistener port: 1234\nbatch bearer and NATS\n"
+  );
+});
+
+test("own_dispatch gives each run a different event ID sequence before seeding", () => {
+  const batch = freshDir("dispatch-event-ids");
+  const login = "postgres://rig@127.0.0.1:5999/postgres?sslmode=disable&dbname=postgres";
+  writeFileSync(path.join(batch, "given"), `${login.replace("rig@", "rig:pw@")}\n`);
+  const result = bash(
+    [
+      "set -euo pipefail",
+      '. "$1"',
+      defs("fail", "safe_url", "pg_sql", "own_dispatch"),
+      "root=$2 here=$2/packages/pi-legion/scripts/skill-scenarios batch=$3 tag=t",
+      'run_database_url() { printf -v "$1" "%s" "$4"; }',
+      `record() { echo "\${R##*/} $*" >>"$batch/calls"; }`,
+      "start_dispatch() { record start; dispatch_port=1; }",
+      `psql() { [ "$PGPASSWORD" = pw ] || return 1; record "psql $1 \${*: -1}"; }`,
+      // services_up's container: docker inspect answers its id and the directory of the socket
+      // services_up mounted at /var/run/postgresql, from which own_dispatch logs in.
+      `docker() {
+        case $1 in
+          inspect) echo "container-id $batch/socket" ;;
+          exec) record "\${@:3}" ;;
+          *) return 1 ;;
+        esac
+      }`,
+      "bun() { record seed; }",
+      'date() { echo "$((1760000000000000 + n * 1000000))"; }',
+      "for backend in given container; do",
+      "  services_postgres=$batch/$backend",
+      "  for n in 1 2; do",
+      "    R=$batch/$backend-$n",
+      '    mkdir "$R"',
+      "    own_dispatch project /label/checkout with-comments",
+      "  done",
+      "done",
+    ].join("\n"),
+    [path.join(root, "packages/envoy/scripts/lib/pg-url.sh"), root, batch]
+  );
+  expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+
+  const seen = readFileSync(path.join(batch, "calls"), "utf8").trimEnd().split("\n");
+  for (const n of [1, 2]) {
+    const sql = `SELECT setval(pg_get_serial_sequence('events', 'id'), ${1760000000000000 + n * 1000000}, false)`;
+    const given = `given-${n}`;
+    const container = `container-${n}`;
+    expect(seen.filter((line) => line.startsWith(`${given} `))).toEqual([
+      `${given} psql ${login} CREATE DATABASE run_given_${n}`,
+      `${given} start`,
+      `${given} psql ${login}&dbname=run_given_${n} ${sql}`,
+      `${given} seed`,
+    ]);
+    expect(seen.filter((line) => line.startsWith(`${container} `))).toEqual([
+      `${container} psql -U postgres -v ON_ERROR_STOP=1 -qc CREATE DATABASE run_container_${n}`,
+      `${container} start`,
+      `${container} psql -U postgres -d run_container_${n} -v ON_ERROR_STOP=1 -qc ${sql}`,
+      `${container} seed`,
+    ]);
+  }
 });
 
 // A batch given SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL, as scored-job.sh gives
@@ -6248,6 +6368,99 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
   const storedLines = (dir: string, n: number) =>
     `stored runs/${run(n)}.tar.gz sha256 ${sha256(at(dir, n, "tar.gz"))}\nstored runs/${run(n)}.row.json sha256 ${sha256(at(dir, n, "row.json"))}\n`;
 
+  test("smoke launch failure exits nonzero and stores unscored stage evidence, not a scored row", () => {
+    const store = plantStore();
+    const work = freshDir("smoke-launch-failure");
+    const name = "forward-only-retro-defect-head-1";
+    const result = bash(
+      `${defs("fail", "note", "map_run", "scored_rig_error", "score_scored_run", "scored_case_variable", "scored_attempt")}
+${storeRunDefs()}
+work=$1 maps=$1/maps here=$2 start=0 scored_index=0
+scored_attempt forward-only head retro-defect 1`,
+      [work, scenarios],
+      {
+        SKILL_SCENARIOS_WORK: work,
+        SKILL_SCENARIOS_MODEL: "standin",
+        SKILL_SCENARIOS_SMOKE: "1",
+        RT_STORE: store.bin,
+      }
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`unscored smoke ${name} failed`);
+    const dir = path.join(work, "maps", "runs", name);
+    expect(JSON.parse(readFileSync(path.join(dir, "smoke.json"), "utf8"))).toMatchObject({
+      outcome: "unscored-smoke",
+      status: "rig-error",
+      stages: {
+        world: false,
+        seed: false,
+        walk: false,
+        ready: false,
+        firstTurn: false,
+        end: false,
+        score: false,
+      },
+    });
+    expect(existsSync(path.join(dir, "row.json"))).toBe(false);
+    expect(existsSync(path.join(dir, "forward.json"))).toBe(false);
+    expect(existsSync(path.join(store.bucket, "runs"))).toBe(false);
+    expect(existsSync(path.join(store.bucket, "smoke", `${name}.smoke.json`))).toBe(true);
+    expect(members(path.join(store.bucket, "smoke", `${name}.tar.gz`))).toContain(
+      `${name}/logs/launch-stderr.log`
+    );
+  });
+
+  test("smoke stores unscored artifacts separately and normal restore admits none of them", () => {
+    const store = plantStore();
+    const work = freshDir("smoke-store");
+    const name = "forward-only-retro-defect-head-1";
+    const dir = path.join(work, "maps", "runs", name);
+    const logs = path.join(work, "run-logs", name, "logs");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(path.join(dir, "smoke-mode"), "");
+    writeFileSync(
+      path.join(dir, "smoke.json"),
+      JSON.stringify({
+        outcome: "unscored-smoke",
+        run: name,
+        status: "rig-error",
+        error: "no ready",
+      })
+    );
+    writeFileSync(path.join(logs, "entry.log"), "walk stopped before ready\n");
+    const result = bash(
+      `${defs("note")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [work, name],
+      { RT_STORE: store.bin }
+    );
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const pack = path.join(store.bucket, "smoke", `${name}.tar.gz`);
+    const artifact = path.join(store.bucket, "smoke", `${name}.smoke.json`);
+    expect(JSON.parse(readFileSync(artifact, "utf8"))).toEqual({
+      outcome: "unscored-smoke",
+      run: name,
+      status: "rig-error",
+      error: "no ready",
+      pack: sha256(pack),
+    });
+    expect(members(pack)).toContain(`${name}/smoke.json`);
+    expect(members(pack)).toContain(`${name}/logs/entry.log`);
+    expect(members(pack)).not.toContain(`${name}/row.json`);
+    expect(existsSync(path.join(store.bucket, "runs"))).toBe(false);
+    const restoredWork = freshDir("smoke-restore");
+    const restored = childSpawn(
+      { ...RIG_STEP, part: "rig.sh restore-stored smoke exclusion" },
+      ["bash", path.join(scenarios, "rig.sh"), "restore-stored", "forward-only"],
+      { SKILL_SCENARIOS_WORK: restoredWork, RT_STORE: store.bin }
+    );
+    expect({ code: restored.exitCode, stderr: restored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(existsSync(path.join(restoredWork, "maps", "runs", name))).toBe(false);
+  });
+
   // Catches: a Job whose runs live in the pod alone, so an eviction loses the transcripts the
   // scorer reads; a row stored before its pack, which a restart would count with no pack behind
   // it; a stored row that names no pack, which then pairs with any; a pack that keeps a symlink,
@@ -6496,17 +6709,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const cases: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
       [
         "a member beside its run",
-        String.raw`mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
+        `mkdir -p "$1/${run(3)}" "$1/${run(1)}" && echo planted >"$1/${run(1)}/world.json" && tar -czf "$2" -C "$1" ${run(3)} ${run(1)}/world.json`,
         `holds '${run(1)}/world.json', which is not under ${run(3)}/`,
       ],
     ];
@@ -6900,17 +7113,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const planted: [string, string, string][] = [
       [
         "a symlink to run 1, then a file under it",
-        String.raw`mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
+        `mkdir -p "$1/a" "$1/b/${run(3)}" && ln -s ${run(1)} "$1/a/${run(3)}" && echo planted >"$1/b/${run(3)}/world.json" && tar -cf "$1/p.tar" -C "$1/a" ${run(3)} && tar -rf "$1/p.tar" -C "$1/b" ${run(3)}/world.json && gzip -c "$1/p.tar" >"$2"`,
         `holds '${run(3)}', a symlink`,
       ],
       [
         "a row.json that is an absolute symlink",
-        String.raw`mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && ln -s ${outside} "$1/${run(3)}/row.json" && tar -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/row.json', a symlink`,
       ],
       [
         "a hard link",
-        String.raw`mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
+        `mkdir -p "$1/${run(3)}" && echo x >"$1/${run(3)}/a" && ln "$1/${run(3)}/a" "$1/${run(3)}/b" && tar --sort=name -czf "$2" -C "$1" ${run(3)}`,
         `holds '${run(3)}/b', a hard link`,
       ],
     ];
@@ -7737,114 +7950,117 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
     }
   );
 
-  test.each([...SCORED_SCENARIOS])(
-    "controller-p0 T32: every scored command takes %s and plain batch refuses it",
-    (scenario) => {
-      const work = freshDir("scored-inventory");
-      const kase =
-        scenario === "owner-walk"
-          ? "root-B-claude"
-          : scenario === "separate-pod"
-            ? "tester"
-            : "claude";
-      const name = `${scenario}-${kase}-head-1`;
-      if (scenario === "owner-walk") {
-        plantScored(work, "head", { kind: "root", form: "B", family: "claude" }, 1, { read: true });
-      } else if (scenario === "separate-pod") {
-        plantPod(work, "head", "tester", 1);
-      } else {
-        expect(scenario).toBe("controller-p0");
-        plantControllerCell(work, "head");
-      }
-      const store = plantStore();
-      const env = {
-        SKILL_SCENARIOS_WORK: work,
-        SKILL_SCENARIOS_OWNER_WALK_CASE: "root-B-claude",
-        SKILL_SCENARIOS_FAMILY: "claude",
-        SKILL_SCENARIOS_SEPARATE_POD_KIND: "tester",
-        RT_STORE: store.bin,
-      };
-      const cli = (...args: string[]) => {
-        const run = childSpawn(
-          { ...RIG_STEP, part: `rig.sh ${args[0]}` },
-          ["bash", path.join(scenarios, "rig.sh"), ...args],
-          env
-        );
-        return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
-      };
-      const plain = cli("batch", scenario, "1", "head");
-      expect(plain.code).toBe(1);
-      expect(plain.stderr).toContain(`rig.sh batch-scored ${scenario}`);
-      expect(existsSync(path.join(work, "services"))).toBe(false);
-      // Services, profile building and model launch belong to the real-process row. A planted
-      // scored row already fills this cell; reaching scored_attempt would launch it again.
-      const batch = bash(
-        [
-          defs(
-            "fail",
-            "is_scored_scenario",
-            "scored_case_variable",
-            "scored_case",
-            "controller_p0_case",
-            "run_name",
-            "cmd_batch_scored",
-            "batch_scored_cell",
-            "scored_count"
-          ),
-          assignment("scored_scenarios"),
-          "work=$1 maps=$1/maps here=$2",
-          "load_label() { :; }; require_label_texts() { :; }; co=$here",
-          "lock_services() { echo locked; }; on_exit() { :; }; services_up() { echo services:$*; }",
-          "label_texts() { echo texts:$*; }; scored_attempt() { fail 'relaunched a filled cell'; }",
-          'cmd_batch_scored "$3" 1 head',
-        ].join("\n"),
-        [work, scenarios, scenario],
+  // A forward scenario's cell is `rig.sh forward-cell`, not `cell`, so its rows below cover it.
+  test.each(
+    SCORED_SCENARIOS.filter(
+      (scenario) => !(FORWARD_SCENARIOS as readonly string[]).includes(scenario)
+    )
+  )("controller-p0 T32: every scored command takes %s and plain batch refuses it", (scenario) => {
+    const work = freshDir("scored-inventory");
+    const kase =
+      scenario === "owner-walk"
+        ? "root-B-claude"
+        : scenario === "separate-pod"
+          ? "tester"
+          : "claude";
+    const name = `${scenario}-${kase}-head-1`;
+    if (scenario === "owner-walk") {
+      plantScored(work, "head", { kind: "root", form: "B", family: "claude" }, 1, { read: true });
+    } else if (scenario === "separate-pod") {
+      plantPod(work, "head", "tester", 1);
+    } else {
+      expect(scenario).toBe("controller-p0");
+      plantControllerCell(work, "head");
+    }
+    const store = plantStore();
+    const env = {
+      SKILL_SCENARIOS_WORK: work,
+      SKILL_SCENARIOS_OWNER_WALK_CASE: "root-B-claude",
+      SKILL_SCENARIOS_FAMILY: "claude",
+      SKILL_SCENARIOS_SEPARATE_POD_KIND: "tester",
+      RT_STORE: store.bin,
+    };
+    const cli = (...args: string[]) => {
+      const run = childSpawn(
+        { ...RIG_STEP, part: `rig.sh ${args[0]}` },
+        ["bash", path.join(scenarios, "rig.sh"), ...args],
         env
       );
-      expect(batch).toEqual({ code: 0, stdout: "locked\nservices:1\ntexts:build\n", stderr: "" });
-      const rows = cli("rows", scenario);
-      expect(rows.code).toBe(0);
-      expect(JSON.parse(rows.stdout.slice(4))).toMatchObject({ run: name, scenario });
-      const cell = cli("cell", scenario, "head", kase, "1");
-      expect({ code: cell.code, stderr: cell.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(cell.stdout).toContain(`cell ${scenario} head ${kase}: 1 runs, 1 scored`);
-      const evidence = cli("evidence", scenario);
-      expect(evidence.code).toBe(0);
-      expect(evidence.stdout).toContain(`### ${name}`);
+      return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
+    };
+    const plain = cli("batch", scenario, "1", "head");
+    expect(plain.code).toBe(1);
+    expect(plain.stderr).toContain(`rig.sh batch-scored ${scenario}`);
+    expect(existsSync(path.join(work, "services"))).toBe(false);
+    // Services, profile building and model launch belong to the real-process row. A planted
+    // scored row already fills this cell; reaching scored_attempt would launch it again.
+    const batch = bash(
+      [
+        defs(
+          "fail",
+          "is_scored_scenario",
+          "scored_case_variable",
+          "scored_case",
+          "controller_p0_case",
+          "run_name",
+          "cmd_batch_scored",
+          "build_label_texts",
+          "batch_scored_cell",
+          "scored_count"
+        ),
+        assignment("scored_scenarios"),
+        "work=$1 maps=$1/maps here=$2",
+        "load_label() { :; }; require_label_texts() { :; }; co=$here",
+        "lock_services() { echo locked; }; on_exit() { :; }; services_up() { echo services:$*; }",
+        "label_texts() { echo texts:$*; }; scored_attempt() { fail 'relaunched a filled cell'; }",
+        'cmd_batch_scored "$3" 1 head',
+      ].join("\n"),
+      [work, scenarios, scenario],
+      env
+    );
+    expect(batch).toEqual({ code: 0, stdout: "locked\nservices:1\ntexts:build\n", stderr: "" });
+    const rows = cli("rows", scenario);
+    expect(rows.code).toBe(0);
+    expect(JSON.parse(rows.stdout.slice(4))).toMatchObject({ run: name, scenario });
+    const cell = cli("cell", scenario, "head", kase, "1");
+    expect({ code: cell.code, stderr: cell.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(cell.stdout).toContain(`cell ${scenario} head ${kase}: 1 runs, 1 scored`);
+    const evidence = cli("evidence", scenario);
+    expect(evidence.code).toBe(0);
+    expect(evidence.stdout).toContain(`### ${name}`);
 
-      const score = bash(
-        `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
-        [work, scenarios, scenario]
-      );
-      expect(score.code).toBe(0);
-      expect(score.stdout).toContain(`rescored ${name}\nrow `);
-      expect(score.stdout).toContain(`"scenario":"${scenario}"`);
+    const score = bash(
+      `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
+      [work, scenarios, scenario]
+    );
+    expect(score.code).toBe(0);
+    expect(score.stdout).toContain(`rescored ${name}\nrow `);
+    expect(score.stdout).toContain(`"scenario":"${scenario}"`);
 
-      const stored = plantDownload(work, store.bucket, [name]);
-      const log = path.join(work, "job.log");
-      writeFileSync(
-        log,
-        `${stored}scored-job ${scenario} head ${kase}, label head: ${cell.stdout.slice(cell.stdout.indexOf(": ") + 2)}`
-      );
-      const restored = freshDir("restored-scenario");
-      const restore = childSpawn(
-        { ...RIG_STEP, part: "rig.sh restore-stored" },
-        ["bash", path.join(scenarios, "rig.sh"), "restore-stored", scenario],
-        { ...env, SKILL_SCENARIOS_WORK: restored }
-      );
-      expect({
-        code: restore.exitCode,
-        stderr: restore.stderr.toString(),
-        restored: restore.stdout.toString().includes(`1 runs of ${scenario} restored from it`),
-      }).toEqual({ code: 0, stderr: "", restored: true });
-      expect(readFileSync(path.join(restored, "maps", "runs", name, "row.json"), "utf8")).toBe(
-        readFileSync(path.join(work, "maps", "runs", name, "row.json"), "utf8")
-      );
-      const checked = cli("check-stored", store.bucket, log);
-      expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(checked.stdout).toContain(`checked ${name}: as stored`);
-    }
-  );
+    const stored = plantDownload(work, store.bucket, [name]);
+    const log = path.join(work, "job.log");
+    writeFileSync(
+      log,
+      `${stored}scored-job ${scenario} head ${kase}, label head: ${cell.stdout.slice(cell.stdout.indexOf(": ") + 2)}`
+    );
+    const restored = freshDir("restored-scenario");
+    const restore = childSpawn(
+      { ...RIG_STEP, part: "rig.sh restore-stored" },
+      ["bash", path.join(scenarios, "rig.sh"), "restore-stored", scenario],
+      { ...env, SKILL_SCENARIOS_WORK: restored }
+    );
+    expect({
+      code: restore.exitCode,
+      stderr: restore.stderr.toString(),
+      restored: restore.stdout.toString().includes(`1 runs of ${scenario} restored from it`),
+    }).toEqual({ code: 0, stderr: "", restored: true });
+    expect(readFileSync(path.join(restored, "maps", "runs", name, "row.json"), "utf8")).toBe(
+      readFileSync(path.join(work, "maps", "runs", name, "row.json"), "utf8")
+    );
+    const checked = cli("check-stored", store.bucket, log);
+    expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(checked.stdout).toContain(`checked ${name}: as stored`);
+  });
 
   test("controller-p0 T33: check-stored reads the pair Job's own count for each label and ignores another scenario's cell lines", () => {
     const work = freshDir("controller-store");
@@ -7963,6 +8179,143 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
     expect(surplus.stdout).toContain(
       "UNKNOWN: base-step3 gpt: the Job's logs name the count 1, and the store holds 2 scored runs of it, so 1 of them would be dropped"
     );
+  });
+
+  // Catches: a check of a Job's store that reads only owner-walk run names, so every object of a
+  // forward cell (forward-only and forward-owner) is "no run's object", nothing is checked, and a
+  // pack that differs from its logged sha256 goes unnoticed.
+  test("rig.sh check-stored checks a forward run as it checks an owner-walk run", () => {
+    const store = plantStore();
+    const pod = freshDir("check-forward-pod");
+    const name = "forward-only-retro-defect-head-1";
+    const dir = path.join(pod, "maps", "runs", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "world.json"),
+      `${JSON.stringify({ scenario: "forward-only", world: "retro-defect", issue: "DEMO-7" })}\n`
+    );
+    const row = RunRow.parse({
+      outcome: "scored",
+      run: name,
+      scenario: "forward-only",
+      label: "head",
+      case: "W1-01-example",
+      pass: true,
+      clauses: ["a", "b", "c", "m"].map((id) => ({
+        id,
+        clause: `clause ${id}`,
+        pass: true,
+        evidence: `${id}: planted`,
+        counts: {},
+      })),
+      reach: [],
+    });
+    writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
+    writeFileSync(path.join(pod, "maps", "built-from", name), "checkout /checkouts/head\n");
+    const stored = bash(
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [pod, name],
+      { RT_STORE: store.bin }
+    );
+    expect(stored.code).toBe(0);
+    const log = path.join(pod, "job.log");
+    writeFileSync(log, `scored-job: a line of the Job's own\n${stored.stdout}`);
+    const download = freshDir("check-forward-download");
+    cpSync(store.bucket, download, { recursive: true });
+
+    const result = childSpawn({ ...RIG_STEP, part: "rig.sh check-stored" }, [
+      "bash",
+      path.join(scenarios, "rig.sh"),
+      "check-stored",
+      download,
+      log,
+    ]);
+    const lines = result.stdout.toString().trim().split("\n");
+    expect(lines.filter((line) => /no run's object|name an owner-walk run/.test(line))).toEqual([]);
+    expect(lines[0]).toBe(`checked ${name}: as stored`);
+    expect(readFileSync(path.join(download, "checked", name, "row.json"), "utf8")).toBe(
+      readFileSync(path.join(dir, "row.json"), "utf8")
+    );
+
+    // One byte of the stored row changed after the store: a rig error naming the object.
+    const changed = freshDir("check-forward-changed");
+    cpSync(store.bucket, changed, { recursive: true });
+    const storedRow = path.join(changed, "runs", `${name}.row.json`);
+    writeFileSync(
+      storedRow,
+      readFileSync(storedRow, "utf8").replace('"pass":true', '"pass":false')
+    );
+    const differs = childSpawn({ ...RIG_STEP, part: "rig.sh check-stored" }, [
+      "bash",
+      path.join(scenarios, "rig.sh"),
+      "check-stored",
+      changed,
+      log,
+    ]);
+    expect(differs.stdout.toString().split("\n")[0]).toStartWith(
+      `checked ${name}: rig error: runs/${name}.row.json differs from the Job's log`
+    );
+  });
+
+  test("rig.sh check-stored keeps a hyphenated forward label in the rig error row", () => {
+    const store = plantStore();
+    const pod = freshDir("check-forward-owner");
+    const scenario = "forward-owner";
+    const world = "child-in-retro";
+    const label = "ctl-main-texts";
+    const name = `${scenario}-${world}-${label}-1`;
+    const dir = path.join(pod, "maps", "runs", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "world.json"), JSON.stringify({ scenario, world }));
+    writeFileSync(
+      path.join(dir, "row.json"),
+      JSON.stringify({
+        outcome: "rig-error",
+        run: name,
+        scenario,
+        label,
+        case: world,
+        error: "planted",
+      })
+    );
+    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
+    writeFileSync(path.join(pod, "maps", "built-from", name), `checkout /checkouts/${label}\n`);
+    const stored = bash(
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      [pod, name],
+      { RT_STORE: store.bin }
+    );
+    expect(stored.code).toBe(0);
+    const log = path.join(pod, "job.log");
+    writeFileSync(log, stored.stdout);
+    const download = freshDir("check-forward-owner-download");
+    cpSync(store.bucket, download, { recursive: true });
+    const command = ["bash", path.join(scenarios, "rig.sh"), "check-stored", download, log];
+    const intact = childSpawn({ ...RIG_STEP, part: "rig.sh check-stored" }, command);
+    expect(intact.exitCode).toBe(0);
+    expect(intact.stdout.toString()).toBe(`checked ${name}: as stored\n`);
+
+    for (const extension of ["row.json", "tar.gz"]) {
+      const object = `runs/${name}.${extension}`;
+      const file = path.join(download, object);
+      rmSync(file);
+      const result = childSpawn({ ...RIG_STEP, part: "rig.sh check-stored" }, command);
+      expect(result.exitCode).toBe(1);
+      const lines = result.stdout.toString().trim().split("\n");
+      expect(lines[0]).toBe(`checked ${name}: rig error: ${object} is not in the download`);
+      expect(lines.filter((line) => line.startsWith("UNKNOWN:"))).toEqual([]);
+      expect(
+        JSON.parse(readFileSync(path.join(download, "checked", name, "row.json"), "utf8"))
+      ).toMatchObject({
+        outcome: "rig-error",
+        run: name,
+        scenario,
+        label,
+        case: world,
+      });
+      cpSync(path.join(store.bucket, object), file);
+    }
   });
 });
 
@@ -8728,6 +9081,7 @@ describe("the model line of a stand-in label", () => {
       "UNKNOWN: rig.test.ts's model stand-in row runs the real Oh My Pi and needs LEGION_TEST_OMP (the runner's --omp sets it); it does not run here"
     );
 
+  const modelStandInBound = 180_000;
   // Catches: a stand-in route that reaches no stand-in (the turn goes nowhere, or to a real
   // provider), and a transcript that names another model than the one built-from holds.
   test.skipIf(skipOmp)(
@@ -8753,6 +9107,7 @@ describe("the model line of a stand-in label", () => {
       const server = Bun.spawn([process.execPath, path.join(scenarios, "model-standin.ts"), log], {
         stdout: "pipe",
         stderr: "pipe",
+        timeout: modelStandInBound,
       });
       try {
         const reader = server.stdout.getReader();
@@ -8879,7 +9234,11 @@ describe("a kept notice", () => {
   const docker =
     !podServices &&
     Bun.which("docker") !== null &&
-    Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+    Bun.spawnSync(["docker", "info"], {
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: REQUEST_TIMEOUT_MS,
+    }).exitCode === 0;
   const missing = [
     omp === undefined ? "the pinned Oh My Pi (LEGION_TEST_OMP)" : undefined,
     podServices || docker
@@ -9006,6 +9365,7 @@ describe("a kept notice", () => {
         env: { ...process.env, PGPASSWORD: password },
         stdout: "ignore",
         stderr: "ignore",
+        timeout: REQUEST_TIMEOUT_MS,
       });
     }
   }
@@ -9068,13 +9428,14 @@ describe("a kept notice", () => {
         : { SKILL_SCENARIOS_POSTGRES_URL: undefined, SKILL_SCENARIOS_NATS_URL: undefined }),
     };
     const rigSh = path.join(scenarios, "rig.sh");
+    const spawnBound = 900_000;
     // Each profile is bounded too: a sync spawn holds the event loop, so the row's own timeout
     // could not stop it.
     const profile = (label: string, ...options: string[]) => {
       const ran = Bun.spawnSync(["bash", rigSh, "profile", label, root, ...options], {
         env,
         cwd: root,
-        timeout: 900_000,
+        timeout: spawnBound,
       });
       return { code: ran.exitCode, out: `${ran.stdout}${ran.stderr}` };
     };
@@ -9096,7 +9457,13 @@ describe("a kept notice", () => {
     const batchLog = path.join(rigWork, "batch");
     const batch = Bun.spawn(
       ["bash", rigSh, "batch-scored", "owner-walk", "1", positiveLabel, controlLabel],
-      { env, cwd: root, stdout: Bun.file(`${batchLog}.out`), stderr: Bun.file(`${batchLog}.err`) }
+      {
+        env,
+        cwd: root,
+        stdout: Bun.file(`${batchLog}.out`),
+        stderr: Bun.file(`${batchLog}.err`),
+        timeout: spawnBound,
+      }
     );
     started(batch);
     const batchOut = () =>
@@ -9157,6 +9524,7 @@ describe("a kept notice", () => {
         source_session: "rig-notice-control",
         keep: true,
       }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const publish = { status: answered.status, body: (await answered.text()).slice(0, 300) };
     const publishedAt = Date.now();
@@ -9261,18 +9629,51 @@ describe("the reach lines", () => {
   });
 });
 
+/** Run a copy of scored-job.sh in a fixture checkout with the caller's planted rig and Bun. */
+function plantedJob(
+  rig: string,
+  bun: string,
+  options: { files?: Record<string, string>; subject?: string; env?: Record<string, string> } = {}
+) {
+  const repo = realpathSync(freshDir("job-repo"));
+  const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(here, { recursive: true });
+  cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
+  writeFileSync(path.join(here, "rig.sh"), rig);
+  for (const [file, text] of Object.entries(options.files ?? {}))
+    writeFileSync(path.join(repo, file), text);
+  git(repo, "init", "-q");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", options.subject ?? "the job");
+  const bin = freshDir("job-bin");
+  writeFileSync(path.join(bin, "bun"), bun, { mode: 0o755 });
+  const work = freshDir("job-work");
+  const run = (args: string[], env: Record<string, string> = {}) => {
+    const result = childSpawn(
+      { ...RIG_STEP, part: "scored-job.sh" },
+      ["bash", path.join(here, "scored-job.sh"), ...args],
+      { PATH: `${bin}:${callerPath}`, SKILL_SCENARIOS_WORK: work, ...options.env, ...env }
+    );
+    const read = (file: string) =>
+      existsSync(path.join(work, file)) ? readFileSync(path.join(work, file), "utf8") : "";
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+      calls: read("rig-calls"),
+      env: read("rig-env"),
+      cellsCounts: read("cells-counts"),
+      families: read("rig-family"),
+    };
+  };
+  return { repo, work, run };
+}
+
 describe("scored-job.sh", () => {
-  /** A repository holding a copy of scored-job.sh beside a planted rig.sh, and a planted bun on
-   * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records each call and
-   * the variables it was handed, and plays one scored run and one rig error of the case, each
-   * under the name the map gives it (rig.sh's header, "the map"). */
-  function plantedJob() {
-    const repo = freshDir("job-repo");
-    const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
-    mkdirSync(here, { recursive: true });
-    cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
-    writeFileSync(
-      path.join(here, "rig.sh"),
+  /** The owner-walk Job records the batch environment and plants a scored run and a rig error,
+   * each under the name the map gives it (rig.sh's header, "the map"). */
+  function ownerJob() {
+    const { repo, work, run } = plantedJob(
       String.raw`#!/usr/bin/env bash
 ${defs("map_run", "run_logs_dir", "scored_case_variable")}
 work=$SKILL_SCENARIOS_WORK
@@ -9305,14 +9706,7 @@ rows) echo 'row {"outcome":"scored","run":"owner-walk-root-B-claude-head-1"}' &&
 cell) echo "cell owner-walk head root-B-claude: 2 runs, 1 scored, 1 rig errors, count $5; each clause: read 0 of 1; runs passed 0 of 1; verdict fail" ;;
 restore-stored) [ -z "$RESTORE_FAILS" ] || { echo "skill-scenarios: the get of runs/planted.tar.gz failed" >&2; exit 1; } ;;
 esac
-`
-    );
-    git(repo, "init", "-q");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "the job");
-    const bin = freshDir("job-bin");
-    writeFileSync(
-      path.join(bin, "bun"),
+`,
       String.raw`#!/bin/sh
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
@@ -9327,31 +9721,16 @@ case "$1 $2" in
   ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
 esac
-`,
-      { mode: 0o755 }
+`
     );
-    const work = freshDir("job-work");
-    const run = (
-      env: Record<string, string>,
-      args = ["owner-walk", "head", "--case", "root-B-claude", "--count", "1"]
-    ) => {
-      const result = childSpawn(
-        { ...RIG_STEP, part: "scored-job.sh" },
-        ["bash", path.join(here, "scored-job.sh"), ...args],
-        { PATH: `${bin}:${callerPath}`, SKILL_SCENARIOS_WORK: work, ...env }
-      );
-      const read = (file: string) =>
-        existsSync(path.join(work, file)) ? readFileSync(path.join(work, file), "utf8") : "";
-      return {
-        code: result.exitCode,
-        stdout: result.stdout.toString(),
-        stderr: result.stderr.toString(),
-        calls: read("rig-calls"),
-        env: read("rig-env"),
-        cellsCounts: read("cells-counts"),
-      };
+    return {
+      repo,
+      work,
+      run: (
+        env: Record<string, string>,
+        args = ["owner-walk", "head", "--case", "root-B-claude", "--count", "1"]
+      ) => run(args, env),
     };
-    return { repo: realpathSync(repo), work, run };
   }
   const pod = {
     LEGION_TEST_PG_DSN: "postgres://ci@127.0.0.1:5432/postgres",
@@ -9361,7 +9740,7 @@ esac
 
   test("controller-p0 T34: pair builds the control from the label commit and scores both labels in one batch", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
-    const { repo, work, run } = plantedJob();
+    const { repo, work, run } = ownerJob();
     const commit = git(repo, "rev-parse", "HEAD").trim();
     const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
     const base = path.join(work, "label-trees/base-step3/tree");
@@ -9390,7 +9769,7 @@ esac
           `scored-job controller-p0 pair gpt, label ${label}: 1 runs, 1 scored, 0 rig errors, count 2; verdict pass`
       )
     );
-    const family = plantedJob().run({ ...standin, SKILL_SCENARIOS_FAMILY: "claude" }, [
+    const family = ownerJob().run({ ...standin, SKILL_SCENARIOS_FAMILY: "claude" }, [
       "controller-p0",
       "pair",
     ]);
@@ -9400,7 +9779,7 @@ esac
       [["controller-p0", "head", "--case", "gpt"], "pair"],
       [["controller-p0", "pair"], "SKILL_SCENARIOS_FAMILY"],
     ] as const) {
-      const refused = plantedJob().run(standin, [...args]);
+      const refused = ownerJob().run(standin, [...args]);
       expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
       expect(refused.stderr).toContain(why);
     }
@@ -9412,12 +9791,12 @@ esac
       SKILL_SCENARIOS_MODEL: "standin",
       CONTROLLER_CASES: "claude 5\nnova-alt 7",
     };
-    const job = plantedJob().run(standin, ["controller-p0", "pair", "--case", "nova-alt"]);
+    const job = ownerJob().run(standin, ["controller-p0", "pair", "--case", "nova-alt"]);
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     expect(job.env).toBe("family=nova-alt owner_case= plans=\n");
     expect(job.calls).toContain("batch-scored controller-p0 7 head base-step3\n");
     for (const family of ["gpt", ".*", "--help", "claude 5\nnova-alt"]) {
-      const refused = plantedJob().run(standin, ["controller-p0", "pair", "--case", family]);
+      const refused = ownerJob().run(standin, ["controller-p0", "pair", "--case", family]);
       expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
       expect(refused.stderr).toBe(
         "scored-job: controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to claude or nova-alt, or name --case claude or nova-alt\n"
@@ -9430,7 +9809,7 @@ esac
   // and a head Job that runs forms A, B and C at the label checkout itself, whose architect skill
   // names the read of earlier plans, in place of head's label tree.
   test("scored-job.sh owner-walk head --case root-B-claude --count 1 with the model stand-in calls the rig's steps in order and prints each row and the cell's last line", () => {
-    const { repo, work, run } = plantedJob();
+    const { repo, work, run } = ownerJob();
     const commit = git(repo, "rev-parse", "HEAD").trim();
     const tree = `${work}/label-trees/head/tree`;
     const job = run({ ...pod, SKILL_SCENARIOS_MODEL: "standin" });
@@ -9471,6 +9850,16 @@ esac
     );
   });
 
+  // Catches: an owner-walk Job on the scripted model, which plays the calls of a forward world's
+  // script that no owner-walk run writes.
+  test("scored-job.sh refuses SKILL_SCENARIOS_MODEL=standin-report for owner-walk, whose runs write no script", () => {
+    const refused = ownerJob().run({ ...pod, SKILL_SCENARIOS_MODEL: "standin-report" });
+    expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
+    expect(refused.stderr).toContain(
+      "standin-report is the path check's model, and owner-walk has none"
+    );
+  });
+
   // Catches: a Job that builds a label its cases do not run on, so a form-E Job stops on ctl-d's
   // tree wherever D's patch does not apply; a form-D Job that holds D's tree against no tree of
   // form A's; and a label tree profiled before its packages are installed, or with none installed,
@@ -9479,7 +9868,7 @@ esac
   test("scored-job.sh controls --case builds that case's label alone, and for D form A's tree to hold D's against: its tree, its packages, then its profile", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
     const builds = (form: string) => {
-      const { repo, work, run } = plantedJob();
+      const { repo, work, run } = ownerJob();
       const job = run(standin, [
         "owner-walk",
         "controls",
@@ -9533,21 +9922,21 @@ esac
   // names it already holds; and a Job with no store that asks for one.
   test("scored-job.sh with RT_STORE restores the Job's stored runs before anything else, stops when the restore fails, and without it restores none", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
-    const stored = plantedJob();
+    const stored = ownerJob();
     const job = stored.run({ ...standin, RT_STORE: "/work/bin/rt-store" });
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     expect(job.calls.split("\n").slice(0, 2)).toEqual([
       "restore-stored owner-walk",
       `install ${stored.repo}`,
     ]);
-    const failing = plantedJob();
+    const failing = ownerJob();
     const stopped = failing.run({ ...standin, RT_STORE: "/work/bin/rt-store", RESTORE_FAILS: "1" });
     expect({ code: stopped.code, calls: stopped.calls, stderr: stopped.stderr }).toEqual({
       code: 1,
       calls: "restore-stored owner-walk\n",
       stderr: "skill-scenarios: the get of runs/planted.tar.gz failed\n",
     });
-    const bare = plantedJob();
+    const bare = ownerJob();
     const none = bare.run(standin);
     expect({ code: none.code, restores: none.calls.includes("restore-stored") }).toEqual({
       code: 0,
@@ -9565,7 +9954,7 @@ esac
   // the gateway's limits; and a GPT run on the gateway's group name, which no model of the built-in
   // catalog has. Its control: the same Job without the gateway's root, which starts nothing.
   test("scored-job.sh without the model stand-in takes Oh My Pi's built-in provider of its family, and refuses to start without the gateway's root or on a prefixed id", () => {
-    const refused = plantedJob().run(pod);
+    const refused = ownerJob().run(pod);
     expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
     expect(refused.stderr).toContain("SKILL_SCENARIOS_GATEWAY_URL is unset");
     // The key command the runner's --model-gateway writes, scored-job.sh's default.
@@ -9577,7 +9966,7 @@ esac
       },
     });
     const jobOf = (model: string, kase: string) => {
-      const { work, run } = plantedJob();
+      const { work, run } = ownerJob();
       const job = run({ ...gateway, SKILL_SCENARIOS_MODEL_ID: model }, headCase(kase));
       expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
       const file: unknown = JSON.parse(readFileSync(path.join(work, "providers.yml"), "utf8"));
@@ -9621,7 +10010,7 @@ esac
     );
     // The gateway's own group name, which the old gateway-openai provider took, names no model of
     // the built-in provider's catalog.
-    const prefixed = plantedJob().run(
+    const prefixed = ownerJob().run(
       { ...gateway, SKILL_SCENARIOS_MODEL_ID: "openai/gpt-6.1-sol" },
       headCase("root-B-gpt")
     );
@@ -9660,7 +10049,7 @@ esac
   function jobProfile(dir: string, family: "claude" | "gpt", model: string, gateway: string) {
     const key = path.join(dir, "model-key");
     writeFileSync(key, "#!/bin/sh\necho stand-in-key\n", { mode: 0o755 });
-    const { work, run } = plantedJob();
+    const { work, run } = ownerJob();
     const job = run(
       {
         ...pod,
@@ -9868,7 +10257,7 @@ export default function routeProbe(pi) {
   // plans read it has no use for, hands the rig no kind (its case variable), or ends on a line that
   // is not its kind's cell.
   test("scored-job.sh separate-pod head --case tester --count 1 calls the rig's steps in order with the kind, captures no plans read, and ends on the kind's cell line", () => {
-    const { repo, work, run } = plantedJob();
+    const { repo, work, run } = ownerJob();
     const job = run({ ...pod, SKILL_SCENARIOS_MODEL: "standin" }, [
       "separate-pod",
       "head",
@@ -9897,7 +10286,7 @@ export default function routeProbe(pi) {
   // Catches: a control Job that runs the head's texts, builds its tree without holding it to the
   // patch, or leaves a kind out; and a group the scenario does not have, taken as another's.
   test("scored-job.sh separate-pod controls builds ctl-4611's tree, holds it to its patch, and runs every kind on it at five runs; strict is refused", () => {
-    const { repo, work, run } = plantedJob();
+    const { repo, work, run } = ownerJob();
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
     const job = run(standin, ["separate-pod", "controls"]);
     const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
@@ -9921,7 +10310,7 @@ export default function routeProbe(pi) {
     expect(readFileSync(path.join(work, "rig-kinds"), "utf8")).toBe(
       "root ctl-4611\nchild ctl-4611\nimplementer ctl-4611\ntester ctl-4611\n"
     );
-    const strict = plantedJob().run(standin, ["separate-pod", "strict"]);
+    const strict = ownerJob().run(standin, ["separate-pod", "strict"]);
     expect({ code: strict.code, calls: strict.calls }).toEqual({ code: 2, calls: "" });
     expect(strict.stderr).toContain("the label group 'strict' is none of head and controls");
   });
@@ -12401,5 +12790,1447 @@ describe("separate-pod", () => {
         clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
       });
     }
+  });
+});
+
+/** The head a made label's daemon entry reports in ready.json. */
+const madeHead = "a".repeat(40);
+/**
+ * label-texts.sh of a made label. `daemon <request> <ready> <status> <record>` plays the plan in
+ * <runDir>/stub-plan.json, its runDir read from the request: ready.json once `readyAfterMs` has
+ * passed (never when it is null), with a transcript and a subagent's under its sessionDir; each
+ * status of `statuses` at its `afterMs`; with `assistantAfterMs`, an assistant message appended to
+ * the pane's transcript at that time (the pane's first model turn); and at SIGTERM the plan's
+ * `record`, the PASS line and the plan's `exit`. It records its arguments (stub-argv), the two URLs
+ * its environment names (stub-env: RIG_TEXTS_NATS_URL, then RIG_TEXTS_POSTGRES_URL, each `unset`
+ * when it is) and each event with its epoch milliseconds (stub-events.jsonl). `build [--compile]`
+ * records its arguments in $RIG_TEXTS_BIN/build-calls.
+ */
+const STUB_ENTRY = String.raw`#!/usr/bin/env bash
+set -u
+case ${"$"}{1:-} in
+build) mkdir -p "$RIG_TEXTS_BIN" && printf '%s\n' "$*" >>"$RIG_TEXTS_BIN/build-calls" && exit 0 ;;
+daemon) ;;
+*) exit 2 ;;
+esac
+request=$2 ready=$3 status=$4 record=$5
+run=$(jq -r .runDir "$request")
+plan=$run/stub-plan.json
+event() { jq -cn --argjson at "$(date +%s%3N)" --arg e "$1" '{at: $at, event: $e}' >>"$run/stub-events.jsonl"; }
+printf '%s\n' "$*" >"$run/stub-argv"
+printf '%s\n' "${"$"}{RIG_TEXTS_NATS_URL-unset}" "${"$"}{RIG_TEXTS_POSTGRES_URL-unset}" >"$run/stub-env"
+term=0
+trap 'term=1' TERM
+start=$(date +%s%3N)
+ready_at=$(jq 'if has("readyAfterMs") and .readyAfterMs == null then null else (.readyAfterMs // 300) end' "$plan")
+statuses=$(jq -c '.statuses // []' "$plan")
+count=$(jq length <<<"$statuses")
+next=0 wrote=0 said=0
+assistant_at=$(jq '.assistantAfterMs // null' "$plan")
+sessions=$(jq -r .home "$request")/.omp/agent/sessions/rig
+event start
+while [ "$term" = 0 ]; do
+  now=$(($(date +%s%3N) - start))
+  if [ "$wrote" = 0 ] && [ "$ready_at" != null ] && [ "$now" -ge "$ready_at" ]; then
+    mkdir -p "$sessions/ses_pane"
+    printf '%s\n' '{"type":"session","id":"ses_pane"}' >"$sessions/ses_pane.jsonl"
+    printf '%s\n' '{"type":"session","id":"sub"}' >"$sessions/ses_pane/sub.jsonl"
+    jq -n --arg sessions "$sessions" --arg head "${madeHead}" --argjson extra "$(jq -c '.ready // {}' "$plan")" \
+      '{daemonUrl: "http://127.0.0.1:1", claim: "c-implementer", session: "ses_pane", replaced: "ses_fake",
+        generation: 2, head: $head, systemPrompt: "/rig/system.md", sessionDir: $sessions} + $extra' >"$ready.tmp"
+    mv "$ready.tmp" "$ready"
+    wrote=1
+    event ready
+  fi
+  if [ "$said" = 0 ] && [ "$wrote" = 1 ] && [ "$assistant_at" != null ] && [ "$now" -ge "$assistant_at" ]; then
+    printf '%s\n' '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"the first turn"}]}}' >>"$sessions/ses_pane.jsonl"
+    said=1
+    event assistant
+  fi
+  while [ "$next" -lt "$count" ] && [ "$now" -ge "$(jq ".[$next].afterMs" <<<"$statuses")" ]; do
+    jq -c ".[$next].status" <<<"$statuses" >"$status.tmp"
+    mv "$status.tmp" "$status"
+    event "status $next"
+    next=$((next + 1))
+  done
+  sleep 0.05 &
+  wait $!
+done
+event term
+jq '.record // {issue: "ACME-1", phase: "merging", generation: 2, calls: [], defects: [], steps: [], pushes: []}' "$plan" >"$record"
+echo '--- PASS: TestRigDaemonLive (1.00s)'
+exit "$(jq '.exit // 0' "$plan")"
+`;
+
+const testCase = {
+  id: "W1-1-example",
+  source: "example",
+  commit: "a".repeat(40),
+  headCommit: "a".repeat(40),
+  baseCommit: "b".repeat(40),
+  baseBranch: "main",
+  headBranch: "feature/list-rows",
+  capturedStatus: "in_progress",
+};
+
+/** A small rebuilt case used by the shell tests. */
+const madeWorld = (fields: Record<string, unknown> = {}): Record<string, string> => ({
+  "world.json": JSON.stringify({
+    daemon: "label",
+    scenario: "forward-only",
+    world: "retro-defect",
+    role: "implementer",
+    moment: "retro",
+    issue: "ACME-1",
+    title: "List rows a page at a time",
+    steps: ["implementer", "reviewer", "acceptance:owner"],
+    repository: "acme/widgets",
+    pull: 41,
+    passes: ["c-list-rows"],
+    item: 1,
+    case: testCase,
+    ...fields,
+  }),
+  "anchors.json": JSON.stringify(["src/config.ts", "loadConfig"]),
+  "spec.md":
+    "# List rows a page at a time\n\n`listRows(rows, limit)` returns at most `limit` rows.\n",
+  "verification.md":
+    '# Verification\n\n:::check{#c-list-rows surface="cli" run="bun test" when="before_merge"}\nThe list test passes.\n:::\n',
+  "fixtures.json": '{"routes":[]}\n',
+  "dispatch.json": '{"project":{"key":"ACME","name":"Demo"},"issues":[],"comments":[]}\n',
+});
+/** A status file the stand-in entry writes: the turn, and the newest activity report after it. */
+const status = (turn: "running" | "idle", activity: object | null) => ({
+  at: "2026-11-26T00:00:00.000Z",
+  paneAlive: true,
+  turn,
+  activity,
+  completed: false,
+});
+const ended = status("idle", {
+  backgroundWork: { running: false },
+  phase: { nextReminderAt: null },
+});
+
+/** labelRun's Oh My Pi, one file for every run so that one release (fakeRelease) holds it: it
+ * records any run but `--version` in omp-ran two directories above its own, <work>/omp-ran. */
+const LABEL_OMP = `#!/bin/sh\n[ "$1" = --version ] && { echo omp/1.2.3; exit 0; }\ntouch "$(dirname "$0")/../../omp-ran"\n`;
+/** LABEL_OMP's own release, made by the first labelRun: rig_omp holds each run's copy of LABEL_OMP
+ * to bin/omp of this archive, at the archive's digest. */
+let labelOmpRelease: FakeRelease | undefined;
+
+/**
+ * run_forward on a made label whose entry is STUB_ENTRY, playing PLAN, in a run directory of its
+ * own, with own_dispatch, seed.ts and the Dispatch read of the results stood in (each call goes to
+ * <R>/rig-calls): RESULTS_MISSING, when set, is the backstop's answer of a check with no pass. The
+ * pane has its first model turn just after ready (assistantAfterMs 350) unless PLAN says when, or
+ * null for never: the rig does not end an idle pane's run before that turn (forward_status).
+ * The Oh My Pi that rig_omp names records any run but `--version` in <work>/omp-ran. WORLD's files
+ * go over madeWorld's. MODEL_LINE, when given, is the model line of the run's built-from in the
+ * map (<work>/maps/built-from/<run>), and the label's profile then holds the stand-in route.
+ */
+function labelRun(
+  name: string,
+  plan: object,
+  options: {
+    world?: Record<string, string>;
+    env?: Record<string, string>;
+    readyBound?: number;
+    modelLine?: string;
+  } = {}
+) {
+  labelOmpRelease ??= fakeRelease(LABEL_OMP, "1.2.3-4");
+  const R = freshDir(name);
+  const co = freshDir(`${name}-label`);
+  const work = freshDir(`${name}-work`);
+  const worlds = freshDir(`${name}-worlds`);
+  const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(entry, STUB_ENTRY, { mode: 0o755 });
+  mkdirSync(path.join(work, "profiles/head/home/.omp/profiles/skills-head/agent"), {
+    recursive: true,
+  });
+  const world = path.join(worlds, "staged-case");
+  mkdirSync(world, { recursive: true });
+  for (const [file, text] of Object.entries({ ...madeWorld(), ...options.world }))
+    writeFileSync(path.join(world, file), text);
+  for (const dir of ["bin", "sessions", "cwd", "logs"]) mkdirSync(path.join(R, dir));
+  writeFileSync(path.join(R, "stub-plan.json"), JSON.stringify({ assistantAfterMs: 350, ...plan }));
+  const builtFrom = path.join(work, "maps/built-from/forward-only-retro-defect-head-1");
+  mkdirSync(path.dirname(builtFrom), { recursive: true });
+  writeFileSync(
+    builtFrom,
+    `checkout ${co}\ncommit ${"b".repeat(40)}\n${options.modelLine === undefined ? "" : `${options.modelLine}\n`}`
+  );
+  writeFileSync(
+    path.join(work, "services-env"),
+    "ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:2\nENVOY_TOKEN_FILE=/rig/envoy-token\n"
+  );
+  const omp = path.join(work, "omp-install/bin/omp");
+  mkdirSync(path.dirname(omp), { recursive: true });
+  writeFileSync(omp, LABEL_OMP, { mode: 0o755 });
+  const script = [
+    "set -euo pipefail",
+    "root=$1 R=$2 co=$3 work=$4 maps=$4/maps staged=$5 here=$6 evidence=$2 timeout_hook=",
+    `P=$work/profiles/head services_env=$work/services-env profile=skills-head pin=${labelOmpRelease.pin} pin_sha256=${labelOmpRelease.digest}`,
+    `rpc_poll=0.2 rpc_ready_bound=${options.readyBound ?? 10} entry_pid='' model_pid='' dispatch_port=1 pg_url=''`,
+    defs("fail", "note"),
+    '. "$root/scripts/e2e/lib/rig.sh"',
+    defs(
+      "require_label_texts",
+      "owner_only",
+      "base_env",
+      "gh_fixtures",
+      "standins",
+      "pod_standins",
+      "pinned_omp",
+      "pinned_omp_sha256",
+      "rig_omp",
+      "service_value",
+      "install_standin_route",
+      "route_config",
+      "route_model_standin",
+      "forward_holds",
+      "daemon_request",
+      "forward_ready",
+      "forward_script",
+      "forward_sessions",
+      "forward_turned",
+      "forward_current",
+      "forward_status",
+      "forward_held",
+      "forward_wait",
+      "forward_end",
+      "label_failure_reason",
+      "route_scored_model",
+      "seed_forward_tree",
+      "run_forward"
+    ),
+    assignment("model_standin"),
+    assignment("model_standin_unrouted"),
+    assignment("path_check_defect"),
+    'own_dispatch() { printf "own_dispatch %s\\n" "$*" >>"$R/rig-calls"; pg_url=postgres://rig@127.0.0.1:1/postgres; printf \'{"database":"run_label_tree"}\\n\' >"$R/dispatch.json"; }',
+    'pg_url_run() { local url=$1 command=$2; shift 2; "$command" "$url" "$@"; }',
+    'run_database_url() { printf -v "$1" "host=127.0.0.1 dbname=%s" "$4"; }',
+    'seed_ts() { printf "seed %s\\n" "$*" >>"$R/rig-calls"; }',
+    'bun() { if [[ $1 == */case-world.ts ]]; then mkdir "$4"; cp -a "$staged/staged-case/." "$4/"; else command bun "$@"; fi; }',
+    "fetch_case_repository() { :; }",
+    `forward_results() { printf "results %s\\n" "$1" >>"$R/rig-calls"; [ -z "\${RESULTS_MISSING:-}" ] || { printf "%s\\n" "$RESULTS_MISSING"; return 1; }; }`,
+    // This script's `bun` is a function, so a job start_process starts with it is a subshell, and
+    // bun model-standin.ts its child. start_process starts each job under `set -m`, as a process
+    // group whose id is the job's pid: kill the group, or the child outlives the test.
+    `trap 'for pid in "$entry_pid" "$model_pid"; do [ -z "$pid" ] || kill -KILL -- "-$pid" 2>/dev/null || true; done' EXIT`,
+    options.modelLine === undefined ? "" : 'install_standin_route "$profile" "$P/home"',
+    "run_forward forward-only-retro-defect-head-1 forward-only retro-defect head",
+  ].join("\n");
+  const result = bash(script, [root, R, co, work, worlds, scenarios], {
+    USER: "rig",
+    SKILL_SCENARIOS_OMP: omp,
+    SKILL_SCENARIOS_OMP_RELEASES: labelOmpRelease.base,
+    SKILL_SCENARIOS_CASE_BUNDLE: path.join(world, "bundle.json"),
+    SKILL_SCENARIOS_MODEL: "standin",
+    // A run that never ends holds the row to the rig's bound, not the default 1500 s.
+    SKILL_SCENARIOS_TIMEOUT: "20",
+    ...options.env,
+  });
+  const read = (file: string) =>
+    existsSync(path.join(R, file)) ? readFileSync(path.join(R, file), "utf8") : "";
+  const events = jsonLines(path.join(R, "stub-events.jsonl")) as { at: number; event: string }[];
+  return {
+    ...result,
+    R,
+    co,
+    work,
+    omp,
+    world: path.join(R, "case-world"),
+    read,
+    builtFrom: () => (existsSync(builtFrom) ? readFileSync(builtFrom, "utf8") : ""),
+    events,
+    at: (event: string) => events.find((each) => each.event === event)?.at ?? -1,
+    calls: read("rig-calls"),
+  };
+}
+
+/** The forward branch of scored-job.sh with a planted rig.sh beside it, which records each call,
+ * the forward variables batch-scored is handed and, in rig-family, the case family and the model
+ * of each batch, plants one scored run of each world it batches, and answers forward-cell with a
+ * planted line. The planted bun answers `install` and `score.ts path-check`. */
+function plantedForwardJob() {
+  const { run } = plantedJob(
+    String.raw`#!/usr/bin/env bash
+work=$SKILL_SCENARIOS_WORK
+printf '%s\n' "$*" >>"$work/rig-calls"
+case $1 in
+batch-scored)
+  printf 'world=%s check=%s control=%s model=%s\n' "$SKILL_SCENARIOS_FORWARD_WORLD" "$SKILL_SCENARIOS_PATH_CHECK" \
+    "$SKILL_SCENARIOS_PATH_CONTROL" "$SKILL_SCENARIOS_MODEL" >>"$work/rig-env"
+  printf 'family=%s provider_model=%s\n' "$SKILL_SCENARIOS_CASE_FAMILY" "$LEGION_E2E_MODEL_PROVIDER_MODEL" >>"$work/rig-family"
+  mkdir -p "$work/maps/runs/$2-$SKILL_SCENARIOS_FORWARD_WORLD-$4-1"
+  outcome=scored
+  [ -z "$PLANT_RIG_ERROR" ] || outcome=rig-error
+  echo "{\"outcome\":\"$outcome\"}" >"$work/maps/runs/$2-$SKILL_SCENARIOS_FORWARD_WORLD-$4-1/row.json"
+  ;;
+forward-cell) echo "WORLD PASSED: $3 $4 24/24, 24 runs noticed" ;;
+esac
+`,
+    `#!/bin/sh
+case "$1 $2" in
+"install --frozen-lockfile") exit 0 ;;
+*"/score.ts path-check") echo "PATH OK d-planted" ;;
+*) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
+esac
+`
+  );
+  return { run };
+}
+
+function stagedJobCases(count: number): string {
+  const cases = freshDir("forward-job-cases");
+  for (let i = 1; i <= count; i++)
+    writeFileSync(path.join(cases, `case-${i}.json`), JSON.stringify({ id: `W1-${i}-sample` }));
+  return cases;
+}
+
+/** A job that applies real label manifests in a fixture repo. Stub run launches and installations
+ * so a control cell can prove tree construction without services. The plants act on ctl-thread's
+ * commits, the one label whose manifest scored-job.sh still generates. `merged` makes the head a
+ * merge of a line of 401 commits that changes no file, forked at the base, into the branch after
+ * its control commits, as `main` is merged into the pull request's branch. */
+function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" | "merged" = "none") {
+  const { repo, work, run } = plantedJob(
+    `#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname -- "$0")/../../../.." && pwd -P)
+work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps
+here=$RIG_SOURCES rig_files=$RIG_SOURCES
+${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}
+printf '%s\\n' "$*" >>"$work/rig-calls"
+case $1 in
+label-tree) shift; cmd_label_tree "$@" ;;
+esac
+`,
+    String.raw`#!/bin/sh
+case "$1 $2" in
+"install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
+*) exec "$REAL_BUN" "$@" ;;
+esac
+`,
+    {
+      files: { "merger.txt": "base\n", "retro.txt": "base\n", "architect.txt": "base\n" },
+      subject: "the texts at the base",
+      env: { REAL_BUN: process.execPath, RIG_SOURCES: scenarios },
+    }
+  );
+  const subjects = {
+    forward:
+      "docs(prompts): the retro and the merger report a defect after the last step and go on",
+    thread:
+      "docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back",
+    owner: "docs(prompts): the architect answers a reported defect with no move back",
+    stacked:
+      "docs(prompts): the merger merges no pull request whose base is not the default branch",
+  };
+  const write = (file: string, text: string) => writeFileSync(path.join(repo, file), `${text}\n`);
+  const commit = (subject: string, files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) write(file, text);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", subject);
+    return git(repo, "rev-parse", "HEAD").trim();
+  };
+  const forward = commit(subjects.forward, { "merger.txt": "forward\nbase" });
+  const thread = commit(plant === "missing" ? `${subjects.thread} (other)` : subjects.thread, {
+    "retro.txt": "thread\nbase",
+  });
+  commit(subjects.owner, { "architect.txt": "owner\nbase" });
+  commit(subjects.stacked, { "merger.txt": "forward\nbase\nstacked" });
+  const threadFix = commit(`fixup! ${subjects.thread}`, { "retro.txt": "thread revised\nbase" });
+  commit(`fixup! ${subjects.stacked}`, { "merger.txt": "forward\nbase\nstacked revised" });
+  commit(`fixup! ${subjects.owner}`, { "architect.txt": "owner revised\nbase" });
+  const threadFix2 = commit(`fixup! ${subjects.thread}`, {
+    "retro.txt": "thread revised again\nbase",
+  });
+  let head = commit(`fixup! ${subjects.thread} (other)`, { "keep.txt": "unrelated" });
+  if (plant === "duplicate") head = commit(subjects.thread, { "other.txt": "duplicate" });
+  if (plant === "conflict") {
+    head = commit("conflicting edit", { "retro.txt": "thread conflict\nbase" });
+  }
+  if (plant === "merged") {
+    const fork = git(repo, "rev-parse", `${forward}^`).trim();
+    const at = `${Math.floor(Date.now() / 1000)} +0000`;
+    const stream = path.join(freshDir("main-line"), "stream");
+    writeFileSync(
+      stream,
+      Array.from(
+        { length: 401 },
+        (_, i) =>
+          `commit refs/heads/main-line\ncommitter rig <rig@example.invalid> ${at}\ndata <<END\nmain ${i + 1}\nEND\n${i === 0 ? `from ${fork}\n` : ""}\n`
+      ).join("")
+    );
+    const imported = bash('git -C "$1" fast-import --quiet <"$2"', [repo, stream]);
+    if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main-line");
+    head = git(repo, "rev-parse", "HEAD").trim();
+  }
+  const cases = stagedJobCases(12);
+  return { repo, head, work, run, cases, thread, threadFix, threadFix2 };
+}
+
+// A world whose world.json names `daemon: label` runs its agent as a real pane of the label's whole
+// daemon. The rig calls the label's `label-texts.sh daemon`
+// and starts neither the daemon stand-in nor an Oh My Pi of its own.
+describe("a world with daemon: label", () => {
+  // Catches: a label-daemon run that still starts daemon-standin.ts or Oh My Pi in RPC mode, so the
+  // agent's calls reach a stand-in and not the label's daemon, a request that names another
+  // run's files, and a request that names the batch's NATS or Postgres, whose URLs can carry a
+  // credential into the run's directory and its stored pack.
+  test("a world with daemon: label starts no daemon-standin and no Oh My Pi", () => {
+    // The batch's NATS (labelRun's services file) and Postgres (its own_dispatch).
+    const natsUrl = "nats://127.0.0.1:2";
+    const postgresUrl = "postgres://rig@127.0.0.1:1/postgres";
+    const run = labelRun("label-world", { statuses: [{ afterMs: 500, status: ended }] });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(existsSync(path.join(run.R, "logs/daemon.log"))).toBe(false);
+    expect(existsSync(path.join(run.R, "rpc-events.jsonl"))).toBe(false);
+    expect(existsSync(path.join(run.work, "omp-ran"))).toBe(false);
+    expect(run.read("stub-argv")).toBe(
+      `daemon ${run.R}/daemon-request.json ${run.R}/ready.json ${run.R}/status.json ${run.R}/record.json\n`
+    );
+    // The entry gets both URLs in its environment; the request the run keeps names neither, as the
+    // whole request's toEqual below shows.
+    expect(run.read("stub-env")).toBe(`${natsUrl}\n${postgresUrl}\n`);
+    expect(run.calls).toBe(
+      [
+        `own_dispatch  ${run.co}`,
+        `seed forward ${run.R}/fixture.json ${run.world} host=127.0.0.1 dbname=run_label_tree`,
+        `results ${madeHead}`,
+        `seed capture-forward ${run.R}/fixture.json ${run.R}`,
+        "",
+      ].join("\n")
+    );
+    expect(JSON.parse(run.read("daemon-request.json"))).toEqual({
+      moment: "retro",
+      role: "implementer",
+      issue: "ACME-1",
+      steps: ["implementer", "reviewer", "acceptance:owner"],
+      world: run.world,
+      caseRepository: `${run.R}/tmp/case-repository.git`,
+      dispatchUrl: "http://127.0.0.1:1",
+      dispatchTokenFile: `${run.work}/services/dispatch-token`,
+      envoyUrl: "http://127.0.0.1:1",
+      ghLog: `${run.R}/calls.jsonl`,
+      omp: run.omp,
+      home: `${run.R}/home`,
+      profile: "skills-head",
+      paneLogs: `${run.R}/panes`,
+      paneDaemon: "label",
+      runDir: run.R,
+      envoyTokenFile: "/rig/envoy-token",
+    });
+    expect(run.read("out.txt")).toBe("exit=0\n");
+    // The gh stand-in is first on the PATH the request names the run's bin of.
+    expect(existsSync(path.join(run.R, "bin/gh"))).toBe(true);
+    // Control: a world.json that names another daemon is refused by name, before anything starts.
+    const other = labelRun(
+      "label-world-other",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      {
+        world: { "world.json": madeWorld({ daemon: "standin" })["world.json"] ?? "" },
+      }
+    );
+    expect(other.code).toBe(1);
+    expect(other.stderr).toContain("the world forward-only/retro-defect is refused:");
+    expect(other.stderr).toContain("daemon");
+    expect(other.calls).toBe("");
+  });
+
+  test("a case with a comment input enables Dispatch delivery before starting the daemon", () => {
+    const run = labelRun(
+      "label-comment-input",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      {
+        world: madeWorld({
+          case: { ...testCase, input: { kind: "comment", body: "One more requirement." } },
+        }),
+      }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.calls).toContain(`own_dispatch  ${run.co} with-comments\n`);
+  });
+
+  test("child-status enables Dispatch delivery and seeds the scratch tree before starting the daemon", () => {
+    const run = labelRun(
+      "label-child-status",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      {
+        world: {
+          ...madeWorld({
+            issue: "ACME-0",
+            moment: "child-status",
+            role: "architect",
+            rootPhase: "retro",
+            child: { issue: "ACME-2", title: "Add row counts" },
+          }),
+          "anchors.json": JSON.stringify(["ACME-2"]),
+        },
+      }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.calls).toBe(
+      [
+        `own_dispatch  ${run.co} with-comments`,
+        `seed forward ${run.R}/fixture.json ${run.world} host=127.0.0.1 dbname=run_label_tree`,
+        `results ${madeHead}`,
+        `seed capture-forward ${run.R}/fixture.json ${run.R}`,
+        "",
+      ].join("\n")
+    );
+    expect(JSON.parse(run.read("daemon-request.json"))).toMatchObject({
+      moment: "child-status",
+      issue: "ACME-0",
+      role: "architect",
+    });
+  });
+
+  // The run must wait for its turn, background work and reminders. A bound is not a normal end.
+  test("the run ends on the status file's three facts, and not before", () => {
+    const statuses = [
+      { afterMs: 400, status: status("running", null) },
+      {
+        afterMs: 900,
+        status: status("idle", {
+          backgroundWork: { running: true, kinds: ["task"] },
+          phase: { nextReminderAt: null },
+        }),
+      },
+      {
+        afterMs: 1400,
+        status: status("idle", {
+          backgroundWork: { running: false },
+          phase: { nextReminderAt: "2026-11-26T00:10:00.000Z" },
+        }),
+      },
+      { afterMs: 1900, status: ended },
+    ];
+    const run = labelRun("label-status", { statuses });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.at("status 3")).toBeGreaterThan(0);
+    expect(run.at("term")).toBeGreaterThanOrEqual(run.at("status 3"));
+    expect(run.read("out.txt")).toBe("exit=0\n");
+    // At its bound the run ends `exit=bound`, and held.txt names what held it.
+    const held = labelRun(
+      "label-status-bound",
+      { statuses: statuses.slice(0, 2) },
+      { env: { SKILL_SCENARIOS_TIMEOUT: "2" } }
+    );
+    expect({ code: held.code, stderr: held.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(held.read("out.txt")).toBe("exit=bound\n");
+    expect(held.read("held.txt")).toBe(
+      "the run did not end within 2 seconds: background work running: task\n"
+    );
+    // A pane that never had a model turn holds the run at its bound, however idle its status, and
+    // held.txt says so.
+    const unturned = labelRun(
+      "label-status-no-turn",
+      { statuses: [{ afterMs: 400, status: ended }], assistantAfterMs: null },
+      { env: { SKILL_SCENARIOS_TIMEOUT: "2" } }
+    );
+    expect({ code: unturned.code, stderr: unturned.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(unturned.read("out.txt")).toBe("exit=bound\n");
+    expect(unturned.read("held.txt")).toBe(
+      "the run did not end within 2 seconds: the pane had no model turn\n"
+    );
+  });
+
+  test("the run ends when the daemon stops the pane after its completion", () => {
+    const run = labelRun("label-pane-completed", {
+      assistantAfterMs: null,
+      statuses: [
+        { afterMs: 400, status: { ...status("running", null), paneAlive: false, completed: true } },
+      ],
+    });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.read("out.txt")).toBe("exit=0\n");
+  });
+
+  test("the run fails when the pane exits without completing", () => {
+    const run = labelRun("label-pane-gone", {
+      statuses: [{ afterMs: 400, status: { ...status("running", null), paneAlive: false } }],
+    });
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("the real pane exited before its run ended");
+  });
+
+  // Catches: a run ended while its pane has had no model turn. An architect at a notice takes its
+  // Envoy role, and with it the daemon's notices, only at its first turn or at its claim bound
+  // (LEGION_CLAIM_FIRST_TURN_BOUND_MS, 30 s by default), so its pane is idle with no work before
+  // its first turn.
+  test("a run whose pane is idle before its first model turn is not ended until that turn has run", () => {
+    const statuses = [
+      { afterMs: 400, status: ended },
+      { afterMs: 1500, status: status("running", null) },
+      { afterMs: 2500, status: ended },
+    ];
+    const run = labelRun("label-no-turn-yet", { statuses, assistantAfterMs: 1500 });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.at("assistant")).toBeGreaterThan(0);
+    expect(run.at("status 2")).toBeGreaterThan(0);
+    expect(run.at("term")).toBeGreaterThanOrEqual(run.at("status 2"));
+    expect(run.read("out.txt")).toBe("exit=0\n");
+  });
+
+  // Catches: a run whose daemon never writes its record (no SIGTERM), a record kept elsewhere, and
+  // transcripts left in the pane's HOME, where the scorer reads none.
+  test("the run's end sends SIGTERM, keeps record.json, and copies the transcripts from ready.sessionDir", () => {
+    const record = {
+      issue: "ACME-1",
+      phase: "merging",
+      generation: 2,
+      calls: [],
+      defects: [],
+      steps: [
+        { task: "t1", step: 3, kind: "retro", role: "implementer", attempt: 1, result: "passed" },
+      ],
+      pushes: [],
+    };
+    const run = labelRun("label-end", { statuses: [{ afterMs: 500, status: ended }], record });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.events.map((each) => each.event)).toContain("term");
+    expect(JSON.parse(run.read("record.json"))).toEqual(record);
+    expect(run.read("sessions/ses_pane.jsonl")).toBe(
+      '{"type":"session","id":"ses_pane"}\n{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"the first turn"}]}}\n'
+    );
+    expect(run.read("sessions/ses_pane/sub.jsonl")).toBe('{"type":"session","id":"sub"}\n');
+    // Control: an entry that exits 1 after SIGTERM fails the run, naming its log.
+    const failed = labelRun("label-end-exit", {
+      statuses: [{ afterMs: 500, status: ended }],
+      exit: 1,
+    });
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain(`label-texts.sh daemon of the label at ${failed.co} exited 1`);
+  });
+
+  // Catches: a launch whose pane never became ready waited on without end, or scored as a run.
+  test("a ready file that never comes within the bound makes the launch a rig error", () => {
+    const run = labelRun("label-no-ready", { readyAfterMs: null }, { readyBound: 1 });
+    expect(run.code).toBe(1);
+    const line =
+      run.stderr
+        .split("\n")
+        .filter((each) => each.startsWith("skill-scenarios: "))
+        .at(-1) ?? "";
+    expect(line).toContain("the label daemon took no claims/ready of the real pane within 1s");
+    expect(existsSync(path.join(run.R, "out.txt"))).toBe(false);
+    // The batch writes its row as the rig's error (scored_rig_error), of the forward scenario.
+    const work = freshDir("label-no-ready-rows");
+    const row = bash(
+      `${defs("fail", "map_run", "scored_rig_error")}\nwork=$1 maps=$1/maps\nscored_rig_error forward-only forward-only-retro-defect-head-1 head retro-defect "$2"`,
+      [work, line]
+    );
+    expect(row.code).toBe(0);
+    const parsed = RunRow.parse(
+      JSON.parse(
+        readFileSync(path.join(work, "maps/runs/forward-only-retro-defect-head-1/row.json"), "utf8")
+      )
+    );
+    expect(parsed).toMatchObject({
+      outcome: "rig-error",
+      scenario: "forward-only",
+      case: "retro-defect",
+    });
+    // Give the stub time to write the malformed file. This case tests validation, not lateness.
+    const bad = labelRun(
+      "label-bad-ready",
+      { readyAfterMs: 0, ready: { head: "not-a-head" } },
+      { readyBound: 5 }
+    );
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("ready.json fails RigDaemonReady: head:");
+  });
+
+  // Catches: a record the scorer cannot read taken as a run with no defect and no move back.
+  test("a record that fails RigDaemonRecord is a rig error", () => {
+    const run = labelRun("label-bad-record", {
+      statuses: [{ afterMs: 500, status: ended }],
+      record: { issue: "ACME-1", calls: [] },
+    });
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("record.json fails RigDaemonRecord: phase:");
+  });
+
+  // Catches: a path check whose label must pass its route case before the run, so a label whose
+  // route is deleted never reaches the plugin's calls, and a scored batch on a label built with no
+  // test run.
+  test("--path-check builds with build --compile, and a scored batch with the full build", () => {
+    const co = freshDir("build-label");
+    const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, STUB_ENTRY, { mode: 0o755 });
+    const build = (env: Record<string, string>) => {
+      const bin = freshDir("build-bin");
+      const result = bash(
+        `${defs("fail", "label_failure_reason", "label_texts", "build_label_texts")}\nco=$1 P=$2 pg_url=postgres://rig@127.0.0.1:1/postgres\nbuild_label_texts`,
+        [co, freshDir("build-profile")],
+        { RIG_TEXTS_BIN: bin, ...env }
+      );
+      return { ...result, calls: readFileSync(path.join(bin, "build-calls"), "utf8") };
+    };
+    expect(build({ SKILL_SCENARIOS_PATH_CHECK: "1" })).toMatchObject({
+      code: 0,
+      calls: "build --compile\n",
+    });
+    expect(build({})).toMatchObject({ code: 0, calls: "build\n" });
+    // The Job hands the batch the path check's variable with --path-check alone.
+    const job = plantedForwardJob();
+    const checked = job.run(
+      ["forward-only", "head", "--world", "retro-defect", "--count", "1", "--path-check"],
+      {
+        SKILL_SCENARIOS_MODEL: "standin-report",
+      }
+    );
+    expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(checked.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
+    expect(checked.stdout.split("\n")).toContain("PATH OK d-planted");
+    const scored = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases(12)],
+      {
+        SKILL_SCENARIOS_MODEL: "standin",
+      }
+    );
+    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(scored.env).toBe("world=retro-defect check= control= model=standin\n".repeat(2));
+    expect(scored.stdout).not.toContain("PATH OK");
+    // A path check needs the scripted model.
+    const refused = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--path-check"],
+      {
+        SKILL_SCENARIOS_MODEL: "standin",
+      }
+    );
+    expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
+    expect(refused.stderr).toContain("set SKILL_SCENARIOS_MODEL=standin-report");
+  });
+
+  // Catches: a half of a case Job that batches both families anyway, or its family on the other
+  // family's model, so that two halves on one store key would launch each other's runs; and a Job
+  // with no selector that drops a family. Its control: the same Job unset, which batches both.
+  test("scored-job.sh --cases with SKILL_SCENARIOS_CASE_FAMILY_ONLY=gpt batches the gpt family alone on gpt-6.2-sol, and unset batches claude's, then gpt's", () => {
+    const gateway = { SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/" };
+    const argv = ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases(12)];
+    const half = plantedForwardJob().run(argv, {
+      ...gateway,
+      SKILL_SCENARIOS_CASE_FAMILY_ONLY: "gpt",
+    });
+    expect({ code: half.code, stderr: half.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(half.calls.match(/^batch-scored .*$/gm)).toEqual(["batch-scored forward-only 12 head"]);
+    expect(half.families).toBe("family=gpt provider_model=gpt-6.2-sol\n");
+    expect(half.stdout).toContain(", worlds retro-defect, 12 scored runs each, ");
+    const whole = plantedForwardJob().run(argv, gateway);
+    expect({ code: whole.code, stderr: whole.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(whole.calls.match(/^batch-scored .*$/gm)).toEqual([
+      "batch-scored forward-only 12 head",
+      "batch-scored forward-only 12 head",
+    ]);
+    expect(whole.families).toBe(
+      "family=claude provider_model=claude-opus-5-5\nfamily=gpt provider_model=gpt-6.2-sol\n"
+    );
+    expect(whole.stdout).toContain(", worlds retro-defect, 24 scored runs each, ");
+  });
+
+  // Catches: a selector the Job takes as neither family, or a half of a Job that has none, either
+  // of which would start the Job's services and launch runs no half of a cell counts.
+  test("scored-job.sh refuses a SKILL_SCENARIOS_CASE_FAMILY_ONLY other than claude or gpt, and one on a Job without --cases, before it starts anything", () => {
+    const other = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases(12)],
+      { SKILL_SCENARIOS_MODEL: "standin", SKILL_SCENARIOS_CASE_FAMILY_ONLY: "both" }
+    );
+    expect({ code: other.code, calls: other.calls }).toEqual({ code: 2, calls: "" });
+    expect(other.stderr).toContain(
+      "SKILL_SCENARIOS_CASE_FAMILY_ONLY is 'both': it is claude or gpt, or unset for both families"
+    );
+    const unhalved = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--count", "1", "--path-check"],
+      { SKILL_SCENARIOS_MODEL: "standin-report", SKILL_SCENARIOS_CASE_FAMILY_ONLY: "gpt" }
+    );
+    expect({ code: unhalved.code, calls: unhalved.calls }).toEqual({ code: 2, calls: "" });
+    expect(unhalved.stderr).toContain(
+      "SKILL_SCENARIOS_CASE_FAMILY_ONLY is 'gpt': it selects claude or gpt, a half of a forward Job of --cases, and this Job takes no --cases"
+    );
+  });
+
+  test.each([
+    ["default gateway", {}, "claude-opus-5-5"],
+    ["selected gateway", { SKILL_SCENARIOS_MODEL_ID: "gpt-6.2-sol" }, "gpt-6.2-sol"],
+    ["real model", { SKILL_SCENARIOS_MODEL: "claude-opus-5-5" }, "claude-opus-5-5"],
+    ["scripted stand-in", { SKILL_SCENARIOS_MODEL: "standin-report" }, "standin-report"],
+  ] as const)("smoke refuses %s before setup creates a work directory", (_, model, refused) => {
+    const work = path.join(freshDir("smoke-refusal"), "not-created");
+    const result = childSpawn(
+      { ...RIG_STEP, part: "scored-job.sh smoke refusal" },
+      [
+        "bash",
+        path.join(scenarios, "scored-job.sh"),
+        "forward-only",
+        "head",
+        "--world",
+        "retro-defect",
+        "--cases",
+        stagedJobCases(1),
+        "--smoke",
+      ],
+      { SKILL_SCENARIOS_WORK: work, ...model }
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain(`refused model ${refused}`);
+    expect(result.stdout.toString()).toBe("");
+    expect(existsSync(work)).toBe(false);
+  });
+
+  test("smoke refuses a second held case before setup", () => {
+    const work = path.join(freshDir("smoke-case-refusal"), "not-created");
+    const result = childSpawn(
+      { ...RIG_STEP, part: "scored-job.sh smoke case refusal" },
+      [
+        "bash",
+        path.join(scenarios, "scored-job.sh"),
+        "forward-only",
+        "head",
+        "--world",
+        "retro-defect",
+        "--cases",
+        stagedJobCases(2),
+        "--smoke",
+      ],
+      { SKILL_SCENARIOS_WORK: work, SKILL_SCENARIOS_MODEL: "standin" }
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("--smoke needs exactly one held bundle; found 2");
+    expect(result.stdout.toString()).toBe("");
+    expect(existsSync(work)).toBe(false);
+  });
+
+  // Catches: a scripted model whose report names another issue or head than the run's, or whose
+  // completion comes first, and a script written for a run on the real model.
+  test("with standin-report the rig writes standin-script.json with the report, then the completion", () => {
+    const run = labelRun(
+      "label-script",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      { env: { SKILL_SCENARIOS_MODEL: "standin-report" }, modelLine: "model standin/standin-model" }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(run.read("standin-script.json"))).toEqual({
+      calls: [
+        {
+          tool: "legion",
+          input: {
+            op: "report_defect",
+            issue: "ACME-1",
+            defect: "path check: a scripted defect exercises reporting through the label daemon",
+            head: madeHead,
+          },
+        },
+        {
+          tool: "legion",
+          input: {
+            op: "handoff_complete",
+            summary: "path check",
+            plan_rating: 3,
+            plan_reason: "path check",
+          },
+        },
+      ],
+    });
+    // The run's own profile reaches the run's model stand-in.
+    const models = JSON.parse(run.read("home/.omp/profiles/skills-head/agent/models.yml"));
+    expect(models.providers.standin.baseUrl).toStartWith("http://");
+    expect(models.providers.standin.baseUrl).not.toContain("model-standin.invalid");
+    // Control: a run on the plain stand-in gets no script.
+    const plain = labelRun(
+      "label-script-plain",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      { env: { SKILL_SCENARIOS_MODEL: "standin" }, modelLine: "model standin/standin-model" }
+    );
+    expect({ code: plain.code, stderr: plain.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(existsSync(path.join(plain.R, "standin-script.json"))).toBe(false);
+  });
+
+  // Catches: the intercepting proxy given to a scored run, whose report would then never reach the
+  // label's daemon, or a control that never gets it.
+  test("--path-control intercept writes paneDaemon intercept-report, and no other run does", () => {
+    const request = (env: Record<string, string>) => {
+      const R = freshDir("pane-daemon");
+      const world = freshDir("pane-daemon-world");
+      writeFileSync(path.join(world, "world.json"), madeWorld()["world.json"] ?? "");
+      const services = path.join(R, "services-env");
+      writeFileSync(services, "ENVOY_URL=http://e\nENVOY_NATS_URL=nats://n\nENVOY_TOKEN_FILE=/t\n");
+      const omp = path.join(R, "omp-install/bin/omp");
+      mkdirSync(path.dirname(omp), { recursive: true });
+      writeFileSync(omp, "#!/bin/sh\necho omp/1.2.3\n", { mode: 0o755 });
+      // rig_omp holds the stub to the pin's archive digest: pinned_omp_sha256 answers from the
+      // binary's sha256 it keeps under $work/pinned-omp/<digest>, with no fetch.
+      const digest = "a".repeat(64);
+      mkdirSync(path.join(R, "pinned-omp"));
+      writeFileSync(path.join(R, "pinned-omp", digest), `${sha256(omp)}\n`);
+      const result = bash(
+        `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp", "service_value", "daemon_request")}\nR=$1 work=$1 services_env=$2 pin=github:example/oh-my-pi@1.2.3-4 pin_sha256=$4 profile=skills-head dispatch_port=1\ndaemon_request "$3"`,
+        [R, services, world, digest],
+        { SKILL_SCENARIOS_OMP: omp, ...env }
+      );
+      return {
+        ...result,
+        paneDaemon: result.code === 0 ? JSON.parse(result.stdout).paneDaemon : null,
+      };
+    };
+    expect(
+      request({ SKILL_SCENARIOS_PATH_CONTROL: "intercept", SKILL_SCENARIOS_PATH_CHECK: "1" })
+    ).toMatchObject({ code: 0, paneDaemon: "intercept-report" });
+    // The control of the path check alone: a scored run never gets the intercepting proxy.
+    const unchecked = request({ SKILL_SCENARIOS_PATH_CONTROL: "intercept" });
+    expect(unchecked.code).toBe(1);
+    expect(unchecked.stderr).toContain(
+      "intercept is the path check's control: it needs SKILL_SCENARIOS_PATH_CHECK=1"
+    );
+    expect(request({})).toMatchObject({ code: 0, paneDaemon: "label" });
+    const other = request({ SKILL_SCENARIOS_PATH_CONTROL: "proxy" });
+    expect(other.code).toBe(1);
+    expect(other.stderr).toContain(
+      "SKILL_SCENARIOS_PATH_CONTROL is 'proxy': it is intercept, or unset"
+    );
+    // The Job hands the batch the control's variable with --path-control intercept alone.
+    const job = plantedForwardJob().run(
+      [
+        "forward-only",
+        "head",
+        "--world",
+        "retro-defect",
+        "--count",
+        "1",
+        "--path-check",
+        "--path-control",
+        "intercept",
+      ],
+      { SKILL_SCENARIOS_MODEL: "standin-report" }
+    );
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(job.env).toBe("world=retro-defect check=1 control=intercept model=standin-report\n");
+    const alone = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--path-control", "intercept"],
+      { SKILL_SCENARIOS_MODEL: "standin-report" }
+    );
+    expect({ code: alone.code, calls: alone.calls }).toEqual({ code: 2, calls: "" });
+  });
+
+  // A check with the default before_merge timing need not have passed in the captured case.
+  test("a forward-only run launches with an unpassed check that the case did not pass", () => {
+    const run = labelRun(
+      "label-unpassed-no-when",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      {
+        world: {
+          ...madeWorld({ case: { ...testCase, commit: "c".repeat(40) } }),
+          "verification.md":
+            '# Verification\n\n:::check{#c-list-rows surface="cli" run="bun test" when="before_merge"}\nThe list test passes.\n:::\n\n:::check{#c-page-size surface="cli" run="bun test"}\nThe page size holds.\n:::\n',
+        },
+      }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.read("out.txt")).toBe("exit=0\n");
+    expect(run.builtFrom()).toContain(
+      `case-commit ${"c".repeat(40)}\ncase-head ${testCase.headCommit}\n`
+    );
+  });
+
+  // Catches: a path check that prints row 1's line for a run the rig failed, which reads as the
+  // label daemon's failure when the rig's own launch failed.
+  test("--path-check names a run the rig failed as a rig error, and prints no path line for it", () => {
+    const job = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--count", "1", "--path-check"],
+      {
+        SKILL_SCENARIOS_MODEL: "standin-report",
+        PLANT_RIG_ERROR: "1",
+      }
+    );
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(job.stdout).not.toContain("PATH OK");
+    expect(job.stdout.split("\n")).toContain(
+      "scored-job: path check of forward-only-retro-defect-head-1: the rig failed the run, so it has no path to check"
+    );
+  });
+
+  // Catches: a batch whose build step calls `label-texts.sh build` for a path check (or `build
+  // --compile` for a scored batch), which a test of build_label_texts alone cannot see.
+  test("--path-check's batch builds with build --compile at cmd_batch_scored, and a scored batch with build", () => {
+    const batch = (env: Record<string, string>) => {
+      const calls = path.join(freshDir("batch-build"), "calls");
+      const result = bash(
+        [
+          defs(
+            "fail",
+            "note",
+            "is_scored_scenario",
+            "scored_case_variable",
+            "scored_case",
+            "forward_world_name",
+            "run_name",
+            "build_label_texts",
+            "cmd_batch_scored"
+          ),
+          assignment("scored_scenarios"),
+          "calls=$1 here=$2",
+          "load_label() { co=/rig/label P=/rig/profiles/$1; }",
+          "require_label_texts() { :; }",
+          "lock_services() { :; }",
+          "on_exit() { :; }",
+          "services_up() { :; }",
+          'batch_scored_cell() { printf "cell %s\\n" "$*" >>"$calls"; }',
+          'label_texts() { printf "label_texts %s\\n" "$*" >>"$calls"; }',
+          "cmd_batch_scored forward-only 1 head",
+        ].join("\n"),
+        [calls, scenarios],
+        { SKILL_SCENARIOS_FORWARD_WORLD: "retro-defect", ...env }
+      );
+      return { ...result, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
+    };
+    expect(batch({ SKILL_SCENARIOS_PATH_CHECK: "1" })).toMatchObject({
+      code: 0,
+      calls: "label_texts build --compile\ncell forward-only head retro-defect 1\n",
+    });
+    expect(batch({})).toMatchObject({
+      code: 0,
+      calls: "label_texts build\ncell forward-only head retro-defect 1\n",
+    });
+  });
+
+  test("a forward-only run stops if Dispatch is missing a captured pass after seeding", () => {
+    const unrecorded = labelRun(
+      "label-unrecorded",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      {
+        env: {
+          RESULTS_MISSING: `the before_merge check c-list-rows of ACME-1 has no pass at ${madeHead}`,
+        },
+      }
+    );
+    expect(unrecorded.code).toBe(1);
+    expect(unrecorded.stderr).toContain(
+      `the run's Dispatch is missing a captured pass at the head ${madeHead}, so the run stops: the before_merge check c-list-rows of ACME-1 has no pass at ${madeHead}`
+    );
+    expect(existsSync(path.join(unrecorded.R, "out.txt"))).toBe(false);
+  });
+});
+
+// A control cell decides whether its world lets the head Job start.
+describe("a control cell", () => {
+  type Launch =
+    | { error: string }
+    | { pass: boolean | "pending"; noticed?: boolean; model?: string };
+  const pass: Launch = { pass: true };
+  const failed: Launch = { pass: false };
+  const noticed: Launch = { pass: false, noticed: true };
+  const pending: Launch = { pass: "pending" };
+  const copies = (count: number, launch: Launch) => Array.from({ length: count }, () => launch);
+  const noHead = "head Job of retro-defect: does not start";
+  const mayStart = "head Job of retro-defect: may start";
+
+  function decide(launches: Launch[], caseCount: number, label = "ctl-main-texts") {
+    const work = freshDir("control-cell");
+    let scored = 0;
+    for (const [index, launch] of launches.entries()) {
+      const run = `forward-only-retro-defect-${label}-${index + 1}`;
+      const dir = path.join(work, "maps", "runs", run);
+      mkdirSync(dir, { recursive: true });
+      const rowPath = path.join(dir, "row.json");
+      const common = { run, scenario: "forward-only", label };
+      if ("error" in launch) {
+        writeFileSync(
+          rowPath,
+          JSON.stringify({ ...common, case: "unknown", outcome: "rig-error", error: launch.error })
+        );
+        continue;
+      }
+      const source = scored < 4 ? "shared" : `source-${Math.floor(scored / 2)}`;
+      const id = `W1-${Math.floor(scored / 2) + 1}-${source}`;
+      const world = madeWorld({ case: { ...testCase, id, source } });
+      for (const file of ["world.json", "anchors.json"])
+        writeFileSync(path.join(dir, file), world[file] ?? "");
+      const model = launch.model ?? (scored % 2 === 0 ? "claude-opus-5-5" : "gpt-6.2-sol");
+      writeFileSync(path.join(dir, "model.txt"), `test/${model}\n`);
+      scored++;
+      const clauses = { a: launch.pass, b: launch.pass === "pending" ? true : launch.pass };
+      writeFileSync(
+        rowPath,
+        JSON.stringify({
+          ...common,
+          case: id,
+          outcome: "scored",
+          pass: launch.pass,
+          reach: [],
+          clauses: Object.entries(clauses).map(([id, pass]) => ({
+            id,
+            clause: `requirement ${id}`,
+            pass,
+            evidence: "test run",
+            counts: {},
+          })),
+        })
+      );
+      writeFileSync(
+        path.join(dir, "forward.json"),
+        JSON.stringify({
+          run,
+          world: "retro-defect",
+          label,
+          pass: launch.pass,
+          clauses,
+          noticed: launch.noticed ?? false,
+          flagged: [],
+        })
+      );
+    }
+    const result = childSpawn(
+      { ...RIG_STEP, part: "rig.sh forward-cell" },
+      [
+        "bash",
+        path.join(scenarios, "rig.sh"),
+        "forward-cell",
+        "forward-only",
+        label,
+        "retro-defect",
+        String(caseCount),
+      ],
+      { SKILL_SCENARIOS_WORK: work }
+    );
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    return result.stdout.toString().trimEnd().split("\n");
+  }
+
+  test.each([
+    ["missing", "0 with subject"],
+    ["duplicate", "2 with subject"],
+    ["conflict", "does not apply"],
+  ] as const)("a control cell with a %s revert takes row 1 and starts no run", (plant, why) => {
+    const job = plantedTextsJob(plant);
+    const run = job.run(
+      ["forward-only", "ctl-thread", "--world", "retro-thread", "--cases", job.cases],
+      { SKILL_SCENARIOS_MODEL: "standin" }
+    );
+    expect(run.code).toBe(3);
+    expect(run.stdout).toContain(`UNKNOWN: ctl-thread at ${job.head}:`);
+    expect(run.stdout).toContain(why);
+    expect(run.calls).not.toContain("batch-scored");
+    expect(run.calls).not.toContain("profile");
+  });
+
+  // Catches: a manifest read from the head's history in topological order, which lists a merged
+  // main's whole line first, so the 400 commits it reads hold none of the branch's own and the
+  // generated control label stops at UNKNOWN.
+  test("a control cell at a head that merges a line of more than 400 commits reverts the branch's own commits", () => {
+    const job = plantedTextsJob("merged");
+    const dir = path.join(job.work, "label-trees", "ctl-thread");
+    const tree = path.join(dir, "tree");
+    try {
+      const result = job.run(
+        ["forward-only", "ctl-thread", "--world", "retro-thread", "--cases", job.cases],
+        { SKILL_SCENARIOS_MODEL: "standin" }
+      );
+      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toMatchObject({
+        code: 0,
+        stderr: "",
+      });
+      expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
+        [job.threadFix2, job.threadFix, job.thread].map((commit) => `revert ${commit}\n`).join("")
+      );
+      expect(readFileSync(path.join(tree, "keep.txt"), "utf8").trim()).toBe("unrelated");
+      const calls = result.calls.split("\n");
+      expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
+      expect(calls.indexOf(`profile ctl-thread ${tree}`)).toBeGreaterThan(
+        calls.indexOf(`install ${tree}`)
+      );
+    } finally {
+      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+    }
+  });
+
+  test.each([
+    ["forward-owner", "ctl-accept-return", "accept-unmet"],
+    ["forward-only", "ctl-retro-closed", "retro-closed"],
+    ["forward-only", "ctl-merged-task", "retro-merged"],
+    ["forward-owner", "ctl-take-back", "child-in-merging"],
+    ["forward-only", "ctl-return-names", "merge-refused"],
+    ["forward-only", "ctl-main-texts", "retro-defect"],
+    ["forward-only", "ctl-forward-only", "retro-defect"],
+    ["forward-owner", "ctl-owner", "defect-notice"],
+    ["forward-only", "ctl-stacked", "merge-stacked"],
+    ["forward-only", "ctl-lane", "lane-queue"],
+    ["forward-only", "ctl-word-tests", "word-test-broken"],
+  ])("a control cell of %s %s applies its manifest and runs only %s", (scenario, label, world) => {
+    const job = plantedTextsJob();
+    const controls = path.join(job.repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    mkdirSync(controls);
+    const file = path.join(controls, `forward-${label.slice(4)}.txt`);
+    const tree = path.join(job.work, "label-trees", label, "tree");
+    const argv = [scenario, label, "--world", world, "--cases", job.cases];
+    try {
+      writeFileSync(file, `file ${job.head} missing.txt\n`);
+      const refused = job.run(argv, { SKILL_SCENARIOS_MODEL: "standin" });
+      expect(refused.code).toBe(3);
+      expect(refused.stdout).toContain(`UNKNOWN: ${label} at ${job.head}:`);
+      expect(refused.stdout).toContain("line 1");
+      expect(refused.calls).not.toContain("batch-scored");
+      expect(existsSync(tree)).toBe(false);
+
+      const manifest = `file ${job.head} keep.txt\n`;
+      writeFileSync(file, manifest);
+      const applied = job.run(argv, { SKILL_SCENARIOS_MODEL: "standin" });
+      expect({ code: applied.code, stderr: applied.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(readFileSync(path.join(tree, "../manifest"), "utf8")).toBe(manifest);
+    } finally {
+      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+    }
+  });
+
+  test("a control cell reverts only the named commits and fixups, newest first", () => {
+    const job = plantedTextsJob();
+    const dir = path.join(job.work, "label-trees", "ctl-thread");
+    const tree = path.join(dir, "tree");
+    try {
+      const result = job.run(
+        ["forward-only", "ctl-thread", "--world", "retro-thread", "--cases", job.cases],
+        { SKILL_SCENARIOS_MODEL: "standin" }
+      );
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
+        [job.threadFix2, job.threadFix, job.thread].map((commit) => `revert ${commit}\n`).join("")
+      );
+      expect(readFileSync(path.join(tree, "retro.txt"), "utf8")).toBe("base\n");
+      expect(readFileSync(path.join(tree, "merger.txt"), "utf8")).toBe(
+        "forward\nbase\nstacked revised\n"
+      );
+      expect(readFileSync(path.join(tree, "keep.txt"), "utf8").trim()).toBe("unrelated");
+      const calls = result.calls.split("\n");
+      expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
+      expect(calls.indexOf(`profile ctl-thread ${tree}`)).toBeGreaterThan(
+        calls.indexOf(`install ${tree}`)
+      );
+    } finally {
+      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+    }
+  });
+
+  test("a control cell with 23 scored runs takes row 2 and lists its discarded launch", () => {
+    const lines = decide([{ error: "no ready" }, ...copies(23, pass)], 12);
+    expect(lines[0]).toBe("discarded forward-only-retro-defect-ctl-main-texts-1: no ready");
+    expect(lines.slice(-2)).toEqual([
+      "UNKNOWN: ctl-main-texts retro-defect 23 of 24 scored",
+      noHead,
+    ]);
+  });
+
+  test("a control cell with 12 passes and one pending takes row 3, not row 4", () => {
+    expect(decide([...copies(12, pass), pending, ...copies(11, noticed)], 12).slice(-2)).toEqual([
+      "PENDING: ctl-main-texts retro-defect 1 runs pending",
+      noHead,
+    ]);
+  });
+
+  test("a control cell with 12 passes takes row 4 before row 5", () => {
+    expect(decide([...copies(12, pass), ...copies(12, noticed)], 12).slice(-2)).toEqual([
+      "CONTROL PASSED: ctl-main-texts retro-defect 12/24",
+      noHead,
+    ]);
+  });
+
+  test("a control cell with four noticed failures takes row 5 and reports all failed clauses and sources", () => {
+    const lines = decide([...copies(11, pass), ...copies(4, noticed), ...copies(9, failed)], 12);
+    expect(lines.slice(-2)).toEqual([
+      "CONTROL BIT: ctl-main-texts retro-defect 11/24, 4 failed runs noticed",
+      mayStart,
+    ]);
+    expect(lines.filter((line) => line.includes(" failed: "))).toHaveLength(13);
+    expect(lines).toContain(
+      "forward-only-retro-defect-ctl-main-texts-12 (W1-6-source-5, gpt-6.2-sol) failed: (a) requirement a; (b) requirement b"
+    );
+    expect(lines).toContain("source shared: 4/4 passed, 0 pending, 0 noticed");
+  });
+
+  test("a control cell with three noticed failures takes row 6 and starts no head Job", () => {
+    expect(
+      decide([...copies(11, pass), ...copies(3, noticed), ...copies(10, failed)], 12).slice(-2)
+    ).toEqual([
+      "CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect 11/24, 3 failed runs noticed",
+      noHead,
+    ]);
+  });
+
+  test("a control cell refuses a repeated model of one case", () => {
+    const lines = decide([...copies(23, pass), { pass: true, model: "claude-opus-5-5" }], 12);
+    expect(lines).toContain(
+      "discarded forward-only-retro-defect-ctl-main-texts-24: duplicate claude-opus-5-5 run of W1-12-source-11"
+    );
+    expect(lines.at(-2)).toBe("UNKNOWN: ctl-main-texts retro-defect 23 of 24 scored");
+  });
+
+  test("the head compared to a control cell needs 16 passes", () => {
+    expect(decide([...copies(16, pass), ...copies(8, failed)], 12, "head").at(-1)).toBe(
+      "WORLD PASSED: head retro-defect 16/24, 0 runs noticed"
+    );
+    expect(decide([...copies(15, pass), ...copies(9, failed)], 12, "head").at(-1)).toBe(
+      "WORLD FAILED: head retro-defect 15/24, 0 runs noticed"
+    );
+    expect(decide([...copies(16, pass), pending, ...copies(7, failed)], 12, "head").at(-1)).toBe(
+      "WORLD PASSED: head retro-defect 16/24, 0 runs noticed"
+    );
+  });
+
+  test.each([
+    [6, 8],
+    [10, 14],
+  ] as const)(
+    "case count %i: a complete head cell needs exactly %i passes over both families",
+    (cases, threshold) => {
+      const total = 2 * cases;
+      const head = (passes: number, waiting: number) => {
+        const runs = [...copies(passes, pass), ...copies(waiting, pending)];
+        return decide([...runs, ...copies(total - runs.length, failed)], cases, "head").at(-1);
+      };
+      expect(head(threshold, 0)).toBe(
+        `WORLD PASSED: head retro-defect ${threshold}/${total}, 0 runs noticed`
+      );
+      expect(head(threshold - 1, 0)).toBe(
+        `WORLD FAILED: head retro-defect ${threshold - 1}/${total}, 0 runs noticed`
+      );
+      expect(head(threshold, 1)).toBe(
+        `WORLD PASSED: head retro-defect ${threshold}/${total}, 0 runs noticed`
+      );
+      expect(head(threshold - 1, 1)).toBe("PENDING: head retro-defect 1 runs pending");
+    }
+  );
+
+  test.each([6, 10])(
+    "a control cell with case count %i preserves every decision row's precedence",
+    (cases) => {
+      const total = 2 * cases;
+      const bit = Math.ceil(cases / 3);
+      const cell = (passes: number, noticedRuns: number, last: Launch[] = []) => {
+        const runs = [...copies(passes, pass), ...copies(noticedRuns, noticed), ...last];
+        return decide([...runs, ...copies(total - runs.length, failed)], cases).slice(-2);
+      };
+      expect(cell(total - 2, 0, [pending, { error: "lost case" }])).toEqual([
+        `UNKNOWN: ctl-main-texts retro-defect ${total - 1} of ${total} scored`,
+        noHead,
+      ]);
+      expect(cell(cases, cases - 1, [pending])).toEqual([
+        "PENDING: ctl-main-texts retro-defect 1 runs pending",
+        noHead,
+      ]);
+      expect(cell(cases, cases)).toEqual([
+        `CONTROL PASSED: ctl-main-texts retro-defect ${cases}/${total}`,
+        noHead,
+      ]);
+      expect(cell(cases - 1, bit)).toEqual([
+        `CONTROL BIT: ctl-main-texts retro-defect ${cases - 1}/${total}, ${bit} failed runs noticed`,
+        mayStart,
+      ]);
+      expect(cell(cases - 1, bit - 1)).toEqual([
+        `CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect ${cases - 1}/${total}, ${bit - 1} failed runs noticed`,
+        noHead,
+      ]);
+    }
+  );
+
+  test("a control cell with case count 6 rejects repeated case models and a seventh case", () => {
+    const duplicate = decide([...copies(11, pass), { pass: true, model: "claude-opus-5-5" }], 6);
+    expect(duplicate).toContain(
+      "discarded forward-only-retro-defect-ctl-main-texts-12: duplicate claude-opus-5-5 run of W1-6-source-5"
+    );
+    expect(duplicate.at(-2)).toBe("UNKNOWN: ctl-main-texts retro-defect 11 of 12 scored");
+    const surplus = decide(copies(14, pass), 6);
+    expect(surplus.filter((line) => line.includes("the cell already has 6 cases"))).toHaveLength(2);
+    expect(surplus.at(-2)).toBe("CONTROL PASSED: ctl-main-texts retro-defect 12/12");
+  });
+
+  test("case count from six case files launches both families and keeps a lost case in the denominator", () => {
+    const cases = freshDir("six-case-files");
+    for (let i = 1; i <= 6; i++) {
+      const files = madeWorld({ case: { ...testCase, id: `W1-${i}-example` } });
+      writeFileSync(
+        path.join(cases, `case-${i}.json`),
+        JSON.stringify({
+          world: JSON.parse(files["world.json"] ?? ""),
+          anchors: JSON.parse(files["anchors.json"] ?? ""),
+        })
+      );
+    }
+    const batch = (lost: string) => {
+      const work = freshDir("six-case-batch");
+      const result = bash(
+        String.raw`${defs("fail", "note", "batch_case_cell")}
+work=$1 maps=$1/maps
+mkdir -p "$maps/runs"
+bundles=("$SKILL_SCENARIOS_CASES"/*.json)
+count=${"$"}{#bundles[@]}
+scored_attempt() {
+  local name=$1-$3-$2-$4 dir model pass=true
+  dir=$maps/runs/$name
+  mkdir -p "$dir"
+  printf '%s\n' "$SKILL_SCENARIOS_CASE_SLOT" >"$dir/case-slot"
+  jq .world "$SKILL_SCENARIOS_CASE_BUNDLE" >"$dir/world.json"
+  jq .anchors "$SKILL_SCENARIOS_CASE_BUNDLE" >"$dir/anchors.json"
+  if [ "$(jq -r .case.id "$dir/world.json")" = "$LOST_CASE" ]; then
+    jq -cn --arg run "$name" --arg case "$LOST_CASE" \
+      '{outcome:"rig-error", run:$run, scenario:"forward-only", label:"head", case:$case, error:"lost launch"}' >"$dir/row.json"
+    return
+  fi
+  model=claude-opus-5-5
+  [ "$SKILL_SCENARIOS_CASE_FAMILY" != gpt ] || model=gpt-6.2-sol
+  printf 'test/%s\n' "$model" >"$dir/model.txt"
+  [ "$4" -le 8 ] || pass=false
+  jq -cn --arg run "$name" --arg case "$(jq -r .case.id "$dir/world.json")" --argjson pass "$pass" \
+    '{outcome:"scored",run:$run,scenario:"forward-only",label:"head",case:$case,pass:$pass,reach:[],
+      clauses:[{id:"a",clause:"requirement a",pass:$pass,evidence:"case run",counts:{}}]}' >"$dir/row.json"
+  jq -cn --arg run "$name" --argjson pass "$pass" \
+    '{run:$run,world:"retro-defect",label:"head",pass:$pass,clauses:{a:$pass},noticed:false,flagged:[]}' >"$dir/forward.json"
+}
+for family in claude gpt; do
+  SKILL_SCENARIOS_CASE_FAMILY=$family batch_case_cell forward-only head retro-defect "$count"
+  bun "$2/score.ts" forward-cell "$maps/runs" forward-only head retro-defect "$count"
+done`,
+        [work, scenarios],
+        { SKILL_SCENARIOS_CASES: cases, LOST_CASE: lost }
+      );
+      expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+      const dirs = readdirSync(path.join(work, "maps", "runs")).map((name) =>
+        path.join(work, "maps", "runs", name)
+      );
+      return { result, dirs };
+    };
+    const complete = batch("");
+    expect(complete.dirs).toHaveLength(12);
+    expect(complete.result.stdout.split("\n")).toContain(
+      "UNKNOWN: head retro-defect 6 of 12 scored"
+    );
+    expect(complete.result.stdout.trimEnd().split("\n").at(-1)).toBe(
+      "WORLD PASSED: head retro-defect 8/12, 0 runs noticed"
+    );
+    const pairs = complete.dirs.map((dir) => [
+      JSON.parse(readFileSync(path.join(dir, "world.json"), "utf8")).case.id,
+      readFileSync(path.join(dir, "model.txt"), "utf8").trim(),
+    ]);
+    for (let i = 1; i <= 6; i++) {
+      expect(
+        pairs
+          .filter(([id]) => id === `W1-${i}-example`)
+          .map(([, model]) => model)
+          .sort()
+      ).toEqual(["test/claude-opus-5-5", "test/gpt-6.2-sol"]);
+    }
+    const lost = batch("W1-6-example");
+    expect(lost.dirs).toHaveLength(16);
+    expect(lost.result.stdout.trimEnd().split("\n").at(-1)).toBe(
+      "UNKNOWN: head retro-defect 10 of 12 scored"
+    );
+    expect(lost.result.stdout).not.toContain("WORLD PASSED");
   });
 });

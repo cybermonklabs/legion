@@ -1,10 +1,9 @@
 package workflow
 
-// A merge forward that lands asks the reviewer for no new review, whatever the issue's task's steps
-// and wherever its reviewer step stands (mergeForwardLanded): the
-// merger is told to merge the new head once the checks the repository requires pass, with no wait
-// for an approval, both by the landed message that reaches it in merging and by the task it is
-// started with when it enters merging after the landing.
+// A merge forward that lands starts no review round and asks the reviewer nothing, whatever the
+// issue's task's steps and wherever its reviewer step stands (mergeForwardLanded): the landing in
+// merging tells the merger alone, and a merger that enters merging after the landing is started at
+// the merged head (mergedForwardHead).
 
 import (
 	"reflect"
@@ -21,11 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// mergeOnChecks is the words that send the merger to merge the head a merge forward left once the
-// checks the repository requires pass, with no new review, in the landed
-// message (record.MergeForwardMessage) and in its task (task).
-const mergeOnChecks = "once the checks that the repository requires pass"
 
 // plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
 // are steps, with task a running at the place of at (the step whose role runs as at, its retro or
@@ -131,11 +125,10 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 	return told
 }
 
-// A landed merge forward asks the reviewer for no new review, whatever the task's steps: on a plan
-// with a reviewer step as on one with none, the landing in
-// merging tells the merger alone, and tells it to merge the new head once the checks the repository
-// requires pass, with no wait for an approval; and a merger that enters merging at the head a
-// merge forward left is told the same in its task.
+// A landed merge forward starts no review round and asks the reviewer nothing, whatever the task's
+// steps: on a plan with a reviewer step as on one with none, the landing in merging tells the
+// merger alone, and a merger that enters merging at the head a merge forward left is started at
+// that head (mergedForwardHead) and told how to merge it (record.MergedHeadApproval).
 func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -159,9 +152,6 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 					t.Fatalf("the landing queued %v, want %v", toldWho(got), want)
 				}
 				recorded := recordedPR(t, pool, "LEGION-208")
-				if told := got[0].Message("LEGION-208", recorded.Repo); !strings.Contains(told, mergeOnChecks) || strings.Contains(told, "approval") {
-					t.Fatalf("the merger was told %q, want it to merge the new head %s, with no wait for an approval", told, mergeOnChecks)
-				}
 				if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {
 					t.Fatalf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
 				}
@@ -191,17 +181,18 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 				}
-				if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "merge head "+forwardHead+" "+mergeOnChecks) || strings.Contains(task, "approval") {
-					t.Fatalf("the merger's task reads %q, want it to merge head %s %s, with no wait for an approval", task, forwardHead, mergeOnChecks)
+				task, says := startTask(t, pool, claim.RoleMerger), record.MergedHeadApproval("head "+forwardHead)
+				if !mergedForwardHead(recordedPR(t, pool, "LEGION-208")) || !strings.Contains(task, says) {
+					t.Fatalf("the merger's task reads %q, want it started at the merged head %s with %q", task, forwardHead, says)
 				}
 			})
 		})
 	}
 }
 
-// A landed merge forward asks the reviewer for no review wherever the task's reviewer step stands.
-// A reviewer step that already ran stands on its approval, and a forward
-// merge after it needs no new review; a reviewer step still to come reviews the head the issue
+// A landed merge forward starts no review round and makes no automatic ask of the reviewer,
+// wherever the task's reviewer step stands. A reviewer step that already ran stands on its
+// approval; a reviewer step still to come reviews the head the issue
 // stands at when it runs. So under `implementer reviewer tester` a landing in testing tells the
 // tester the landing and asks the reviewer nothing, and under `implementer reviewer
 // acceptance:owner` and `implementer acceptance:owner reviewer` a landing in accepting or retro

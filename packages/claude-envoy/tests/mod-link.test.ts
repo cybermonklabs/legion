@@ -6,7 +6,9 @@ import { createServer, type Server } from "node:net"
 import { dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { realTimeDeadline } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
@@ -31,6 +33,9 @@ import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 const scratch: string[] = []
 const links: ModLink[] = []
 afterEach(async () => {
+  // A row that holds Bun's fake clock and is ended by the command's guard never reaches its own
+  // `finally`, so the real clock comes back here too, before its link closes.
+  jest.useRealTimers()
   for (const link of links.splice(0)) await link.close()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
 })
@@ -123,8 +128,11 @@ async function readEvents(link: ModLink, count: number): Promise<ModEvent[]> {
   return read
 }
 
-/** Wait until the link has a poll in hand, which `connected()` reports: the server's own signal,
- *  rather than a delay long enough to hope the poll arrived. */
+/** Wait until the link counts as connected, which `connected()` reports: while it holds a poll,
+ *  and for `MOD_POLL_HOLD_MS * 2` after the last poll or events post it heard (`heard`; a results
+ *  post does not count). On a link no mod has posted to yet, that is the moment the first poll
+ *  arrives; on one a mod polled or posted events to just before, it is at once, and says nothing
+ *  of a poll sent since. */
 async function untilPolled(link: ModLink): Promise<void> {
   while (!link.connected()) await Bun.sleep(5)
 }
@@ -151,6 +159,94 @@ function rejection(answered: Promise<unknown>): Promise<string> {
     (value) => `resolved with ${JSON.stringify(value)}`,
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
+}
+
+/** What a promise came to: the value it resolved with, or the error it rejected with, as thrown. */
+type Outcome<T> = { readonly value: T } | { readonly error: unknown }
+
+/** The outcome of `pending`, read as it is made, as {@link rejection} reads a request's: a
+ *  rejection nothing is listening for yet fails the test run on its own, so a row that fails, or
+ *  closes its link, before it reads `pending` leaves none behind. */
+function outcome<T>(pending: Promise<T>): Promise<Outcome<T>> {
+  return pending.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  )
+}
+
+/** The value `result` holds, or the error it holds, thrown again as it was. */
+function unwrap<T>(result: Outcome<T>): T {
+  if ("error" in result) throw result.error
+  return result.value
+}
+
+/**
+ * Resolves as `pending` does, or fails once the row's deadline has passed in real time, naming
+ * `what` and whether `link` counts as connected. It is the wait of a row that holds Bun's fake
+ * clock, under which the shared wait refuses to start and no timer of the row's runs: the deadline
+ * is the one the row-deadline preload armed in real time (`realTimeDeadline`), so a wait that never
+ * ends fails by name before Bun's guard ends the row.
+ */
+async function beforeTheRowsDeadline<T>(
+  what: string,
+  link: ModLink,
+  pending: Promise<T>,
+): Promise<T> {
+  const deadline = realTimeDeadline(what)
+  const came = await Promise.race([
+    pending.then((value) => ({ value })),
+    deadline.reached.then(() => undefined),
+  ])
+  if (came !== undefined) return came.value
+  throw new Error(
+    `${what} had not happened by the row's deadline, ${deadline.source}, with the fake clock held; the link's connected() is ${link.connected()}`,
+  )
+}
+
+/**
+ * Runs `body` with the mod's first poll of a fresh `link` held on Bun's fake clock, and answers
+ * what `body` answered. `body` is handed that poll's outcome, read the moment the poll is sent. The
+ * poll is real HTTP over the link's socket; the hold the link arms for it is a timer of the fake
+ * clock, which only the row moves. A row that reads the poll once real timers are back has `body`
+ * hand it back inside an object, `{ poll: sent }`: this ends with `return await body(poll)`, and
+ * an async function awaits a promise it returns bare, so a body that returned the held poll
+ * itself would wait on it while the fake clock stands still.
+ *
+ * The fake clock starts at the real time read just before it, so the link takes its fresh
+ * `lastPollAt` of 0 as long past and reports the poll's arrival (`onConnected`), which this
+ * listens for from before the poll is sent. The wait for the arrival ends at the row's deadline
+ * (`beforeTheRowsDeadline`). A poll that comes back, or fails, before the link reports it fails the
+ * wait at once, with what it came back with or with its own error. Real timers come back however
+ * this ends. The link has no way to take a listener off, so the one this adds stops acting once
+ * this returns.
+ */
+async function onHeldPoll<T>(
+  link: ModLink,
+  body: (poll: Promise<Outcome<Answer>>) => T | Promise<T>,
+): Promise<T> {
+  const heard = Promise.withResolvers<void>()
+  let listening = true
+  link.onConnected(() => {
+    if (listening) heard.resolve()
+  })
+  const epoch = Date.now()
+  jest.useFakeTimers({ now: epoch })
+  try {
+    const poll = outcome(call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+    const early = await beforeTheRowsDeadline(
+      "the link to hear the mod's first poll",
+      link,
+      Promise.race([heard.promise.then(() => undefined), poll]),
+    )
+    if (early !== undefined)
+      throw new Error(
+        `the mod's first poll came back before the link reported it: ${JSON.stringify(unwrap(early))}`,
+      )
+    return await body(poll)
+  } finally {
+    listening = false
+    jest.useRealTimers()
+  }
 }
 
 test("binds the path the mod computes, answers the liveness marker, and keeps the socket private", async () => {
@@ -243,52 +339,64 @@ test("a request still unanswered when the link closes rejects", async () => {
   expect(await answered).toBe("the mod link closed before the mod answered")
 })
 
-// The hold is wall-clock behaviour of the running server: the point of the test is that a real
-// poll over a real socket comes back on its own, so the clock here is the one under test. A hold
-// is MOD_POLL_HOLD_MS, 5 s, which is also `bun test`'s default limit for a test, so this test and
-// the liveness test below, which each wait one out, carry a limit of their own rather than depend on
-// the --timeout of the package's test script.
+// The hold is a timer of the running server: a poll with nothing to do comes back on its own once
+// MOD_POLL_HOLD_MS is up, and a request or a probe that comes while the poll is held does not wait
+// for it. These rows hold the mod's first poll on Bun's fake clock (`onHeldPoll`), so the clock the
+// hold runs on moves only as a row moves it, and each row reads what the real poll over the real
+// socket comes back with.
 test("a poll with nothing to do answers an empty list once the hold is up, rather than hanging", async () => {
   const dir = await directory()
   const link = await start(dir, "s7")
-  const startedAt = Date.now()
-  const answer = await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  const held = Date.now() - startedAt
-  expect(answer).toEqual({ status: 200, body: { requests: [] } })
-  expect(held).toBeGreaterThanOrEqual(MOD_POLL_HOLD_MS - 250)
-  expect(held).toBeLessThan(MOD_POLL_HOLD_MS * 2)
-}, 20_000)
+  await onHeldPoll(link, async (poll) => {
+    // To MOD_POLL_HOLD_MS exactly, and no further: the fake clock stands there until the answer
+    // comes, so a hold any longer never answers, and the wait for the answer names it.
+    jest.advanceTimersByTime(MOD_POLL_HOLD_MS)
+    const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    expect(answer).toEqual({ status: 200, body: { requests: [] } })
+  })
+})
 
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
   const dir = await directory()
   const link = await start(dir, "s8")
-  const startedAt = Date.now()
-  const poll = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
-  const answered = link.request("command.list", undefined)
-  const requests = polled(await poll)
-  expect(Date.now() - startedAt).toBeLessThan(MOD_POLL_HOLD_MS - 1_000)
+  const { poll } = await onHeldPoll(link, (sent) => {
+    // A millisecond short of the hold the poll is still held, so the request below is what it
+    // comes back with: a hold that ran out sooner answers it with nothing first. The request is
+    // made once real timers are back, so its own timeout runs on the real clock.
+    jest.advanceTimersByTime(MOD_POLL_HOLD_MS - 1)
+    return { poll: sent }
+  })
+  const answered = outcome(link.request("command.list", undefined))
+  const requests = polled(unwrap(await settled("the held poll's answer", poll)))
   expect(requests).toHaveLength(1)
   const [request] = requests
   expect(request?.call).toBe("command.list")
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
     results: [{ id: request?.id ?? "", ok: true, value: [] }],
   })
-  expect(await answered).toEqual([])
+  expect(unwrap(await settled("command.list's answer", answered))).toEqual([])
 })
 
 test("the liveness probe is answered while a poll is held", async () => {
   const dir = await directory()
   const link = await start(dir, "s9")
-  const poll = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
-  expect(await call(link.socketPath, "GET", MOD_ROUTE_HEALTH)).toEqual({
+  const { poll } = await onHeldPoll(link, (sent) => ({ poll: sent }))
+  // The probe is answered while the poll is held, and leaves it held: the request after the probe
+  // is what that same poll comes back with.
+  const probe = outcome(call(link.socketPath, "GET", MOD_ROUTE_HEALTH))
+  expect(unwrap(await settled("the liveness probe's answer", probe))).toEqual({
     status: 200,
     body: { link: MOD_HEALTH_MARKER },
   })
   expect(link.connected()).toBe(true)
-  expect(polled(await poll)).toEqual([])
-}, 20_000)
+  const answered = outcome(link.request("session.model", undefined))
+  const requests = polled(unwrap(await settled("the held poll's answer", poll)))
+  expect(requests.map((request) => request.call)).toEqual(["session.model"])
+  await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+    results: [{ id: requests[0]?.id ?? "", ok: true, value: "claude-opus-5" }],
+  })
+  expect(unwrap(await settled("session.model's answer", answered))).toBe("claude-opus-5")
+})
 
 test("events reach the owner in the order the mod posted them", async () => {
   const dir = await directory()
@@ -530,12 +638,11 @@ test("a card no mod answered is written once, by its resend, when the mod finall
   await showing
 
   const next = call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})
-  await untilPolled(link)
   const model = link.request("session.model", undefined)
-  const held = polled(await next)
-  expect(held.map((request) => request.call)).toEqual(["session.model"])
+  const handed = polled(await next)
+  expect(handed.map((request) => request.call)).toEqual(["session.model"])
   await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
-    results: [{ id: held[0]?.id ?? "", ok: true, value: "claude-opus-5" }],
+    results: [{ id: handed[0]?.id ?? "", ok: true, value: "claude-opus-5" }],
   })
   expect(await model).toBe("claude-opus-5")
 })
@@ -703,7 +810,7 @@ for (const row of commandReplies) {
       if (waited) {
         // Advance after the socket handed out the request, or while the request remains queued.
         jest.advanceTimersByTime(10_000)
-        await turnsUntil(() => routed.replies.length === 1, "the command's waiting reply")
+        await turnsUntil("the command's waiting reply", () => routed.replies.length === 1)
         expect(routed.replies[0]?.result).toMatchObject({
           body: expect.stringContaining(`${row.line.split(" ")[0]} is still running`),
           followUp: false,
@@ -745,7 +852,7 @@ for (const row of commandReplies) {
           break
       }
       const count = waited ? 2 : 1
-      await turnsUntil(() => routed.replies.length === count, "the command's final reply")
+      await turnsUntil("the command's final reply", () => routed.replies.length === count)
       expect(routed.replies[count - 1]).toEqual({
         result: {
           body: row.reply,

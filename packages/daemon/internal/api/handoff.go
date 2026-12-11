@@ -193,12 +193,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	machine, running := s.supervisor.Machine(grant.Claim)
+	_, running := s.supervisor.Machine(grant.Claim)
 	if !running {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
+	// c is the stored claim of grant.Claim, which handoffPosition reads through its transaction
+	// only where no check is named. The check route returns below before any read of c.
+	var c supervise.Claim
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -230,8 +233,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// two reads could straddle a delivery's confirmation. The retro the claim serves chooses the
 	// retro's route (the doc above), but for a completion that carries no rating, by the test
 	// planRatingOf and checkReport read, once that retro's report is recorded.
-	c := machine.Claim()
-	run := servedRetroRun(c, grant.Claim, position.retro)
+	of, run := selectCompletion(grant.Role, issue.Phase, &c, grant.Claim, position.retro)
 	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
 	if run > 0 && !unratedAfterReport {
 		s.retroReport(w, r, grant, *issue, position.retro, run, req)
@@ -388,23 +390,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The phase this completion is of is the issue's where the role works it (a running step of the
-	// role there, record.Issue.RunsAt: at step the role of the running step, so a role the
-	// deployment defines is current only at its own step), the phase the role left otherwise
-	// (phase.LeftBy), and the issue's for the architect, which leaves none. The record a phase with
-	// a handoff ends with is read back and held to the completion before anything is recorded:
-	// always when the role works the issue's phase, and for a phase it left only when the
-	// completion names one. A completion of a left phase that names none is the engine's to decide
-	// (workflow's leftItsPhase), which answers HANDOFF_NOT_CURRENT_PHASE when the role's completion
-	// of that phase already stands or no role works the issue's phase. A phase that writes none
-	// takes no record, and a completion of such a phase that names one is refused.
-	of := phase.LeftBy(grant.Role, issue.Phase)
-	if issue.RunsAt(issue.Phase, grant.Role) {
-		of = issue.Phase
-	}
-	if of == "" {
-		of = issue.Phase
-	}
+	// The record the selected phase ends with (selectCompletion) is read back and held to the
+	// completion before anything is recorded: always when the role works the issue's phase, and
+	// for a phase it left only when the completion names one. A completion of a left phase that
+	// names none is the engine's to decide (workflow's leftItsPhase), which answers
+	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
+	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
+	// phase that names one is refused.
+	//
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
 	// workflow's to judge where it ends the retro, on the issue its transaction reads under the

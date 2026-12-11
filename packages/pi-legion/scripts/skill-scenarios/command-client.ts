@@ -4,7 +4,7 @@ import { basename } from "node:path";
 // gh-service.ts writes the address into the installed script.
 declare const endpoint: string;
 
-export type InputRequest = { read: string } | { filter: string; input: string };
+export type InputRequest = { read: string } | { filter: string; input: string; timeoutMs: number };
 export type InputReply = { text: string } | { error: string };
 export type CommandReply = { stdout: string; stderr: string; exit: number };
 
@@ -14,7 +14,10 @@ async function input(request: InputRequest): Promise<InputReply> {
   if ("filter" in request) {
     const result = Bun.spawnSync(["jq", "-r", request.filter], {
       stdin: Buffer.from(request.input),
+      timeout: request.timeoutMs,
     });
+    if (result.exitedDueToTimeout)
+      return { error: `jq: timed out after ${request.timeoutMs} ms\n` };
     return result.exitCode === 0
       ? { text: result.stdout.toString() }
       : { error: result.stderr.toString() };
