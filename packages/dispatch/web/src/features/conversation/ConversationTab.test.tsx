@@ -53,7 +53,7 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -1743,6 +1743,70 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
     view.unmount();
     createComment.mockRestore();
     stub.restore();
+  }
+});
+
+// A reply Dispatch refused is held in the tab, and the Conversation drawn again - another tab's
+// issue page choice draws today's page anew - shows it again, with its draft and its refusal
+// (`useHeldReplyTo`). The Reply that put the focus in the field ended long before, so the reply
+// drawn again takes none and the focus stays on the body; the reader's next Reply takes it. The
+// module doc of `components/focus-place.ts` states the rule.
+test("a refused reply the Conversation draws again as it mounts takes no focus, and the reader's next Reply does", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  // A message's Reply uses the docked field at every width. A comment also mounts an inline
+  // composer under hidden={hideReplyComposer}; happy-dom would let that hidden field steal focus.
+  const stub = stubLists({
+    messages: [
+      thread(message("message-a", { body: "Message A", created_at: "2026-09-20T00:00:00Z" })),
+      thread(message("message-b", { body: "Message B", created_at: "2026-09-20T00:01:00Z" })),
+    ],
+  });
+  const createMessage = spyOn(api, "createMessage").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const queryClient = newQueryClient();
+  let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const turn = (id: string) => {
+    const element = view.container.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+    if (element === null) throw new Error(`expected ${id}'s turn`);
+    return element;
+  };
+  const composer = () => screen.getByRole("form", { name: "Comment composer" });
+  const field = () =>
+    within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+
+  try {
+    await screen.findByText("Message A");
+    await user.click(within(turn("message-a")).getByRole("button", { name: "Reply" }));
+    expect(field(), "the reader's Reply put no focus in the field").toHaveFocus();
+    await user.clear(field());
+    await user.click(field());
+    await user.paste("Reply meant for A");
+    await user.click(within(composer()).getByRole("button", { name: "Send" }));
+    await within(composer()).findByText(refusedText);
+
+    view.unmount();
+    view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    const kept = await screen.findByRole("form", { name: "Comment composer" });
+    await within(kept).findByText(refusedText);
+    expect({
+      quoted: within(kept).queryByText(/Message A/) !== null,
+      text: field().value,
+    }).toEqual({ quoted: true, text: "Reply meant for A" });
+    expect(document.activeElement, "the refused reply drawn again took the focus").toBe(
+      document.body
+    );
+
+    await user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("message-b")).getByRole("button", { name: "Reply" }));
+    expect(field(), "the reader's next Reply put no focus in the field").toHaveFocus();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createMessage.mockRestore();
+    stub.restore();
+    restoreViewport();
   }
 });
 

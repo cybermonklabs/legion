@@ -29,6 +29,8 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
+import { armHandOff } from "./components/focus-place";
+import { armBarFor } from "./components/narrow-bar";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -52,14 +54,16 @@ import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
+import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
-  type MarginDrawerPage,
   MarginSlotProvider,
+  useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
+import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
@@ -91,6 +95,7 @@ import {
   useKeymap,
 } from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
+import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -620,23 +625,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // so does every move to another issue. Leaving the issue forgets it in the same render, so
   // coming back to it - by a link or by Back - finds it closed, as a load does.
   const detailsIssue = parseIssuePath(location.pathname)?.key;
-  const [detailsFor, setDetailsFor] = useState<string | undefined>(undefined);
-  if (detailsFor !== undefined && detailsFor !== detailsIssue) setDetailsFor(undefined);
-  // What the new page's root hands Details: its words and its address rule
-  // (`features/issue-page/drawer-page.ts`), so that this file imports neither.
-  const [drawerPage, setDrawerPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const detailsDrawer = useMemo<MarginDrawer | undefined>(
-    () =>
-      issueFrame
-        ? {
-            open: detailsFor !== undefined && detailsFor === detailsIssue,
-            page: drawerPage,
-            setOpen: (open: boolean) => setDetailsFor(open ? detailsIssue : undefined),
-            setPage: setDrawerPage,
-          }
-        : undefined,
-    [detailsFor, detailsIssue, drawerPage, issueFrame]
-  );
+  const drawerState = useMarginDrawerState(detailsIssue);
+  const detailsDrawer = issueFrame ? drawerState : undefined;
   // While the conversation is kept at the side (design v3, state 10), the margin folds, so the
   // page's main column keeps a usable width beside the 420 px panel, and draws no rail under the
   // panel (`railCovered`); the reader's stored preference is not written, and the margin comes
@@ -766,7 +756,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
-  const isFirstRender = useRef(true);
   const fromSm = useMediaQuery(SM_VIEWPORT_QUERY);
   // Where the panel at the side starts once the person widens it (A6, `wide-inset.ts`): at the
   // edge of the navigation that stands beside the page, which stays in view - the sidebar's
@@ -932,7 +921,18 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
-      run: () => setSidebarHidden(!sidebarHidden),
+      run: () => {
+        const focused = document.activeElement;
+        const region = workspace.area.current?.parentElement;
+        // This shortcut can disable the focused workspace control without changing the viewport.
+        if (workspace.shown && focused !== null && region?.contains(focused)) {
+          armHandOff(focused, region);
+        }
+        // A bar action this narrows into More keeps the focus there, as the reader's own act
+        // (`armBarFor`); the module doc of `components/focus-place.ts` states the rule.
+        armBarFor(focused);
+        setSidebarHidden(!sidebarHidden);
+      },
       // Below `xl` the sidebar is a sheet with its own Menu control, and the preference is inert;
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
@@ -947,7 +947,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-margin",
           keys: "Shift+M",
           label: "Toggle margin",
-          run: () => setMarginCollapsed(!marginCollapsed),
+          run: () => {
+            // As the sidebar's toggle above arms the bar (`armBarFor`).
+            armBarFor(document.activeElement);
+            setMarginCollapsed(!marginCollapsed);
+          },
           // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
           // preference only from `xl`, so a toggle there would change nothing on screen and flip
           // it for later.
@@ -959,7 +963,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
         },
   ]);
   const login = user.login;
@@ -1015,23 +1019,30 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   //
   // Whether the page is asking the other tabs what a sign-out would discard there.
   const [askingTabs, setAskingTabs] = useState(false);
-  // Tabs within the same issue manage their own focus (roving tabindex); only a
-  // genuine page change — a different issue, or a different top-level route —
-  // should move focus to the main region.
+  // Track each page identity with its router entry, so another tab's stored preference cannot
+  // trigger a landing at an unchanged location. The module doc of `components/focus-place.ts`
+  // gives the focus rule.
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
+  // A page's own replacement of its address that goes on with a following whose landing had
+  // ended lands nowhere (`continuesExpiredFollowing`); Back and Forward to that entry, and every
+  // other move, land as any page change does. The same module doc says why.
+  const continuesExpired = replaced && continuesExpiredFollowing(location);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
+  const previousPage = useRef(pageIdentity);
+  const previousLocation = useRef(location.key);
   useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      return;
-    }
+    const pageChanged = previousPage.current !== pageIdentity;
+    const navigated = previousLocation.current !== location.key;
+    previousPage.current = pageIdentity;
+    previousLocation.current = location.key;
+    if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
-    mainRef.current?.focus();
-  }, [pageIdentity]);
+    if (continuesExpired) return;
+    focusPageMain(mainRef.current);
+  }, [continuesExpired, location.key, pageIdentity, workspace.shown]);
 
   const navigation = (
     <NavigationContents
@@ -1302,6 +1313,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           >
             <RunChip />
           </div>
+          <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
               {dashboardPage}

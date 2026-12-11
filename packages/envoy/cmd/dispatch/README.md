@@ -2235,7 +2235,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  These connections count toward the [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) per process outside the shared pool (`store.listenerConnections`):
+  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production:
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
@@ -3509,7 +3509,9 @@ It also delays the boot, and each wait is bounded, not the attempt: a build wait
 A build or drop that gives up on its first wait spends more than the runner's three-minute budget (below) in that one wait, so that attempt is the start's last.
 A build or drop that succeeds spends none of the budget, however long it ran.
 The cut of the run's budget (`D`, below) does not cancel a build's wait on a `virtualxid`, which holds only `SHARE UPDATE EXCLUSIVE` and no reader: past `D` a build still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes).
-Nothing stops a build or drop at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and the build or drop goes on, up to the app container's startup probe of 30 minutes (`answersProbe(8766, 10, 180)` in `infra/gcp/dispatch_kube.go`).
+The Deployment's 600 s progress deadline reports a failed roll but does not itself cancel a build or drop.
+The migration runner determines the bounds under which the build or drop runs (see the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
+The app container's startup probe can end the container after 30 minutes (`infra/gcp/dispatch_kube.go`).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
 The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
 The pause doubles from two seconds up to ten (`pgmigrate.LockTimeoutRetryPause`, `pgmigrate.LockTimeoutRetryPauseMax`): 2 s after the first attempt, 4 s after the second, 8 s after the third and 10 s after each one after it.
@@ -5540,7 +5542,7 @@ The standard guardrails hold each migration instead:
 - The runner applies each transactional migration under a transaction-local `statement_timeout` of 5 minutes too (`pgmigrate.MigrationStatementTimeout`).
   Postgres cancels a statement that exceeds this bound, so a slow scan or rewrite fails the boot: the runner reads that cancellation as a statement timeout, not as a lock timeout, and does not try the migration again.
   A migration that needs longer says so in its own text with `SET LOCAL statement_timeout`, where the lint and the review see it.
-  The runner sets no statement timeout for a concurrent index build or drop.
+  The migration runner determines the bounds under which a concurrent index build or drop runs (see the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
 
 A release that must repair rows it already holds does so in code: an idempotent pass at boot, and on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
 The restoration of decided asks' wordings (`docs.Service.RestoreDecidedWordings`, Database migrations above) is one.
@@ -6311,6 +6313,8 @@ Each process registers its embedder's identity in `server_processes` (`embedder_
 When no live process carries it, the identity of the earliest-started live process that carries one becomes active (a compare-and-set, logged at INFO with both identities);
 with none, the identity of the process that looks, and with no row yet, the first process to look records its own.
 A process's embedding queue, and so its coverage pass, starts only once the process has registered, so two processes that start at once with different embedders agree on one identity.
+When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
+Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Only a process whose identity is active drops other identities' vectors, re-admits rows dead under another identity, embeds queue rows and reserves tokens;
 any other process leaves every row as it is, and its coverage pass logs `identityStepsSkipped=true` with the `activeIdentity`.
@@ -6361,7 +6365,7 @@ A kind the index does not hold is `400 INVALID_QUERY`: a party and a component a
 The request log holds no query text (Access log, below), so the record is what says, for 90 days, what a search asked, where it came from, why it fell back to keywords and how long each of its steps took.
 Every search `runSearch` handles stores exactly one: each search of `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, whose path is the record's `source`, and each search the answerer makes for an answer run (Answering a question, below), whose `source` is `answerer`.
 A route search's id is made at its handler's entry, before the search runs, and each of the three routes' answers carries it as `search_id`, a member a client built before it ignores and an answer of a build before it does not carry.
-A record names its caller as the request's access-log line names it (`caller_kind` and `caller_id`), and its `client`, the request's `User-Agent`, each cut to 256 bytes as the line cuts it (`accesslog.Clip`); where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
+A record names the search's authenticated origin (`caller_kind` and `caller_id`, from `searchorigin.Caller`), and its `client`, the request's `User-Agent`, each cut to 256 bytes as the line cuts it (`accesslog.Clip`); where either holds text a database column cannot store, every run of bytes that are not UTF-8, and every U+0000, is replaced by U+FFFD before the cut (`text.StorableReplacement`), so a `User-Agent` such as Latin-1's `é` still stores its record;
 an answerer search names the caller and the client of the request that asked the question (`searchorigin.ForAnswerRun`).
 It holds the words, made storable the same way and cut to their first 1,000 UTF-16 units (`contracts.SearchQueryMax`, the longest query a search route takes), with `words_cut` true where the search's words were longer, as an answerer search's can be: a question holds up to 2,000 units and the model's later queries have no bound, and the cut keeps every row within 9,000 bytes and changes nothing the search ran or answered.
 It holds in `filters` what the search narrowed by, each left out where it named none: the first 10 projects it names with `project_count`, how many it names, `number_project`, `status`, `author`, the window's `since` and `until`, the kinds, and `as_of`, the cut of a search at a past time.

@@ -17,10 +17,6 @@ go_library(
 
 go_test(
     name = "testbin_test",
-    srcs = [
-        "natives_test.go",
-        "testbin_test.go",
-    ],
+    srcs = ["testbin_test.go"],
     embed = [":testbin"],
-    deps = ["//packages/envoy/testexec"],
 )

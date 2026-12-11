@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import {
   focusVisibleRing,
   secondaryButtonCompact,
@@ -281,8 +282,6 @@ export function MountedLiveViews({
       }
     }
 
-    workspace.focusOnNarrowing();
-
     const toggle = columnToggleFocus.current;
     if (toggle !== null) {
       if (!shown || compact) columnToggleFocus.current = null;
@@ -314,7 +313,10 @@ export function MountedLiveViews({
       }
     }
   });
-  useWorkspaceFocusFallback(root, sheetTriggerRef, shown, (lastPane, { surface, row }) => {
+  // The fallback moves the focus only for a loss this tab's reader or viewport caused, and runs the
+  // pane area's narrowing hand-off with the same test (`focusOnNarrowing`): a sidebar shown in
+  // another tab that takes the focused right pane away is no act of this tab's reader's.
+  useWorkspaceFocusFallback(root, sheetTriggerRef, workspace, (lastPane, { surface, row }) => {
     const fromCompact = surface === "sheet" || surface === "header";
     const fromDesktopRow = !fromCompact && row !== null && sheetTriggerRef !== undefined;
     // CSS can hide the source before React has switched layouts and mounted a target.
@@ -446,8 +448,11 @@ export function MountedLiveViews({
 
   return (
     <DndContext collisionDetection={paneCollision} onDragEnd={onDragEnd} sensors={sensors}>
+      {/* The capture handlers only arm the reader's press or key inside the workspace
+          (`armOnPress`), which the focus fallback above reads as the reader's own act. */}
       <div
         className={shown ? "flex min-h-0 min-w-0 flex-1" : "contents"}
+        {...ARM_ON_PRESS}
         ref={root}
         style={shown ? { gap: PANE_GAP } : undefined}
       >

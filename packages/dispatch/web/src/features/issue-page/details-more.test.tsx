@@ -11,8 +11,8 @@ import {
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useState } from "react";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -52,23 +52,46 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import {
+  DESKTOP_WIDTH,
+  issue as drawerIssue,
+  PHONE_WIDTH,
+  stubViewport,
+} from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
+import { focusPageMain } from "../shell/roving";
+import { dialogOpen } from "../shell/useDialog";
+import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import {
+  DetailsDrawerPane,
+  DetailsDrawerShell,
+  detailsDrawerClient,
+} from "./details-drawer-fixture";
+import { PropertySection } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
-import { DETAILS_ROW_ATTRIBUTE } from "./details-rows";
+import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
+import { Opener } from "./details-rows-fixture";
+import { useDrawerPage } from "./drawer-page";
 import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
 import { arriveInHistoryLog } from "./history-log-fixture";
+import { IssueIdentityRow } from "./IssueIdentityRow";
 import { presetPath } from "./issue-address";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  type MarginDrawer,
+  MarginSlotProvider,
+  useMarginDrawer,
+} from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
@@ -84,9 +107,11 @@ import {
   sentenceCase,
 } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import { useMarginSections } from "./useMarginSections";
 
 const KEY = "CORE-1";
 
@@ -777,6 +802,77 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
   }
 });
 
+// The Confirm dialog gives the focus back to the Unsubscribe the reader pressed, and the row hands
+// it on as that Unsubscribe goes with its agent. Here the reader moves on while the write is out,
+// to a control outside the row, and a live update takes that control away: the focus falls to the
+// page's body, a loss no press of the reader's caused.
+test("an Unsubscribe whose write lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
+  const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
+  let subscribed = [SUBSCRIBER, tester, reviewer];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    async () => subscribed
+  );
+  // The write is held until the case lets it land.
+  const written = Promise.withResolvers<void>();
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      await written.promise;
+      subscribed = subscribed.filter((one) => one.session_id !== session);
+    }
+  );
+  const view = renderPeople();
+  // A control outside the Subscribers row, which the reader moves to and a live update takes away.
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.textContent = "Elsewhere";
+  try {
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    await userEvent.click(subscribers);
+    const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    if (testerOff === undefined || reviewerOff === undefined) {
+      throw new Error("the tester's and the reviewer's Unsubscribe are not drawn");
+    }
+    await userEvent.click(testerOff);
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+    );
+    await waitFor(() =>
+      expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt)
+    );
+    expect(
+      document.activeElement,
+      "the Confirm dialog did not give the focus back to the tester's Unsubscribe"
+    ).toBe(testerOff);
+
+    act(() => elsewhere.focus());
+    act(() => elsewhere.remove());
+    expect(
+      document.activeElement,
+      "the control the reader moved to went, and the focus did not fall to the page's body"
+    ).toBe(document.body);
+
+    await act(async () => {
+      written.resolve();
+      await written.promise;
+    });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
+    expect(testerOff.isConnected, "the tester's Unsubscribe stayed").toBe(false);
+    expect(reviewerOff.isConnected, "the reviewer's Unsubscribe left the page").toBe(true);
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the tester's Unsubscribe went after a live update had taken away the control the reader moved to, and the focus left the page's body"
+    ).toBe(document.body);
+  } finally {
+    written.resolve();
+    elsewhere.remove();
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
 /** `count` agents subscribed to the issue, numbered from `from` + 1. */
 function subscribedAgents(count: number, from = 0): Subscriber[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -1099,7 +1195,12 @@ function FactsInDrawer({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   hold.open = setOpen;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
     <MarginSlotProvider drawer={drawer}>
       <FocusedNodeProvider>
@@ -1994,11 +2095,18 @@ function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDet
   hold.open = setOpen;
   hold.navigate = useNavigate();
   hold.read = setState;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
-    <MarginSlotProvider drawer={drawer}>
-      <DetailsHistory issue={of} state={state} />
-    </MarginSlotProvider>
+    <FollowingReaderActsProvider>
+      <MarginSlotProvider drawer={drawer}>
+        <DetailsHistory issue={of} state={state} />
+      </MarginSlotProvider>
+    </FollowingReaderActsProvider>
   );
 }
 
@@ -3128,19 +3236,62 @@ const HISTORY_BLOCK = '[data-testid="issue-history"]';
 /** What opens and shuts Details around the People rows, and takes the page to another address:
  *  the test's hold on `PeopleInDrawer`. */
 interface PeopleHold {
+  draw?: () => void;
   navigate?: NavigateFunction;
   open?: (open: boolean) => void;
+}
+
+/** The real People disclosure and its row-request handling around the fixture's People rows. */
+function PeopleSection({ of }: { of: IssueDetails }): ReactNode {
+  const sections = useMarginSections();
+  return (
+    <PropertySection
+      drawerBox={document.querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}]`)}
+      name="people"
+      sections={sections}
+    >
+      <DetailsPeople issue={of} state={READ_THROUGH_TWO} />
+    </PropertySection>
+  );
+}
+
+/** The app's page-change effect, after its cached child's effects in the same commit. */
+function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => focusPageMain(main.current), []);
+  return (
+    <main ref={main} tabIndex={-1}>
+      {children}
+    </main>
+  );
 }
 
 /** Details as the new page draws it around its People rows: a drawer, shut, fixed over the page as
  *  `Margin.tsx` fixes it, whose box scrolls what Details holds - a row above the People rows, the
  *  People rows, a row below them, and the history, which an address that opens Details waits for.
  *  `of` is the issue. */
-function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): ReactNode {
+function PeopleInDrawer({
+  hold,
+  of,
+  peopleSection = false,
+  waiting = false,
+}: {
+  hold: PeopleHold;
+  of: IssueDetails;
+  peopleSection?: boolean;
+  waiting?: boolean;
+}): ReactNode {
+  const [drawn, setDrawn] = useState(!waiting);
+  hold.draw = () => setDrawn(true);
   const [open, setOpen] = useState(false);
   hold.open = setOpen;
   hold.navigate = useNavigate();
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
     <MarginSlotProvider drawer={drawer}>
       <IssueScope />
@@ -3148,9 +3299,15 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
         <div data-testid="details-box" style={{ overflowY: "auto" }}>
           <div>
             <div data-testid="row-above" />
-            <DetailsPeople issue={of} state={READ_THROUGH_TWO} />
+            {drawn ? (
+              peopleSection ? (
+                <PeopleSection of={of} />
+              ) : (
+                <DetailsPeople issue={of} state={READ_THROUGH_TWO} />
+              )
+            ) : null}
             <div data-testid="row-below" />
-            <DetailsHistory issue={of} state={READ_THROUGH_TWO} />
+            {drawn ? <DetailsHistory issue={of} state={READ_THROUGH_TWO} /> : null}
           </div>
         </div>
       </aside>
@@ -3176,6 +3333,12 @@ interface DetailsDrawn {
   log?: Promise<DispatchEvent[]>;
   /** The answer to each read of a next page of the log, which Show more sends. */
   older?: () => Promise<DispatchEvent[]>;
+  /** Places the app's own main focus after the cached child's address effect. */
+  pageMain?: boolean;
+  /** Draws People inside its real collapsible section, including its row-request handling. */
+  peopleSection?: boolean;
+  /** Holds the issue's panel back until `hold.draw`, while the following's watch is live. */
+  waiting?: boolean;
 }
 
 /** Waits `count` frames of the page. */
@@ -3193,8 +3356,9 @@ async function nextFrames(count: number): Promise<void> {
  * entry of the history under the one before (`HISTORY_UNITS`), everything inside an entry as the
  * entry, and each line outside them one `HISTORY_LINE` tall. The box's view is `BOX_HEIGHT`
  * tall (`clientHeight`), what it scrolls is its content's height (`scrollHeight`), and a point of
- * the page names what is drawn there (`elementFromPoint`). The drawer is fixed, so a placing in
- * view scrolls the box and stops there, never the page (`readers-place.ts`'s `placeInView`).
+ * the page names what is drawn there (`elementFromPoint` and `elementsFromPoint`). The drawer is
+ * fixed, so a placing in view scrolls the box and stops there, never the page
+ * (`readers-place.ts`'s `placeInView`).
  * happy-dom lays nothing out, never calls a resize observer back and raises no scroll event, so
  * `grow` sets a row's height, by its `data-testid` or its `data-details-row`, or an entry's by
  * its `data-history-entry`, and `resized` calls every observer back, as the browser does once a
@@ -3328,6 +3492,18 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }
     return box;
   });
+  // The foot's float pass reads the content under each point from the same clipped row geometry.
+  const hitStack = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    value: (x: number, y: number): Element[] => {
+      const elements: Element[] = [];
+      for (let hit = document.elementFromPoint(x, y); hit !== null; hit = hit.parentElement) {
+        elements.push(hit);
+      }
+      return elements;
+    },
+  });
   /** The first element of `parent` the browser's own scroll anchoring anchors on: the first one
    *  wholly in the box's view, looked for inside the first one only partly in it. */
   const anchoredOn = (parent: Element): Element | null => {
@@ -3362,11 +3538,21 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     }),
   ];
   const hold: PeopleHold = {};
+  const content = (
+    <PeopleInDrawer
+      hold={hold}
+      of={drawn.issue ?? issue}
+      peopleSection={drawn.peopleSection === true}
+      waiting={drawn.waiting === true}
+    />
+  );
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={drawn.client ?? readsHeld()}>
         <KeymapProvider>
-          <PeopleInDrawer hold={hold} of={drawn.issue ?? issue} />
+          <FollowingReaderActsProvider>
+            {drawn.pageMain ? <PageChangeMain>{content}</PageChangeMain> : content}
+          </FollowingReaderActsProvider>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -3464,6 +3650,8 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       globalThis.ResizeObserver = RealResizeObserver;
       rect.mockRestore();
       point.mockRestore();
+      if (hitStack === undefined) Reflect.deleteProperty(document, "elementsFromPoint");
+      else Object.defineProperty(document, "elementsFromPoint", hitStack);
       heldNow?.mockRestore();
       for (const read of reads) read.mockRestore();
     },
@@ -4368,3 +4556,554 @@ test("after t o and the pointer resting on an entry of the history, the reader's
     page.restore();
   }
 });
+
+for (const chord of ["tv", "to"] as const) {
+  test.each(["reader act", "unrelated focus loss"] as const)(
+    `the delayed ${chord} landing yields after a %s`,
+    async (after) => {
+      const page = drawPeopleInDrawer(`/issues/${KEY}`);
+      const controls = render(
+        <div>
+          <button type="button">Chord source</button>
+          <button type="button">Elsewhere</button>
+        </div>
+      );
+      let frames: HeldFrames | undefined;
+      try {
+        act(() => page.hold.open?.(true));
+        await waitFor(() => expect(page.box.querySelector(HISTORY_BLOCK)).not.toBeNull());
+        await nextFrames(2);
+        const source = controls.getByRole("button", { name: "Chord source" });
+        act(() => source.focus());
+        frames = framesByHand();
+        await userEvent.keyboard(chord);
+        expect(frames.asked().length, "the chord queued no landing").toBeGreaterThan(0);
+        if (chord === "to") await frames.run();
+        if (after === "reader act") {
+          act(() => window.dispatchEvent(new WheelEvent("wheel")));
+        } else {
+          const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+          act(() => elsewhere.focus());
+          expect(elsewhere).toHaveFocus();
+          elsewhere.remove();
+          expect(document.body).toHaveFocus();
+        }
+        const before = page.box.scrollTop;
+        for (let frame = 0; frame < 25; frame += 1) await frames.run();
+        expect(document.activeElement, `the expired ${chord} landing took the focus`).toBe(
+          after === "reader act" ? source : document.body
+        );
+        expect(page.box.scrollTop, `the expired ${chord} landing scrolled Details`).toBe(before);
+      } finally {
+        page.restore();
+        controls.unmount();
+        frames?.restore();
+      }
+    }
+  );
+}
+
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a collaborators address held before its panel draws yields after a %s and still expands Collaborators",
+  async (after) => {
+    const controls = render(
+      <div>
+        <button type="button">Address source</button>
+        <button type="button">Elsewhere</button>
+      </div>
+    );
+    const source = controls.getByRole("button", { name: "Address source" });
+    act(() => source.focus());
+    const frames = framesByHand();
+    const page = drawPeopleInDrawer(`/issues/${KEY}/collaborators`, { waiting: true });
+    try {
+      expect(page.box.querySelector('[data-details-row="collaborators"]')).toBeNull();
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else {
+        const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        elsewhere.remove();
+        expect(document.body).toHaveFocus();
+      }
+      act(() => page.hold.draw?.());
+      await waitFor(() => expect(page.control()).toHaveAttribute("aria-expanded", "true"));
+      for (let frame = 0; frame < 25; frame += 1) await frames.run();
+      expect(page.box.closest("aside")).not.toHaveAttribute("hidden");
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+      expect(document.activeElement, "the expired collaborators address took the focus").toBe(
+        after === "reader act" ? source : document.body
+      );
+    } finally {
+      page.restore();
+      controls.unmount();
+      frames.restore();
+    }
+  }
+);
+
+test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
+  "the address's drawer opening respects a %s before the issue read answers",
+  async (after) => {
+    const controls = render(
+      <div>
+        <button type="button">Address source</button>
+        <button type="button">Elsewhere</button>
+      </div>
+    );
+    const source = controls.getByRole("button", { name: "Address source" });
+    act(() => source.focus());
+    const client = detailsDrawerClient();
+    client.setQueryData(["agents"], []);
+    client.setQueryData(["issue-messages", KEY], []);
+    const events = spyOn(api, "getIssueEvents").mockResolvedValue([]);
+    const viewport = stubViewport(DESKTOP_WIDTH);
+    const hold: { draw?: () => void } = {};
+    function PendingHistory(): ReactNode {
+      const [drawn, setDrawn] = useState(false);
+      hold.draw = () => setDrawn(true);
+      return drawn ? <DetailsHistory issue={issue} state={READ_THROUGH_TWO} /> : null;
+    }
+    const view = render(
+      <MemoryRouter initialEntries={[`/issues/${KEY}/collaborators`]}>
+        <QueryClientProvider client={client}>
+          <FollowingReaderActsProvider>
+            <DetailsDrawerShell>
+              <PendingHistory />
+            </DetailsDrawerShell>
+          </FollowingReaderActsProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      expect(view.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else if (after === "unrelated focus loss") {
+        const elsewhere = controls.getByRole("button", { name: "Elsewhere" });
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        elsewhere.remove();
+        expect(document.body).toHaveFocus();
+      }
+      act(() => hold.draw?.());
+      await waitFor(() =>
+        expect(view.getByTestId("desktop-margin-shell")).not.toHaveAttribute("hidden")
+      );
+      await nextFrames(3);
+      expect(document.activeElement, "the drawer's Close ignored the address's watch").toBe(
+        after === "no later act"
+          ? view.getByTestId("details-close")
+          : after === "reader act"
+            ? source
+            : document.body
+      );
+    } finally {
+      view.unmount();
+      controls.unmount();
+      client.clear();
+      events.mockRestore();
+      viewport();
+    }
+  }
+);
+
+test("a pending collaborators reveal from an unmounted page cannot reopen the next drawer or its People section", async () => {
+  const sectionsKey = userPreferenceStorageKey("alice", "issue.margin-sections");
+  const keptSections = window.localStorage.getItem(sectionsKey);
+  window.localStorage.removeItem(sectionsKey);
+  const controls = render(<button type="button">Reader's next place</button>);
+  const source = controls.getByRole("button", { name: "Reader's next place" });
+  act(() => source.focus());
+  const frames = framesByHand();
+  const client = detailsDrawerClient();
+  client.setQueryData(["agents"], []);
+  client.setQueryData(["issue-messages", KEY], []);
+  client.setQueryData(["whoami"], { login: "alice" });
+  const reads = [
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+  ];
+  const viewport = stubViewport(DESKTOP_WIDTH);
+  const hold: { navigate?: NavigateFunction } = {};
+  function Page({ addressed }: { addressed: boolean }): ReactNode {
+    useDrawerPage(issue);
+    return addressed ? (
+      <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
+    ) : (
+      <>
+        <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project={drawerIssue.project} />
+        <DetailsDrawerPane>
+          <PeopleSection of={issue} />
+          <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
+        </DetailsDrawerPane>
+      </>
+    );
+  }
+  function Pages(): ReactNode {
+    const { pathname } = useLocation();
+    hold.navigate = useNavigate();
+    return <Page addressed={pathname.endsWith("/collaborators")} key={pathname} />;
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}/collaborators`]}>
+      <QueryClientProvider client={client}>
+        <FollowingReaderActsProvider>
+          <DetailsDrawerShell>
+            <Pages />
+          </DetailsDrawerShell>
+        </FollowingReaderActsProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const drawer = view.getByTestId("desktop-margin-shell");
+    await waitFor(() => expect(drawer).not.toHaveAttribute("hidden"));
+    expect(frames.asked().length, "the first address queued no reveal").toBeGreaterThan(0);
+    act(() => {
+      source.focus();
+      hold.navigate?.(`/issues/${KEY}`);
+    });
+    const people = await within(drawer).findByRole("button", { name: /^People/ });
+    expect(people, "the current page's People section did not start open").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    await userEvent.click(people);
+    expect(people).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(view.getByTestId("issue-details-control"));
+    expect(drawer).toHaveAttribute("hidden");
+    act(() => source.focus());
+    expect(source).toHaveFocus();
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(
+      document.activeElement,
+      "the old address reopened the new drawer and focused Close"
+    ).toBe(source);
+    expect(drawer).toHaveAttribute("hidden");
+    await userEvent.click(view.getByTestId("issue-details-control"));
+    expect(drawer).not.toHaveAttribute("hidden");
+    expect(people).toBeVisible();
+    expect(
+      people,
+      "the old address reopened the current page's reader-closed People section"
+    ).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+    controls.unmount();
+    client.clear();
+    for (const read of reads) read.mockRestore();
+    viewport();
+    frames.restore();
+    if (keptSections === null) window.localStorage.removeItem(sectionsKey);
+    else window.localStorage.setItem(sectionsKey, keptSections);
+  }
+});
+
+/** Holds the issue pane before its read answers, inside the real phone drawer and dialog. */
+function drawPhoneDetails(path: string) {
+  const viewport = stubViewport(PHONE_WIDTH);
+  const revealing = new AbortController();
+  const controls = render(
+    <div>
+      <button type="button">Address source</button>
+      <button type="button">Reader's next place</button>
+    </div>
+  );
+  const source = controls.getByRole("button", { name: "Address source" });
+  const reader = controls.getByRole("button", { name: "Reader's next place" });
+  act(() => source.focus());
+  const client = detailsDrawerClient();
+  client.setQueryData(["agents"], []);
+  client.setQueryData(["issue-messages", KEY], []);
+  client.setQueryData(["whoami"], { login: "alice" });
+  const reads = [
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: KEY,
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
+  const hold: {
+    closeAutomatically?: () => void;
+    draw?: () => void;
+    reach?: (address: AbortController) => void;
+  } = {};
+  function PendingPane(): ReactNode {
+    const [drawn, setDrawn] = useState(false);
+    const drawer = useMarginDrawer();
+    hold.closeAutomatically = () => drawer?.setOpen(false, "automatic");
+    const openAt = useOpenDetailsAt();
+    hold.draw = () => setDrawn(true);
+    hold.reach = (address) =>
+      openAt("collaborators", false, { focus: address, reveal: revealing.signal });
+    return (
+      <>
+        <Opener row="collaborators" />
+        <DetailsDrawerPane>
+          {drawn ? (
+            <>
+              <IssueScope />
+              <DetailsPeople issue={issue} state={READ_THROUGH_TWO} />
+              <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
+            </>
+          ) : null}
+        </DetailsDrawerPane>
+      </>
+    );
+  }
+  const moves: Element[] = [];
+  const focused = (event: Event) => {
+    if (event.target instanceof Element) moves.push(event.target);
+  };
+  document.addEventListener("focusin", focused, true);
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <FollowingReaderActsProvider>
+            <DetailsDrawerShell>
+              <PendingPane />
+            </DetailsDrawerShell>
+          </FollowingReaderActsProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const drawer = view.getByTestId("desktop-margin-shell");
+  return {
+    drawer,
+    hold,
+    moves,
+    reader,
+    source,
+    view,
+    restore(): void {
+      revealing.abort();
+      view.unmount();
+      controls.unmount();
+      document.removeEventListener("focusin", focused, true);
+      client.clear();
+      for (const read of reads) read.mockRestore();
+      viewport();
+    },
+  };
+}
+
+for (const address of ["collaborators", "activity"] as const) {
+  test.each(["reader's Tab", "reader stays"] as const)(
+    `the phone /${address} address respects the %s before its issue read answers`,
+    async (after) => {
+      const page = drawPhoneDetails(`/issues/${KEY}/${address}`);
+      try {
+        expect(page.drawer).toHaveAttribute("hidden");
+        expect(page.source).toHaveFocus();
+        if (after === "reader's Tab") {
+          await userEvent.keyboard("{Tab}");
+          expect(page.reader).toHaveFocus();
+        }
+        act(() => page.hold.draw?.());
+        await nextFrames(4);
+        if (after === "reader's Tab") {
+          expect(document.activeElement, "the expired phone address activated Details' modal").toBe(
+            page.reader
+          );
+          expect(page.drawer).toHaveAttribute("hidden");
+          expect(page.drawer).not.toHaveAttribute("aria-modal");
+          expect(dialogOpen()).toBe(false);
+        } else {
+          expect(page.drawer).not.toHaveAttribute("hidden");
+          expect(page.drawer).toHaveAttribute("aria-modal", "true");
+          expect(dialogOpen()).toBe(true);
+          expect(page.moves, "the case missed the phone dialog's own opening focus").toContain(
+            page.drawer
+          );
+          const target =
+            address === "collaborators"
+              ? within(page.drawer).getByRole("button", { name: PROPERTY_LABELS.collaborators })
+              : within(page.drawer).getByTestId("details-close");
+          expect(
+            document.activeElement,
+            "the fresh phone address lost its final intended destination"
+          ).toBe(target);
+          if (address === "collaborators") expect(target).toHaveAttribute("aria-expanded", "true");
+          else expect(within(page.drawer).getByTestId("issue-history")).toBeDefined();
+        }
+      } finally {
+        page.restore();
+      }
+    }
+  );
+}
+
+test.each(["tv", "to"] as const)(
+  "the fresh phone %s chord keeps its final destination through the dialog's own opening focus",
+  async (chord) => {
+    const page = drawPhoneDetails(`/issues/${KEY}`);
+    try {
+      act(() => page.hold.draw?.());
+      expect(page.drawer).toHaveAttribute("hidden");
+      await userEvent.keyboard(chord);
+      await nextFrames(4);
+      expect(page.drawer).toHaveAttribute("aria-modal", "true");
+      expect(dialogOpen()).toBe(true);
+      expect(page.moves, "the chord did not pass through the dialog's opening stop").toContain(
+        page.drawer
+      );
+      const target =
+        chord === "tv"
+          ? within(page.drawer).getByTestId("issue-history")
+          : within(page.drawer).getByRole("button", { name: PROPERTY_LABELS.collaborators });
+      expect(
+        document.activeElement,
+        "the fresh phone chord lost its final intended destination"
+      ).toBe(target);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each(["reader", "automatic"] as const)(
+  "an expired address row opener cannot reactivate a phone drawer after the %s close, and a fresh click still reaches Collaborators",
+  async (close) => {
+    const page = drawPhoneDetails(`/issues/${KEY}/collaborators`);
+    let address: AbortController | undefined;
+    try {
+      act(() => page.hold.draw?.());
+      await nextFrames(4);
+      const collaborators = within(page.drawer).getByRole("button", {
+        name: PROPERTY_LABELS.collaborators,
+      });
+      expect(collaborators, "the setup did not reach Collaborators before Close").toHaveFocus();
+      expect(dialogOpen()).toBe(true);
+      const pending = abortOnReaderAct();
+      address = pending;
+      if (close === "reader") {
+        await userEvent.click(within(page.drawer).getByTestId("details-close"));
+      } else {
+        act(() => {
+          window.dispatchEvent(new WheelEvent("wheel"));
+          page.hold.closeAutomatically?.();
+        });
+      }
+      expect(pending.signal.aborted, "the pending address's focus permission stayed live").toBe(
+        true
+      );
+      expect(page.drawer).toHaveAttribute("hidden");
+      expect(dialogOpen()).toBe(false);
+      act(() => page.reader.focus());
+      expect(page.reader).toHaveFocus();
+      act(() => page.hold.reach?.(pending));
+      await nextFrames(4);
+      expect(
+        document.activeElement,
+        "the expired address row opener reactivated the phone modal"
+      ).toBe(page.reader);
+      expect(page.drawer).toHaveAttribute("hidden");
+      expect(dialogOpen()).toBe(false);
+
+      await userEvent.click(page.view.getByRole("button", { name: "Open at collaborators" }));
+      await nextFrames(4);
+      expect(page.drawer).toHaveAttribute("aria-modal", "true");
+      expect(collaborators, "a fresh phone click lost its Collaborators landing").toHaveFocus();
+    } finally {
+      address?.abort();
+      page.restore();
+    }
+  }
+);
+
+test("a cancelled Collaborators chord leaves People closed, while Back reveals and focuses Collaborators", async () => {
+  const sectionsKey = userPreferenceStorageKey("alice", "issue.margin-sections");
+  const keptSections = window.localStorage.getItem(sectionsKey);
+  window.localStorage.removeItem(sectionsKey);
+  const page = drawPeopleInDrawer(`/issues/${KEY}`, { peopleSection: true });
+  const controls = render(<button type="button">Chord source</button>);
+  let frames: HeldFrames | undefined;
+  try {
+    act(() => page.hold.open?.(true));
+    await waitFor(() => expect(page.box.querySelector(HISTORY_BLOCK)).not.toBeNull());
+    await nextFrames(2);
+    const people = within(page.box).getByRole("button", { name: /^People/ });
+    expect(people).toHaveAttribute("aria-expanded", "true");
+    const source = controls.getByRole("button", { name: "Chord source" });
+    act(() => source.focus());
+    frames = framesByHand();
+    await userEvent.keyboard("to");
+    await userEvent.click(people);
+    expect(people).toHaveAttribute("aria-expanded", "false");
+    act(() => source.focus());
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(people, "the cancelled chord reopened the reader's People section").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    expect(source).toHaveFocus();
+    act(() => page.hold.navigate?.(`/issues/${KEY}`));
+    act(() => page.hold.navigate?.(-1));
+    for (let frame = 0; frame < 25; frame += 1) await frames.run();
+    expect(people, "Back did not reveal the fresh address's People section").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    expect(page.control(), "Back lost the fresh address's Collaborators landing").toHaveFocus();
+  } finally {
+    page.restore();
+    controls.unmount();
+    frames?.restore();
+    if (keptSections === null) window.localStorage.removeItem(sectionsKey);
+    else window.localStorage.setItem(sectionsKey, keptSections);
+  }
+});
+
+test.each(["reader stays", "reader act", "unrelated focus loss", "unmarked main focus"] as const)(
+  "a cached collaborators address with the app's main placement respects a %s",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const frames = framesByHand();
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    const page = drawPeopleInDrawer(`/issues/${KEY}/collaborators`, { pageMain: true });
+    try {
+      const main = page.box.closest("main");
+      if (main === null) throw new Error("the cached address fixture drew no app main");
+      expect(main, "the app's main placement did not run before the address's frame").toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else if (after === "unrelated focus loss") {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      } else if (after === "unmarked main focus") {
+        act(() => page.control().focus());
+        expect(page.control()).toHaveFocus();
+        act(() => main.focus());
+        expect(main).toHaveFocus();
+      }
+      for (let frame = 0; frame < 25; frame += 1) await frames.run();
+      expect(
+        document.activeElement,
+        "the cached address ignored its following's focus permission after main"
+      ).toBe(
+        after === "reader stays"
+          ? page.control()
+          : after === "unrelated focus loss"
+            ? document.body
+            : main
+      );
+      expect(page.control()).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      page.restore();
+      elsewhere.remove();
+      frames.restore();
+    }
+  }
+);

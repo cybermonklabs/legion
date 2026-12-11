@@ -411,7 +411,7 @@ IMAGE_FROM = {
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "
-        "reference this check reads (scripts/e2e/lib/nats-image.test.ts holds the helper to it)"
+        "reference this check reads"
     ),
     ("scripts/e2e/issue-pod-start-kind.sh", "kind_busybox"): (
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "

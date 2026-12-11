@@ -1950,6 +1950,12 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.referencedByCount && !atCut {
+		// The count's selectivity varies greatly by issue. Its custom plan sees the
+		// actual key, and extra sort memory avoids spilling large tuple histories. Both
+		// settings are local to this batch's implicit transaction; work_mem is per sort
+		// or hash operation, not a bound on the whole read.
+		first.Queue(`set local plan_cache_mode = force_custom_plan`)
+		first.Queue(`set local work_mem = '8MB'`)
 		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}

@@ -37,6 +37,11 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[1] }
   ),
   ...answers(
+    'IssueDetail | ConversationTab | early return | if (landing?.kind === "redirect" && landing.owner !== undefined) return …',
+    cells("docked composer · owner redirect, then back"),
+    cells("phone thread · owner redirect, then back")
+  ),
+  ...answers(
     'IssueDetail | ConversationTab | early return | if (landing?.kind === "redirect" || landing?.kind === "rewrite") return …',
     { reason: REASONS[1] }
   ),

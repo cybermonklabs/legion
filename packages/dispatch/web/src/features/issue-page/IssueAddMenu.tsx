@@ -316,8 +316,10 @@ export function IssueAddMenu({
           };
           const inHeader = control?.closest(ISSUE_HEADER) != null;
           const shut = control?.closest("[hidden]") != null;
+          // The reader's own press opens or closes Details here, so an opening of the page's own
+          // after it reverses no close of theirs (`useMarginDrawerState`).
           if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
-            drawer.setOpen(!inHeader);
+            drawer.setOpen(!inHeader, "reader");
             requestAnimationFrame(() => requestAnimationFrame(reach));
             return;
           }
