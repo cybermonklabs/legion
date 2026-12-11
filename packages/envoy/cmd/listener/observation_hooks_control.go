@@ -424,6 +424,7 @@ func observationRoutes(o *observation) http.Handler {
 	mux := http.NewServeMux()
 	apiObservationRoutes(mux)
 	bindingObservationRoutes(mux)
+	publicationObservationRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`

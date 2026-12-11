@@ -96,3 +96,7 @@ func observeBindingReadSettled(observedBindingEvidence, error) {}
 
 // observeBindingProbe installs no control in a normal build.
 func observeBindingProbe(func() error) {}
+
+// Normal builds retain no publication fixture state or request context.
+func observePublicationFixtures(*listenerDeps)          {}
+func observePublicationContext(context.Context, string) {}
