@@ -21,6 +21,8 @@ from quality_dispatch import read_seeded_items
 from quality_run import RunRefused, read_baseline_answers, read_saved_run, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet, SetRefused
+from quality_set_test import ISSUE, agent, data, header, held_out
+from score_set import main
 
 DOC = "00000000-0000-0000-0000-000000000001"
 
@@ -246,6 +248,54 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(saved.mode, "keywords_only")
         self.assertEqual(saved.header["settings"], {"rerank": False})
         self.assertNotIn("commit", saved.header)
+
+    def test_tuning_requires_canonical_selection_and_validates_held_out_rows(self):
+        tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        invalid = agent(held_id, pool={"issue:ACME-99": 4}, opened=[])
+        cases = (
+            (None, "canonical"),
+            (data(agent(tuning_id), invalid, meta=header(frozen=False)), "grade"),
+            (data(agent(held_id), meta=header(frozen=False)), "no tuning queries"),
+        )
+        for payload, reason in cases:
+            with self.subTest(reason=reason):
+                if payload is None:
+                    write_rows(self.set_path, self.meta, self.a)
+                else:
+                    self.set_path.write_bytes(payload)
+                with self.assertRaisesRegex((RunRefused, SetRefused), reason):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out,
+                            half="tuning", set_issue=ISSUE)
+                self.assertEqual(self.server.requests, [])
+                self.assertFalse(self.out.exists())
+
+    def test_canonical_all_validates_held_out_data_and_tuning_skips_unrunnable_held_out_filters(self):
+        tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        self.set_path.write_bytes(data(agent(tuning_id), agent(held_id, **{"class": "long"}),
+                                       meta=header(frozen=False)))
+        with self.assertRaisesRegex(SetRefused, "stored class"):
+            run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, set_issue=ISSUE)
+        self.assertEqual(self.server.requests, [])
+        self.set_path.write_bytes(data(agent(tuning_id), agent(held_id, filters={"unknown": True}),
+                                       meta=header(frozen=False)))
+        self.server.answers = [(200, {"results": []})]
+        saved = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out,
+                        half="tuning", set_issue=ISSUE)
+        self.assertEqual([line["id"] for line in saved.lines], [tuning_id])
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_cli_limit_refuses_outside_existing_bounds_before_requests(self):
+        write_rows(self.set_path, self.meta, self.a)
+        for limit in ("0", "51"):
+            with self.subTest(limit=limit), patch("sys.stderr"):
+                self.assertEqual(main([
+                    "run", "--set", str(self.set_path), "--url", self.url, "--bearer-file", str(self.bearer),
+                    "--mode", "full", "--pace", "0", "--label", "trial", "--out", str(self.out), "--limit", limit,
+                ]), 1)
+        self.assertEqual(self.server.requests, [])
+        self.assertFalse(self.out.exists())
 
     def test_baseline_rerun_replaces_only_failed_full_answer(self):
         def row(qid, mode, status, results):

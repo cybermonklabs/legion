@@ -542,3 +542,178 @@ class ScoreCommandTest(unittest.TestCase):
         for qid in ids[1:]:
             with self.subTest(qid=qid):
                 self.assertRegex(stderr.getvalue(), rf"\b{qid}\b")
+
+    def test_tuning_accepts_partial_answers_but_all_still_requires_exact_coverage(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        payload = data(*(agent(qid, pool={"issue:ACME-1": 3}, opened=[], unreadable=[])
+                         for qid in (tuning_id, held_id)))
+        set_path.write_bytes(payload)
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer(tuning_id, "issue:ACME-1")])
+        options = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                   "--sample", self.sample_file(directory), "--run", f"trial={run_path}",
+                   "--no-judge", "--model-under-test", "none", "--no-save", "--cache", str(directory)]
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set())):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(main([*options, "--half", "tuning"]), 0, err.getvalue())
+            self.assertIn("success@1 1.000 [1.000, 1.000] (n=1)", out.getvalue())
+            self.assertNotIn("held-out", out.getvalue())
+            self.assertNotIn(" whole:", out.getvalue())
+            for half in ([], ["--half", "all"]):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(main([*options, *half]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn(f"missing queries: {held_id}", err.getvalue())
+            write_saved_run(run_path, {"mode": "full", "set_version": 1},
+                            [answer(tuning_id, "issue:ACME-1"), answer(held_id, "issue:ACME-1")])
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(main(options), 0, err.getvalue())
+            self.assertIn("Part (a) held-out:", out.getvalue())
+            self.assertIn("Part (a) tuning:", out.getvalue())
+            self.assertIn("Part (a) whole:", out.getvalue())
+            write_saved_run(run_path, {"mode": "full", "set_version": 1},
+                            [answer(qid, "issue:ACME-1") for qid in (tuning_id, held_id, "unknown-query")])
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(main(options), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("answer for query unknown-query not in the set", err.getvalue())
+        self.assertEqual(set_path.read_bytes(), payload)
+
+    def test_tuning_filters_run_and_baseline_rows_before_validation_without_dropping_unknown_ids(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path, baseline_path = (directory / name for name in ("set.gz", "run.gz", "baseline.gz"))
+        tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        unknown_id = next(qid for n in range(40, 60) if held_out(qid := f"A{n:03d}"))
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 3}, opened=[], unreadable=[])
+                                   for qid in (tuning_id, held_id))))
+        options = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                   "--sample", self.sample_file(directory), "--no-judge", "--model-under-test", "none",
+                   "--no-save", "--half", "tuning", "--cache", str(directory)]
+        baseline_rows = [{"id": tuning_id, "mode": mode, "ts": STAMP, "status": 200,
+                          "took_ms": 1, "degraded": None, "results": [["issue:ACME-1", "ACME-1"]]}
+                         for mode in ("full", "keywords_only")]
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set()) as tree):
+            for source in ("saved", "baseline"):
+                for extra_id in (held_id, unknown_id):
+                    with self.subTest(source=source, extra_id=extra_id):
+                        if source == "saved":
+                            extra = answer(extra_id, "issue:ACME-1")
+                            if extra_id == held_id:
+                                extra["requests"] = None
+                                extra["results"] = "not a ranking"
+                            write_saved_run(run_path, {"mode": "full", "set_version": 1},
+                                            [answer(tuning_id, "issue:ACME-1"), extra])
+                            inputs = ["--run", f"trial={run_path}"]
+                        else:
+                            extra = {"id": held_id, "mode": "not a mode"} if extra_id == held_id else {
+                                **baseline_rows[0], "id": extra_id,
+                            }
+                            baseline_path.write_bytes(gzip.compress(json_lines(*baseline_rows, extra)))
+                            inputs = ["--baseline", str(baseline_path)]
+                        tree.reset_mock()
+                        out, err = io.StringIO(), io.StringIO()
+                        with redirect_stdout(out), redirect_stderr(err):
+                            status = main([*options, *inputs])
+                        self.assertEqual(status, 0 if extra_id == held_id else 1, err.getvalue())
+                        if extra_id == unknown_id:
+                            self.assertIn(unknown_id, err.getvalue())
+                            self.assertIn("not in the set", err.getvalue())
+                            self.assertEqual(out.getvalue(), "")
+                            tree.assert_not_called()
+
+    def test_tuning_score_validates_full_canonical_set_and_refuses_empty_selection(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [])
+        options = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                   "--sample", self.sample_file(directory), "--run", f"trial={run_path}",
+                   "--no-judge", "--model-under-test", "none", "--no-save", "--half", "tuning"]
+        for row, reason in ((agent(held_id, **{"class": "long"}), "stored class"),
+                            (agent(held_id), "no tuning queries")):
+            with self.subTest(reason=reason):
+                set_path.write_bytes(data(row))
+                out, err = io.StringIO(), io.StringIO()
+                with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+                      patch("score_set._scoring_inputs") as prepare,
+                      redirect_stdout(out), redirect_stderr(err)):
+                    self.assertEqual(main(options), 1)
+                self.assertIn(reason, err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                prepare.assert_not_called()
+
+    def test_tuning_publishes_selected_answers_without_rewriting_input(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 3}, opened=[], unreadable=[])
+                                   for qid in (tuning_id, held_id))))
+        saved_header = {"mode": "full", "set_version": 1, "commit": "synthetic"}
+        lines = [answer(qid, "issue:ACME-1") for qid in (tuning_id, held_id)]
+        write_saved_run(run_path, saved_header, lines)
+        original = run_path.read_bytes()
+        uploads = []
+
+        def upload(issue, name, path, **kwargs):
+            from quality_run import read_saved_run
+
+            self.assertEqual((issue, name), ("ACME-10", "answers-trial.jsonl.gz"))
+            saved = read_saved_run(path)
+            self.assertEqual(saved.header, {**saved_header, "half": "tuning"})
+            self.assertEqual(saved.lines, lines[:1])
+            uploads.append(name)
+
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({
+                  "/api/v1/issues/ACME-10": {"key": "ACME-10"},
+              })), patch("score_set.reference_tree", return_value=set()),
+              patch("score_set.write_artifact", side_effect=upload),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+            self.assertEqual(main([
+                "score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                "--sample", self.sample_file(directory), "--run", f"trial={run_path}", "--half", "tuning",
+                "--no-judge", "--model-under-test", "none", "--cache", str(directory),
+            ]), 0)
+        self.assertEqual(uploads, ["answers-trial.jsonl.gz"])
+        self.assertEqual(run_path.read_bytes(), original)
+
+    def test_tuning_scopes_sample_before_grades_but_retains_model_and_refuses_unknown_queries(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path, sample_path = (directory / name for name in ("set.gz", "run.gz", "sample.jsonl"))
+        tuning_id = next(qid for n in range(1, 20) if not held_out(qid := f"A{n:03d}"))
+        held_id = next(qid for n in range(1, 20) if held_out(qid := f"A{n:03d}"))
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 3}, opened=[], unreadable=[])
+                                   for qid in (tuning_id, held_id))))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer(tuning_id, "issue:ACME-1")])
+        options = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                   "--sample", str(sample_path), "--run", f"trial={run_path}", "--half", "tuning",
+                   "--no-judge", "--model-under-test", "none", "--no-save", "--cache", str(directory)]
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set()) as tree):
+            sample_path.write_bytes(json_lines({
+                "pair": f"{held_id}|issue:ACME-1", "score": "held-out sentinel", "model": "kimi-k3.1-pro",
+            }))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(main(options), 0, err.getvalue())
+            self.assertIn("second judge kimi-k3.1-pro: linear weighted kappa n/a over 0 pairs", out.getvalue())
+            self.assertNotIn("held-out", out.getvalue())
+            sample_path.write_bytes(json_lines({
+                "pair": "unknown-query|issue:ACME-1", "score": 3, "model": "kimi-k3.1-pro",
+            }))
+            tree.reset_mock()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(main(options), 1)
+            self.assertIn("unknown-query not in the set", err.getvalue())
+            self.assertEqual(out.getvalue(), "")
+            tree.assert_not_called()

@@ -302,6 +302,8 @@ def paired_differences(query_set, a, b, *, seed=None, measures=MEASURES, halves=
 
 
 def _summarize(query_set, per_query, seed, *, measures=MEASURES, halves=HALVES):
+    if query_set.half == "tuning":
+        halves = tuple((half, held_out) for half, held_out in halves if half == "tuning")
     groups = {}
     for part in ("a", "b", "c"):
         rows = [query for query in query_set.queries if query.part == part]

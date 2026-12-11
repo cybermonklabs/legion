@@ -54,6 +54,7 @@ _FAMILIES = (
     ("cohere", ("cohere", "embed-")),
     ("voyage", ("voyage",)),
     ("alibaba", ("qwen",)),
+    ("moonshot", ("kimi",)),
 )
 _FAMILY_NAMES = {family for family, _ in _FAMILIES}
 
@@ -201,13 +202,23 @@ def _jsonl(data, label):
     return jsonl_object_lines(data.splitlines(), label, ScoreRefused)
 
 
-def sample_grades(data):
+def sample_grades(data, *, query_set=None):
     model, grades = None, {}
+    known_queries = ({query.id for query in query_set.queries} | query_set.excluded_query_ids
+                     if query_set is not None and query_set.half == "tuning" else None)
     for number, row in _jsonl(data or b"", "sample"):
         pair, score, current_model = row.get("pair"), row.get("score"), row.get("model")
         qid, sep, key = pair.partition("|") if isinstance(pair, str) else ("", "", "")
         if not (qid and sep and key):
             raise ScoreRefused(f"sample line {number}: expected a query id and item key in pair")
+        if known_queries is not None and qid not in known_queries:
+            raise ScoreRefused(f"sample line {number}: query {qid} not in the set")
+        if query_set is not None and not query_set.keeps_query(qid):
+            # The model remains authoritative even when none of its stored sample pairs is selected.
+            if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
+                raise ScoreRefused(f"sample line {number}: expected the same second judge model for every pair")
+            model = current_model
+            continue
         if type(score) is not int or not 0 <= score <= 3:
             raise ScoreRefused(f"sample line {number}: expected an integer score from 0 to 3")
         if not isinstance(current_model, str) or not current_model or model not in (None, current_model):
@@ -336,7 +347,7 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     prompt = load_prompt(artifacts, prompt_name) if artifacts is not None else None
     if sample_data is None and artifacts is not None:
         sample_data = artifacts.read_sample(query_set)
-    sample_model, sample = sample_grades(sample_data)
+    sample_model, sample = sample_grades(sample_data, query_set=query_set)
     from_sample = second_judge is None and sample_model is not None
     second_model = _checked_second_judge(model, models_under_test, sample_model if from_sample else second_judge,
                                         from_sample=from_sample)
@@ -350,6 +361,8 @@ def check_judging(query_set, artifacts, *, judge_model=None, judge_prompt=None, 
     second_uses_pool = is_set_judge(issue, meta, second_model, prompt, header_prompt)
     if not (set_judge and second_model == sample_model):
         sample = {}
+    # The stored sample is read whole; a half selection compares the judges on its own queries' pairs only.
+    sample = _selected_pairs(query_set, sample)
     gateway = None if no_judge else _gateway_settings(gateway_url, gateway_key_env)
     return JudgingSetup(model, set_judge, second_model, sample, second_uses_pool, prompt, gateway, workers)
 
@@ -418,7 +431,8 @@ class JudgingResult:
         for label, rows in reasons.items():
             if not production:
                 visible = {pair: reason for pair, reason in rows.items() if pair[1] in tuning}
-                print(f"  {label} pairs, held-out: {len(rows) - len(visible)}")
+                if query_set.half == "all":
+                    print(f"  {label} pairs, held-out: {len(rows) - len(visible)}")
             else:
                 visible = rows
             for (model, qid, key), reason in sorted(visible.items()):
@@ -446,9 +460,20 @@ def prepare_judgments(artifacts, setup, extra):
     return replace(setup, inputs=inputs)
 
 
-def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, *, inputs):
+def _selected_pairs(query_set, pairs):
+    """Leave a half selection's other queries out of a working map of (query, item) pairs.
+
+    Published judgments stay whole: _grade still writes back every row it read.
+    """
+    if query_set is None or query_set.half == "all":
+        return pairs
+    query_ids = {query.id for query in query_set.queries}
+    return {pair: value for pair, value in pairs.items() if pair[0] in query_ids}
+
+
+def _grade(judge, artifacts, items, queries, candidates, stored, gateway, workers, *, inputs, query_set=None):
     local, judgments, token = inputs
-    rows = _merge_judgments(local, judgments)
+    rows = _merge_judgments(_selected_pairs(query_set, local), _selected_pairs(query_set, judgments))
     # A later run retries an unjudged pair, but not a grade or a model refusal.
     missing = [pair for pair in candidates if pair not in stored and (pair not in rows or not _answered(rows[pair]))]
 
@@ -501,7 +526,7 @@ def _grade(judge, artifacts, items, queries, candidates, stored, gateway, worker
         if isinstance(failure, GatewayUnavailable):
             raise ScoreRefused(f"{failure}; {graded} grades written to {judge.filename}") from None
         raise failure
-    rows = _merge_judgments(local, judgments)
+    rows = _merge_judgments(_selected_pairs(query_set, local), _selected_pairs(query_set, judgments))
     grades = _judgment_grades(rows, stored)
     unjudged = _pair_reasons(rows, candidates, stored, judge.model, "unjudged")
     refused = _pair_reasons(rows, candidates, stored, judge.model, "refused")
@@ -522,20 +547,20 @@ def read_known_grades(query_set, setup):
     else:
         local, saved, _ = setup.inputs[model]
         judge = Judge(model, setup.prompt)
-        rows = _merge_judgments(local, saved)
+        rows = _merge_judgments(_selected_pairs(query_set, local), _selected_pairs(query_set, saved))
         judge_id = judge.id
     original = pool_grades(query_set) if setup.set_judge else {}
     grades = _judgment_grades(rows, original)
     unjudged = _pair_reasons(rows, rows, original, model, "unjudged")
     refused = _pair_reasons(rows, rows, original, model, "refused")
-    sample = setup.sample
+    sample = _selected_pairs(query_set, setup.sample)
     if not sample:
         pool = original if setup.set_judge else pool_grades(query_set)
         if setup.second_uses_pool:
             second_grades = pool
         elif setup.prompt is not None:
             _, saved, _ = setup.inputs[setup.second_model]
-            second_grades = _judgment_grades(saved, {})
+            second_grades = _judgment_grades(_selected_pairs(query_set, saved), {})
         else:
             second_grades = {}
         sample = {pair: second_grades.get(pair) for pair in _sample_pairs(pool)}
@@ -544,23 +569,26 @@ def read_known_grades(query_set, setup):
 
 
 def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=()):
-    """Grade scored candidates, plus the full stored pool and raw baseline top 10 for a new judge."""
+    """Grade scored candidates, plus the selected stored pool and raw baseline top 10 for a new judge."""
     use_stored = setup.set_judge
     original = pool_grades(query_set)
     judge = Judge(setup.model, setup.prompt)
-    sample = setup.sample
+    sample = _selected_pairs(query_set, setup.sample)
+    candidates = _selected_pairs(query_set, candidates)
     queries = {query.id: query for query in query_set.queries}
     if not use_stored:
         candidates = dict.fromkeys(original) | candidates
         for run in baseline_runs:
             for line in run.lines:
+                if not query_set.keeps_query(line["id"]):
+                    continue
                 if standing_request(line) is not None:
                     for hit in line["results"][:TOP]:
                         pair = line["id"], item_key(hit["kind"], hit["id"])
                         merge_candidate(candidates, pair, hit)
     grades, calls, unjudged, refused = _grade(judge, artifacts, items, queries, candidates,
                                              original if use_stored else {}, setup.gateway, setup.workers,
-                                             inputs=setup.inputs[setup.model])
+                                             inputs=setup.inputs[setup.model], query_set=query_set)
     if not sample:
         pairs = _sample_pairs(original)
         if setup.second_uses_pool:
@@ -569,7 +597,7 @@ def grade_runs(query_set, artifacts, items, candidates, setup, *, baseline_runs=
             candidates = {pair: candidates.get(pair) for pair in pairs}
             second_grades, count, failures, refusals = _grade(
                 Judge(setup.second_model, setup.prompt), artifacts, items, queries, candidates, {},
-                setup.gateway, setup.workers, inputs=setup.inputs[setup.second_model])
+                setup.gateway, setup.workers, inputs=setup.inputs[setup.second_model], query_set=query_set)
             sample = {pair: second_grades[pair] for pair in pairs}
             calls += count
             unjudged.update(failures)

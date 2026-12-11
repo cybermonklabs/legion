@@ -118,12 +118,14 @@ With `--show-prompt`, it checks that the selected set contains the query before 
 It does not read the second-judge sample.
 
 - `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
-Before searching, it checks the URL, bearer file, mode, pace, output path, and local set.
+Before searching, it checks the URL, bearer file, mode, pace, result limit, output path, and local set.
 It retries a failed request once.
 A final HTTP 5xx response counts as a failed search and the runner continues.
 A final 4xx response, redirect, or transport error stops the run without writing an answer file.
 The error gives the query ID and failure class and, when available, the HTTP status.
 An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
+`--limit N` collects from 1 to 50 results per query; the default is 50.
+`--set-issue KEY` identifies a canonical set's owning issue for validation; the default is the reference set's issue.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -135,6 +137,20 @@ An HTTP 200 response with invalid JSON or no JSON object also stops the run and 
 
 - `gate-check` reads the change's first aimed classes and gate run count without scoring or writing a record.
 
+`run` and `score` default to `--half all`.
+With `--half tuning`, they validate the full canonical set through the same frozen-set reader, then select tuning queries in memory.
+They leave the canonical header, class labels, hash rule, split bits and file unchanged.
+An empty tuning selection is refused.
+The runner still accepts stripped inputs with only `meta.version` and query `id`, `text` and `filters` in all-half mode.
+It refuses tuning mode for stripped inputs, which have no authoritative half selection.
+Canonical runner inputs are validated in all-half mode too.
+
+Tuning scoring accepts either full answer files or tuning-only answer files against the original canonical set.
+It removes known held-out lines from saved runs and baselines before validating answers, resolving items, building candidate pools or judging.
+Unknown query IDs and missing tuning answers are still refused.
+Both fresh and stored second-judge samples, agreement, per-query metrics and reports cover only tuning queries.
+No held-out or whole-set metric groups or held-out failure counts are reported as computed in tuning mode.
+
 `score`, `outcome`, `production`, and `gate` require at least one `--model-under-test`, including with `--no-judge`.
 Repeat `--model-under-test MODEL` for each model under test.
 If the run tests no model, pass `--model-under-test none`.
@@ -142,6 +158,7 @@ Do not combine `none` with a model name.
 Neither judge can share a model family with a model under test or with the other judge.
 Bedrock IDs can include a numeric version suffix and a region prefix of `us.`, `eu.`, or `apac.`.
 Bedrock provider aliases use the same family table as bare model names, so `bedrock/qwen.qwen3-32b-v1:0` belongs to the Alibaba family.
+Moonshot models use the `kimi` prefix or an explicit `moonshot/` route and follow the same family-separation checks.
 
 Scoring defaults to the judge model and prompt document named in the set header.
 Use `--judge-model MODEL` to select another model and `--judge-prompt NAME` to select a prompt document on the set's issue.
@@ -202,7 +219,10 @@ Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DIS
 
 `run` saves answers only to the local path given by `--out`.
 `score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
+In tuning mode it uploads only selected answer lines and marks the saved-run header `half: "tuning"`, without rewriting the input answer file.
+In all-half mode it uploads the original file.
 It does not upload the baseline.
+Judgment uploads retain the complete authoritative history, including judgments outside the selection; only working grades are scoped.
 When `score` uses a local set and uploads answers, it checks that the upload issue exists first.
 `production` uploads `answers-production-full.jsonl.gz` and `answers-production-keywords_only.jsonl.gz` to the set's issue.
 Before the first search, it checks the server URL, bearer file, pace, frozen set version, and baseline.
@@ -225,8 +245,9 @@ The gate does not upload any runs if an input run has missing queries or an inva
 `gate` writes `search-gate-record.json` to the change's issue.
 A dry run writes `search-gate-dry-run.json` to the issue named by `--record-issue` instead.
 
-Each saved run and each baseline mode must have one answer line per query in the scored set.
-`score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.
+Each saved run and each baseline mode must have one answer line per query in the scored selection.
+In all-half mode, `score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.
+Tuning scoring requires exact coverage after known held-out lines are removed; it never drops an ID merely because its hash is held out.
 `production` checks both baseline modes for missing or extra queries before searching.
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
