@@ -13,7 +13,10 @@
  * insert the browser sends in place of its `compositionend`, and, as Chromium cancels one it lost,
  * as the Escape key the page sends with no composition event. Another person's change that comes in
  * among a composition's reads is applied as y-prosemirror applies it: as one change over the whole
- * document in one editor (`theirChange`), or relayed between two editors' replicas.
+ * document in one editor (`theirChange`), or relayed between two editors' replicas. A composition's
+ * end waits a task for ProseMirror's last read of it, and the rows at the end of this file send the
+ * next composition, or the reader's next key, before that task, through ProseMirror's own
+ * listeners.
  */
 import { expect, test } from "bun:test";
 import { customInputRulesKey } from "@milkdown/kit/prose";
@@ -1917,4 +1920,258 @@ test("the end of a composition whose text holds a line break runs no input rule 
       expect(view.state.doc.toJSON(), JSON.stringify(words)).toEqual(put);
     });
   }
+});
+
+// A composition's end waits a task for ProseMirror's read of its last edit, and the next
+// composition can start before that task. Its compositionstart finishes the end first, so the
+// repair takes back the first composition's reads alone, before the second one's read goes in. The
+// row fails where the second composition takes the first one's recording or shared step, which
+// leaves the browser's reads `Alpha Zed` and `MTwoBravo` unrepaired, or where the repair takes back
+// the second one's read. Under local Undo prosemirror-history joins the second composition's read,
+// right after the first one's words and soon after them, to their undo event, and a cancel leaves
+// no event; under shared Undo each composition is a step of its own, and a cancel leaves none.
+for (const undo of ["local", "shared"] as const) {
+  for (const cancelled of [true, false]) {
+    test(`under ${undo} Undo, a multiline composition ${cancelled ? "cancelled" : "committed"} and then a composition of Two started before the task its end waits for: the end is finished first, every character stays, and Undo takes back whole compositions`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ press, view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          const original = view.state;
+          growOnThePage(view, caret);
+          composeOnThePage(view, "compositionend", cancelled ? "" : "Zed\nMore");
+          composeOnThePage(view, "compositionstart");
+          // The first composition's end is finished as the second one starts, with no task between.
+          const ended = view.state;
+          if (cancelled) {
+            expect(ended.doc.toJSON()).toEqual(original.doc.toJSON());
+            expect(ended.selection.toJSON()).toEqual(original.selection.toJSON());
+          } else {
+            expect(blocks(ended.doc)).toEqual(blocksWith(original.doc, caret, "Zed\nMore"));
+            expect(marksBetween(ended.doc, caret, caret + 8)).toEqual(typedLines("Zed\nMore"));
+            expect(ended.selection.head, "the caret is after the words").toBe(caret + 8);
+          }
+          expect(view.composing, "ProseMirror composes the second composition").toBe(true);
+          composeOnThePage(view, "compositionupdate", "Two");
+          const next = ended.selection.head;
+          readOver(view, next, next, "Two");
+          composeOnThePage(view, "compositionend", "Two");
+          await endOfTask();
+          const composed = [["paragraph", cancelled ? "Alpha TwoBravo" : "Alpha Zed⏎MoreTwoBravo"]];
+          expect(blocks(view.state.doc)).toEqual(composed);
+          expect(view.state.selection.toJSON()).toEqual(
+            TextSelection.create(view.state.doc, next + 3).toJSON()
+          );
+          // Each document an Undo gives back, newest first.
+          const undone =
+            undo === "shared" && !cancelled
+              ? [blocks(ended.doc), blocks(original.doc)]
+              : [blocks(original.doc)];
+          for (const back of undone) {
+            press("Mod-z");
+            expect(blocks(view.state.doc)).toEqual(back);
+          }
+          for (const forward of [...undone.slice(0, -1).reverse(), composed]) {
+            press("Mod-Shift-z");
+            expect(blocks(view.state.doc)).toEqual(forward);
+          }
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+/** A key the reader types, `data`, as the browser sends it to the page: its `beforeinput` of
+ *  `insertText` through the editable's own listeners, those of the capture phase first, and, where
+ *  no handler prevented the browser's edit, ProseMirror's read of that edit, the key put in at the
+ *  caret (`typeText`). Answers the `beforeinput`. */
+function typeOnThePage(view: EditorView, data: string): InputEvent {
+  const event = new window.InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    data,
+    inputType: "insertText",
+  });
+  view.dom.dispatchEvent(event);
+  if (!event.defaultPrevented) typeText(view, data);
+  return event;
+}
+
+// The reader's next key can come before the task a composition's end waits for too. The key's
+// beforeinput reaches the editable before the browser puts the key in, and finishes the end first,
+// so the key goes in after the repair, as typed text, and stays. The row fails where the key goes
+// into the composition's recording, whose repair then takes it back (`Alpha Zed⏎MoreBravo`, or
+// `Alpha Bravo` after a cancel). Undo takes back the key with the composition, where prosemirror-
+// history or Yjs joins a key right after the words and that soon after them, or alone after a
+// cancel, which leaves nothing to join it to.
+for (const undo of ["local", "shared"] as const) {
+  for (const cancelled of [true, false]) {
+    test(`under ${undo} Undo, a key typed right after a multiline composition is ${cancelled ? "cancelled" : "committed"}, before the task its end waits for, goes in after the repair and stays`, async () => {
+      await withMarksEditor(
+        insideAParagraph.seed,
+        async ({ press, view }) => {
+          const caret = before(view.state.doc, "Bravo");
+          placeCaret(view, caret);
+          const original = view.state;
+          growOnThePage(view, caret);
+          composeOnThePage(view, "compositionend", cancelled ? "" : "Zed\nMore");
+          const key = typeOnThePage(view, "x");
+          expect(key.defaultPrevented, "the browser puts the key in").toBe(false);
+          const words = cancelled ? "x" : "Zed\nMorex";
+          const typed = blocksWith(original.doc, caret, words);
+          expect(blocks(view.state.doc)).toEqual(typed);
+          expect(marksBetween(view.state.doc, caret, caret + words.length)).toEqual(
+            typedLines(words)
+          );
+          expect(view.state.selection.toJSON()).toEqual(
+            TextSelection.create(view.state.doc, caret + words.length).toJSON()
+          );
+          // The task the end waited for changes nothing more.
+          await endOfTask();
+          expect(blocks(view.state.doc)).toEqual(typed);
+          press("Mod-z");
+          expect(blocks(view.state.doc)).toEqual(blocks(original.doc));
+          press("Mod-Shift-z");
+          expect(blocks(view.state.doc)).toEqual(typed);
+        },
+        { undo }
+      );
+    });
+  }
+}
+
+// Two editors with shared Undo: another person types Peer among the composed words, and the next
+// composition starts before the task the first one's end waits for. The repair that comes first
+// takes back the first composition's reads alone, keeps Peer under its mark, and both editors end
+// with one document. The row fails where the second composition takes the first one's recording,
+// which leaves the browser's reads in both editors, or where Peer is lost or the editors end apart.
+for (const cancelled of [true, false]) {
+  test(`under shared Undo, a multiline composition ${cancelled ? "cancelled" : "committed"} while another person types Peer in it, and then a composition of Two started before the task its end waits for, keeps every character in both editors, which end with one document`, async () => {
+    await withTwoEditors(
+      TWO_PARAGRAPHS,
+      async ({ alice, bob, sync }) => {
+        const caret = before(alice.state.doc, "Bravo");
+        placeCaret(alice, caret);
+        growOnThePage(alice, caret);
+        sync();
+        placeCaret(bob, before(bob.state.doc, "Zed") + "Zed".length);
+        typeText(bob, "Peer");
+        const peerMarks = marksOver(bob.state.doc, "Peer");
+        sync();
+        composeOnThePage(alice, "compositionend", cancelled ? "" : "Zed\nMore");
+        composeOnThePage(alice, "compositionstart");
+        composeOnThePage(alice, "compositionupdate", "Two");
+        const next = before(alice.state.doc, "Bravo");
+        readOver(alice, next, next, "Two");
+        composeOnThePage(alice, "compositionend", "Two");
+        await endOfTask();
+        sync();
+        const charlie = ["paragraph", "Charlie"];
+        const composed = cancelled ? "Alpha PeerTwoBravo" : "Alpha PeerZed⏎MoreTwoBravo";
+        for (const view of [alice, bob]) {
+          expect(blocks(view.state.doc)).toEqual([["paragraph", composed], charlie]);
+          expect(marksOver(view.state.doc, "Peer")).toEqual(peerMarks);
+        }
+        expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        // One Undo takes back Two, and the next the committed words; a cancel left no step.
+        const ended = cancelled ? "Alpha PeerBravo" : "Alpha PeerZed⏎MoreBravo";
+        for (const words of [ended, "Alpha PeerBravo"]) {
+          pressKey(alice, "Mod-z");
+          sync();
+          for (const view of [alice, bob]) {
+            expect(blocks(view.state.doc)).toEqual([["paragraph", words], charlie]);
+          }
+          expect(alice.state.doc.toJSON()).toEqual(bob.state.doc.toJSON());
+        }
+      },
+      SHARED_UNDO
+    );
+  });
+}
+
+// Under shared Undo a composition that needs no repair stays one step with ProseMirror's read of
+// its last edit, which comes after its end: here the input method's candidate, Zed, differs from
+// its last update, Ze, and a pause past Yjs's capture window comes before the end. The row fails
+// where the end lets the composition's step go before that read, which then opens a step of its
+// own: one Undo takes back the d alone and leaves `Alpha ZeBravoKilo`.
+test("under shared Undo, a composition of Zed after Kilo is typed, whose last read comes after its end and a pause, is one step: one Undo takes back all of Zed and keeps Kilo", async () => {
+  await withMarksEditor(
+    insideAParagraph.seed,
+    async ({ press, view }) => {
+      typeKeys(view, before(view.state.doc, "Bravo") + "Bravo".length, "Kilo");
+      const typed = blocks(view.state.doc);
+      const caret = before(view.state.doc, "Bravo");
+      placeCaret(view, caret);
+      compose(view, "compositionstart");
+      compose(view, "compositionupdate", "Ze");
+      readOver(view, caret, caret, "Ze");
+      pause(view);
+      compose(view, "compositionend", "Zed");
+      // ProseMirror's read of the composition's last edit, Ze to Zed, after its end.
+      readOver(view, caret, caret + 2, "Zed");
+      await endOfTask();
+      const composed = [["paragraph", "Alpha ZedBravoKilo"]];
+      expect(blocks(view.state.doc)).toEqual(composed);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual(typed);
+      press("Mod-Shift-z");
+      expect(blocks(view.state.doc)).toEqual(composed);
+    },
+    { undo: "shared" }
+  );
+});
+
+/** The input method's last edit of a composition, on the page alone: `words` put into the page's
+ *  text right after the character of `view`'s document that ends at `after`, with the caret after
+ *  them. ProseMirror's `MutationObserver` holds the change until its microtask, so ProseMirror has
+ *  not read it, and a `compositionend` takes it off the observer for a read of its own, a microtask
+ *  later (`editHandlers.compositionend`). */
+function editThePage(view: EditorView, after: number, words: string): void {
+  // The position before that character lies inside its text on the page, whatever text follows.
+  const { node, offset } = view.domAtPos(after - 1);
+  if (node.nodeType !== 3) throw new Error(`position ${after - 1} is not inside a text`);
+  const text = node as Text;
+  text.insertData(offset + 1, words);
+  text.ownerDocument.getSelection()?.collapse(text, offset + 1 + words.length);
+}
+
+// Under shared Undo, ProseMirror's read of a composition's last edit can still wait in its DOM
+// observer when the next composition starts, with no microtask between: the end that waits is
+// finished only after ProseMirror has read that edit, so the read is in the composition's step.
+// The row fails where the end is finished before the read, which then goes into the step of the
+// next composition: one Undo takes back the d with Two, and leaves `Alpha ZeBravoKilo`. The read
+// is the view's first of a DOM change, which calls `getComputedStyle` bare (`checkCSS`), so for
+// the start that makes it that global is the window's.
+test("under shared Undo, the last edit of a composition of Zed that ProseMirror has not read as the next composition starts is read into the first one's step: one Undo takes back Two, the next all of Zed, and Kilo stays", async () => {
+  await withMarksEditor(
+    insideAParagraph.seed,
+    async ({ press, view }) => {
+      typeKeys(view, before(view.state.doc, "Bravo") + "Bravo".length, "Kilo");
+      const typed = blocks(view.state.doc);
+      const caret = before(view.state.doc, "Bravo");
+      placeCaret(view, caret);
+      composeOnThePage(view, "compositionstart");
+      composeOnThePage(view, "compositionupdate", "Ze");
+      readOver(view, caret, caret, "Ze");
+      pause(view);
+      editThePage(view, caret + 2, "d");
+      composeOnThePage(view, "compositionend", "Zed");
+      withDomGlobals(["getComputedStyle"], () => composeOnThePage(view, "compositionstart"));
+      const zed = [["paragraph", "Alpha ZedBravoKilo"]];
+      expect(blocks(view.state.doc), "ProseMirror read the last edit").toEqual(zed);
+      composeOnThePage(view, "compositionupdate", "Two");
+      const next = before(view.state.doc, "Bravo");
+      readOver(view, next, next, "Two");
+      composeOnThePage(view, "compositionend", "Two");
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha ZedTwoBravoKilo"]]);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual(zed);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual(typed);
+    },
+    { undo: "shared" }
+  );
 });

@@ -222,8 +222,8 @@ export function isTheDocumentsOwn(tr: Transaction): boolean {
 export const BUILD_BATCH_META = "proof-editor:build-batch";
 
 /** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeWaits`,
- *  `pageSelectionProseMirrorWouldTake` and the folds' drawing of a whole-document selection
- *  (`./outliner-folds`) use. */
+ *  `pageSelectionProseMirrorWouldTake`, the folds' drawing of a whole-document selection
+ *  (`./outliner-folds`) and the finish of a composition's end (`./whole-text-input`) use. */
 interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];

@@ -25,7 +25,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { markAsTyped } from "./authored-tracker";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { lineFeedText } from "./line-feeds";
-import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
+import { docViewOf, domObserverOf, isTheDocumentsOwn } from "./progressive-build";
 import { type CompositionStep, holdCompositionStep } from "./shared-undo";
 
 /**
@@ -78,8 +78,19 @@ import { type CompositionStep, holdCompositionStep } from "./shared-undo";
  * any listener on the page the key would bubble up to, gets it. An Escape the browser marks as
  * part of a composition, one it still holds, stays the browser's.
  * In an editor with shared Undo, whose history Yjs groups by time, every composition opens a step
- * of its own there, apart from the edit before it however soon it follows, and its reads and its
- * repair stay that one step however long the person pauses (`holdCompositionStep`).
+ * of its own there, apart from the edit before it however soon it follows (`holdCompositionStep`).
+ * However long the person pauses, the reads of a composition that needs no repair are that one
+ * step, and so are a committed composition's reads and its repair. Where a collaborator's change
+ * came in, the reads and the step that takes them back leave no step of their own, and the
+ * committed text goes in as a step of its own; a cancelled composition leaves no step of its own
+ * either (`repair` says why).
+ * A composition's end waits for ProseMirror's read of its last edit, which ProseMirror makes after
+ * its `compositionend`, in a microtask: its repair, or for a composition that needs none the end of
+ * its step, comes a task later, or right before the next act of the reader's on the editable where
+ * that comes first - another composition, a key, an edit the browser makes, a paste, a cut or a
+ * drop. The plugin then has ProseMirror read the page first, so that the composition's last edit
+ * is in its recording and in its step, and the act goes in after the repair, none of it in the
+ * composition.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -909,11 +920,11 @@ function placeOf(
  * so the repair takes nothing off that history, and each of its transactions goes into the shared
  * history, whose Undo keeps a collaborator's change itself. The composition's own step there
  * (`CompositionStep`) holds its reads and then the repair. Where no collaborator's change came in,
- * `commit` makes the reads and the one transaction of the repair one step, which one Undo takes
- * back. Where one came in, the reads and the step that takes them back leave no step of their own
- * (`CompositionStep.fold`), and the text goes in as a step of its own, so that Undo takes back the
- * text alone. A cancelled composition's reads and the steps that took them back leave no step
- * either, so the next Undo takes back the edit before the composition.
+ * the plugin's `finish` makes the reads and the one transaction of the repair one step, which one
+ * Undo takes back. Where one came in, the reads and the step that takes them back leave no step of
+ * their own (`CompositionStep.fold`), and the text goes in as a step of its own, so that Undo takes
+ * back the text alone. A cancelled composition's reads and the steps that took them back leave no
+ * step either, so the next Undo takes back the edit before the composition.
  */
 function repair(view: EditorView, recording: Recording, text: string): void {
   const { before, meta } = recording;
@@ -1009,6 +1020,29 @@ function repair(view: EditorView, recording: Recording, text: string): void {
   view.dispatch(insert.setMeta("composition", meta).scrollIntoView());
 }
 
+/** The end of a composition that has ended, while it waits for ProseMirror's read of the
+ *  composition's last edit (the plugin's `end`). */
+interface WaitingEnd {
+  /** The composition that ended. */
+  readonly composition: Composition;
+  /** The text `repair` puts in for it, empty for a cancel; null for a composition that needs no
+   *  repair, whose end only ends its step of the shared history. */
+  readonly text: string | null;
+}
+
+/** The input types of a `beforeinput` that belongs to a composition: an edit an input method makes
+ *  while it composes, or one of its commit. */
+const COMPOSITION_INPUT: Readonly<Record<string, true>> = {
+  insertCompositionText: true,
+  deleteCompositionText: true,
+  insertFromComposition: true,
+};
+
+/** The events an act of the reader's on the editable begins with: a key, an edit the browser makes
+ *  (`beforeinput`), and the paste, the cut and the drop ProseMirror makes itself. A composition
+ *  begins with a `compositionstart`, which the plugin's own handler of it takes. */
+const ACTS = ["keydown", "beforeinput", "paste", "cut", "drop"] as const;
+
 export const wholeTextInputPlugin = $prose(() => {
   // The composition being recorded, as its `compositionstart` made it, until the recording ends. A
   // recording of an earlier composition, one that never ended, belongs to another composition.
@@ -1020,29 +1054,68 @@ export const wholeTextInputPlugin = $prose(() => {
   // ends: its end with no text, as when the person cancels it, is repaired as a commit of no
   // text. A later composition is another one, so it never ends as this one.
   let heldLineBreak: Composition | null = null;
-  /** Ends the recording of the composition `ending` a task later, repairs it with `text`, the
-   *  text it committed, empty for a composition that held a line break and was cancelled, and
-   *  ends its step of the shared history. ProseMirror reads a commit's last edit after its
-   *  `compositionend`, in a microtask (`editHandlers.compositionend`), with the composition's
-   *  meta: the recording goes on until then, so that read is in it. */
-  const commit = (view: EditorView, ending: Composition, text: string): void => {
+  // The end of the composition that ended last, while it waits (`end`), until `finish` finishes
+  // it. There is one at a time: a later end, composition or act finishes it first.
+  let waiting: WaitingEnd | null = null;
+  /** Finishes the end that waits, where one does: ends its composition's recording, repairs the
+   *  composition with its text where it needs a repair and ProseMirror no longer composes, and ends
+   *  its step of the shared history. A destroyed view gets no repair. */
+  const finish = (view: EditorView): void => {
+    const ended = waiting;
+    if (ended === null) return;
+    waiting = null;
+    const { composition: ending, text } = ended;
+    if (composition === ending) composition = null;
+    if (text !== null && !view.isDestroyed && !view.composing) {
+      const recording = wholeTextInputKey.getState(view.state);
+      if (recording?.composition === ending) repair(view, recording, text);
+    }
+    // The composition's reads and its repair's writes are one step, unless the repair has folded
+    // them already.
+    ending.step?.join();
+  };
+  /**
+   * Ends the composition `ending`, with `text` to repair it with: the text it committed, empty for
+   * a composition that held a line break and was cancelled, and null for one that needs no repair.
+   * ProseMirror reads the composition's last edit after its `compositionend`, in a microtask, with
+   * the composition's meta (`editHandlers.compositionend`): the end waits, and the recording and
+   * the composition's step of the shared history go on, so that the read is in them. `finish`
+   * finishes the end a task later, unless a later composition or act of the reader's finishes it
+   * first (`finishFirst`). An end that still waits is finished first.
+   */
+  const end = (view: EditorView, ending: Composition, text: string | null): void => {
+    finish(view);
+    const ended: WaitingEnd = { composition: ending, text };
+    waiting = ended;
     setTimeout(() => {
-      if (composition === ending) composition = null;
-      if (!view.isDestroyed && !view.composing) {
-        const recording = wholeTextInputKey.getState(view.state);
-        if (recording?.composition === ending) repair(view, recording, text);
-      }
-      // The composition's reads and its repair's writes are one step, unless the repair has folded
-      // them already.
-      ending.step?.join();
+      if (waiting === ended) finish(view);
     });
   };
+  /**
+   * Finishes the end that waits, where one does, right before a composition or an act of the
+   * reader's that would replace its recording or its step of the shared history, or go into them.
+   * ProseMirror reads the page first, with its DOM observer's `flush`, as its own
+   * `compositionstart` does before anything else, and its keydown before the key's `handleKeyDown`
+   * (`patches/prosemirror-view@1.42.3.patch`): the composition's last edit can still wait unread
+   * there, in the observer's queue, where `compositionend` put it for its microtask's read, as
+   * where no microtask ran between the end and this act. That read is then the composition's: the
+   * repair takes it back with the composition's other reads, and its write is in the composition's
+   * step. `readThePage` reads nothing while such a change waits, which would leave it to a read
+   * after the act. `flush` itself leaves a read ProseMirror has put off on purpose (`flushSoon`),
+   * as on Android after a Backspace, to ProseMirror's own timer, as its `compositionstart` does.
+   * While ProseMirror composes it reads each change as its `MutationObserver` delivers it, and
+   * nothing is read here, as at its own `compositionstart`.
+   */
+  const finishFirst = (view: EditorView): void => {
+    if (waiting === null) return;
+    if (!view.composing) domObserverOf(view).flush();
+    finish(view);
+  };
   /** Ends the composition `ending`, which the browser lost and sends no `compositionend` for, as
-   *  at its end with `data`: repairs it (`commit`), and sends ProseMirror the `compositionend` the
-   *  browser did not, which this plugin's own handler leaves alone, so that ProseMirror composes
-   *  no more. */
+   *  at its end with `data` (`end`), and sends ProseMirror the `compositionend` the browser did
+   *  not, which this plugin's own handler leaves alone, so that ProseMirror composes no more. */
   const endLost = (view: EditorView, ending: Composition, data: string): void => {
-    commit(view, ending, data);
+    end(view, ending, data);
     const { ownerDocument } = view.dom;
     const Ended = ownerDocument.defaultView?.CompositionEvent ?? CompositionEvent;
     endedHere = ending;
@@ -1075,6 +1148,34 @@ export const wholeTextInputPlugin = $prose(() => {
         const { doc, selection, storedMarks } = before;
         return { before: { doc, selection, storedMarks }, composition, meta, steps };
       },
+    },
+    // Each act of the reader's on the editable finds the end before it finished (`finishFirst`):
+    // its handlers, Undo's among them, and the browser's own edit act on the repaired document,
+    // and nothing of the act goes into the composition's recording, whose repair would take it
+    // back, or into its step. A listener of the capture phase on the editable runs before every
+    // listener ProseMirror adds there for the bubble phase, and so before the view's and each
+    // plugin's `handleDOMEvents` and ProseMirror's own handlers, whatever the order of the plugins
+    // (`./caret-before-enter.ts`). An act while ProseMirror composes, a key or an edit the browser
+    // marks as part of a composition, and a `beforeinput` of a composition's input belong to a
+    // composition, the one that ended among them, and finish nothing.
+    view(view) {
+      const editable = view.dom;
+      const beforeAnAct = (event: Event): void => {
+        if (waiting === null || view.composing) return;
+        const { inputType, isComposing } = event as Partial<InputEvent>;
+        if (isComposing || (inputType !== undefined && COMPOSITION_INPUT[inputType] === true)) {
+          return;
+        }
+        finishFirst(view);
+      };
+      for (const type of ACTS) editable.addEventListener(type, beforeAnAct, { capture: true });
+      return {
+        destroy: () => {
+          for (const type of ACTS) {
+            editable.removeEventListener(type, beforeAnAct, { capture: true });
+          }
+        },
+      };
     },
     props: {
       handleDOMEvents: {
@@ -1121,8 +1222,11 @@ export const wholeTextInputPlugin = $prose(() => {
           // too, as the same composition's, so that the repair takes back every read of those
           // words, and a line break the lost composition held still makes an end with no text a
           // cancel. Any other composition opens a step of its own in a shared history, which the
-          // one Chromium starts again goes on in.
+          // one Chromium starts again goes on in; the end of the composition before it, where it
+          // still waits, is finished first (`finishFirst`), so that the new composition takes
+          // neither its recording nor its step.
           if (composition === null || !view.composing) {
+            finishFirst(view);
             composition = { step: holdCompositionStep(view) };
             heldLineBreak = null;
           }
@@ -1143,13 +1247,13 @@ export const wholeTextInputPlugin = $prose(() => {
           // the composition held a line break earlier: the person cancelled it, and the repair
           // takes back what the browser left of it.
           if (ending === null || !(data ? LINE_BREAK.test(data) : held)) {
-            // A composition that needs no repair ends its step here. A read ProseMirror makes after
-            // its end joins that step as Yjs joins any write that soon after the one before.
-            ending?.step?.join();
+            // A composition that needs no repair is recorded no further. Its end still waits, so
+            // that ProseMirror's read of its last edit after the end is in its step (`end`).
             composition = null;
+            if (ending !== null) end(view, ending, null);
             return false;
           }
-          commit(view, ending, data);
+          end(view, ending, data);
           return false;
         },
         keydown(view, event) {

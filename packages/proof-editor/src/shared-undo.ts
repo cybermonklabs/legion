@@ -484,7 +484,7 @@ export class EditorUndoManager extends Y.UndoManager {
     const steps = this.endHold(hold);
     if (steps.length === 0) return;
     const at = this.undoStack.length - steps.length;
-    const below = this.undoStack[at - 1];
+    const { below } = hold;
     if (below !== undefined && !below.meta.has(moveHistory)) {
       mergeIntoFirst([below, ...steps]);
       this.undoStack.splice(at);
