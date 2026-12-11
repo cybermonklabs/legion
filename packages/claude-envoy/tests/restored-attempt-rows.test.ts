@@ -1017,6 +1017,50 @@ test("on a guarded bridge a held-back Send whose earlier release's line is then 
   }
 })
 
+// The same hold of a Send of this process that no record restored: an earlier release's line of
+// its message, which no record of this pane names, still waits at a guarded bridge, so the bridge
+// holds Z/1's line back and gives no answer that Claude Code took it. Once that earlier line is
+// written and Claude Code appends its row under the message's tag, Dispatch's thread holding Z/1
+// alone makes the row Z/1's write: Z's take is recorded once, under the session that accepted
+// Z/1, and recovery confirms the write once.
+test("on a guarded bridge a held-back Send of this process records its take once its message's row appears and Dispatch's thread holds that one attempt", async () => {
+  const fake = dispatchFake({ threads: [[Z, [1]]] })
+  const pane = await restoredPane({
+    restored: { handled: [], receipt_states: [] },
+    rows: [],
+    fake,
+    inboxRows: "attempt",
+    bridge: (transcript) => bridgeStandIn(transcript, true),
+  })
+  let earlier: Promise<unknown> | undefined
+  try {
+    const { bridge } = pane
+    if (bridge === undefined) throw new Error("the pane has no bridge")
+    bridge.answer = () => "queue"
+    earlier = bridge
+      .notifier("message")
+      .notification({ content: `an earlier line of ${Z}`, eventId: Z })
+    await waitFor(async () => bridge.lines.length === 1, "the earlier release's line of Z")
+    bridge.answer = () => "write"
+    const { state, router } = pane.routing()
+    await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
+    expect(state.writeUnknown(Z1)).toBe(true)
+    expect(pane.takes).toEqual([])
+    bridge.release()
+    router.observe(liveRow(inboxUserUUID(Z)))
+    expect(state.nativeWritten(Z1)).toBe(false)
+    expect(pane.takes).toEqual([])
+    await router.recover()
+    await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
+    expect(fake.writes()).toEqual([`written ${Z1}`])
+    expect(fake.replies).toEqual([])
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
+  } finally {
+    await pane.close()
+    await earlier?.catch(() => undefined)
+  }
+})
+
 // On a bridge without the guard the restarted process writes the message's tag alone too, which
 // that bridge matches against the earlier release's queued line: the line waiting is refused, and
 // once the queued line is written the next frame's line is answered taken against its row. The
@@ -1074,7 +1118,8 @@ test("on a bridge without the guard a Send's taken answer, which another attempt
 })
 
 // On a bridge without the guard, a fresh Send that Dispatch's thread holds as the message's one
-// attempt is the only Send its taken answer can be: that answer is its write, confirmed once.
+// attempt is the only Send its taken answer can be: that answer is its write, confirmed once. The
+// answer recorded Z's take, so the thread's proof records no second one.
 test("on a bridge without the guard a Send's taken answer counts its write once Dispatch's thread holds that one attempt", async () => {
   const fake = dispatchFake({ threads: [[Z, [1]]] })
   const pane = await restoredPane({
@@ -1089,6 +1134,7 @@ test("on a bridge without the guard a Send's taken answer counts its write once 
     expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
     expect(fake.writes()).toEqual([`written ${Z1}`])
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
     expect(fake.replies).toEqual([])
   } finally {
     await pane.close()

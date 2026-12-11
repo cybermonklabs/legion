@@ -2389,7 +2389,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * those restored Sends wait (`UserTurnState.nativeUnknown`), and each recovery pass reads the
    * transcript of this same session id again until a read succeeds (`readNativeWrites`). The
    * router records the take of each restored Send a read counts written
-   * (`UserTurnState.newRestoredWrites`), beside the takes of the saved rows recorded here.
+   * (`UserTurnState.newWrittenEvidence`), beside the takes of the saved rows recorded here.
    */
   const restoreTurns = async (): Promise<void> => {
     routing = undefined

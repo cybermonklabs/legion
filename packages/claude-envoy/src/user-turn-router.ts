@@ -670,13 +670,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
-  /** Records the take of each restored Send the state counted written since it last did
-   *  (`UserTurnState.newRestoredWrites`), under the session whose record restored it, as `record`
-   *  records one after a saved row: Claude Code has the Send. No row is saved for it: the answers
-   *  hook lists a message by its take, and a restore reads saved rows only to record their takes
-   *  (`../hooks/session-hook.ts`, `./envoy-channel-server`). */
-  const takeRestoredWrites = (): void => {
-    for (const key of state.newRestoredWrites()) {
+  /** Records the take of each Send the state counted written since it last did on evidence that
+   *  no answer of the bridge took (`UserTurnState.newWrittenEvidence`): a restored Send, and one
+   *  whose line a guarded bridge held back. It goes under the session whose record holds the
+   *  attempt, which accepted it, as `record` records one after a saved row: Claude Code has the
+   *  Send. No row is saved for it: the answers hook lists a message by its take, and a restore
+   *  reads saved rows only to record their takes (`../hooks/session-hook.ts`,
+   *  `./envoy-channel-server`). */
+  const takeWrittenEvidence = (): void => {
+    for (const key of state.newWrittenEvidence()) {
       const parsed = parseAttemptKey(key)
       if (parsed === undefined) continue
       options.taken({ sessionId: rowRecipient, messageId: parsed.messageId })
@@ -1200,11 +1202,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Takes Dispatch's thread, which the session `actorId` read holding the attempt `key` names
    *  alone, as proof that the attempt's message-scoped evidence is its write (`acceptLegacyRow`),
-   *  as one action on the attempt (`actOnAttempt`), and records the take of a restored Send it
-   *  proves (`takeRestoredWrites`). The read waited outside it, so the evidence, the session and
-   *  every outcome saved meanwhile are read again first. Answers whether it took the proof: a
-   *  Stop's mark with no row or answer under the message's tag beside it is no evidence the
-   *  thread can prove. */
+   *  as one action on the attempt (`actOnAttempt`), and records the take of a Send it proves that
+   *  no answer of the bridge took (`takeWrittenEvidence`). The read waited outside it, so the
+   *  evidence, the session and every outcome saved meanwhile are read again first. Answers
+   *  whether it took the proof: a Stop's mark with no row or answer under the message's tag beside
+   *  it is no evidence the thread can prove. */
   const acceptThreadProof = (key: string, actorId: string): Promise<boolean> =>
     actOnAttempt(key, () => {
       if (
@@ -1215,7 +1217,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         return false
       }
       if (!state.acceptLegacyRow(key)) return false
-      takeRestoredWrites()
+      takeWrittenEvidence()
       return true
     })
 
@@ -1555,7 +1557,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             })
           }
           // Each restored Send that read, or the restore's own, counted written gets its take.
-          takeRestoredWrites()
+          takeWrittenEvidence()
           // A restore of a file an earlier release wrote gave its withdrawals the restore's time;
           // until that time is saved they are owed nothing, so the pass saves it first.
           const saving = state.saveRestoredTimes()
@@ -1697,7 +1699,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // (`UserTurnState.nativeRow`).
       if (event.message.type === "user") {
         state.nativeRow(event.uuid)
-        takeRestoredWrites()
+        takeWrittenEvidence()
       }
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
