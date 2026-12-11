@@ -49,10 +49,11 @@
 #      repository running whatever the download, the cache or a second source put on PATH,
 #      with this gate green,
 #  10. a `FROM oven/bun` (case-insensitive) whose tag does not come from `${BUN_VERSION}`, a
-#      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is copied
-#      into, named by digest — whose digest no row of `.github/ci-images.yaml` holds, or whose row
-#      copies another Bun release, an `ARG BUN_VERSION` default that disagrees with the pin, or
-#      a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
+#      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is
+#      published into, named by digest — whose digest no row of `.github/ci-images.yaml` holds,
+#      or whose row copies another Bun release (a row is a copy of an upstream image or a build
+#      of a recipe in this repository), an `ARG BUN_VERSION` default that disagrees with the
+#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -122,9 +123,10 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 PIN_FILE = ".bun-version"
 SETUP_ACTION = Path(".github/actions/setup-bun/action.yml")
-# Every image a CI job fetches is a copy in this package, named by digest (ci.yaml's ci-images
-# job publishes it from CI_IMAGES), so a Dockerfile's Bun base names a digest and no version.
-# The row that digest belongs to is what says which Bun it is.
+# Every image a CI job fetches is published in this package, named by digest (ci.yaml's
+# ci-images job publishes it from CI_IMAGES). A row is a copy of an upstream image or a build
+# of a recipe in this repository. A Dockerfile's Bun base names a digest and no version;
+# the row that digest belongs to is what says which Bun it is.
 CI_IMAGES = Path(".github/ci-images.yaml")
 # The manifest that pins the digest of the Bun each build variant installs, which the wrapper's
 # last step holds the bun on PATH to (rule 9).
@@ -521,8 +523,8 @@ mirror_upstreams: dict[str, str] | None = None
 
 
 def mirror_rows() -> dict[str, str]:
-    """digest -> upstream, from CI_IMAGES. Read once, and only when a FROM names the package: a
-    repository that mirrors nothing never has to hold the file."""
+    """digest -> upstream or built:<recipe>, from CI_IMAGES. Read once, and only when a FROM
+    names the package: a repository that mirrors or builds nothing never has to hold the file."""
     global mirror_upstreams
     if mirror_upstreams is not None:
         return mirror_upstreams
@@ -530,7 +532,7 @@ def mirror_rows() -> dict[str, str]:
     if not CI_IMAGES.is_file():
         problems.append(
             f"::error file={CI_IMAGES}::{CI_IMAGES} is missing: it is the one file that says "
-            f"which image each {MIRROR_REGISTRY} digest is a copy of"
+            f"which upstream image or repository recipe each {MIRROR_REGISTRY} digest comes from"
         )
         return mirror_upstreams
     content = read_text(CI_IMAGES)
@@ -545,9 +547,13 @@ def mirror_rows() -> dict[str, str]:
     for row in rows or []:
         if not isinstance(row, dict):
             continue
-        digest, upstream = row.get("digest"), row.get("upstream")
-        if isinstance(digest, str) and isinstance(upstream, str):
+        digest, upstream, built = row.get("digest"), row.get("upstream"), row.get("built")
+        if not isinstance(digest, str):
+            continue
+        if isinstance(upstream, str):
             mirror_upstreams[digest] = upstream
+        elif isinstance(built, str):
+            mirror_upstreams[digest] = f"built:{built}"
     return mirror_upstreams
 
 
@@ -586,7 +592,13 @@ for dockerfile in dockerfiles:
                     f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
                     f"its rows, which ci.yaml's ci-images job publishes"
                 )
-            elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
+            # A built row names no upstream: its Bun is whatever its recipe installs, and that
+            # recipe is a *.Dockerfile of this tree, which this loop holds to the pin like any other.
+            elif (
+                not upstream.startswith("built:")
+                and "oven/bun" in upstream.lower()
+                and not bun_tag_is_pinned(upstream, pinned)
+            ):
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} is the copy of "
                     f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — raise both together: "

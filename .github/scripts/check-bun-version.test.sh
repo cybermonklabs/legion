@@ -333,6 +333,20 @@ printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f
 run_check "$root"
 check "the row whose upstream is the pinned Bun, suffix and all, passes" "$(is "$status" 0)"
 
+echo "case: a base built from a repository recipe"
+root=$(fixture mirror-built)
+cat > "$root/.github/ci-images.yaml" <<'YAML'
+registry: ghcr.io/cybermonklabs/legion/ci
+images:
+  - built: .github/docker/tar-build.Dockerfile
+    tag: tar-build
+    digest: sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071
+YAML
+printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS builder\n' \
+  > "$root/worker.Dockerfile"
+run_check "$root"
+check "a digest held by a built row passes" "$(is "$status" 0)"
+
 root=$(fixture mirror-bun-drift)
 mirror_row "$root" docker.io/oven/bun:1.4.2-slim
 printf 'FROM ghcr.io/cybermonklabs/legion/ci@sha256:0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d4e5f6071 AS plugin\n' \
