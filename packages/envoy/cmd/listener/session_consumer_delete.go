@@ -19,7 +19,7 @@
 //
 // Each delete confirms under the session's lock that the session bucket holds no record of the
 // session, records the consumer's resume floor and removes the consumer in one bus call
-// (bus.SessionConsumers.DeleteAnswered), and gives the consumer back at that floor to a session that
+// (bus.SessionConsumers.Delete), and gives the consumer back at that floor to a session that
 // registered meanwhile (repairRegistered, session_delivery.go).
 
 package main

@@ -336,6 +336,12 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if m.grantRefused() {
 			t.Fatal("no-call cleanup extended the original refusal boundary")
 		}
+		// At the boundary the episode no longer stops the delete (tryDelete), so this cleanup
+		// reaches the bus call, which makes no consumer request for an id that names no consumer.
+		rig.deregister(t, "ses.no.consumer", "")
+		if got := readGrantCache(m); got != before {
+			t.Fatalf("no-call cleanup at the original backoff boundary changed the refusal: before %+v, after %+v", before, got)
+		}
 		if m.holdsConsumerGrant(testwait.Context(t)) {
 			t.Fatal("the refused user answered yes at the original backoff boundary")
 		}

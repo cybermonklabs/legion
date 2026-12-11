@@ -1074,11 +1074,13 @@ may have written a copy there. A copy stored after the walk's bound remains for 
 if no handover reaches it first. The claim route still drains the kept lane after its passes.
 A listener whose NATS user holds none of the session consumers' calls, Dispatch's and a host's,
 runs no pass and reads no record. Its grant probe uses a bounded consumer list, and it retries
-a refusal after ten minutes. A successful registration, answered consumer cleanup or grant probe
-caches a positive answer for ten minutes and clears the prior refusal episode.
-A cleanup that makes no consumer request leaves both the positive answer's original expiry and
-the refusal episode unchanged; cleanup still succeeds when no consumer name or current selection exists.
-A role release, a reaper's delete of its claim, or a claim no read answers leaves its records where they are.
+a refusal after ten minutes. A role release, a reaper's delete of its claim, or a claim no read
+answers leaves its records where they are.
+
+A successful registration, answered consumer cleanup or grant probe caches a positive answer for
+ten minutes and clears the prior refusal episode. A cleanup that makes no consumer request leaves
+both the positive answer's original expiry and the refusal episode unchanged; cleanup still
+succeeds when no consumer name or current selection exists.
 
 An edge listener's frame rule (`edgeFrameVerdict`, `cmd/listener/edge_frames.go`) tells a role
 message by the same read, inside a rule of its own. Before it reads the role, it withholds a frame

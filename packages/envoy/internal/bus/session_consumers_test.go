@@ -2447,8 +2447,10 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
 			t.Fatalf("ensure the consumer read concurrently: %v", err)
 		}
+		// The Info calls go on until every DeleteAnswered below has returned, so the deletes run
+		// while answered requests are made on the same client.
 		firstReply := make(chan error, 1)
-		done := make(chan error, 1)
+		infoErr := make(chan error, 1)
 		var requests sync.WaitGroup
 		requests.Add(1)
 		defer func() {
@@ -2457,17 +2459,18 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}()
 		go func() {
 			defer requests.Done()
-			for i := range 256 {
+			for first := true; ctx.Err() == nil; first = false {
 				_, err := consumers.Info(ctx, sessionID)
-				if i == 0 {
+				if first {
 					firstReply <- err
 				}
 				if err != nil {
-					done <- err
+					if ctx.Err() == nil {
+						infoErr <- err
+					}
 					return
 				}
 			}
-			done <- nil
 		}()
 		if err := testwait.Receive(t, "the first concurrent Info reply", firstReply); err != nil {
 			t.Fatalf("the first concurrent Info failed: %v", err)
@@ -2479,8 +2482,12 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 				}
 			}
 		}
-		if err := testwait.Receive(t, "the concurrent Info calls to finish", done); err != nil {
+		cancel()
+		testwait.Returns(t, "the concurrent Info calls to stop", requests.Wait)
+		select {
+		case err := <-infoErr:
 			t.Fatalf("concurrent Info: %v", err)
+		default:
 		}
 	})
 }
