@@ -10,6 +10,7 @@
     "maxSize": 2097152,
     "includes": [
       "**",
+      "!!packages/contracts/fixtures/approval-readers",
       "!!packages/contracts/fixtures/classification",
       "!!packages/contracts/fixtures/daemon-api",
       "!!packages/contracts/fixtures/dispatch-results",

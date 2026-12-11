@@ -28,6 +28,7 @@ import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { conflictWords } from "./conflicts";
+import { discardWrite } from "./discard-write";
 import {
   notConfirmedRowNote,
   notSentRowNote,
@@ -370,7 +371,7 @@ export function PendingWritesIndicator(): ReactNode {
                     ) : null}
                     <button
                       className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
+                      onClick={() => discardWrite(writes, row)}
                       type="button"
                     >
                       {DISCARD_LABEL}
@@ -392,7 +393,7 @@ export function PendingWritesIndicator(): ReactNode {
                     {waitingToSend(row) ? (
                       <button
                         className={secondaryButtonCompact}
-                        onClick={() => writes.discard(row.id)}
+                        onClick={() => discardWrite(writes, row)}
                         type="button"
                       >
                         {DISCARD_LABEL}
@@ -406,7 +407,7 @@ export function PendingWritesIndicator(): ReactNode {
                     </span>
                     <button
                       className={secondaryButtonCompact}
-                      onClick={() => writes.discard(row.id)}
+                      onClick={() => discardWrite(writes, row)}
                       type="button"
                     >
                       {DISCARD_LABEL}

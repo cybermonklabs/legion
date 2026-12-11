@@ -2,6 +2,7 @@ import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
 import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { readAfterOwnEdit } from "../../api/corrected-post";
 import type { Actor } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
 import {
@@ -633,9 +634,9 @@ function EditLine({
       }
       outline={look}
       owner={owner}
-      saveEdit={async (_id, save) => {
+      saveEdit={async (id, save) => {
         const saved = await save();
-        await queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueKey).queryKey });
+        await readAfterOwnEdit(queryClient, issueCommentsQuery(issueKey).queryKey, id);
         return saved;
       }}
     />
