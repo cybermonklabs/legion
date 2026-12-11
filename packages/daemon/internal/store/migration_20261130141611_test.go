@@ -44,7 +44,7 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
 	// left), the tester's for LEGION-3.
 	// The rows are written by the columns the schema before this migration holds, as the release
-	// before writes them: record's PutPlan names columns that later migrations add, block_math among
+	// before writes them: record's PutPlan names columns that a later migration adds, block_math among
 	// them. Each column left out takes its default, the value PutPlan writes for these plans.
 	for _, plan := range []struct {
 		key   string
