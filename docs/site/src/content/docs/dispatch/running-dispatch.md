@@ -117,6 +117,7 @@ start, naming what is wrong.
   Beside the Workspace, a Google-verified email outside it signs in while an invitation stands: a project's access list names the email directly, a listed group holds it, or an admin registered it.
   Owning a project is no invitation.
   An invited person starts limited unless an admin registered them as full.
+  An invited person with no Google account signs in with a passkey instead, enrolled from a single-use link an admin makes for that email in Settings, under Members; the link lapses seven days after it is made, and the passkey works only while an invitation stands.
   Every other account reaches a 403 page saying why: not in the domain, email not verified, no email, or not invited.
   No AWS account is involved.
 

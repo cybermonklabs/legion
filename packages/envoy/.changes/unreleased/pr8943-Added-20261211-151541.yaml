@@ -1,0 +1,5 @@
+kind: Added
+body: An admin makes a single-use passkey link for an invited email from Settings, under Members, or with `POST /api/v2/members/{email}/passkey-links`; it lapses seven days after it is made. The person follows it, enrolls a passkey and signs in with it, with no Google account, as the same member a Google sign-in of that email would be. The passkey stops signing in once the email is no longer invited or an admin deletes it (`DELETE /api/v2/members/{email}/passkey-set`), and that ends the person's browser sessions. No setting turns this on.
+time: 2026-12-11T15:15:41.488929455Z
+custom:
+    Issue: pr8943

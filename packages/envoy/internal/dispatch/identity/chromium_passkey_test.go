@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -159,8 +158,11 @@ func assertChromiumPasskeyBindings(t *testing.T, origin string, client protocol.
 	}
 }
 
-// Each refusal changes one expectation, not the captured answer. In particular the RP-id row
-// keeps the captured origin allowed, so an origin refusal cannot hide a missing RP-hash check.
+// Each refusal changes one expectation, not the captured answer, and the same answer verifies
+// under the unchanged expectations first, so the one change is what the relying party refuses.
+// In particular the RP-id row keeps the captured origin allowed, so an origin refusal cannot hide
+// a missing RP-hash check. A refusal is the library's verification error, judged by its type and
+// never by its wording.
 func checkChromiumPasskeyRefusals(t *testing.T, origin string, session webauthn.SessionData, verify func(*webauthn.WebAuthn, webauthn.SessionData) (*webauthn.Credential, error)) {
 	t.Helper()
 	for _, row := range []struct {
@@ -168,11 +170,10 @@ func checkChromiumPasskeyRefusals(t *testing.T, origin string, session webauthn.
 		origin    string
 		rpID      string
 		challenge string
-		refusal   string
 	}{
-		{name: "another_origin", origin: "http://localhost:1", refusal: "origin"},
-		{name: "another_rp_id", origin: origin, rpID: "other.localhost", refusal: "RP Hash mismatch"},
-		{name: "another_challenge", origin: origin, challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", refusal: "challenge"},
+		{name: "another_origin", origin: "http://localhost:1"},
+		{name: "another_rp_id", origin: origin, rpID: "other.localhost"},
+		{name: "another_challenge", origin: origin, challenge: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			party := chromiumFixtureRelyingParty(t, row.origin)
@@ -183,10 +184,10 @@ func checkChromiumPasskeyRefusals(t *testing.T, origin string, session webauthn.
 			if row.challenge != "" {
 				wrongSession.Challenge = row.challenge
 			}
-			_, err := verify(party, wrongSession)
+			credential, err := verify(party, wrongSession)
 			var refusal *protocol.Error
-			if !errors.As(err, &refusal) || !strings.Contains(refusal.Details+" "+refusal.DevInfo, row.refusal) {
-				t.Fatalf("verify = %v; want a WebAuthn refusal naming %q", err, row.refusal)
+			if credential != nil || !errors.As(err, &refusal) || refusal.Type != protocol.ErrVerification.Type {
+				t.Fatalf("verify answered a credential: %t, error: %v; want no credential and a WebAuthn refusal of type %q", credential != nil, err, protocol.ErrVerification.Type)
 			}
 		})
 	}

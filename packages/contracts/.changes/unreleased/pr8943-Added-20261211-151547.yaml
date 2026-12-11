@@ -1,0 +1,5 @@
+kind: Added
+body: 'The Dispatch API contracts describe passkey sign-in: the hand-written shapes of the four `/auth/passkey/*` ceremony routes, the two admin routes `POST /api/v2/members/{email}/passkey-links` and `DELETE /api/v2/members/{email}/passkey-set`, `passkeys` on each member, the count of passkeys that member holds, and `passkeys` on a project''s access, a count for each email it lists.'
+time: 2026-12-11T15:15:47.409685398Z
+custom:
+    Issue: pr8943

@@ -1919,6 +1919,8 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   Both settle the member exactly as an invited Google sign-in does: limited unless an admin registered the email with a chosen kind.
   A passkey and a Google account of one email are the same member, with the same projects and agent tokens.
   Each canonical or served origin has its own relying party, named by that origin's host, so a passkey enrolled at one address signs in only there.
+  A canonical or served address that WebAuthn takes as no relying party, such as an IP address, still boots and serves every other route, sign-in included; there both begins answer `400 PASSKEY_REFUSED`, setting no cookie and writing no row, so no ceremony starts (`identity.NewPasskeys`).
+  Migration `20261211112707_passkeys` creates the four tables this needs, `passkey_links`, `passkeys`, `passkey_accounts` and `passkey_ceremonies`, and changes no existing table, column, guard or check, so the release before it serves beside it unchanged; its census answers `0`.
 
 - Passkey sign-in has no setting and the four `/auth/passkey/*` routes are mounted in every deployment.
   They run only where the boot's request identity is `CookieIdentity`: Google under a domain, Google under a Cognito group, or dev sign-in.
@@ -3671,6 +3673,7 @@ It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and 
 Nor does it hold one on the merge window evaluator's tables, `merge_window_verdicts`, `merge_window_passes` and `merge_window_post_attempts`, or on the last one's identity sequence, which hold the check runs posted to, the passes judged over and the posts tried on the heads of every project's repositories and are read and written only on the system pool, by the evaluator (`mergewindow.Run`, `20261129143843` and `20261129191113`).
 Nor does it hold one on `priority_members_fields_fill`, the stored-fields fill's progress row, which the fill and the progress read in `priorityMembersFieldsFilled` use only on the system pool.
 The same owner-only rule covers `writing_check_events`, `word_records_cursor`, `merge_group_cancel_events` and `merge_group_cancel_calls`, including the writing audit's and cancellation events' identity sequences.
+Nor does it hold one on `passkey_links`, `passkey_accounts` and `passkey_ceremonies`, the passkey links' hashes, handles and confirmations and the used challenges, which only the system pool reads and writes: `20261211112707_passkeys` makes them after the role and revokes the privileges the default privileges gave it, while `passkeys` keeps them, since the request pool's member and access reads count each email's passkeys.
 Postgres gives `PUBLIC` `EXECUTE` on each function a migration makes, so every role may call one, the read login among them.
 The migration takes that grant from the ten functions that run as their owner (`security definer`) and write a table: `user_threads_record`, `delivery_change_log`, `priority_members_recompute`, `search_coverage_issue_refresh`, `recompute_issue_session`, `issue_resolved_recompute` and the question map's four bumps, `question_document_bump`, `question_owner_bump`, `question_project_bump` and `question_version_bump`.
 So a role that holds `SELECT` alone writes no table through them, and `TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed/a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer` holds each call refused (42501).
@@ -8769,7 +8772,7 @@ Their refusal bodies are the ordinary `{code, error}`:
 | 401 | `PASSKEY_UNKNOWN` | The credential is unknown or deleted. |
 | 401 | `PASSKEY_SIGN_COUNT` | The signature count did not advance, unless both counts are zero. |
 | 400 | `CEREMONY_EXPIRED` | The ceremony cookie is missing, invalid, lapsed or used, or another enrollment established a different handle first. |
-| 400 | `PASSKEY_REFUSED` | The body is malformed or WebAuthn verification failed. |
+| 400 | `PASSKEY_REFUSED` | The body is malformed, WebAuthn verification failed, or the address is one WebAuthn takes as no relying party, such as an IP address. |
 | 409 | `SIGNIN_SUPERSEDED` | The finish's generation or confirmation no longer stands; no session cookie is set. |
 | 500 | `PASSKEY_ERROR` | The ceremony could not be started or completed. |
 | 500 | `SESSION_FAILED` | The finish's session confirmation could not be read; no session cookie is set. |

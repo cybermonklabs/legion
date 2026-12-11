@@ -408,6 +408,10 @@ The fixture runs no leg and imports no `bounded-subprocess.ts`.
 So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+`e2e/outside-passkey.e2e.ts` enrolls a passkey, signs in with it and deletes it through Chromium's virtual authenticator (`e2e/virtual-passkey.ts`), on a stack of its own at `http://localhost:<port>`: WebAuthn takes no IP address as a relying party.
+The passkey parsers' tests read answers Chromium itself made, in `chromium-passkey-create.json` and `chromium-passkey-get.json` under `web/src/__tests__/fixtures/` and under `packages/envoy/internal/dispatch/identity/testdata/`.
+`bun e2e/tools/capture-passkey-answers.ts --out <dir>`, run from `packages/dispatch` with Playwright's Chromium installed, writes them again: it runs both ceremonies with fixed options on a blank `localhost` page, with no Dispatch code.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
