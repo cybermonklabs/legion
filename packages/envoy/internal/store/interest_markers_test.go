@@ -295,7 +295,7 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 		t.Fatalf("pass: %v", err)
 	}
 	late := []byte(`{"session_id":"` + key + `","machine_id":"late"}`)
-	if written, _, err := registry.putInterestAt(ctx, key, Interest{SessionID: key, MachineID: "late"}, late, 0, kvchunk.Layout{}); err != nil || written.Stored {
+	if written, _, err := registry.putInterestAt(ctx, key, Interest{SessionID: key, MachineID: "late"}, late, 0, kvchunk.Layout{}, nil); err != nil || written.Stored {
 		t.Fatalf("the late write of %s planned before its delete answered stored=%v (%v), want it refused: the pass purged %d messages, the delete's marker among them, though it was younger than the purge age (%s), so the row the delete removed is back", key, written.Stored, err, purged, interestMarkerPurgeAge)
 	}
 	if purged != 0 {
