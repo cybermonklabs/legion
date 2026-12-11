@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 go_library(
     name = "models_lib",
@@ -41,4 +42,37 @@ go_test(
         "//tools/models/internal/manifest",
         "//tools/models/internal/selection",
     ],
+)
+
+# Job formal-models: "Validate the model manifest", `models validate` by the models command the
+# job builds from tools. harness.sh copies the binary and its data into real files and runs it from
+# the copy's root, which validate finds by tools/go.mod and .github/ci-tools.yaml. The data are what
+# validate reads for the manifest's models, the paths //.github/ci/jobs:formal-models_steps holds
+# for the models command: the manifest and the fixture model's directory with its fault patch
+# (//tests/models:tree); the airlock model's directory, its code path, fuzz input and fault patches
+# (proxyrules' tree); the other code paths (fixturelock's and fold's all_files); the axioms script;
+# and go.work, whose use lines the host go work edit -json reads, with each module's go.mod
+# (//:go_work). A generator family's tool pin is read too: .bun-version for bun, tools/go.mod for go
+# and .github/ci-tools.yaml for quint. validate checks each fault patch with the host
+# git apply --check -p1 and refuses a Go test's module under a link, which the copy holds none of.
+# keep
+harness_test(
+    name = "validate_manifest",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :models)",
+        "validate",
+    ],
+    data = [
+        ":models",
+        "//:.bun-version",
+        "//:.github/ci-tools.yaml",
+        "//:go_work",
+        "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/modelreplay/fixturelock:all_files",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:tree",
+    ],
+    tags = ["quality"],
 )

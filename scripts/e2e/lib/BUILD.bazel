@@ -56,7 +56,8 @@ bun_test(
 # test scripts/e2e/lib/nats-image.test.ts` from the root). The test scans every tracked shell
 # script and text file (git ls-files) and builds natsversion's natsfloor with the host go, so it
 # runs in the checkout itself, outside the sandbox, and reads the whole tree, on every change, as
-# lint's own step runs the file. It imports node: and bun: alone.
+# lint's own step runs the file, with the checkout's node_modules, which lint's install fills (it
+# imports @legion/test-fixtures).
 bun_test(
     name = "bun_test_nats_image",
     srcs = ["nats-image.test.ts"],
@@ -68,6 +69,7 @@ bun_test(
     script = None,
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -87,7 +89,10 @@ bun_test(
     directory = "",
     install = False,
     script = None,
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the e2e scripts and
