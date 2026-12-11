@@ -2595,6 +2595,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
+	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
+	// another fact takes its turn.
 	turn, err := w.pool.FactTurn(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)

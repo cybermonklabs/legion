@@ -14,8 +14,8 @@
 //     account of a consumer whose nats-server stopped.
 //   - TestAdmissionPassLoadCoalesce (c-coalesce): 50 Dispatch issue events in 2 s, the listed
 //     facts, then 10 minutes of Dispatch events at 1/s.
-//   - TestAdmissionPassLoadSameDecisions (c-same-decisions): the scripted steps, each settled for
-//     15 s, and the dump after each.
+//   - TestAdmissionPassLoadSameDecisions (c-same-decisions): the scripted steps, with a dump after
+//     each one.
 //   - TestAdmissionPassLoadKeepsUp (c-keeps-up): 30 minutes at R3's rates with 20 completions.
 
 package daemon
@@ -1626,10 +1626,14 @@ func factOf(p *loadPass) string {
 // plantedRetryBroken is what of R2's retry the head's planted failure f does not show, "" where it
 // shows all of it: the owed pass's failure line, and the timer's own owed pass that paid the owe
 // the failure left, beginning at least max(2 s, the failed pass's read) after the failure. Where a
-// listed fact's own pass paid the owe first in every attempt, it names each. The timer measures
-// its rest after a failure from the cycle's committed passes, and a rolled-back pass reports
-// nothing, so a planted read longer than twice those passes fails this check though the rest rule
-// holds: its message names both the rest the timer kept and the planted read's duration.
+// listed fact's own pass paid the owe first in every attempt, it names each. The timer counts a
+// failed apply of the owed pass in its rest's cycle, by the time from just before the apply to its
+// return, as it counts a committed pass, and applies again once the rest from the failure has
+// passed: twice the cycle's work, the failed apply's among it, and never less than 2 s
+// (wakeForOwedPasses, owedPassTimer.failedApply; an apply whose commit's outcome the store could not
+// say is counted once it settles instead). The planted read runs inside that failed apply, so a
+// retry that keeps the timer's rest begins past this floor; the message names both the rest the
+// timer kept and the planted read's duration.
 func plantedRetryBroken(f loadPlantedFailure) string {
 	switch {
 	case len(f.Failures) == 0:

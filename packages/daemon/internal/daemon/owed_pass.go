@@ -54,11 +54,11 @@ type owedPassTimer struct {
 	// floor is the rest's floor: owedPassRest until the loop starts (wakeForOwedPasses), which sets
 	// the lower floor a test gives it (workflowRuntime.owedRest).
 	floor time.Duration
-	// last is the pass that began last among those reported, and ended is when its report reached
-	// the timer, zero before the first. The rest is measured from ended, on the timer's own clock:
-	// the pass's commit sends the report as it commits (admit's passed), and the report's own times
-	// are on the daemon's one clock, which a test may hold still or move on, so only the pass's
-	// duration is read from them, and its start names the pass (cycle).
+	// last is the committed pass that began last among those reported, and ended is when its
+	// report reached the timer, zero before the first. The rest after that pass starts at ended,
+	// on the timer's clock. Failed applies extend workEnded instead. A report's own times are on
+	// the daemon's clock, which a test may hold still or move on, so only its duration is read
+	// from them, and its start names the pass (cycle).
 	last  admit.PassReport
 	ended time.Time
 	// cycle is the starts of the passes of the rest's cycle, each counted once (count): the first
@@ -115,7 +115,7 @@ func (o *owedPassTimer) failedApply(began, failed time.Time) {
 
 // count counts one pass once in the rest's cycle: began names it (its report's start, or a failed
 // apply's start), start is when it began on the timer's clock, and took is its duration. A pass
-// that began once the rest from the last pass's end had run out opens a new cycle with its own
+// whose start is at or beyond workEnded plus the cycle's rest opens a new cycle with its own
 // duration alone, and one that began before adds its duration to the cycle's. A pass the cycle
 // counted already adds nothing: the late hook of a commit whose outcome was unknown reports its
 // pass again after an owed pass bounded that pass's end (admit's bounded). Nor does a pass that
