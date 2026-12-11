@@ -207,6 +207,120 @@ module merge_window_test {
     .then(reconcile)
     .then(inspect(state.recorded.prs.get(4).rank.known))
 
+  // The inherited-tie fixture already has unfinished 3 (board a) blocking unfinished 4 (board B), so one
+  // changeBlocking stays within the blocking budget. Closing 4's pull request leaves its issue unfinished.
+  // With 2 reopened at board U, 3 takes the cap's one place through 4's rank. Finishing 4's issue must
+  // remove that lending source: 2 takes the place and 3 waits, although its blocked_by link remains.
+  run blockedByFinishedDependentStopsLendingTest = capInheritedTieInit
+    .then(closePR(4, true))
+    .then(reopen(2, true))
+    .then(evaluate)
+    .then(inspect({
+      val f = state.facts
+      val cx = ctxOf(f)
+      and {
+        not(f.prs.get(4).rank.finished), f.prs.get(3).rank.blocks == Set("ACME-3"),
+        blockedByLendersOf(f, 3) == Set(4), cx.er.get(3) == Set(f.prs.get(4).rank),
+        ranksAbove(RANK_RULE, cx.er.get(3), cx.er.get(2)),
+        current(state, 2), current(state, 3),
+        state.posted.get(3).verdict.members.get(3) == verdict(3, "free", Set(), Set()),
+        state.posted.get(3).verdict.passes,
+        state.posted.get(2).verdict.members.get(2) == capWaits(2, 0, 1, 0),
+        not(state.posted.get(2).verdict.passes),
+      }
+    }))
+    .then(changeBlocking(4, 4, true))
+    .then(evaluate)
+    .then(inspect({
+      val f = state.facts
+      val cx = ctxOf(f)
+      and {
+        f.prs.get(4).rank.finished, not(f.prs.get(3).rank.finished),
+        f.prs.get(3).rank.blocks == Set("ACME-3"), blockedByLendersOf(f, 3) == Set(),
+        cx.er.get(3) == Set(f.prs.get(3).rank), capSourceRanks(f, cx, 3) == Set(f.prs.get(3).rank),
+        ranksAbove(RANK_RULE, cx.er.get(2), cx.er.get(3)),
+        state.recorded == f, state.counts.get("blocking") == 1,
+        current(state, 2), current(state, 3),
+        state.posted.get(2).verdict.members.get(2) == verdict(2, "free", Set(), Set()),
+        state.posted.get(2).verdict.passes,
+        state.posted.get(3).verdict.members.get(3) == capWaits(3, 0, 1, 0),
+        not(state.posted.get(3).verdict.passes),
+      }
+    }))
+
+  // Adding the reciprocal link to the same fixture reaches a stored cycle without changing any action bound.
+  // The raw issue ranks remain read, but neither closure has a known effective rank. Both subjects are
+  // Not judged, not the free verdict that equal normalized ranks would give them. If the base's new
+  // answers make 2 conflict with either cyclic request, 2 is Not judged on that comparison too.
+  run blockedByCycleIsUnreadTest = capInheritedTieInit
+    .then(reopen(2, true))
+    .then(changeBlocking(4, 3, false))
+    .then(mainMoves(true))
+    .then(evaluate)
+    .then(inspect({
+      val f = state.facts
+      val cx = ctxOf(f)
+      val compared = f.conflicts.contains((2, 3)) or f.conflicts.contains((2, 4))
+      and {
+        f.prs.get(3).rank.blocks == Set("ACME-3"), f.prs.get(4).rank.blocks == Set("EXAMPLE-1"),
+        f.prs.get(3).rank.known, f.prs.get(4).rank.known,
+        not(f.prs.get(3).rank.finished), not(f.prs.get(4).rank.finished),
+        state.recorded == f, state.counts.get("blocking") == 1,
+        Set(3, 4).forall(n => and {
+          current(state, n), judge(f, n).kind == "not-judged",
+          judge(f, n).holders == Set(), judge(f, n).unread != Set(),
+          state.posted.get(n).verdict.members.get(n) == judge(f, n),
+          not(state.posted.get(n).verdict.passes),
+          cx.er.get(n).filter(r => r.known) == Set(),
+          capSourceRanks(f, cx, n).filter(r => r.known) == Set(),
+          not(ranksAbove(RANK_RULE, cx.er.get(n), Set(f.prs.get(2).rank))),
+          not(ranksAbove(RANK_RULE, Set(f.prs.get(2).rank), cx.er.get(n))),
+          countsAgainst(RANK_RULE, cx.er.get(n), Set(f.prs.get(2).rank)),
+          countsAgainst(RANK_RULE, Set(f.prs.get(2).rank), cx.er.get(n)),
+        }),
+        current(state, 2),
+        if (compared) and {
+          judge(f, 2).kind == "not-judged", judge(f, 2).holders == Set(), judge(f, 2).unread != Set(),
+          state.posted.get(2).verdict.members.get(2).kind == "not-judged",
+          not(state.posted.get(2).verdict.passes),
+        } else judge(f, 2) == verdict(2, "free", Set(), Set()),
+      }
+    }))
+
+  // A queue hold needs no rank comparison. Enter 4 before closing the cycle: its own check stays Queued,
+  // and when the base's answers say 2 or 3 conflicts with it, the actual post must still name 4 as holder.
+  // Without that conflict, cyclic 3 remains Not judged rather than gaining a free verdict.
+  run blockedByCycleKeepsQueuedProtectionTest = capInheritedTieInit
+    .then(enter(4, true))
+    .then(reopen(2, true))
+    .then(changeBlocking(4, 3, false))
+    .then(mainMoves(true))
+    .then(evaluate)
+    .then(inspect({
+      val f = state.facts
+      val cx = ctxOf(f)
+      and {
+        state.queue == List(4), current(state, 4),
+        state.posted.get(4).verdict.members.get(4) == verdict(4, "queued", Set(), Set()),
+        state.posted.get(4).verdict.passes,
+        Set(3, 4).forall(n => cx.er.get(n).filter(r => r.known) == Set()),
+        Set(2, 3).forall(n => {
+          val judged = judge(f, n)
+          val posted = state.posted.get(n).verdict
+          and {
+            current(state, n),
+            if (f.conflicts.contains((n, 4))) and {
+              judged.kind == "held", judged.holders == Set(4),
+              posted.members.get(n).kind == "held", posted.members.get(n).holders == Set(4),
+              not(posted.passes),
+            } else if (n == 3) and {
+              judged.kind == "not-judged", posted.members.get(n).kind == "not-judged", not(posted.passes),
+            } else judged == verdict(2, "free", Set(), Set()),
+          }
+        }),
+      }
+    }))
+
   // R2 (version 41): outside the queue every required check must have passed at the head. A required check still
   // running, or not run (missing, or not named at all), leaves the pull request not ready, and nothing is unread: the
   // checks fact was read at the head. Checks read only at an older head say nothing of this one, so
