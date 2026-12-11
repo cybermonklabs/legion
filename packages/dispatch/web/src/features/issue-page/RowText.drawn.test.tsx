@@ -1,13 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { CardHeader } from "@legion/design/components/CardHeader";
 import { useKeymapScope } from "@legion/design/shell/keymap";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { type ReactNode, StrictMode, useMemo, useState } from "react";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { api } from "../../api/client";
+import type { IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-names";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
@@ -353,5 +355,174 @@ test("a large row transitioning from client parse to server tree on unchanged ma
   } finally {
     drawn.unmount();
     restoreTasks?.();
+  }
+});
+
+function AttachedRowTitle({
+  generation,
+  markdown,
+  mode = "rich",
+}: {
+  generation: number;
+  markdown: string;
+  mode?: "rich" | "plain" | "link";
+}): ReactNode {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const tree = useMemo(() => displayTree(markdown), [markdown]);
+  return (
+    <>
+      <CardHeader
+        issue={
+          mode === "rich"
+            ? {
+                kind: "item",
+                title: { words: "The decision's title", rootRef: setRoot },
+                headingLevel: 3,
+                dataAttributes: { "data-title-owner": "foundation" },
+              }
+            : {
+                kind: "item",
+                title: mode === "plain" ? "Plain title" : "Linked title",
+                href: mode === "link" ? "/issues/CORE-9" : undefined,
+                headingLevel: 3,
+              }
+        }
+        key={generation}
+      />
+      {mode === "rich" ? (
+        <RowText attachRoot={root} markdown={markdown} tabStops tree={tree} />
+      ) : null}
+    </>
+  );
+}
+
+function RowTitleAddress(): ReactNode {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <output data-testid="row-title-address">{pathname}</output>
+      <button onClick={() => navigate(-1)} type="button">
+        Previous address
+      </button>
+    </>
+  );
+}
+
+function expectRetiredRowTitle(root: HTMLElement): void {
+  expect(root.isConnected).toBe(false);
+  expect(root).toBeEmptyDOMElement();
+  expect(root).not.toHaveClass("dispatch-markdown");
+  expect(root).not.toHaveAttribute("data-author-text");
+  expect(root).not.toHaveAttribute("data-markdown-pending");
+  expect(root).not.toHaveAttribute("data-markdown-fallback");
+  expect(root).not.toHaveAttribute("elementtiming");
+  expect(root).toHaveAttribute("data-title-owner", "foundation");
+  expect(root).toHaveAttribute("role", "heading");
+  expect(root).toHaveAttribute("aria-level", "3");
+}
+
+test("a StrictMode row title replaces a root during reference reads, keeps current copy and links, and retires old listeners through rich/plain/link transitions", async () => {
+  const user = userEvent.setup();
+  const oldRead = Promise.withResolvers<IssueReferenceSummary>();
+  const currentRead = Promise.withResolvers<IssueReferenceSummary>();
+  const retiredRead = Promise.withResolvers<IssueReferenceSummary>();
+  const summary = (key: string, title: string): IssueReferenceSummary => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title,
+  });
+  const getSummary = spyOn(api, "getIssueSummary").mockImplementation((key) => {
+    if (key === "CORE-2") return oldRead.promise;
+    if (key === "CORE-3") return currentRead.promise;
+    if (key === "CORE-4") return retiredRead.promise;
+    throw new Error(`Unexpected title reference ${key}`);
+  });
+  const draw = (markdown: string, generation: number, mode: "rich" | "plain" | "link" = "rich") => (
+    <StrictMode>
+      <AttachedRowTitle generation={generation} markdown={markdown} mode={mode} />
+      <RowTitleAddress />
+    </StrictMode>
+  );
+  const drawn = renderRowText(draw("Before dispatch://CORE-2", 0));
+  try {
+    const page = within(drawn.view.container);
+    const original = page.getByRole("heading", { level: 3 });
+    const retiredLink = await within(original).findByRole("link", { name: /CORE-2/ });
+    await waitFor(() => expect(getSummary).toHaveBeenCalledWith("CORE-2"));
+
+    drawn.rerender(draw("Latest dispatch://CORE-3", 0));
+    expect(page.getByRole("heading", { level: 3 })).toBe(original);
+    await waitFor(() => expect(getSummary).toHaveBeenCalledWith("CORE-3"));
+    drawn.rerender(draw("Latest dispatch://CORE-3", 1));
+    const current = page.getByRole("heading", { level: 3 });
+    expect(current).not.toBe(original);
+    expectRetiredRowTitle(original);
+    await act(async () => {
+      oldRead.resolve(summary("CORE-2", "Retired record"));
+      currentRead.resolve(summary("CORE-3", "Current record"));
+    });
+    const currentLink = await within(current).findByRole("link", { name: /Current record/ });
+    expect(currentLink).toHaveAttribute("href", "/issues/CORE-3");
+    expect(current).not.toHaveTextContent("Retired record");
+    expect(current).toHaveAttribute("data-author-text", "");
+    expect(current).toHaveAttribute("elementtiming", "issue-page-row");
+    expectRetiredRowTitle(original);
+
+    const selection = document.getSelection();
+    if (selection === null) throw new Error("The title has no document selection");
+    const range = document.createRange();
+    range.selectNodeContents(current);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const clipboardData = new DataTransfer();
+    const copy = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData });
+    act(() => current.dispatchEvent(copy));
+    expect(copy.defaultPrevented).toBe(true);
+    expect(clipboardData.getData("text/plain")).toBe("Latest dispatch://CORE-3");
+    const copied = document.createElement("div");
+    copied.innerHTML = clipboardData.getData("text/html");
+    expect(copied.querySelector("a")).toHaveAttribute(
+      "href",
+      new URL("/issues/CORE-3", document.baseURI).href
+    );
+    selection.removeAllRanges();
+
+    await user.click(currentLink);
+    expect(page.getByTestId("row-title-address").textContent).toBe("/issues/CORE-3");
+    await user.click(page.getByRole("button", { name: "Previous address" }));
+    expect(page.getByTestId("row-title-address").textContent).toBe("/");
+    original.append(retiredLink);
+    const retiredClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    act(() => retiredLink.dispatchEvent(retiredClick));
+    expect(retiredClick.defaultPrevented).toBe(false);
+    expect(page.getByTestId("row-title-address").textContent).toBe("/");
+    original.replaceChildren();
+
+    drawn.rerender(draw("Unfinished dispatch://CORE-4", 1));
+    expect(page.getByRole("heading", { level: 3 })).toBe(current);
+    await waitFor(() => expect(getSummary).toHaveBeenCalledWith("CORE-4"));
+    drawn.rerender(draw("Unfinished dispatch://CORE-4", 1, "plain"));
+    expect(page.getByRole("heading", { name: "Plain title", level: 3 })).toBeDefined();
+    expectRetiredRowTitle(current);
+    await act(async () => retiredRead.resolve(summary("CORE-4", "Late retired record")));
+    drawn.rerender(draw("Unfinished dispatch://CORE-4", 1, "link"));
+    const linked = page.getByRole("heading", { name: "Linked title", level: 3 });
+    expect(within(linked).getByRole("link", { name: "Linked title" })).toHaveAttribute(
+      "href",
+      "/issues/CORE-9"
+    );
+    expect(page.queryByText(/Late retired record|Retired record/)).toBeNull();
+    expectRetiredRowTitle(current);
+    expectRetiredRowTitle(original);
+  } finally {
+    drawn.unmount();
+    document.getSelection()?.removeAllRanges();
+    oldRead.resolve(summary("CORE-2", "Retired record"));
+    currentRead.resolve(summary("CORE-3", "Current record"));
+    retiredRead.resolve(summary("CORE-4", "Late retired record"));
+    getSummary.mockRestore();
   }
 });

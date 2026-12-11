@@ -9,6 +9,7 @@ import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -252,6 +253,8 @@ function paintAcrossTasks(
 /** What a surface tells `useRenderedMarkdown` beyond its element, source and paint.
  *  A detached builder opts into preserving nodes. Without either callback, painting takes one task. */
 export type RenderedMarkdownOptions = {
+  /** External roots can be null before attach or after detach; owned roots still throw. */
+  allowNullRoot?: boolean;
   /** The shape each Dispatch picture's `DispatchPicture` takes: `block` (the default) at the
    *  column's width, `inline` as a thumbnail beside its caption. */
   pictures?: "block" | "inline";
@@ -618,6 +621,7 @@ export function useRenderedMarkdown(
   tree: DisplayTree | undefined,
   paint: PaintMarkdown,
   {
+    allowNullRoot = false,
     pictures = "block",
     decorate,
     onRendered,
@@ -669,21 +673,35 @@ export function useRenderedMarkdown(
    *  one takes its place. */
   const cellLines = useRef<CellLineWatch | undefined>(undefined);
 
-  useLayoutEffect(
-    () => () => {
-      replacingPaint.current?.();
-      const active = preservingPaint.current;
-      preservingPaint.current = undefined;
-      active?.cancel();
-      drawing.current?.();
-      cellLines.current?.stop();
-      cellLines.current = undefined;
-    },
-    []
-  );
+  const liveRoot = useRef<HTMLElement | null>(null);
+  const rootVersion = useRef(0);
+  const retireRoot = useCallback(() => {
+    rootVersion.current += 1;
+    replacingPaint.current?.();
+    replacingPaint.current = undefined;
+    const active = preservingPaint.current;
+    preservingPaint.current = undefined;
+    active?.cancel();
+    drawing.current?.();
+    drawing.current = undefined;
+    cellLines.current?.stop();
+    cellLines.current = undefined;
+    painted.current = undefined;
+    paintedTree.current = undefined;
+    blockPaint.current = undefined;
+    wasPending.current = false;
+    if (allowNullRoot) liveRoot.current?.replaceChildren();
+    liveRoot.current = null;
+  }, [allowNullRoot]);
+
+  useLayoutEffect(() => retireRoot, [retireRoot]);
 
   // A ref can point to a different element even when none of the paint dependencies changed.
   useLayoutEffect(() => {
+    if (liveRoot.current !== root.current) {
+      retireRoot();
+      liveRoot.current = root.current;
+    }
     const runner = preservingPaint.current;
     if (runner !== undefined && (runner.element !== root.current || buildInSlices === undefined)) {
       preservingPaint.current = undefined;
@@ -698,8 +716,21 @@ export function useRenderedMarkdown(
   useLayoutEffect(() => {
     const mounted = root.current;
     if (mounted === null) {
-      throw new Error("The Markdown element is unavailable.");
+      if (!allowNullRoot) {
+        throw new Error("The Markdown element is unavailable.");
+      }
+      painted.current = undefined;
+      paintedTree.current = undefined;
+      blockPaint.current = undefined;
+      wasPending.current = false;
+      setReferenceAnchors(NO_ANCHORS);
+      setPictureAnchors(NO_PICTURES);
+      setAskHosts(NO_ASK_HOSTS);
+      setIsFallback(false);
+      setIsPending(false);
+      return;
     }
+    const version = rootVersion.current;
     const element = mounted;
     const retained =
       buildInSlices === undefined
@@ -729,6 +760,7 @@ export function useRenderedMarkdown(
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
+      if (version !== rootVersion.current || root.current !== element) return;
       drawing.current?.();
       drawing.current = undefined;
       const replacesPending = wasPending.current;
@@ -753,6 +785,7 @@ export function useRenderedMarkdown(
         return pending;
       };
       const notifyRendered = (): void => {
+        if (version !== rootVersion.current || root.current !== element) return;
         if (replacesPending) {
           for (const listener of [...latePaintListeners]) {
             if (runner !== undefined && preservingPaint.current !== runner) return;
@@ -774,6 +807,7 @@ export function useRenderedMarkdown(
       setIsFallback(false);
       const askDocument = Card === undefined ? undefined : parsed;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
+        if (version !== rootVersion.current || root.current !== element) return;
         settlePending();
         setAskHosts(
           prepared?.asks ??
@@ -822,6 +856,7 @@ export function useRenderedMarkdown(
         setIsPending(true);
         let running = true;
         const stop = paintAcrossTasks(replaceInSlices(element, parsed, engine), layoutBatch, () => {
+          if (version !== rootVersion.current || root.current !== element) return;
           running = false;
           replacingPaint.current = undefined;
           painted.current = markdown;
@@ -910,6 +945,7 @@ export function useRenderedMarkdown(
       rawHtml,
       (answer) => {
         if (
+          version !== rootVersion.current ||
           root.current !== element ||
           (runner !== undefined && preservingPaint.current !== runner) ||
           render < readyRender.current
@@ -942,6 +978,7 @@ export function useRenderedMarkdown(
     );
     return cancelRender;
   }, [
+    allowNullRoot,
     Card,
     buildInSlices,
     decorate,

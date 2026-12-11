@@ -48,7 +48,6 @@ import type {
   MyReplyThreadRow,
   OpenAskOwner,
 } from "../../api/types";
-import { agentLiveStatusValue, personValue } from "../../components/form-adapters";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -62,8 +61,8 @@ import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import { useAgentText } from "../refs/AgentName";
-import { agentsQuery, useAgentRegistry } from "../refs/agent-registry";
+import { useAgentPerson } from "../refs/AgentName";
+import { agentsQuery } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -139,17 +138,7 @@ function ThreadTurnView({
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
-  const text = useAgentText();
-  const live = turn.author.kind === "session";
-  const registry = useAgentRegistry(live);
-  const state = registry.state(turn.author.id);
-  const author = {
-    ...personValue(
-      { kind: turn.author.kind, name: text.author(turn.author) },
-      live ? agentLiveStatusValue(state === "not-running" ? "not_running" : state) : undefined
-    ),
-    href: live ? buildAgentLivePath({ left: turn.author.id, right: null }) : undefined,
-  };
+  const author = useAgentPerson(turn.author);
   useRelativeTimeTick();
   const at = new Date(turn.created_at);
   return (

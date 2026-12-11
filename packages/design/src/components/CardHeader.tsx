@@ -1,3 +1,4 @@
+import type { MouseEventHandler, RefCallback } from "react";
 import { Button, type ButtonVariant } from "./Button";
 import { Kind } from "./forms/Kind";
 import { IssueLink, Link } from "./forms/Link";
@@ -24,6 +25,12 @@ export const CARD_HEADER_PLACES = [
 
 export type CardHeaderPlace = (typeof CARD_HEADER_PLACES)[number];
 
+/** Bounded unlinked rich title: plain words plus a callback ref to the foundation's owned div. */
+export interface CardHeaderRichTitle {
+  readonly words: string;
+  readonly rootRef: RefCallback<HTMLDivElement>;
+}
+
 /** The issue as one link (status, key and title), or an item's own kind and words. */
 export type CardHeaderIssue =
   | {
@@ -38,12 +45,26 @@ export type CardHeaderIssue =
       readonly itemKind?: KindValue;
       readonly title: string;
       readonly href?: string;
+      readonly headingLevel?: 3;
+      readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
+      readonly onNavigate?: MouseEventHandler<HTMLAnchorElement>;
+    }
+  | {
+      readonly kind: "item";
+      readonly itemKind?: KindValue;
+      readonly title: CardHeaderRichTitle;
+      readonly href?: never;
+      readonly headingLevel?: 3;
+      readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
     };
 
 /** Who made the item, and "to" whom it is asked of. */
 export interface CardHeaderWho {
   readonly author: PersonValue;
   readonly to?: readonly PersonValue[];
+  readonly afterAuthor?: string;
+  /** False for a text-only byline, such as the attribution under a deleted comment. */
+  readonly avatar?: boolean;
 }
 
 export type CardHeaderStatusTone = "muted" | "attention" | "progress" | "success" | "danger";
@@ -54,6 +75,7 @@ export interface CardHeaderButtonAction {
   readonly kind: "button";
   readonly id: string;
   readonly label: string;
+  readonly accessibleLabel?: string;
   readonly variant?: ButtonVariant;
   readonly iconOnly?: boolean;
   readonly glyph?: string;
@@ -91,9 +113,14 @@ export interface CardHeaderStatusMessage {
   readonly word: string;
   readonly tone?: CardHeaderStatusTone;
   readonly detail?: string;
+  readonly attribution?: {
+    readonly person: PersonValue;
+    readonly time?: TimeValue;
+  };
   readonly action?: CardHeaderButtonAction;
   readonly testId?: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
+  readonly role?: "status" | "alert";
 }
 
 /** The status place's three subplaces: the record state, the wording or rewrite state, and the
@@ -157,6 +184,7 @@ function ButtonAct({ action }: { action: CardHeaderButtonAction }) {
     "aria-pressed": action.pressed,
     "aria-description": tooltips ? undefined : action.tooltip,
     onPress: action.onPress,
+    "aria-label": action.accessibleLabel,
   };
   const button =
     action.iconOnly && action.glyph !== undefined ? (
@@ -211,9 +239,21 @@ export function HeaderStatusMessage({ message }: { readonly message: CardHeaderS
       <span
         {...message.dataAttributes}
         data-testid={message.testId}
+        role={message.role}
         className={`type-meta ${TONE_CLASS[message.tone ?? "muted"]}`}
       >
-        {message.word}
+        {message.attribution === undefined ? (
+          message.word
+        ) : (
+          <>
+            <Person
+              value={message.attribution.person}
+              prefix={`${message.word} `}
+              suffix={message.attribution.time === undefined ? undefined : " · "}
+            />
+            {message.attribution.time !== undefined && <Time value={message.attribution.time} />}
+          </>
+        )}
       </span>
       {message.detail !== undefined && (
         <Popover>
@@ -240,13 +280,56 @@ function IssuePlace({ issue }: { issue: CardHeaderIssue }) {
         status={issue.status}
       />
     );
+  if (typeof issue.title === "object") {
+    return (
+      <div className="flex min-w-0 items-start gap-2">
+        {issue.itemKind !== undefined && <Kind value={issue.itemKind} />}
+        {issue.headingLevel === undefined ? (
+          <div
+            {...issue.dataAttributes}
+            className="design-card-header-rich-title min-w-0 flex-1 font-medium text-text break-words"
+            ref={issue.title.rootRef}
+          />
+        ) : (
+          // biome-ignore lint/a11y/useSemanticElements: Lists, quotes and other flow blocks in this title are not legal h3 children.
+          <div
+            {...issue.dataAttributes}
+            aria-level={issue.headingLevel}
+            className="design-card-header-rich-title min-w-0 flex-1 font-medium text-text break-words"
+            ref={issue.title.rootRef}
+            role="heading"
+          />
+        )}
+      </div>
+    );
+  }
+  if (issue.headingLevel === 3) {
+    return (
+      <div className="flex min-w-0 items-start gap-2">
+        {issue.itemKind !== undefined && <Kind value={issue.itemKind} />}
+        <h3 className="min-w-0 flex-1 font-medium text-text">
+          {issue.href !== undefined ? (
+            <Link {...issue.dataAttributes} href={issue.href} onClick={issue.onNavigate}>
+              {issue.title}
+            </Link>
+          ) : (
+            <span {...issue.dataAttributes}>{issue.title}</span>
+          )}
+        </h3>
+      </div>
+    );
+  }
   return (
     <span className="inline-flex min-w-0 items-center gap-2">
       {issue.itemKind !== undefined && <Kind value={issue.itemKind} />}
       {issue.href !== undefined ? (
-        <Link href={issue.href}>{issue.title}</Link>
+        <Link {...issue.dataAttributes} href={issue.href} onClick={issue.onNavigate}>
+          {issue.title}
+        </Link>
       ) : (
-        <span className="font-medium text-text">{issue.title}</span>
+        <span {...issue.dataAttributes} className="font-medium text-text">
+          {issue.title}
+        </span>
       )}
     </span>
   );
@@ -255,7 +338,7 @@ function IssuePlace({ issue }: { issue: CardHeaderIssue }) {
 function WhoPlace({ who }: { who: CardHeaderWho }) {
   return (
     <>
-      <Person value={who.author} />
+      <Person value={who.author} suffix={who.afterAuthor} avatar={who.avatar} />
       {who.to !== undefined && who.to.length > 0 && (
         <span className="flex flex-wrap items-center gap-1 ps-[var(--size-indent)]">
           <span className="type-meta text-text-muted">to</span>
@@ -306,7 +389,9 @@ export function CardHeader({
           data-place="urgency"
         >
           {urgency !== undefined && <Priority value={urgency} />}
-          {urgency?.urgency !== undefined && <Urgency value={urgency.urgency} />}
+          {urgency?.urgency !== undefined && (
+            <Urgency value={urgency.urgency} dataAttributes={urgency.urgencyDataAttributes} />
+          )}
         </div>
         <div className="design-card-header-kind" data-place="kind">
           {kind !== undefined && <Kind value={kind} />}

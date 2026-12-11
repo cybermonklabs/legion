@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
@@ -160,6 +160,9 @@ function* replaceBlockInSlices(
  *  surface drawing it says about it. One shape for the public body and for the painted one it
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
+  /** External DOM root owned by a foundation header; when supplied, portals stay in React
+   *  without a wrapper element and body-only unfurls stay off. */
+  attachRoot?: HTMLElement | null;
   elementTiming?: string | undefined;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
    *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
@@ -197,6 +200,26 @@ interface MarkdownBodyProps {
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
   variant?: "block" | "inline";
+}
+
+/** The text as its literal characters in a root a header owns, for a host that draws no markup:
+ *  what `MarkdownBody` returns as text where it owns no root. It takes the text out again as the
+ *  root changes or goes. */
+function AttachedLiteralBody({
+  attachRoot,
+  markdown,
+}: {
+  attachRoot: HTMLElement | null;
+  markdown: string;
+}): null {
+  useLayoutEffect(() => {
+    if (attachRoot === null) return;
+    attachRoot.replaceChildren(document.createTextNode(markdown));
+    return () => {
+      attachRoot.replaceChildren();
+    };
+  }, [attachRoot, markdown]);
+  return null;
 }
 
 /**
@@ -261,12 +284,20 @@ interface MarkdownBodyProps {
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
+  if (props.attachRoot !== undefined) {
+    return hostDrawsMarkup(host) ? (
+      <PaintedBody {...props} />
+    ) : (
+      <AttachedLiteralBody attachRoot={props.attachRoot} markdown={props.markdown} />
+    );
+  }
   return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
+  attachRoot,
   elementTiming,
   markdown,
   onRendered,
@@ -278,9 +309,11 @@ function PaintedBody({
   variant = "block",
 }: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
+  const attached = attachRoot !== undefined;
   // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
+  const externalRoot = useMemo(() => ({ current: attachRoot ?? null }), [attachRoot]);
   const inline = variant === "inline";
   // Preserving paints build off-page, without the live root's timing attribute. Mark the built
   // text block before reconciliation attaches it, on both the small and sliced build paths.
@@ -295,11 +328,12 @@ function PaintedBody({
       : { paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source);
   const { isFallback, isPending, portals } = useRenderedMarkdown(
-    inline ? inlineRoot : blockRoot,
+    attached ? externalRoot : inline ? inlineRoot : blockRoot,
     markdown,
     tree,
     inline ? paintInlineMarkdown : paintBlock,
     {
+      allowNullRoot: attached,
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: variant,
       onRendered,
@@ -309,9 +343,31 @@ function PaintedBody({
       softBreaks,
     }
   );
+  useLayoutEffect(() => {
+    if (!attached || attachRoot === null) return;
+    const hadClass = attachRoot.classList.contains("dispatch-markdown");
+    if (!hadClass) attachRoot.classList.add("dispatch-markdown");
+    if (elementTiming !== undefined) attachRoot.setAttribute("elementtiming", elementTiming);
+    return () => {
+      if (!hadClass) attachRoot.classList.remove("dispatch-markdown");
+      if (elementTiming !== undefined) attachRoot.removeAttribute("elementtiming");
+      attachRoot.removeAttribute("data-markdown-fallback");
+      attachRoot.removeAttribute("data-markdown-pending");
+    };
+  }, [attached, attachRoot, elementTiming]);
+  useLayoutEffect(() => {
+    if (!attached || attachRoot === null) return;
+    if (isFallback) attachRoot.setAttribute("data-markdown-fallback", "true");
+    else attachRoot.removeAttribute("data-markdown-fallback");
+    if (isPending) attachRoot.setAttribute("data-markdown-pending", "true");
+    else attachRoot.removeAttribute("data-markdown-pending");
+  }, [attached, attachRoot, isFallback, isPending]);
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
+  if (attached) {
+    return links;
+  }
 
   if (inline) {
     return (

@@ -657,6 +657,11 @@
       "bun": "./src/testing/input-method-keys.ts",
       "default": "./src/testing/input-method-keys.ts"
     },
+    "./testing/focus-options": {
+      "types": "./src/testing/focus-options.ts",
+      "bun": "./src/testing/focus-options.ts",
+      "default": "./src/testing/focus-options.ts"
+    },
     "./config": {
       "types": "./src/config.ts",
       "bun": "./src/config.ts",

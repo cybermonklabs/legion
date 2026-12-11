@@ -1,6 +1,22 @@
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
-import { createContext, type RefObject, useContext, useState } from "react";
-import { DIALOG_SCOPE, PANEL_ATTRIBUTE, useKeymapScope } from "../shell/keymap";
+import {
+  createContext,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { designConfig } from "../config";
+import {
+  DIALOG_SCOPE,
+  type KeyBinding,
+  PANEL_ATTRIBUTE,
+  useKeymap,
+  useKeymapScope,
+} from "../shell/keymap";
+import { isInnermostDialog, registerOpenDialog } from "../shell/useDialog";
 import {
   type OverlayFinalFocus,
   OverlayModalProvider,
@@ -10,14 +26,16 @@ import { buttonClassName, DIALOG_BACKDROP_CLASS, DIALOG_FRAME_CLASS } from "./re
 
 const DialogContext = createContext<{
   modal: boolean;
+  open: boolean;
+  maskPageKeys: boolean;
   finalFocus: OverlayFinalFocus;
-}>({ modal: true, finalFocus: () => true });
+}>({ modal: true, open: false, maskPageKeys: true, finalFocus: () => true });
 
 export type DialogProps<Payload = unknown> = Omit<BaseDialog.Root.Props<Payload>, "modal"> & {
   modal?: boolean;
   /** Interactive drawers own their keymap scope instead of masking it with another dialog scope. */
   maskPageKeys?: boolean;
-  restoreFocusTo?: () => HTMLElement | null | undefined;
+  restoreFocusTo?: () => HTMLElement | false | null | undefined;
 };
 
 /** The shell masks page bindings; Base UI alone owns Escape and the focus trap. */
@@ -35,7 +53,7 @@ export function Dialog<Payload = unknown>({
   const finalFocus = useOverlayFinalFocus(open, restoreFocusTo);
   useKeymapScope(open && maskPageKeys ? DIALOG_SCOPE : null);
   return (
-    <DialogContext.Provider value={{ modal, finalFocus }}>
+    <DialogContext.Provider value={{ modal, open, maskPageKeys, finalFocus }}>
       <BaseDialog.Root
         {...props}
         open={open}
@@ -84,6 +102,11 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   placement?: DialogPlacement;
   /** False for an interactive drawer whose own page bindings must work inside the popup. */
   panelMarker?: boolean;
+  backdrop?: {
+    readonly tone?: "default" | "light";
+    readonly className?: string;
+    readonly testId?: string;
+  };
 };
 
 /** An irreversible action starts at Cancel; explicit initial-focus targets remain supported. */
@@ -95,25 +118,88 @@ export function DialogPopup({
   initialFocus,
   placement = "center",
   panelMarker = true,
+  backdrop,
+  ref: forwardedRef,
   ...props
 }: DialogPopupProps) {
-  const { modal, finalFocus } = useContext(DialogContext);
+  const { modal, open, maskPageKeys, finalFocus } = useContext(DialogContext);
+  const popup = useRef<HTMLDivElement | null>(null);
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const attach = useCallback(
+    (node: HTMLDivElement | null) => {
+      popup.current = node;
+      setElement(node);
+      if (typeof forwardedRef === "function") {
+        const cleanup = forwardedRef(node);
+        if (typeof cleanup === "function") {
+          return () => {
+            popup.current = null;
+            setElement(null);
+            cleanup();
+          };
+        }
+      } else if (forwardedRef !== undefined && forwardedRef !== null) {
+        forwardedRef.current = node;
+      }
+    },
+    [forwardedRef]
+  );
+  // Base UI alone places the initial focus (`initialFocus`); the shell only records the open
+  // dialog, so `dialogOpen()` and a panel's Escape see it as they see every other dialog.
+  useLayoutEffect(() => {
+    if (!open || element === null) return;
+    return registerOpenDialog(element);
+  }, [element, open]);
+  useKeymap(
+    DIALOG_SCOPE,
+    open && maskPageKeys
+      ? (designConfig().selectionKeys?.() ?? []).map(
+          (binding): KeyBinding => ({
+            ...binding,
+            fallback: true,
+            when: () => {
+              const selection = window.getSelection();
+              return (
+                isInnermostDialog(popup.current) &&
+                selection !== null &&
+                selection.rangeCount > 0 &&
+                popup.current?.contains(selection.getRangeAt(0).commonAncestorContainer) === true &&
+                binding.when?.() !== false
+              );
+            },
+          })
+        )
+      : []
+  );
   return (
     <BaseDialog.Portal>
-      {modal && <BaseDialog.Backdrop className={DIALOG_BACKDROP_CLASS} />}
-      <BaseDialog.Popup
-        aria-modal={modal ? "true" : undefined}
-        {...props}
-        {...(panelMarker ? { [PANEL_ATTRIBUTE]: "" } : {})}
-        initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
-        finalFocus={finalFocus}
-        className={[DIALOG_FRAME_CLASS, DIALOG_PLACEMENT_CLASS[placement], className]
-          .filter(Boolean)
-          .join(" ")}
-      >
-        <OverlayModalProvider>{children}</OverlayModalProvider>
-      </BaseDialog.Popup>
-    </BaseDialog.Portal>
+        {modal && (
+          <BaseDialog.Backdrop
+            className={[
+              backdrop?.tone === "light"
+                ? "fixed inset-0 z-modal bg-backdrop/25"
+                : DIALOG_BACKDROP_CLASS,
+              backdrop?.className,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            data-testid={backdrop?.testId}
+          />
+        )}
+        <BaseDialog.Popup
+          aria-modal={modal ? "true" : undefined}
+          {...props}
+          {...(panelMarker ? { [PANEL_ATTRIBUTE]: "" } : {})}
+          ref={attach}
+          initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
+          finalFocus={finalFocus}
+          className={[DIALOG_FRAME_CLASS, DIALOG_PLACEMENT_CLASS[placement], className]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          <OverlayModalProvider modal={open}>{children}</OverlayModalProvider>
+        </BaseDialog.Popup>
+      </BaseDialog.Portal>
   );
 }
 

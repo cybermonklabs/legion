@@ -74,7 +74,6 @@ import { emptyDetailsReads } from "./details-reads-fixture";
 import {
   DETAILS_OPENER_ATTRIBUTE,
   DETAILS_ROW_ATTRIBUTE,
-  DETAILS_ROW_REQUEST_EVENT,
   type DetailsRow,
   detailsOpener,
 } from "./details-rows";
@@ -90,6 +89,7 @@ import {
 } from "./issue-fixtures";
 import {
   DETAILS_ATTRIBUTE,
+  DETAILS_ROW_REQUEST_EVENT,
   FilledMarginSlot,
   type MarginDrawer,
   MarginSlotProvider,

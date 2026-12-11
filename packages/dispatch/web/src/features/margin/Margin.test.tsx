@@ -604,7 +604,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     ).not.toBeInTheDocument();
     const shipOption = await within(needsYou).findByRole("radio", { name: "Ship" });
     await user.click(shipOption);
-    expect((shipOption as HTMLInputElement).checked).toBe(true);
+    expect(shipOption).toBeChecked();
     await user.click(within(needsYou).getByRole("button", { name: "Answer" }));
     await waitFor(() =>
       expect(answerAsk).toHaveBeenCalledWith(
@@ -681,9 +681,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
         "To send these findings to the author, choose Answer."
       )
     );
-    expect(
-      (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-    ).toBe(true);
+    expect(within(card).getByRole("radio", { name: "Request changes" })).toBeChecked();
     expect((within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
       specFormRefusalBody.changes_reason
     );
@@ -3099,3 +3097,204 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
     }
   }
 );
+
+test("one draft and editor survive desktop, compact collapsed, expanded, and desktop again without changing ordinary tab stops", async () => {
+  const user = userEvent.setup();
+  const client = marginClient([]);
+  const restoreCompose = await holdRefusedCompose(client);
+  const originalMatchMedia = window.matchMedia;
+  const originalInnerWidth = window.innerWidth;
+  const innerWidthDescriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const listeners = new Set<EventListener>();
+  let compact = false;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    get: () => (compact ? COMPACT_WIDTH : DESKTOP_WIDTH),
+  });
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && typeof listener === "function") listeners.add(listener);
+      },
+      addListener: () => {},
+      dispatchEvent: () => true,
+      get matches() {
+        return query === COMPACT_VIEWPORT_QUERY && compact;
+      },
+      media: query,
+      onchange: null,
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+        if (type === "change" && typeof listener === "function") listeners.delete(listener);
+      },
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const resize = (nextCompact: boolean) =>
+    act(() => {
+      compact = nextCompact;
+      for (const listener of [...listeners]) listener(new Event("change"));
+    });
+  const view = render(
+    marginPage(
+      client,
+      <>
+        <RegisterDocument />
+        <button type="button">Reader outside the margin</button>
+      </>
+    )
+  );
+  try {
+    const sheet = screen.getByTestId("margin-sheet");
+    const field = await within(sheet).findByLabelText<HTMLTextAreaElement>("Comment");
+    expect(field.value).toBe("Kept words");
+    const composer = field.closest("form");
+    if (composer === null) throw new Error("The draft has no composer");
+    expect(noteIn(composer)).toBe("refused");
+    const stops = [
+      ...sheet.querySelectorAll<HTMLElement>("button, a[href], textarea, input, select, [tabindex]"),
+    ].map((element) => [element, element.getAttribute("tabindex")] as const);
+    const outside = screen.getByRole("button", { name: "Reader outside the margin" });
+    act(() => field.focus());
+    await user.click(outside);
+    expect(outside).toHaveFocus();
+    for (const [element, tabIndex] of stops) {
+      expect(element).toBeInTheDocument();
+      expect(element.getAttribute("tabindex")).toBe(tabIndex);
+    }
+
+    resize(true);
+    await waitFor(() =>
+      expect(screen.queryByTestId("desktop-margin-shell")).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId("margin-sheet")).toBe(sheet);
+    expect(sheet).toHaveAttribute("data-expanded", "false");
+    expect(within(sheet).getByLabelText("Comment")).toBe(field);
+    expect(field.value).toBe("Kept words");
+    const open = screen.getByRole("button", { name: /^Open review panel/ });
+    act(() => {
+      outside.focus();
+      open.click();
+    });
+    const dialog = await screen.findByRole("dialog", { name: "Review panel" });
+    expect(within(dialog).getByTestId("margin-sheet")).toBe(sheet);
+    expect(within(dialog).getByLabelText("Comment")).toBe(field);
+    expect(field.value).toBe("Kept words");
+    expect(noteIn(composer)).toBe("refused");
+    expect(document.documentElement).toHaveAttribute("data-margin-sheet-expanded");
+    const steps =
+      dialog.querySelectorAll("button, a[href], textarea, input, select, [tabindex]").length + 1;
+    const focused = new Set<Element>();
+    act(() => dialog.focus());
+    for (let step = 0; step < steps; step += 1) {
+      await user.keyboard("{Tab}");
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      if (document.activeElement !== null) focused.add(document.activeElement);
+    }
+    for (let step = 0; step < steps; step += 1) {
+      await user.keyboard("{Shift>}{Tab}{/Shift}");
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      if (document.activeElement !== null) focused.add(document.activeElement);
+    }
+    expect(focused.size).toBeGreaterThan(1);
+    act(() => within(dialog).getByRole("button", { name: /^Close review panel/ }).focus());
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull()
+    );
+    await waitFor(() => expect(outside).toHaveFocus());
+    expect(document.documentElement).not.toHaveAttribute("data-margin-sheet-expanded");
+
+    resize(false);
+    await screen.findByTestId("desktop-margin-shell");
+    expect(screen.getByTestId("margin-sheet")).toBe(sheet);
+    expect(within(sheet).getByLabelText("Comment")).toBe(field);
+    expect(field.value).toBe("Kept words");
+    expect(noteIn(composer)).toBe("refused");
+    act(() => field.focus());
+    await user.click(outside);
+    expect(outside).toHaveFocus();
+    for (const [element, tabIndex] of stops) {
+      expect(element).toBeInTheDocument();
+      expect(element.getAttribute("tabindex")).toBe(tabIndex);
+    }
+  } finally {
+    view.unmount();
+    window.matchMedia = originalMatchMedia;
+    if (innerWidthDescriptor === undefined) {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
+    } else {
+      Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
+    }
+    restoreCompose();
+    client.clear();
+  }
+});
+
+test("an expanded phone thread refuses Back and Escape while its reply is out, then Escape closes each modal and returns its focus", async () => {
+  const user = userEvent.setup();
+  const client = marginClient([comment]);
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const answer = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockImplementation(() => answer.promise);
+  const viewport = stubViewport(PHONE_WIDTH);
+  const view = render(
+    marginPage(
+      client,
+      <>
+        <RegisterDocument />
+        <button type="button">Reader outside the phone margin</button>
+      </>
+    )
+  );
+  try {
+    const outside = screen.getByRole("button", { name: "Reader outside the phone margin" });
+    const openReview = screen.getByRole("button", { name: /^Open review panel/ });
+    act(() => {
+      outside.focus();
+      openReview.click();
+    });
+    const review = await screen.findByRole("dialog", { name: "Review panel" });
+    const reviewToggle = within(review).getByRole("button", { name: /^Close review panel/ });
+    const card = await within(review).findByTestId(`margin-comment-${comment.id}`);
+    const openThread = within(card).getByRole("button", { expanded: false });
+    act(() => {
+      reviewToggle.focus();
+      openThread.click();
+    });
+    const thread = await screen.findByRole("dialog", { name: "Thread" });
+    const field = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.click(field);
+    await user.paste("Keep the reply while it is out");
+    await user.click(within(thread).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    const back = within(thread).getByRole("button", { name: "Back" });
+    await waitFor(() => expect(back).toBeDisabled());
+    await user.click(back);
+    expect(screen.getByRole("dialog", { name: "Thread" })).toBe(thread);
+    act(() => thread.focus());
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Thread" })).toBe(thread);
+    expect(review).toBeInTheDocument();
+    expect(document.documentElement).toHaveAttribute("data-margin-sheet-expanded");
+    expect(within(thread).getByRole("textbox", { name: "Reply" })).toBe(field);
+    expect(field.value).toBe("Keep the reply while it is out");
+
+    await act(async () => answer.reject(REFUSAL));
+    await waitFor(() => expect(back).not.toBeDisabled());
+    expect(noteIn(thread)).toBe("refused");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Review panel" })).toBe(review);
+    await waitFor(() => expect(reviewToggle).toHaveFocus());
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull()
+    );
+    await waitFor(() => expect(outside).toHaveFocus());
+  } finally {
+    answer.resolve(comment);
+    view.unmount();
+    viewport();
+    createComment.mockRestore();
+    client.clear();
+  }
+});

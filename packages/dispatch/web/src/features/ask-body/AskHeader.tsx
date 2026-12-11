@@ -4,22 +4,20 @@ import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking, surfaceBg } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useContext, useState } from "react";
 import type { Ask, AskRead, AskResolution, AskUrgency } from "../../api/types";
-import { agentLiveStatusValue, personValue, priorityValue } from "../../components/form-adapters";
+import { priorityValue } from "../../components/form-adapters";
 import { pageFailedText, pagePaperBg, pageStateText } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
-import { useAgentText } from "../refs/AgentName";
+import { useAgentPerson } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
-import { useAgentRegistry } from "../refs/agent-registry";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { relativeTimeLabel } from "../refs/relative-time";
 import {
   buildDispatchReference,
   type DocumentOwner,
   itemRoute,
-  referenceHref,
 } from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
@@ -119,18 +117,22 @@ export function AskHeader(props: AskHeaderProps): ReactNode {
 }
 
 function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
-  const agentText = useAgentText();
-  const { author } = props.ask;
-  const live = props.agentNames !== "cache" && author.kind === "session";
-  const registry = useAgentRegistry(live);
-  const state = registry.state(author.id);
+  const live = props.agentNames !== "cache";
+  const person = useAgentPerson(props.ask.author, { live, link: live });
   const asker: PersonValue = {
-    ...personValue(
-      { kind: author.kind, name: agentText.author(author) },
-      live ? agentLiveStatusValue(state === "not-running" ? "not_running" : state) : undefined
-    ),
-    href: live ? referenceHref({ kind: "agent-session", session: author.id }) : undefined,
-    dataAttributes: { "data-ask-asker-name": "", ...props.marks?.authorText },
+    ...person,
+    dataAttributes: {
+      ...person.dataAttributes,
+      "data-ask-asker-name": "",
+      ...props.marks?.authorText,
+    },
+    attribution:
+      person.attribution === undefined
+        ? undefined
+        : {
+            ...person.attribution,
+            dataAttributes: { ...person.attribution.dataAttributes, ...props.marks?.authorText },
+          },
   };
   return <DrawnAskHeader {...props} asker={asker} />;
 }
@@ -224,10 +226,7 @@ function DrawnAskHeader({
   const urgent = urgency === "blocking" || urgency === "high";
   const showUrgency = !block?.malformed && (block !== undefined || (kindWords && urgent));
   const header = (
-    <div
-      data-dispatch-ask-pill={place === "block" && showUrgency ? urgency : undefined}
-      data-quote-skip=""
-    >
+    <div data-quote-skip="">
       <CardHeader
         issue={
           place === "block"
@@ -236,7 +235,17 @@ function DrawnAskHeader({
               ? { kind: "item", title: ASK_APPROVAL_WORDS.requested }
               : undefined
         }
-        urgency={showUrgency ? priorityValue(null, undefined, urgency) : undefined}
+        urgency={
+          showUrgency
+            ? {
+                ...priorityValue(null, undefined, urgency),
+                urgencyDataAttributes:
+                  place === "block" && urgency !== undefined
+                    ? { "data-dispatch-ask-pill": urgency }
+                    : undefined,
+              }
+            : undefined
+        }
         kind={
           place === "card" && !inBlock ? { kind: "question", word: ASK_LINE_WORDS.kind } : undefined
         }
@@ -313,7 +322,9 @@ function DrawnAskHeader({
       data-ask-header=""
       data-ask-urgency={urgency}
       data-ask-state={state}
-      data-ask-asker={asker?.name}
+      data-ask-asker={
+        asker === undefined ? undefined : `${asker.name ?? ""}${asker.attribution?.text ?? ""}`
+      }
       data-ask-at={provenance ? ask.created_at : undefined}
       data-ask-copy={route === undefined ? undefined : buildDispatchReference(route)}
     >

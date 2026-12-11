@@ -22,6 +22,7 @@ export function Time({
     <Tooltip content={value.full}>
       <time
         {...props}
+        {...value.dataAttributes}
         dateTime={value.dateTime}
         className={["tabular-nums type-meta text-text-muted", FOCUS_RING_CLASS, className]
           .filter(Boolean)

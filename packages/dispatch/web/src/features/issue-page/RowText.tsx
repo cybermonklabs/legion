@@ -27,7 +27,7 @@ import { wordsOf } from "../refs/tree-fragment";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
-import { authorText } from "./page-structure";
+import { AUTHOR_TEXT_ATTRIBUTE, authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import {
   drawnRowReferences,
@@ -93,6 +93,7 @@ import { titleReading } from "./statement-rules";
  * a later pass makes included.
  */
 export function RowText({
+  attachRoot,
   focused = false,
   markdown,
   onRedrawn,
@@ -100,6 +101,8 @@ export function RowText({
   tabStops = false,
   tree,
 }: {
+  /** External DOM root owned by a foundation header; renders no wrapper element when set. */
+  attachRoot?: HTMLElement | null;
   /** Whether the row drawing the text holds the focus: out of the tab order, its scrollers keep
    *  their tab stop, named, so the keyboard can scroll them (decision 317, `useOutOfTabOrder`'s
    *  `keepScrollers`). */
@@ -126,8 +129,14 @@ export function RowText({
     return (engine.parse(markdown)?.toJSON() as DisplayTree | undefined) ?? titleReading(markdown);
   }, [engine, failed, markdown, tree]);
   const reading = tree ?? parsed;
-  return reading === undefined ? null : (
+  if (reading === undefined) {
+    return attachRoot === undefined ? null : (
+      <AttachedPendingText attachRoot={attachRoot} markdown={markdown} />
+    );
+  }
+  return (
     <DrawnText
+      attachRoot={attachRoot}
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
@@ -136,6 +145,25 @@ export function RowText({
       tree={reading}
     />
   );
+}
+
+function AttachedPendingText({
+  attachRoot,
+  markdown,
+}: {
+  attachRoot: HTMLElement | null;
+  markdown: string;
+}): null {
+  useLayoutEffect(() => {
+    if (attachRoot === null) return;
+    attachRoot.setAttribute("data-markdown-pending", "true");
+    attachRoot.replaceChildren(document.createTextNode(markdown));
+    return () => {
+      attachRoot.removeAttribute("data-markdown-pending");
+      attachRoot.replaceChildren();
+    };
+  }, [attachRoot, markdown]);
+  return null;
 }
 
 /** What a row draws the references of its words by (`useRowNames`): what it names them by, which
@@ -313,16 +341,22 @@ function dropDirectiveLines(root: HTMLElement): void {
  * reader is at replaces it, as the router's `Link` does, so Back leaves the page as it does from a
  * tie's chip to that address.
  */
-function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
+function useFollowInPlace(): (
+  event: MouseEvent<HTMLElement> | globalThis.MouseEvent,
+  container?: HTMLElement
+) => void {
   const navigate = useNavigate();
   const here = useLocation();
   const workspace = useContext(AgentWorkspaceNavigation);
   const current = `${here.pathname}${here.search}${here.hash}`;
   return useCallback(
-    (event: MouseEvent<HTMLElement>) => {
-      if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
+    (event: MouseEvent<HTMLElement> | globalThis.MouseEvent, container?: HTMLElement) => {
+      const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
+      const host =
+        container ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
+      if (event.defaultPrevented || !isPlainClick(nativeEvent) || host === null) return;
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget.contains(anchor)) return;
+      if (!(anchor instanceof HTMLAnchorElement) || !host.contains(anchor)) return;
       if (!opensInThisTab(anchor)) return;
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
@@ -506,6 +540,7 @@ export function useOutOfTabOrder(
  *  reference's link once its target answers, a picture once it loads - as they arrive. A
  *  reference to a corrected post carries its mark (`RowText`). */
 function DrawnText({
+  attachRoot,
   focused,
   markdown,
   onRedrawn,
@@ -513,6 +548,7 @@ function DrawnText({
   tabStops,
   tree,
 }: {
+  attachRoot: HTMLElement | null | undefined;
   focused: boolean;
   markdown: string;
   onRedrawn: (() => void) | undefined;
@@ -520,7 +556,10 @@ function DrawnText({
   tabStops: boolean;
   tree: DisplayTree;
 }): ReactNode {
-  const box = useRef<HTMLDivElement>(null);
+  const attached = attachRoot !== undefined;
+  const ownBox = useRef<HTMLDivElement>(null);
+  const externalBox = useMemo(() => ({ current: attachRoot ?? null }), [attachRoot]);
+  const box = attached ? externalBox : ownBox;
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
@@ -552,7 +591,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [box, issue, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
   // The references the row's pass drew go to the page's one copy handler, read from the words at
   // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.
@@ -560,14 +599,23 @@ function DrawnText({
     const element = box.current;
     if (element === null) return;
     return registerCopiedReferences(element, () => drawnRowReferences(element));
-  }, []);
+  }, [box]);
   useRedrawn(rowNames.drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
   const follow = useFollowInPlace();
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.
-    // biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, which this follows.
-    <div className="min-w-0 break-words" onClick={follow} ref={box} {...authorText}>
+  useLayoutEffect(() => {
+    if (!attached || attachRoot === null) return;
+    const hadAuthorText = attachRoot.hasAttribute(AUTHOR_TEXT_ATTRIBUTE);
+    if (!hadAuthorText) attachRoot.setAttribute(AUTHOR_TEXT_ATTRIBUTE, "");
+    const onClick = (event: globalThis.MouseEvent) => follow(event, attachRoot);
+    attachRoot.addEventListener("click", onClick);
+    return () => {
+      attachRoot.removeEventListener("click", onClick);
+      if (!hadAuthorText) attachRoot.removeAttribute(AUTHOR_TEXT_ATTRIBUTE);
+    };
+  }, [attachRoot, attached, follow]);
+  const body = (
+    <>
       {rowNames.reads}
       <TextAskCard.Provider value={undefined}>
         {/* The body's own link pass is held to the references of `referenceText`: none, so it
@@ -575,6 +623,7 @@ function DrawnText({
             A link whose words its author wrote keeps those words alone, with no status mark. */}
         <WordedLinksMarked.Provider value={false}>
           <MarkdownBody
+            attachRoot={attachRoot}
             elementTiming="issue-page-row"
             markdown={markdown}
             onRendered={link}
@@ -585,6 +634,14 @@ function DrawnText({
           />
         </WordedLinksMarked.Provider>
       </TextAskCard.Provider>
+    </>
+  );
+  if (attached) return body;
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, which this follows.
+    <div className="min-w-0 break-words" onClick={follow} ref={ownBox} {...authorText}>
+      {body}
     </div>
   );
 }

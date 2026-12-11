@@ -9,6 +9,7 @@ export {
   type CardHeaderMenuItem,
   type CardHeaderPlace,
   type CardHeaderProps,
+  type CardHeaderRichTitle,
   type CardHeaderStatus,
   type CardHeaderStatusMessage,
   type CardHeaderStatusTone,

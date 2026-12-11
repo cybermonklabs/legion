@@ -1,20 +1,18 @@
-import { Pill } from "@legion/design/components/Pill";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/components/Button";
+import { CardHeader } from "@legion/design/components/CardHeader";
+import type { TimeValue } from "@legion/design/components/forms/types";
 import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import {
-  calloutSuccessBorder,
-  dangerHoverText,
   inlineWarningText,
   quoteAccentBorder,
   quoteBodyText,
   selectedCardBg,
   selectedCardBorder,
-  successHoverText,
-  successText,
   textPrimaryOnSurface,
 } from "@legion/design/theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
   linkHoverText,
@@ -27,6 +25,7 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { usePageWords } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import {
   suggestionAddedBg,
@@ -36,23 +35,38 @@ import {
 } from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
+import type { CommentDeliveryAttempt } from "../conversation/conversation-model";
+import {
+  duplicateText,
+  endedByDeleteText,
+  failureGuidance,
+  isSafeRetry,
+  MODE_LABELS,
+  queuedParts,
+  resendable,
+  withGuidance,
+} from "../conversation/delivery";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
+import { useTabAgents } from "../conversation/tab-values";
+import { capabilitiesForTarget } from "../conversation/TargetedMessageCard";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, type AgentPart, AgentParts, useAgentPerson } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildProjectPath } from "../refs/page-routes";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { sessionOfAddress } from "../refs/party-mention";
+import { POST_MARK_WORDS, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { issueArtifactItemPath, itemRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
@@ -71,10 +85,16 @@ import {
 /** The name every comment edit's save sits beneath, followed by the comment's id. */
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
-/** The classes set a 44 px minimum below 1280 px, matching the floor where a pointer of the
- *  device is coarse. The minimum is 32 px in the desktop margin. */
-const suggestionActionButton =
-  "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
+function postTimeValue(at: string, dataAttributes: TimeValue["dataAttributes"]): TimeValue {
+  const date = new Date(at);
+  const valid = !Number.isNaN(date.getTime());
+  return {
+    relative: relativeTimeLabel(date, Date.now()) ?? at,
+    full: valid ? date.toLocaleString() : at,
+    dateTime: valid ? at : undefined,
+    dataAttributes,
+  };
+}
 
 /** The replacement a suggestion proposes: the anchored text struck through, the new text
  *  beneath. `clamp` keeps a collapsed card's preview to two lines of each.
@@ -102,12 +122,12 @@ function SuggestionDiff({
     // list's `margin-suggestion-diff` (`DISPATCH_READING_SURFACES`).
     <ReferenceHostIs host="diff">
       <del
-        className={`block rounded px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
+        className={`block rounded-control px-2 py-1 ${clampClass} ${suggestionRemovedBg} ${suggestionRemovedText}`}
       >
         <MarkdownBody markdown={quote} surface="margin-suggestion-diff" variant="inline" />
       </del>
       <ins
-        className={`block rounded px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
+        className={`block rounded-control px-2 py-1 ${clampClass} ${suggestionAddedBg} ${suggestionAddedText}`}
       >
         <MarkdownBody
           markdown={suggestion.replace_with}
@@ -121,6 +141,13 @@ function SuggestionDiff({
 
 /** The send name of a card that has no reply composer of its own: no send is ever out under it. */
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
+
+/** Delivery state belongs to the conversation host; the card draws each comment's attempts. */
+export interface ThreadDeliveryState {
+  readonly byComment: ReadonlyMap<string, readonly CommentDeliveryAttempt[]>;
+  readonly onRetry: (delivery: CommentDeliveryAttempt) => void;
+  readonly retrying: boolean;
+}
 
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
@@ -152,8 +179,8 @@ export interface ThreadCardProps {
    *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a
    *  click into a silent no-op; the margin queues the click instead. */
   pendingAction: boolean;
-  /** Renders the root and reply delivery attempts where the owner has event-sourced deliveries. */
-  renderDeliveries?(comment: ThreadComment): ReactNode;
+  /** The conversation host's mention deliveries and its keyed retry action. */
+  deliveries?: ThreadDeliveryState;
   /** The host's own control that opens this thread again, which the card names when it keeps a
    *  reply the reader left - the Conversation's Expand thread. A card with none draws a Reply of
    *  its own beside the line. */
@@ -208,7 +235,7 @@ function CollapsedRootPreview({
       />
       <EditedMark
         at={comment.edited_at}
-        className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
+        className={`shrink-0 type-meta ${textMutedOnSurfaceMuted}`}
         deleted={deleted}
       />
     </span>
@@ -218,13 +245,17 @@ function CollapsedRootPreview({
 function CommentBody({
   artifactSlug,
   comment,
+  children,
   owner,
+  showHeader = true,
   showOrphan,
   showReference,
 }: {
   artifactSlug: string | undefined;
   comment: ThreadComment;
+  children?: ReactNode;
   owner: MarginOwner;
+  showHeader?: boolean;
   showOrphan: boolean;
   showReference: boolean;
 }): ReactNode {
@@ -232,6 +263,9 @@ function CommentBody({
   const deleted = postDeletion(comment);
   const suggestion = comment.suggestion;
   const reference = itemRoute("comment", comment, owner.kind === "document" ? owner : undefined);
+  const author = useAgentPerson(showHeader ? comment.author : undefined);
+  const page = usePageWords();
+  useRelativeTimeTick(showHeader);
   let orphanNotice: ReactNode = null;
   if (showOrphan && anchor?.orphaned) {
     const item = { id: comment.id, kind: "comment" } as const;
@@ -251,7 +285,7 @@ function CommentBody({
           : issueArtifactItemPath(comment.issue_key, artifactSlug, anchor.version, item);
     orphanNotice =
       originalPath === undefined ? null : (
-        <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
+        <p className={`mb-2 type-meta font-medium ${inlineWarningText}`}>
           Text changed.{" "}
           <Link className="underline" to={originalPath}>
             View original text
@@ -261,6 +295,18 @@ function CommentBody({
   }
   return (
     <>
+      {showHeader ? (
+        <CardHeader
+          who={{ author, afterAuthor: " · " }}
+          time={postTimeValue(comment.created_at, page?.authorText)}
+          status={{
+            wording:
+              deleted === null && comment.edited_at != null
+                ? { word: `· ${POST_MARK_WORDS.edited}` }
+                : undefined,
+          }}
+        />
+      ) : null}
       {anchor === null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
           {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
@@ -278,7 +324,7 @@ function CommentBody({
         />
       ) : null}
       {suggestion !== null && anchor !== null ? (
-        <div className="space-y-1 font-mono text-xs">
+        <div className="space-y-1 font-mono type-meta">
           <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
@@ -293,13 +339,10 @@ function CommentBody({
           )}
         </div>
       ) : null}
-      <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
-          <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
-          <EditedMark at={comment.edited_at} deleted={deleted} />
-        </span>
-        {showReference && reference !== undefined ? <CopyRefButton route={reference} /> : null}
-      </p>
+      {children}
+      {showReference && reference !== undefined ? (
+        <div className="mt-2"><CopyRefButton route={reference} /></div>
+      ) : null}
     </>
   );
 }
@@ -333,7 +376,7 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   if (draft === undefined) return null;
   return (
     <div className="mt-2 space-y-2">
-      <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
+      <div className={`space-y-1 type-body ${textMutedOnSurfaceMuted}`} role="status">
         <p>
           This comment was deleted, and Dispatch saves no edit of a deleted comment. Your unsaved
           edit is kept in this browser.
@@ -346,23 +389,25 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
         ) : null}
       </div>
       <div className="flex flex-wrap gap-3">
-        <button
-          className={`text-sm font-medium ${linkText} ${linkHoverText}`}
+        <Button
+          className={`font-medium ${linkText} ${linkHoverText}`}
           onClick={() => copy(draft.body)}
           type="button"
+          variant="ghost"
         >
           Copy my edit
-        </button>
-        <button
-          className={`text-sm font-medium underline ${dangerText}`}
+        </Button>
+        <Button
+          className={`font-medium underline ${dangerText}`}
           onClick={() => {
             if (refused !== undefined) store.discard(mutationKey);
             else unsent.forgetAway(name, { anchor: undefined, replyTo: null });
           }}
           type="button"
+          variant="ghost"
         >
           Discard my edit
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -421,7 +466,7 @@ export function ThreadCard({
   showReference = true,
   pendingAction,
   pulseOrphanBlock = true,
-  renderDeliveries,
+  deliveries,
   reopenControl,
   replyMutationKey,
   thread,
@@ -436,6 +481,12 @@ export function ThreadCard({
   const rootDeleted = postDeletion(root);
   const rootSuggestion = root.suggestion;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
+  const author = useAgentPerson(root.author);
+  const resolver = useAgentPerson(
+    expanded && thread.resolved ? (root.resolved_by ?? undefined) : undefined
+  );
+  const page = usePageWords();
+  useRelativeTimeTick();
   // The server refuses accept and reject on an orphaned anchor (409 ANCHOR_ORPHANED), so the
   // card offers neither; the thread is closed with Resolve like a comment. It refuses accept on a
   // suggestion tied to no text ("accept requires an anchored suggestion"), and takes its reject,
@@ -499,14 +550,26 @@ export function ThreadCard({
     postDeletion(comment) === null &&
     comment.author.kind === "user" &&
     comment.author.id === viewerLogin ? (
-      <button
+      <Button
         className={`font-medium ${linkText} ${linkHoverText}`}
         onClick={() => setEditingId(comment.id)}
         type="button"
+        variant="ghost"
       >
         Edit
-      </button>
+      </Button>
     ) : null;
+  const renderDeliveries = (comment: ThreadComment) => {
+    const attempts = deliveries?.byComment.get(comment.id);
+    return deliveries === undefined || attempts === undefined || attempts.length === 0 ? null : (
+      <CommentDeliveryList
+        deleted={postDeletion(comment)}
+        deliveries={attempts}
+        onRetry={deliveries.onRetry}
+        retrying={deliveries.retrying}
+      />
+    );
+  };
   const heldReply = useHeldSend(replyMutationKey);
   const unsentReply = useUnsentDrafts().useKept(
     replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
@@ -564,17 +627,18 @@ export function ThreadCard({
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <p className={`type-body ${textMutedOnSurfaceMuted}`} role="status">
           <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
         </p>
         {reopenControl === undefined ? (
-          <button
+          <Button
             className={`font-medium ${linkText} ${linkHoverText}`}
             onClick={onToggle}
             type="button"
+            variant="ghost"
           >
             Reply
-          </button>
+          </Button>
         ) : null}
       </div>
     ) : null;
@@ -611,6 +675,55 @@ export function ThreadCard({
             }
   );
 
+  const header = (
+    <CardHeader
+      kind={rootSuggestion === null ? undefined : { kind: "suggestion", word: "Suggestion" }}
+      who={{ author, afterAuthor: " · ", avatar: rootDeleted === null }}
+      time={postTimeValue(root.created_at, page?.authorText)}
+      status={{
+        record:
+          expanded && thread.resolved && root.resolved_by !== null && root.resolved_at !== null
+            ? {
+                word: `${resolutionLabel} by`,
+                attribution: {
+                  person: resolver,
+                  time: postTimeValue(root.resolved_at, page?.authorText),
+                },
+              }
+            : undefined,
+        wording:
+          expanded && rootDeleted === null && root.edited_at != null
+            ? { word: `· ${POST_MARK_WORDS.edited}` }
+            : undefined,
+        write: pendingAction ? { word: "Saving…", role: "status" } : undefined,
+      }}
+      actions={
+        actionableSuggestion
+          ? [
+              ...(root.anchor === null
+                ? []
+                : [{
+                    kind: "button" as const,
+                    id: "accept",
+                    label: "Accept",
+                    accessibleLabel: "Accept suggestion",
+                    variant: "secondary" as const,
+                    onPress: () => onAction(root.id, "accept"),
+                  }]),
+              {
+                kind: "button",
+                id: "reject",
+                label: "Reject",
+                accessibleLabel: "Reject suggestion",
+                variant: "danger",
+                onPress: () => onAction(root.id, "reject"),
+              },
+            ]
+          : undefined
+      }
+    />
+  );
+
   return (
     <>
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the card exposes its expand/collapse state to the margin bridge */}
@@ -618,7 +731,7 @@ export function ThreadCard({
         aria-current={active ? "true" : undefined}
         aria-busy={pendingAction || undefined}
         aria-expanded={expanded}
-        className={`rounded-xl border p-3 text-sm shadow-sm ${
+        className={`rounded-card border p-3 type-body shadow-sm ${
           active || hovered ? `${selectedCardBorder} ${selectedCardBg}` : card
         } ${className ?? ""}`}
         data-hovered={hovered ? "true" : undefined}
@@ -664,33 +777,7 @@ export function ThreadCard({
         data-issue-comment-result={root.issue_key === null ? undefined : root.id}
         data-testid={`margin-comment-${thread.key}`}
       >
-        {rootSuggestion === null ? null : (
-          <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <Pill>Suggestion</Pill>
-            {actionableSuggestion ? (
-              <span className="flex items-center gap-2">
-                {root.anchor === null ? null : (
-                  <button
-                    aria-label="Accept suggestion"
-                    className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
-                    onClick={() => onAction(root.id, "accept")}
-                    type="button"
-                  >
-                    Accept
-                  </button>
-                )}
-                <button
-                  aria-label="Reject suggestion"
-                  className={`${suggestionActionButton} ${calloutDangerBorder} ${dangerText} ${dangerHoverText}`}
-                  onClick={() => onAction(root.id, "reject")}
-                  type="button"
-                >
-                  Reject
-                </button>
-              </span>
-            ) : null}
-          </header>
-        )}
+        {expanded && rootDeleted !== null ? null : header}
         {expanded ? (
           <>
             {editing(root) ? (
@@ -700,47 +787,41 @@ export function ThreadCard({
                 <CommentBody
                   artifactSlug={artifactSlug}
                   comment={root}
+                  showHeader={false}
                   owner={owner}
                   showOrphan
                   showReference={showReference}
-                />
+                >
+                  {rootDeleted === null ? null : header}
+                </CommentBody>
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
-                {renderDeliveries?.(root)}
+                {renderDeliveries(root)}
               </>
             )}
             {isClosed ? null : (
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
+              <div className="mt-2 flex flex-wrap items-center gap-3 type-body">
                 {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
-                  <button
+                  <Button
                     className={`font-medium ${linkText} ${linkHoverText}`}
                     onClick={() => onAction(root.id, "reopen")}
                     type="button"
+                    variant="ghost"
                   >
                     Reopen
-                  </button>
+                  </Button>
                 ) : !thread.resolved ? (
-                  <button
+                  <Button
                     className={`font-medium ${linkText} ${linkHoverText}`}
                     onClick={() => onAction(root.id, "resolve")}
                     type="button"
+                    variant="ghost"
                   >
                     Resolve
-                  </button>
+                  </Button>
                 ) : null}
                 {editButton(root)}
-                {pendingAction ? (
-                  <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
-                    Saving…
-                  </span>
-                ) : null}
               </div>
             )}
-            {thread.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
-              <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
-                {resolutionLabel} by <AgentName actor={root.resolved_by} inline /> ·{" "}
-                <Timestamp at={root.resolved_at} />
-              </p>
-            ) : null}
             {composerFirst ? replyComposer : null}
             {shown.length === 0 ? null : (
               <ol aria-label="Replies" className={`mt-3 space-y-2 border-t pt-3 ${borderDefault}`}>
@@ -755,7 +836,7 @@ export function ThreadCard({
                   return (
                     <li
                       aria-current={reply.id === currentReplyId ? "true" : undefined}
-                      className={`rounded-lg p-2 ${card}`}
+                      className={`rounded-control p-2 ${card}`}
                       data-reply=""
                       data-issue-comment-result={reply.issue_key === null ? undefined : reply.id}
                       key={reply.id}
@@ -787,11 +868,11 @@ export function ThreadCard({
                           {postDeletion(reply) === null ? null : (
                             <DeletedCommentEdit commentId={reply.id} />
                           )}
-                          {renderDeliveries?.(reply)}
+                          {renderDeliveries(reply)}
                         </>
                       )}
                       {editing(reply) ? null : (
-                        <div className="mt-2 flex gap-3 text-sm">{editButton(reply)}</div>
+                        <div className="mt-2 flex gap-3 type-body">{editButton(reply)}</div>
                       )}
                     </li>
                   );
@@ -805,7 +886,7 @@ export function ThreadCard({
           // decided it (`links="live"` at both previews below). The button around it opens the
           // thread; it is not the link-or-button shape R6 names, which is a reference drawn
           // inside a control that navigates somewhere else.
-          <button
+          <Button
             aria-expanded={false}
             className={`block w-full text-left ${textPrimaryOnSurface}`}
             onClick={() => {
@@ -819,6 +900,7 @@ export function ThreadCard({
               onToggle();
             }}
             type="button"
+            variant="ghost"
           >
             {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes this
                 button inline-flex. One block wrapper keeps the preview's rows stacked. */}
@@ -826,14 +908,14 @@ export function ThreadCard({
               {rootSuggestion !== null && root.anchor !== null ? (
                 <>
                   {root.anchor.orphaned ? (
-                    <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>Text changed.</p>
+                    <p className={`mb-2 type-meta font-medium ${inlineWarningText}`}>Text changed.</p>
                   ) : null}
-                  <span className="block space-y-1 font-mono text-xs">
+                  <span className="block space-y-1 font-mono type-meta">
                     <SuggestionDiff clamp quote={root.anchor.quote} suggestion={rootSuggestion} />
                   </span>
                   {root.body === "Suggested replacement." ? null : (
                     <CollapsedRootPreview
-                      className={`mt-2 text-xs ${textSecondaryOnSurface}`}
+                      className={`mt-2 type-meta ${textSecondaryOnSurface}`}
                       comment={root}
                       deleted={rootDeleted}
                       lines={1}
@@ -854,20 +936,20 @@ export function ThreadCard({
                 </>
               )}
               {thread.replies.length === 0 ? null : (
-                <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
+                <p className={`mt-2 type-meta ${textMutedOnSurfaceMuted}`}>
                   {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} · last
                   reply{" "}
                   {thread.lastReplyAt === undefined ? null : <Timestamp at={thread.lastReplyAt} />}
                 </p>
               )}
             </span>
-          </button>
+          </Button>
         )}
         {keptReply}
         {keptReplyToDeleted}
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
-        {expanded ? null : renderDeliveries?.(root)}
+        {expanded ? null : renderDeliveries(root)}
         {actionFailure === undefined ? null : (
           <div className="mt-2">
             <QueryError
@@ -879,5 +961,90 @@ export function ThreadCard({
         )}
       </article>
     </>
+  );
+}
+
+/** A comment's mention deliveries, with same-mode retries only while the existing safety rule
+ *  allows them. The list alone follows the agent roster; a card with no attempts does not. */
+function CommentDeliveryList({
+  deleted,
+  deliveries,
+  onRetry,
+  retrying,
+}: {
+  deleted: PostDeletion | null;
+  deliveries: readonly CommentDeliveryAttempt[];
+  onRetry: (delivery: CommentDeliveryAttempt) => void;
+  retrying: boolean;
+}): ReactNode {
+  const agents = useTabAgents();
+  const offered = resendable(deleted);
+  return (
+    <ul
+      aria-label="Mention deliveries"
+      className={`mt-2 space-y-1 type-meta ${textSecondaryOnSurface}`}
+    >
+      {deliveries.map((delivery) => {
+        const capabilities = capabilitiesForTarget(delivery.target, agents);
+        const outcome = {
+          state: delivery.state,
+          createdAt: delivery.created_at,
+          duplicate: delivery.duplicate,
+          answeredWithError: delivery.answeredWithError,
+          error: delivery.error,
+        };
+        const safeRetry = offered && isSafeRetry(outcome);
+        const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
+        const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
+        const sessionId = delivery.target === null ? undefined : sessionOfAddress(delivery.target);
+        const recipient: AgentPart =
+          delivery.target === null
+            ? "agent"
+            : sessionId === undefined
+              ? delivery.target
+              : { sessionId, storedTitle: undefined };
+        const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
+        return (
+          <li
+            className="flex flex-wrap items-center gap-x-2"
+            key={`${delivery.target}:${delivery.attempt}`}
+          >
+            <span>
+              <AgentParts parts={[recipient]} /> ·{" "}
+              {delivery.state === "queued" ? (
+                <AgentParts parts={queuedParts(recipient)} />
+              ) : delivery.duplicate === true ? (
+                duplicateText
+              ) : ended ? (
+                endedByDeleteText
+              ) : (
+                delivery.state
+              )}
+              {delivery.error === null || ended
+                ? ""
+                : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
+              {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
+            </span>
+            {!canRetry || !safeRetry ? null : (
+              <Button
+                className={`min-h-8 font-medium ${linkText}`}
+                held={retrying}
+                onPress={() => onRetry(delivery)}
+                variant="ghost"
+              >
+                Retry
+              </Button>
+            )}
+            {canRetry ? null : (
+              <span className="text-text-muted">
+                <AgentParts
+                  parts={[recipient, ` no longer supports ${MODE_LABELS[delivery.delivery]}.`]}
+                />
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

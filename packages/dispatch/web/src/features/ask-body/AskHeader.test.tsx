@@ -178,9 +178,7 @@ test("the answered record draws the urgency mark, the asker's name and the copy 
     expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
     expect(within(head).getByText("BLOCKING")).toBeDefined();
     expect(labels(head)).toEqual(["Answered"]);
-    expect(
-      within(head).getByRole("link", { name: "Architect for CORE-1 (for sjawhar)" })
-    ).toBeDefined();
+    expect(within(head).getByRole("link", { name: "Architect for CORE-1" })).toBeDefined();
     expect(
       within(head).getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     ).toBeDefined();

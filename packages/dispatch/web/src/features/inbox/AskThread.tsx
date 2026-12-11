@@ -21,18 +21,15 @@ import { type ReactNode, useContext, useRef, useState } from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
-import { agentLiveStatusValue, personValue } from "../../components/form-adapters";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageLineBorder, pageQuietText } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { useAgentText } from "../refs/AgentName";
-import { useAgentRegistry } from "../refs/agent-registry";
+import { useAgentPerson } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { buildAgentLivePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { type DocumentOwner, itemRoute } from "../refs/routes";
@@ -89,17 +86,7 @@ function AskReply({
   threadOn?: OpenAskOwner | null;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
-  const text = useAgentText();
-  const live = comment.author.kind === "session";
-  const registry = useAgentRegistry(live);
-  const state = registry.state(comment.author.id);
-  const author = {
-    ...personValue(
-      { kind: comment.author.kind, name: text.author(comment.author) },
-      live ? agentLiveStatusValue(state === "not-running" ? "not_running" : state) : undefined
-    ),
-    href: live ? buildAgentLivePath({ left: comment.author.id, right: null }) : undefined,
-  };
+  const author = useAgentPerson(comment.author);
   useRelativeTimeTick();
   const at = new Date(comment.created_at);
   return (

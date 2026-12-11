@@ -53,13 +53,17 @@ const urgencyForms: Readonly<Record<UrgencyLevel, { word: string; className: str
 export interface UrgencyProps {
   value: UrgencyLevel;
   className?: string;
+  dataAttributes?: Readonly<Record<`data-${string}`, string>>;
 }
 
 /** The host draws urgency in its own place, never as a substitute for issue priority. */
-export function Urgency({ value, className }: UrgencyProps) {
+export function Urgency({ value, className, dataAttributes }: UrgencyProps) {
   const descriptor = urgencyForms[value];
   return (
-    <span className={["type-meta", descriptor.className, className].filter(Boolean).join(" ")}>
+    <span
+      {...dataAttributes}
+      className={["type-meta", descriptor.className, className].filter(Boolean).join(" ")}
+    >
       {descriptor.word}
     </span>
   );

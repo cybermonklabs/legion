@@ -1,4 +1,4 @@
-import { type FocusEvent, type ReactNode, useMemo } from "react";
+import { type FocusEvent, type ReactNode, useMemo, useState } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
@@ -9,13 +9,14 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import type { AskPalette } from "../ask-body/ask-text";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
-  type CardPalette,
   DecisionCard,
   type DecisionCardProps,
   type DecisionText,
+  decisionTextOf,
 } from "../decision-card/DecisionCard";
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
@@ -43,10 +44,9 @@ import type { WaitingItem } from "./useWaitingItems";
  *  opening view. */
 export type DashboardPage = "today" | "new";
 
-/** The palette the ask body and the decision card draw in on each page: the new page's own
- *  colours on the new page (dispatch://INFRA-3940 R13), and on today's page the classes they
- *  always drew there. */
-const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", today: "main" };
+/** The ask and thread bodies still select their host's palette while the decision card uses
+ *  the foundation's sheet roles on both pages. */
+const PALETTES: Readonly<Record<DashboardPage, AskPalette>> = { new: "page", today: "main" };
 
 /** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
@@ -144,19 +144,15 @@ function WaitingDecisionText({
 }
 
 /** A decision to review, by the decision card with its author line and level word on (R5), its
- *  text and heading drawn by `RowText`, in the palette of the page it is drawn on. A statement
- *  it shaped is drawn by the words the batched name read gives it, so the card reads no
- *  statement of its own (R8). */
+ *  text and heading drawn by RowText. Statements use the list's batched name read (R8). */
 function DecisionItem({
   decision,
   issue,
   names,
-  palette,
 }: {
   decision: DecisionEntry;
   issue: IssueDetails;
   names: DashboardNames;
-  palette: CardPalette;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
   const source = textSourceOf("artifact", documentId, issue.key);
@@ -173,27 +169,31 @@ function DecisionItem({
   // The heading's reading as the card's heading draws it, made again only for a new reading:
   // a new copy paints the heading again and replaces its nodes.
   const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
+  const [headingRoot, setHeadingRoot] = useState<HTMLDivElement | null>(null);
   const props: DecisionCardProps = {
     authorLine: true,
     decision: shown,
-    heading: {
-      node: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
-      words: name,
-    },
+    heading: { words: name, rootRef: setHeadingRoot },
     marks: textMarks,
-    palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
-    renderText: (text) => (
+    children: (
       <WaitingDecisionText
         name={decision.question === null ? shown.heading : undefined}
         source={source}
-        text={text}
+        text={decisionTextOf(shown)}
       />
     ),
   };
   return (
     <>
       {reads}
+      <RowText
+        attachRoot={headingRoot}
+        markdown={card.heading}
+        source={source}
+        tabStops
+        tree={headingReading}
+      />
       {documentId === undefined || issue.closed_at !== null ? (
         <DecisionCard {...props} />
       ) : (
@@ -249,7 +249,6 @@ function ItemBody({
           decision={item.decision}
           issue={issue}
           names={names}
-          palette={PALETTES[page]}
         />
       );
     case "thread":

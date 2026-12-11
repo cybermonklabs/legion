@@ -138,6 +138,9 @@ const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
  *  leaving for the rest of the page (`IssueTree.tsx`'s `releaseFocus`). */
 export const DETAILS_ATTRIBUTE = "data-details";
 
+/** Requests that Details reveal a row before its control is focused or pressed. */
+export const DETAILS_ROW_REQUEST_EVENT = "details-row-request";
+
 export function MarginSlotProvider({
   children,
   drawer,

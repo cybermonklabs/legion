@@ -255,7 +255,13 @@ test("a resolved comment thread names its resolver and exposes Reopen", async ()
     }
   );
   try {
-    expect(screen.getByText(/Resolved by bob/)).not.toBeNull();
+    expect(
+      screen.getByText(
+        (_text, element) =>
+          element?.getAttribute("data-status-subplace") === "record" &&
+          element.textContent?.includes("Resolved by bob") === true
+      )
+    ).toHaveTextContent("Resolved by bob");
     await user.click(screen.getByRole("button", { name: "Reopen" }));
     expect(onAction).toHaveBeenCalledWith("root-1", "reopen");
   } finally {
@@ -560,7 +566,13 @@ test("a terminal suggestion shows its disposition and has no Reopen control", ()
   );
   try {
     expect(screen.queryByRole("button", { name: "Reopen" })).not.toBeInTheDocument();
-    expect(screen.getByText(/Accepted by bob/)).not.toBeNull();
+    expect(
+      screen.getByText(
+        (_text, element) =>
+          element?.getAttribute("data-status-subplace") === "record" &&
+          element.textContent?.includes("Accepted by bob") === true
+      )
+    ).toHaveTextContent("Accepted by bob");
   } finally {
     view.unmount();
   }
@@ -732,17 +744,34 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
     onToggle: () => {
       toggled = true;
     },
-    renderDeliveries: (comment) =>
-      comment.id === root.id ? (
-        <button
-          onClick={() => {
-            retried = true;
-          }}
-          type="button"
-        >
-          Retry
-        </button>
-      ) : null,
+    deliveries: {
+      byComment: new Map([
+        [
+          root.id,
+          [
+            {
+              answeredWithError: false,
+              attempt: 1,
+              comment_id: root.id,
+              created_at: new Date(Date.now() - 60_000).toISOString(),
+              delivery: "steer",
+              duplicate: false,
+              envelope_id: null,
+              error: "send failed",
+              reply_id: null,
+              resolve_error: null,
+              session_id: "worker-session",
+              state: "failed",
+              target: "role:worker",
+            },
+          ],
+        ],
+      ]),
+      onRetry: () => {
+        retried = true;
+      },
+      retrying: false,
+    },
   });
 
   try {

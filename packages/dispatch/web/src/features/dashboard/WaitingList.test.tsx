@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -377,6 +378,101 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
     ]);
     expect(await within(first).findByText("Decision 1 now says more.")).toBeDefined();
     expect(within(first).queryByText("Decision 1 says why.")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a waiting decision's ordered title keeps the original number of its first worded item", async () => {
+  await warmMarkdownRenderer();
+  const item = readDecision(
+    "ordered-title",
+    "4.\n5. **Keep this step.**\n6. This item is not part of the title.",
+    "Keep the queue in the database."
+  );
+  const view = drawList([item], "today");
+  try {
+    const card = screen.getByTestId("dashboard-item-decision-ordered-title");
+    const heading = within(card).getByRole("heading", { level: 3 });
+    await waitFor(() => expect(heading.querySelector("ol > li strong")).toHaveTextContent("Keep this step."));
+    expect(heading.querySelector("ol")).toHaveAttribute("start", "5");
+    expect(heading.querySelectorAll("ol > li")).toHaveLength(1);
+    expect(heading).not.toHaveTextContent("This item is not part of the title.");
+    expect(heading).toHaveAttribute("data-author-text", "");
+    expect(await within(card).findByText("Keep the queue in the database.")).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a waiting decision's quoted title keeps its quote container and emphasis", async () => {
+  await warmMarkdownRenderer();
+  const item = readDecision(
+    "quoted-title",
+    "> **Keep the record.**\n>\n> This second paragraph is not in the title.",
+    "A restart must not lose the record."
+  );
+  const view = drawList([item], "today");
+  try {
+    const card = screen.getByTestId("dashboard-item-decision-quoted-title");
+    const heading = within(card).getByRole("heading", { level: 3 });
+    await waitFor(() => expect(heading.querySelector("blockquote strong")).toHaveTextContent("Keep the record."));
+    expect(heading.querySelectorAll("blockquote p")).toHaveLength(1);
+    expect(heading).not.toHaveTextContent("This second paragraph is not in the title.");
+    expect(await within(card).findByText("A restart must not lose the record.")).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a waiting decision's title preserves a hard break instead of joining its lines", async () => {
+  await warmMarkdownRenderer();
+  const item = readDecision(
+    "broken-title",
+    "Keep the first line.  \nKeep the next line.",
+    "Both lines belong to the decision's title."
+  );
+  const view = drawList([item], "today");
+  try {
+    const card = screen.getByTestId("dashboard-item-decision-broken-title");
+    const heading = within(card).getByRole("heading", { level: 3 });
+    await waitFor(() => expect(heading.querySelector("br")).not.toBeNull());
+    expect(heading.querySelectorAll("br")).toHaveLength(1);
+    expect(heading.querySelector("br")?.previousSibling?.textContent).toBe("Keep the first line.");
+    expect(heading.querySelector("br")?.nextSibling?.textContent).toBe("Keep the next line.");
+    expect(await within(card).findByText("Both lines belong to the decision's title.")).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a waiting decision's title picture opens full-size and retires its lightbox with the card", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const item = readDecision(
+    "picture-title",
+    "Use this snapshot: ![snapshot.png](dispatch://CORE-1/artifact/heading-png@v1)",
+    "The snapshot records the result."
+  );
+  const view = drawList([item], "today");
+  try {
+    const card = screen.getByTestId("dashboard-item-decision-picture-title");
+    const heading = within(card).getByRole("heading", { level: 3 });
+    const picture = await within(heading).findByRole("img", { name: "snapshot.png" });
+    expect(picture).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/heading-png/versions/1");
+    await user.click(picture);
+    const lightbox = screen.getByTestId("picture-lightbox") as HTMLDialogElement;
+    expect(lightbox.open).toBe(true);
+    expect(within(lightbox).getByRole("img", { name: "snapshot.png" })).toHaveAttribute(
+      "src",
+      "/api/v1/issues/CORE-1/artifacts/heading-png/versions/1"
+    );
+    view.redraw([]);
+    expect(screen.queryByTestId("picture-lightbox")).toBeNull();
+    const retiredClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    act(() => picture.dispatchEvent(retiredClick));
+    expect(retiredClick.defaultPrevented).toBe(false);
+    expect(screen.queryByTestId("picture-lightbox")).toBeNull();
   } finally {
     view.unmount();
   }

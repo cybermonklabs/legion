@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { type ReactNode, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -198,14 +199,15 @@ export function ThreadList({
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
         <>
-          <button
+          <Button
             aria-expanded={showResolved}
-            className="min-h-11 text-sm font-medium"
+            className="min-h-11 font-medium"
             onClick={onToggleResolved}
             type="button"
+            variant="ghost"
           >
             Resolved ({resolvedThreads.length + foldedAskCount})
-          </button>
+          </Button>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
               {resolvedThreads.map((thread) => card(thread))}

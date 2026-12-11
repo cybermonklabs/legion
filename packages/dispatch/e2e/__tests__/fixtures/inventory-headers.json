@@ -206,7 +206,11 @@
     {
       "component": "DecisionCard",
       "file": "features/margin/DecisionCard.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DecisionCard",
+        "file": "features/decision-card/DecisionCard.tsx"
+      }
     },
     {
       "component": "ThreadCard",
@@ -217,6 +221,15 @@
       "component": "CommentBody",
       "file": "features/margin/ThreadCard.tsx",
       "classification": "card"
+    },
+    {
+      "component": "PinnedTab",
+      "file": "features/margin/PinnedTab.tsx",
+      "classification": "card",
+      "replacedBy": {
+        "component": "PinnedConversation",
+        "file": "features/margin/PinnedTab.tsx"
+      }
     },
     {
       "component": "HandoffTurn",

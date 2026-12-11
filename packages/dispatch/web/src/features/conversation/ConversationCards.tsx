@@ -1,10 +1,7 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
-import { heldPress } from "@legion/design/components/held-press";
 import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
 import {
   linkText,
   surfaceMutedBg,
-  textMutedOnSurface,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
@@ -31,7 +28,6 @@ import type { Thread as CommentThread } from "../margin/useMarginItems";
 import {
   AgentName,
   type AgentPart,
-  AgentParts,
   type AgentText,
   useAgentText,
 } from "../refs/AgentName";
@@ -40,7 +36,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -59,17 +55,7 @@ import {
   commentDeliveries,
   type MessageConversation,
 } from "./conversation-model";
-import {
-  deliveryMode,
-  duplicateText,
-  endedByDeleteText,
-  failureGuidance,
-  isSafeRetry,
-  MODE_LABELS,
-  queuedParts,
-  resendable,
-  withGuidance,
-} from "./delivery";
+import { deliveryMode, MODE_LABELS } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
@@ -524,98 +510,6 @@ function commentReplyTarget(
   };
 }
 
-/** A comment's mention deliveries, at least one, each with its Retry while `isSafeRetry` holds
- *  for it. While a retry's write is out (`retrying`), every Retry of the list is held
- *  (`heldPress`), as the targeted-message card's retry row is held (`DeliveryRetry`), not
- *  disabled. The pressed one keeps the focus and its Tab stop, and a press of any of them sends
- *  nothing. */
-function CommentDeliveryList({
-  deleted,
-  deliveries,
-  onRetry,
-  retrying,
-}: {
-  /** The comment's deletion, where its author deleted it (`postDeletion`): a deleted comment's
-   *  mention is sent again in no mode (`resendable`). */
-  deleted: PostDeletion | null;
-  deliveries: readonly CommentDeliveryAttempt[];
-  onRetry: (delivery: CommentDeliveryAttempt) => void;
-  retrying: boolean;
-}): ReactNode {
-  const agents = useTabAgents();
-  // Asked once for the comment: every attempt of a deleted comment offers no Retry and earns none
-  // of the guidance that names one, so the attempt its delete ended reads the delete's words alone.
-  const offered = resendable(deleted);
-  return (
-    <ul
-      aria-label="Mention deliveries"
-      className={`mt-2 space-y-1 text-xs ${textSecondaryOnSurface}`}
-    >
-      {deliveries.map((delivery) => {
-        const capabilities = capabilitiesForTarget(delivery.target, agents);
-        const outcome = {
-          state: delivery.state,
-          createdAt: delivery.created_at,
-          duplicate: delivery.duplicate,
-          answeredWithError: delivery.answeredWithError,
-          error: delivery.error,
-        };
-        // The same rule the targeted-message card applies: a mention's Retry re-sends its own
-        // mode under its own key, so it is offered only while `isSafeRetry` holds, and the
-        // guidance beside it names that Retry or a new comment, both of which a closed issue
-        // takes too.
-        const safeRetry = offered && isSafeRetry(outcome);
-        const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
-        const recipient = targetPart(delivery.target);
-        // A send the post's delete ended did not fail: the delete ended it. Its line says so where
-        // the state stands, in the words the targeted message card says it in, as the Pinned and
-        // Activity tabs say it, and says nothing after them.
-        const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
-        return (
-          <li
-            className="flex flex-wrap items-center gap-x-2"
-            key={`${delivery.target}:${delivery.attempt}`}
-          >
-            <span>
-              <AgentParts parts={[recipient]} /> ·{" "}
-              {delivery.state === "queued" ? (
-                <AgentParts parts={queuedParts(recipient)} />
-              ) : delivery.duplicate === true ? (
-                duplicateText
-              ) : ended ? (
-                endedByDeleteText
-              ) : (
-                delivery.state
-              )}
-              {delivery.error === null || ended
-                ? ""
-                : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
-              {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
-            </span>
-            {!canRetry || !safeRetry ? null : (
-              <button
-                className={`min-h-8 font-medium ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery))}
-                type="button"
-              >
-                Retry
-              </button>
-            )}
-            {canRetry ? null : (
-              <span className={textMutedOnSurface}>
-                <AgentParts
-                  parts={[recipient, ` no longer supports ${MODE_LABELS[delivery.delivery]}.`]}
-                />
-              </span>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
 export function CommentTurn({
   actionFailure,
   issueArtifacts,
@@ -734,13 +628,16 @@ export function CommentTurn({
     resolved: item.closed,
     root: { comment: item.root, kind: "comment" },
   };
-  const deliveriesFor = (commentId: string): readonly CommentDeliveryAttempt[] =>
-    commentDeliveries(
-      (commentId === item.root.id
-        ? item.root
-        : item.replies.find((reply) => reply.id === commentId)
-      )?.deliveries ?? []
-    );
+  const deliveriesByComment = useMemo(
+    () =>
+      new Map(
+        [item.root, ...item.replies].map((comment) => [
+          comment.id,
+          commentDeliveries(comment.deliveries ?? []),
+        ])
+      ),
+    [item.root, item.replies]
+  );
   const anchorArtifact =
     item.root.anchor === null ? undefined : issueArtifacts.get(item.root.anchor.artifact_id);
   const artifactSlug = anchorArtifact?.slug;
@@ -806,18 +703,10 @@ export function CommentTurn({
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
         showReference={false}
-        // A comment with no deliveries draws no list, so its card does not follow the agent list
-        // the list judges each delivery's capabilities by (`useTabAgents`).
-        renderDeliveries={(comment) => {
-          const deliveries = deliveriesFor(comment.id);
-          return deliveries.length === 0 ? null : (
-            <CommentDeliveryList
-              deleted={postDeletion(comment)}
-              deliveries={deliveries}
-              onRetry={(delivery) => retryGuard.guard(() => retry.mutate(delivery))}
-              retrying={retry.isPending}
-            />
-          );
+        deliveries={{
+          byComment: deliveriesByComment,
+          onRetry: (delivery) => retryGuard.guard(() => retry.mutate(delivery)),
+          retrying: retry.isPending,
         }}
         thread={thread}
         viewerLogin={viewerLogin}

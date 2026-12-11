@@ -43,7 +43,9 @@ export function Kind({ value, className }: KindProps) {
       >
         <path d={path} />
       </svg>
-      <span className="type-meta font-semibold text-text-muted">{value.word}</span>
+      <span {...value.dataAttributes} className="type-meta font-semibold text-text-muted">
+        {value.word}
+      </span>
     </span>
   );
 }

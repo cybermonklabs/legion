@@ -1,13 +1,16 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { CardHeader } from "@legion/design/components/CardHeader";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { waitFor } from "@testing-library/react";
-import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { act, waitFor, within } from "@testing-library/react";
+import { type ReactNode, StrictMode, useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { markdownWorkerThreshold } from "./markdown-worker-threshold";
+import { flushTasks, installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -340,3 +343,150 @@ for (const [name, [initial, final]] of mutatingCases) {
     }
   });
 }
+
+/** The consumer keeps its renderer in React while CardHeader owns the actual title element. */
+function AttachedMarkdownTitle({
+  markdown,
+  generation,
+  mode = "rich",
+}: {
+  markdown: string;
+  generation: number;
+  mode?: "rich" | "plain" | "link";
+}): ReactNode {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  return (
+    <>
+      {mode === "rich" ? (
+        <MarkdownBody
+          attachRoot={root}
+          elementTiming="attached-title"
+          markdown={markdown}
+          variant="inline"
+        />
+      ) : null}
+      <CardHeader
+        issue={
+          mode === "rich"
+            ? {
+                kind: "item",
+                title: { words: "Rich title", rootRef: setRoot },
+                headingLevel: 3,
+                dataAttributes: { "data-title-owner": "foundation" },
+              }
+            : {
+                kind: "item",
+                title: mode === "plain" ? "Plain title" : "Linked title",
+                href: mode === "link" ? "/issues/CORE-9" : undefined,
+                headingLevel: 3,
+              }
+        }
+        key={generation}
+      />
+    </>
+  );
+}
+
+function expectRetiredMarkdownTitle(root: HTMLElement): void {
+  expect(root.isConnected).toBe(false);
+  expect(root).toBeEmptyDOMElement();
+  expect(root).not.toHaveClass("dispatch-markdown");
+  expect(root).not.toHaveAttribute("data-markdown-pending");
+  expect(root).not.toHaveAttribute("data-markdown-fallback");
+  expect(root).not.toHaveAttribute("elementtiming");
+  expect(root).toHaveAttribute("data-title-owner", "foundation");
+  expect(root).toHaveAttribute("role", "heading");
+  expect(root).toHaveAttribute("aria-level", "3");
+}
+
+describe("attached card title lifetime", () => {
+  afterEach(restoreParseWorker);
+
+  test("StrictMode title updates and root replacement discard a pending paint, and remount paints only the current title", async () => {
+    const worker = installFakeParseWorker();
+    const before = `**Retired title** ${"old ".repeat(markdownWorkerThreshold)}`;
+    const current = `**Current title** ${"new ".repeat(markdownWorkerThreshold)}`;
+    const draw = (markdown: string, generation: number) => (
+      <StrictMode>
+        <AttachedMarkdownTitle generation={generation} markdown={markdown} />
+      </StrictMode>
+    );
+    const view = renderWithQueries(draw(before, 0));
+    try {
+      const original = within(view.container).getByRole("heading", { level: 3 });
+      await worker.waitForRequests(1);
+      expect(original).toHaveAttribute("data-markdown-pending", "true");
+      expect(original.textContent).toBe(before);
+
+      view.rerender(draw(current, 0));
+      expect(within(view.container).getByRole("heading", { level: 3 })).toBe(original);
+      expect(original.textContent).toBe(current);
+      view.rerender(draw(current, 1));
+      const replacement = within(view.container).getByRole("heading", { level: 3 });
+      expect(replacement).not.toBe(original);
+      expectRetiredMarkdownTitle(original);
+
+      await act(() => worker.answer(0));
+      await worker.waitForRequests(2);
+      expect(replacement).not.toHaveTextContent("Retired title");
+      expectRetiredMarkdownTitle(original);
+      await act(() => worker.answer(1));
+      await waitFor(() => {
+        expect(within(replacement).getByText("Current title", { selector: "strong" })).toBeDefined();
+        expect(replacement).not.toHaveAttribute("data-markdown-pending");
+      });
+      expect(replacement).not.toHaveAttribute("data-markdown-fallback");
+      expectRetiredMarkdownTitle(original);
+
+      view.rerender(<StrictMode />);
+      expectRetiredMarkdownTitle(replacement);
+      view.rerender(draw(current, 2));
+      const remounted = within(view.container).getByRole("heading", { level: 3 });
+      await waitFor(() =>
+        expect(within(remounted).getByText("Current title", { selector: "strong" })).toBeDefined()
+      );
+      expect(remounted).not.toBe(replacement);
+      expect(remounted).not.toHaveAttribute("data-markdown-pending");
+      expectRetiredMarkdownTitle(original);
+      expectRetiredMarkdownTitle(replacement);
+      view.rerender(<StrictMode />);
+      expectRetiredMarkdownTitle(remounted);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("rich to plain to linked titles retire the old paint and its attachment attributes under StrictMode", async () => {
+    const markdown = "A **rich title** with [the old link](https://example.test/old).";
+    const draw = (mode: "rich" | "plain" | "link") => (
+      <StrictMode>
+        <AttachedMarkdownTitle generation={0} markdown={markdown} mode={mode} />
+      </StrictMode>
+    );
+    const view = renderWithQueries(draw("rich"));
+    try {
+      const rich = within(view.container).getByRole("heading", { level: 3 });
+      await waitFor(() => expect(rich.querySelector("strong")).toHaveTextContent("rich title"));
+      expect(within(rich).getByRole("link", { name: "the old link" })).toHaveAttribute(
+        "href",
+        "https://example.test/old"
+      );
+      expect(rich).toHaveAttribute("elementtiming", "attached-title");
+
+      view.rerender(draw("plain"));
+      expect(within(view.container).getByRole("heading", { name: "Plain title", level: 3 })).toBeDefined();
+      expectRetiredMarkdownTitle(rich);
+      view.rerender(draw("link"));
+      const linked = within(view.container).getByRole("heading", { name: "Linked title", level: 3 });
+      expect(within(linked).getByRole("link", { name: "Linked title" })).toHaveAttribute(
+        "href",
+        "/issues/CORE-9"
+      );
+      await flushTasks();
+      expect(within(view.container).queryByRole("link", { name: "the old link" })).toBeNull();
+      expectRetiredMarkdownTitle(rich);
+    } finally {
+      view.unmount();
+    }
+  });
+});

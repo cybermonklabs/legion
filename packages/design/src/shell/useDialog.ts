@@ -67,6 +67,20 @@ export function dialogOpen(): boolean {
   return openDialogs.size > 0;
 }
 
+/** Records the selected foundation's dialog without installing the legacy interaction engine. */
+export function registerOpenDialog(container: HTMLElement): () => void {
+  tellPanelsDialogOpens(container);
+  openDialogs.add(container);
+  return () => {
+    openDialogs.delete(container);
+  };
+}
+
+/** Page adapters such as selection shortcuts act only in the foremost open dialog. */
+export function isInnermostDialog(container: HTMLElement | null): boolean {
+  return container !== null && innermostOpenDialog() === container;
+}
+
 /** The mark of an element a dialog gives the focus back to as it closes where the control it was
  *  to give the focus back to has gone since. A row of the new issue page carries it, whose acts
  *  are drawn only while the row holds the focus, so a dialog opened from an act takes the act away
@@ -109,12 +123,14 @@ const focusRecords = new Map<HTMLElement, FocusRecord>();
 /** Whether an open dialog's element stands inside one of `layers`: a dialog opened from a panel
  *  and drawn inside it, which stands in front of that panel while it is open. Escape is then the
  *  dialog's wherever the focus is, and the panel passes over it and stays open behind it
- *  (`AnchoredPanel`, `usePanelDismiss`). Read from the dialogs' records, which a dialog's layout
- *  effect writes in the commit that opens it. */
+ *  (`AnchoredPanel`, `usePanelDismiss`). Both the legacy hook and the foundation register the
+ *  open fact without sharing their interaction engines. */
 export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
   for (const layer of layers) {
     if (layer === null) continue;
-    for (const container of focusRecords.keys()) if (layer.contains(container)) return true;
+    for (const container of openDialogs) {
+      if (container !== null && layer.contains(container)) return true;
+    }
   }
   return false;
 }

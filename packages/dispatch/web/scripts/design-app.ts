@@ -158,13 +158,6 @@ export const designApp: DesignApp = {
       writeStates
     ),
     header(
-      "DecisionCard",
-      "features/margin/DecisionCard.tsx",
-      "card",
-      ["issue", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
       "ThreadCard",
       "features/margin/ThreadCard.tsx",
       "card",
@@ -172,6 +165,7 @@ export const designApp: DesignApp = {
       writeStates
     ),
     header("CommentBody", "features/margin/ThreadCard.tsx", "card", ["who", "time", "actions"]),
+    header("PinnedConversation", "features/margin/PinnedTab.tsx", "card", ["who", "time", "status"]),
     header(
       "HandoffTurn",
       "features/conversation/HandoffTurn.tsx",

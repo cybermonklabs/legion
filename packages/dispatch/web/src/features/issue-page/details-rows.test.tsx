@@ -1,9 +1,14 @@
 import { expect, mock, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
 
-import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
+import { DETAILS_ROW_ATTRIBUTE, type DetailsRow } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  DETAILS_ROW_REQUEST_EVENT,
+  type MarginDrawer,
+  MarginSlotProvider,
+} from "./margin-slot";
 import { framesByHand } from "./outline-fixtures";
 
 // A row inside a closed section of Details is hidden, and takes no focus, until its section

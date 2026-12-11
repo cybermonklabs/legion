@@ -233,7 +233,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
 
   try {
     expect(
-      within(view.container)
+      within(document.body)
         .getAllByRole("tab")
         .map((tab) => tab.textContent)
     ).toEqual(["Comments"]);

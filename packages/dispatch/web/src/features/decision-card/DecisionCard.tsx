@@ -1,44 +1,32 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/components/Button";
 import {
-  focusBorder,
-  primaryButton,
-  textMutedOnSelectedCard,
-  textPrimaryOnSurface,
-} from "@legion/design/theme/classes";
+  CardHeader,
+  type CardHeaderIssue,
+  type CardHeaderRichTitle,
+} from "@legion/design/components/CardHeader";
+import { FIELD_INPUT_CLASS } from "@legion/design/components/recipes";
 import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
-import { type FormEvent, type ReactNode, useState } from "react";
-import { Link } from "react-router-dom";
+  type FormEvent,
+  type MouseEventHandler,
+  type ReactNode,
+  useContext,
+  useState,
+} from "react";
+import { Link, UNSAFE_LocationContext, UNSAFE_NavigationContext } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
+import { personValue } from "../../components/form-adapters";
 import { QueryError } from "../../components/QueryError";
-import { Dot, KindBullet } from "../../components/RowMarks";
+import { KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import {
-  decisionUnsureText,
-  pageFailedText,
-  pageHairBorder,
-  pageKindBullet,
-  pageKindTag,
-  pagePaperBg,
-  pageWordsText,
-} from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageKindBullet } from "../../theme/classes";
 import { MentionField } from "../conversation/MentionField";
-import { PAGE_LOOKS } from "../issue-page/page-looks";
 import { useAgentText } from "../refs/AgentName";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { usePlainHeadline } from "../refs/plain-text";
-import { Timestamp } from "../refs/Timestamp";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -56,52 +44,17 @@ import {
   writeKeptWords,
 } from "./useChangeSend";
 
-/**
- * The colours of the card's own elements by the palette its caller hands (`CardPalette`), as
- * `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
- * today's pages draws, and the new issue page's take the role `main`'s colour has. The heading
- * and the Change form's label are the ink; a link - the heading's, a statement's, the ask it
- * answers - the ink, underlined, as the page draws a link; what stands beside the heading, a
- * statement's "Changed since" and "out of date", the level word and the state the quiet grey,
- * as the page's own row draws a decision's margin (`NodeRow.tsx`); the level's reason the muted
- * grey; the quoted words the page's words inside its rule, as the page's own Change quotes them;
- * a refusal the failed red. Keep, Change and Cancel are the page's compact secondary and Send
- * change its primary, each refused as the page refuses: they are `RefusableButton`'s own page
- * looks (`features/issue-page/page-looks.ts#PAGE_LOOKS`), the one source of both, so the card's
- * buttons draw as every page button of those looks does. The Change box is the page's field,
- * which keeps `main`'s focus rule. Each other pair is one `theme/classes.ts` registers for the
- * page.
- */
-const TONES = {
-  main: {
-    failed: dangerText,
-    field: undefined,
-    filled: primaryButton,
-    ink: textPrimaryOnSurface,
-    level: decisionUnsureText,
-    link: `${linkText} ${linkHoverText}`,
-    meta: textMutedOnSelectedCard,
-    quote: textSecondaryOnSurface,
-    reason: textSecondaryOnSurface,
-    secondary: secondaryButtonCompact,
-  },
-  page: {
-    failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-    filled: PAGE_LOOKS.primary,
-    ink: pageInkText,
-    level: pageQuietText,
-    link: `underline ${pageInkText}`,
-    meta: pageQuietText,
-    quote: `${pageLineBorder} ${pageWordsText}`,
-    reason: pageMutedText,
-    secondary: PAGE_LOOKS["secondary-compact"],
-  },
+/** Every decision presentation draws the same sheet roles; page-word marks stay host data. */
+const tones = {
+  failed: "text-danger",
+  field: FIELD_INPUT_CLASS,
+  ink: "text-text",
+  level: "text-attention",
+  link: "text-accent hover:underline",
+  meta: "text-text-muted",
+  quote: "border-border text-text-muted",
+  reason: "text-text-muted",
 } as const;
-
-/** Whose colours the card draws (`TONES`): `main`'s, as every surface of today's pages draws
- *  it, or the new issue page's. */
-export type CardPalette = keyof typeof TONES;
 
 /** One statement a decision shaped, by the tie the decision holds to it. */
 export interface CardLink {
@@ -167,14 +120,18 @@ export interface CardDecision {
   readonly waiting_review: boolean;
 }
 
-/** The text the card hands its caller's renderer: the decision's text, or a person's answer. */
+/** The decision's text, or the answer a person's decision records. */
 export interface DecisionText {
   readonly markdown: string;
   readonly tree?: DisplayTree;
 }
 
-/** Draws the decision's text. Each surface hands the card a renderer of its own. */
-export type DecisionTextRenderer = (text: DecisionText) => ReactNode;
+/** Every presentation chooses the same stored text before rendering its ordinary content. */
+export function decisionTextOf(decision: CardDecision): DecisionText {
+  return decision.kind === "person" && decision.answer !== undefined
+    ? { markdown: decision.answer }
+    : { markdown: decision.text, tree: decision.text_tree };
+}
 
 /** Where the card's links go, which the caller knows and the decision does not. */
 export interface CardPaths {
@@ -213,17 +170,11 @@ export interface CardChangeAct {
   readonly quote: string;
 }
 
-/** The decision's heading as its caller hands it to the card: drawn by the caller's renderer
- *  where the heading links nowhere, and as plain words where it words a link, names the Change
- *  form or names a stopped Keep, none of which holds markup (`useDecisionHeadingWords`). The card
- *  draws no heading of its own: a heading is the writer's own markdown, which only a renderer
- *  may draw. */
-export interface CardHeading {
-  /** The heading rendered for this surface (`MarkdownBody`), where it links nowhere. */
-  readonly node: ReactNode;
-  /** The heading as plain words (`decision-heading-words`). */
-  readonly words: string;
-}
+/** The decision's heading: plain words for links, form names and writes, plus an optional
+ *  foundation callback ref when an unlinked surface attaches its own rich text renderer. */
+export type CardHeading =
+  | { readonly words: string; readonly rootRef?: undefined }
+  | CardHeaderRichTitle;
 
 export interface DecisionCardProps {
   /** The author setting: on, the card draws the author and the level word the read holds. */
@@ -250,12 +201,8 @@ export interface DecisionCardProps {
    *  a value, and each of its actions the card's again. Dashboard hands them;
    *  no other host does, so every other surface draws the elements it always drew, with no mark. */
   readonly marks?: Pick<PageWords, "authorText" | "pageChrome">;
-  /** The palette the card's own elements draw in (`TONES`): `main`'s unless the caller hands the
-   *  page's. Dashboard on the new issue page hands `page`; no other host does, so every other
-   *  surface, today's Dashboard among them, draws the classes it always drew. */
-  readonly palette?: CardPalette;
   readonly paths: CardPaths;
-  readonly renderText: DecisionTextRenderer;
+  readonly children: ReactNode;
 }
 
 /** The level word: off the setting, "Unsure" alone, for a decision its maker was unsure of or
@@ -281,15 +228,12 @@ function levelWord(decision: CardDecision, authorLine: boolean): string | undefi
 function StatementLink({
   link,
   marks,
-  palette,
   to,
 }: {
   link: CardLink;
   marks: DecisionCardProps["marks"];
-  palette: CardPalette;
   to: string;
 }): ReactNode {
-  const tones = TONES[palette];
   const { reads, text } = usePlainHeadline(link.text_tree, link.text, {
     firstLine: true,
     surface: "decision-statement-line",
@@ -309,12 +253,12 @@ function StatementLink({
         {line === "" ? DECISION_LINK_WORDS.statement : line}
       </Link>
       {link.changed_since_tie ? (
-        <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
+        <span className={`ml-2 type-meta ${tones.meta}`} {...marks?.pageChrome}>
           {DECISION_LINK_WORDS.changed_since}
         </span>
       ) : null}
       {link.stale ? (
-        <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
+        <span className={`ml-2 type-meta ${tones.meta}`} {...marks?.pageChrome}>
           {DECISION_LINK_WORDS.out_of_date}
         </span>
       ) : null}
@@ -344,25 +288,70 @@ export function DecisionCard({
   issueKey,
   keep,
   marks,
-  palette = "main",
   paths,
-  renderText,
+  children,
 }: DecisionCardProps): ReactNode {
-  const tones = TONES[palette];
   const agentText = useAgentText();
+  const navigation = useContext(UNSAFE_NavigationContext);
+  const location = useContext(UNSAFE_LocationContext);
+  useRelativeTimeTick(decision.changed_at !== null);
   const level = levelWord(decision, authorLine);
   // The level the read holds is a value; "Unsure" is the card's own word.
   const levelMark = level === decision.uncertainty ? marks?.authorText : marks?.pageChrome;
   const reason = decision.uncertainty_reason?.trim() ?? "";
-  const author = !authorLine
-    ? undefined
-    : decision.decided_by === undefined
-      ? DECISION_LINE_WORDS.author_unknown
-      : agentText.author(decision.decided_by);
-  // The name of who decided is a value; the word for an author the read does not name is the
-  // card's own.
-  const authorMark = decision.decided_by === undefined ? marks?.pageChrome : marks?.authorText;
-  // How the decision stands: the state's words, and the name of the person it holds where it
+  const changedAt = decision.changed_at === null ? undefined : new Date(decision.changed_at);
+  const changedValid = changedAt !== undefined && !Number.isNaN(changedAt.getTime());
+  const decisionHref =
+    paths.decision === undefined
+      ? undefined
+      : `${navigation?.basename.replace(/\/$/u, "") ?? ""}${paths.decision}`;
+  const followDecision: MouseEventHandler<HTMLAnchorElement> | undefined =
+    decisionHref === undefined
+      ? undefined
+      : (event) => {
+          const anchor = event.currentTarget;
+          if (
+            event.defaultPrevented ||
+            !isPlainClick(event.nativeEvent) ||
+            !opensInThisTab(anchor) ||
+            anchor.origin !== window.location.origin ||
+            navigation?.navigator == null
+          ) {
+            return;
+          }
+          event.preventDefault();
+          const to = { pathname: anchor.pathname, search: anchor.search, hash: anchor.hash };
+          const current = location?.location;
+          const same =
+            current?.pathname === to.pathname &&
+            current.search === to.search &&
+            current.hash === to.hash;
+          if (same) navigation.navigator.replace(to);
+          else navigation.navigator.push(to);
+        };
+  const issuePlace: CardHeaderIssue =
+    decisionHref !== undefined
+      ? {
+          kind: "item",
+          title: heading.words,
+          href: decisionHref,
+          headingLevel: 3,
+          dataAttributes: marks?.authorText,
+          onNavigate: followDecision,
+        }
+      : heading.rootRef !== undefined
+        ? {
+            kind: "item",
+            title: { words: heading.words, rootRef: heading.rootRef },
+            headingLevel: 3,
+            dataAttributes: marks?.authorText,
+          }
+        : {
+            kind: "item",
+            title: heading.words,
+            headingLevel: 3,
+            dataAttributes: marks?.authorText,
+          };
   // holds one, which a host that hands `marks` draws inside the mark of a value.
   const state = decision.replaced
     ? { words: DECISION_STATE_WORDS.replaced }
@@ -373,85 +362,54 @@ export function DecisionCard({
         : decision.kept_by === undefined
           ? undefined
           : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
-  const text: DecisionText =
-    decision.kind === "person" && decision.answer !== undefined
-      ? { markdown: decision.answer }
-      : { markdown: decision.text, tree: decision.text_tree };
   const acts = decision.waiting_review && !decision.replaced;
-  // The dot between two parts of the line is the card's own mark, which `Dot` takes none of: a
-  // host that hands `marks` gets it inside the mark of the card's words, in an element that
-  // draws no box (`contents`), so the line is laid out as it is with no mark.
-  const dot =
-    marks === undefined ? (
-      <Dot />
-    ) : (
-      <span className="contents" {...marks.pageChrome}>
-        <Dot />
-      </span>
-    );
-  // The heading's basis is 20rem and it grows, and the end (the kind, the author and the time)
-  // keeps its own width up to three quarters of the row, so the end stands beside the heading
-  // only where the heading keeps 20rem, and otherwise wraps to the next line at the heading's
-  // left edge. In a card narrower than 32rem by its own box
-  // (`@container/decision-card`, never the window) - today's comments margin at 384 px, a phone -
-  // the heading takes the whole line and each part of the end moves to a line of its own before
-  // it gives up width. The ask body's first line takes the row's width from its left under 32rem
-  // in the same way where nothing leads it (`UNLED` in `ask-body/AskHeader.tsx`).
-  // The root is drawn as a block as wide as the box each caller gives the card, so the
-  // inline-size containment a container takes - its own content no longer widens it - takes no
-  // width from the card.
   return (
     // The bullet hangs left of the heading, and everything under it stands at the heading's left
     // edge: an 18 px column, its 7 px dot centred on the first line.
     <div className="@container/decision-card flex gap-x-2" data-decision-card="">
       <KindBullet colour={pageKindBullet.decision} mark="data-decision-bullet" />
       <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex flex-wrap items-start justify-start gap-x-3">
-          <h3
-            className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
-          >
-            {paths.decision === undefined ? (
-              heading.node
-            ) : (
-              <Link className={tones.link} to={paths.decision} {...marks?.authorText}>
-                {/* A link's words hold no markup: the reading list's `decision-heading-words`. */}
-                {heading.words}
-              </Link>
-            )}
-          </h3>
-          <p
-            className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
-          >
-            <span
-              className={`shrink-0 font-semibold ${pageKindTag.decision}`}
-              {...marks?.pageChrome}
-            >
-              {decision.kind === "person" ? DECISION_KIND_WORDS.person : DECISION_KIND_WORDS.agent}
-            </span>
-            {author === undefined ? null : (
-              <>
-                {dot}
-                <span
-                  className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
-                  {...authorMark}
-                >
-                  {author}
-                </span>
-              </>
-            )}
-            {decision.changed_at === null ? null : (
-              <>
-                {dot}
-                <Timestamp at={decision.changed_at} className="shrink-0" />
-              </>
-            )}
-          </p>
-        </div>
+        <CardHeader
+          issue={issuePlace}
+          kind={{
+            kind: "decision",
+            word:
+              decision.kind === "person" ? DECISION_KIND_WORDS.person : DECISION_KIND_WORDS.agent,
+            dataAttributes: marks?.pageChrome,
+          }}
+          who={
+            !authorLine
+              ? undefined
+              : decision.decided_by === undefined
+                ? { author: { kind: "unknown", dataAttributes: marks?.pageChrome } }
+                : {
+                    author: {
+                      ...personValue({
+                        kind: decision.decided_by.kind,
+                        name: agentText.author(decision.decided_by),
+                      }),
+                      dataAttributes: marks?.authorText,
+                    },
+                  }
+          }
+          time={
+            decision.changed_at === null
+              ? undefined
+              : {
+                  relative: changedValid
+                    ? (relativeTimeLabel(changedAt, Date.now()) ?? decision.changed_at)
+                    : decision.changed_at,
+                  full: changedValid ? changedAt.toLocaleString() : decision.changed_at,
+                  dateTime: changedValid ? decision.changed_at : undefined,
+                  dataAttributes: marks?.authorText,
+                }
+          }
+        />
         <div className="space-y-2" data-decision-text="">
-          {renderText(text)}
+          {children}
         </div>
         {level === undefined && reason === "" ? null : (
-          <p className="flex flex-wrap gap-x-2 text-sm" data-decision-level="">
+          <p className="flex flex-wrap gap-x-2 type-body" data-decision-level="">
             {level === undefined ? null : (
               <span className={`font-semibold ${tones.level}`} {...levelMark}>
                 {level}
@@ -465,14 +423,13 @@ export function DecisionCard({
           </p>
         )}
         {decision.links.length === 0 ? null : (
-          <ul className="space-y-1 text-sm" data-decision-statements="">
+          <ul className="space-y-1 type-body" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
                 // One statement can be tied twice, so the key holds the index.
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}
-                palette={palette}
                 to={paths.statement(link)}
               />
             ))}
@@ -480,7 +437,7 @@ export function DecisionCard({
         )}
         {decision.asks.map((ask) => (
           <Link
-            className={`block text-sm ${tones.link}`}
+            className={`block type-body ${tones.link}`}
             key={ask}
             to={paths.ask(ask)}
             {...marks?.pageChrome}
@@ -490,7 +447,7 @@ export function DecisionCard({
         ))}
         {state === undefined ? null : (
           <p
-            className={`text-xs font-semibold ${tones.meta}`}
+            className={`type-meta font-semibold ${tones.meta}`}
             data-decision-state=""
             {...marks?.pageChrome}
           >
@@ -513,7 +470,6 @@ export function DecisionCard({
             keep={keep}
             marks={marks}
             name={heading.words}
-            palette={palette}
           />
         ) : null}
       </div>
@@ -528,7 +484,6 @@ function DecisionActs({
   keep,
   marks,
   name,
-  palette,
 }: {
   change: CardChangeAct | undefined;
   issueKey: string | undefined;
@@ -537,13 +492,11 @@ function DecisionActs({
   /** The decision's heading as plain words, which a stopped Keep and the Change form are named
    *  after (`decision-heading-words`). */
   name: string;
-  palette: CardPalette;
 }): ReactNode {
   const [changing, setChanging] = useState(false);
   // The form's words, which the card's Sends write as well as the reader (`ChangeField`).
   const field = useChangeField("");
   const { stopped } = DECISION_ACT_WORDS;
-  const tones = TONES[palette];
   // Closes the form, and its words go with it, as a form drawn anew holds none.
   const close = () => {
     field.write("");
@@ -559,30 +512,28 @@ function DecisionActs({
     <div className="space-y-2">
       <div className="flex gap-2">
         {keep === undefined ? null : (
-          <button
-            className={tones.secondary}
+          <Button
             disabled={keep.pending}
             onClick={keep.keep}
             type="button"
             {...marks?.pageChrome}
           >
             {DECISION_ACT_WORDS.keep}
-          </button>
+          </Button>
         )}
         {change === undefined ? null : (
-          <button
+          <Button
             aria-expanded={changing}
-            className={tones.secondary}
             onClick={() => (changing ? close() : setChanging(true))}
             type="button"
             {...marks?.pageChrome}
           >
             {DECISION_ACT_WORDS.change}
-          </button>
+          </Button>
         )}
       </div>
       {keep === undefined || keep.error === null ? null : (
-        <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
+        <p className={`type-body ${tones.failed}`} role="alert" {...marks?.pageChrome}>
           {/* A Keep the reader stopped may have been made, and Keep is a press of its own,
               under a key of its own. */}
           {keep.error instanceof SendStoppedError
@@ -620,8 +571,7 @@ function DecisionActs({
                 })}
               />
               {change.kept.body === undefined ? null : (
-                <button
-                  className={tones.filled}
+                <Button
                   disabled={change.pending}
                   onClick={() => {
                     const kept = change.kept;
@@ -644,22 +594,22 @@ function DecisionActs({
                     );
                   }}
                   type="button"
+                  variant="primary"
                   {...marks?.pageChrome}
                 >
                   {DECISION_ACT_WORDS.send_change}
-                </button>
+                </Button>
               )}
             </>
           )}
-          <button
-            className={tones.secondary}
+          <Button
             disabled={change.pending}
             onClick={change.kept.discard}
             type="button"
             {...marks?.pageChrome}
           >
             {DISCARD_LABEL}
-          </button>
+          </Button>
         </div>
       )}
       {changing && change !== undefined ? (
@@ -672,7 +622,6 @@ function DecisionActs({
           onBody={field.write}
           onDone={close}
           onSend={() => change.change(field.words, close, { refused })}
-          palette={palette}
         />
       ) : null}
     </div>
@@ -691,7 +640,6 @@ function ChangeForm({
   onBody,
   onDone,
   onSend,
-  palette,
 }: {
   /** The words in the field, which the card holds (`ChangeField`). */
   body: string;
@@ -704,10 +652,8 @@ function ChangeForm({
   onDone: () => void;
   /** Sends the field's words as the decision's Change. */
   onSend: () => void;
-  palette: CardPalette;
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
-  const tones = TONES[palette];
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (body.trim() === "" || change.pending) return;
@@ -721,7 +667,7 @@ function ChangeForm({
       onSubmit={submit}
       {...marks?.authorText}
     >
-      <blockquote className={`border-l-2 pl-2 text-sm ${tones.quote}`} data-testid="decision-quote">
+      <blockquote className={`border-l-2 pl-2 type-body ${tones.quote}`} data-testid="decision-quote">
         {/* The decision's own words, as they are: the reading list's `anchor-quote`. */}
         {change.quote}
       </blockquote>
@@ -730,14 +676,14 @@ function ChangeForm({
         fieldClassName={tones.field}
         issueKey={issueKey}
         label={DECISION_ACT_WORDS.your_change}
-        labelClassName={`block text-sm ${tones.ink}`}
+        labelClassName={`block type-body ${tones.ink}`}
         onChange={(next) => onBody(next.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {change.error === null ? null : (
-        <p className={`text-sm ${tones.failed}`} role="alert">
+        <p className={`type-body ${tones.failed}`} role="alert">
           {/* A change the reader stopped may have been posted, and Send change is a press of
               its own, under a key of its own. */}
           {change.error instanceof SendStoppedError
@@ -749,17 +695,17 @@ function ChangeForm({
         </p>
       )}
       <div className="flex gap-2">
-        <button
-          className={tones.filled}
+        <Button
           disabled={change.pending || body.trim() === ""}
           type="submit"
+          variant="primary"
           {...marks?.pageChrome}
         >
           {DECISION_ACT_WORDS.send_change}
-        </button>
-        <button className={tones.secondary} onClick={onDone} type="button" {...marks?.pageChrome}>
+        </Button>
+        <Button onClick={onDone} type="button" {...marks?.pageChrome}>
           {DECISION_ACT_WORDS.cancel}
-        </button>
+        </Button>
       </div>
     </form>
   );

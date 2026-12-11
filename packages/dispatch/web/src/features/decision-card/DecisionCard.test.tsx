@@ -14,7 +14,8 @@ import {
   type CardKeepAct,
   type CardPaths,
   DecisionCard,
-  type DecisionTextRenderer,
+  type DecisionText,
+  decisionTextOf,
 } from "./DecisionCard";
 import {
   DECISION_ACT_WORDS,
@@ -36,8 +37,8 @@ const PATHS: CardPaths = {
   statement: (link) => `/issues/CORE-1/spec#b-${link.block_id}`,
 };
 
-/** Draws the text the card hands it as it is, so a row reads which text that was. */
-const renderText: DecisionTextRenderer = (text) => (
+/** Draws the selected stored text as is, so a row reads which text the card shows. */
+const renderText = (text: DecisionText) => (
   <p data-testid="decision-words">{text.markdown}</p>
 );
 
@@ -55,10 +56,10 @@ function drawCard(
         authorLine={authorLine}
         change={change}
         decision={decision}
-        heading={{ node: decision.heading, words: decision.heading }}
+        heading={{ words: decision.heading }}
         keep={keep}
         paths={PATHS}
-        renderText={renderText}
+        children={renderText(decisionTextOf(decision))}
       />
     </MemoryRouter>
   );

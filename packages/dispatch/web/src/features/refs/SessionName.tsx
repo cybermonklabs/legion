@@ -191,7 +191,7 @@ export interface AgentStateWords {
 }
 
 /** The state mark's own words, on every surface whose host gives none. */
-const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
+export const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
 
 function AgentStateMark({
   lastSeen,
@@ -222,6 +222,11 @@ function AgentStateMark({
   );
 }
 
+/** The canonical standalone live URL, shared by the drawn name and typed person adapters. */
+export function agentLiveHref(sessionId: string): string {
+  return buildAgentLivePath({ left: sessionId, right: null });
+}
+
 export function SessionAgentName({
   className,
   inline,
@@ -249,7 +254,7 @@ export function SessionAgentName({
   const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
-  const to = buildAgentLivePath({ left: sessionId, right: null });
+  const to = agentLiveHref(sessionId);
 
   let named: ReactNode;
   let liveLink: ReactNode = null;

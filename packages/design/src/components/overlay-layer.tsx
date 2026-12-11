@@ -5,11 +5,17 @@ const OverlayModalContext = createContext(false);
 
 export interface OverlayModalProviderProps {
   children: ReactNode;
+  modal?: boolean;
 }
 
 /** React context follows portals, so a dialog's popups stay above its modal layer. */
-export function OverlayModalProvider({ children }: OverlayModalProviderProps) {
-  return <OverlayModalContext.Provider value={true}>{children}</OverlayModalContext.Provider>;
+export function OverlayModalProvider({ children, modal = true }: OverlayModalProviderProps) {
+  const inheritedModal = useContext(OverlayModalContext);
+  return (
+    <OverlayModalContext.Provider value={inheritedModal || modal}>
+      {children}
+    </OverlayModalContext.Provider>
+  );
 }
 
 export function usePopupLayerClass(): "z-popup" | "z-popup-modal" {

@@ -1,5 +1,5 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { SurfaceProvider } from "@legion/design/components/surface";
+import { type SurfaceLooks, SurfaceProvider } from "@legion/design/components/surface";
 import { precedes } from "@legion/design/testing/document-order";
 import { pickNamed } from "@legion/design/testing/list-picks";
 import { QueryClient } from "@tanstack/react-query";
@@ -14,7 +14,6 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { PAGE_SURFACE_LOOKS } from "../issue-page/page-looks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
@@ -85,6 +84,45 @@ const NO_TOOLTIPS: PageWords = {
   STATE_LINES: wordsByKey(),
   authorText: { "data-author-text": "" },
   pageChrome: { "data-page-chrome": "" },
+};
+
+const NEUTRAL_SURFACE_LOOKS: SurfaceLooks = {
+  chip: {
+    colours: { resting: "", warning: "", neutral: "", blocking: "", high: "", low: "", med: "" },
+    pillShape: "",
+    composer: { shape: "", control: "", on: {}, off: {} },
+  },
+  copyButton: { look: "", copied: "", failed: "" },
+  multiSelect: {
+    checkbox: "",
+    clear: "",
+    detail: "",
+    empty: "",
+    failure: "",
+    panel: "",
+    search: "",
+    trigger: "",
+    rowBorder: "",
+    rowText: "",
+    rowHover: "",
+    rowActive: "",
+  },
+  pill: { tones: { label: "", "selected-label": "", status: "" }, statusDot: "" },
+  refusableButton: { primary: "", secondary: "", "secondary-compact": "" },
+  searchBox: { field: "" },
+  splitButton: {
+    frame: "",
+    item: "",
+    key: "",
+    live: "",
+    liveFrame: "",
+    menu: "",
+    menuRule: "",
+    refusedAction: "",
+    refusedLive: "",
+    rule: "",
+    ruleRefused: "",
+  },
 };
 
 test("the question is drawn whole, with its picture", async () => {
@@ -560,7 +598,7 @@ test("foundation times carry no native titles, including inside NoTooltips", asy
     outside.unmount();
   }
   const inside = draw(
-    <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+    <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
       <PageWordsProvider words={NO_TOOLTIPS}>
         <Body ask={approvalAsk()} />
       </PageWordsProvider>
@@ -695,7 +733,7 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
   {
     draw: (ask) => (
-      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+      <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
         <PageWordsProvider words={NO_TOOLTIPS}>
           <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
         </PageWordsProvider>
@@ -705,7 +743,7 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
   {
     draw: (ask) => (
-      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+      <SurfaceProvider looks={NEUTRAL_SURFACE_LOOKS}>
         <PageWordsProvider words={NO_TOOLTIPS}>
           <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
         </PageWordsProvider>

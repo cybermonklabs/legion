@@ -1,19 +1,25 @@
+import { Button } from "@legion/design/components/Button";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
+import { Tab, TabList, TabPanel, Tabs } from "@legion/design/components/FoundationTabs";
+import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
-import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { dragHandleBg, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
-  activeTabIndicatorBorder,
-  activeTabIndicatorText,
-  dragHandleBg,
-  textPrimaryOnSurface,
-} from "@legion/design/theme/classes";
-import {
-  backdrop50,
   borderDefault,
   card,
+  railHoverBg,
   textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import type { ComposerKind } from "../conversation/composer-model";
@@ -157,7 +163,7 @@ interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
    *  its composer. */
   collapsed?: boolean;
-  desktopControl?: ReactNode;
+  onCollapse?: () => void;
   /** The sheet is the body of the new issue page's Details drawer (`Margin.tsx`'s
    *  `DetailsDrawer`): a box that scrolls inside the drawer at every width, with no sheet of its
    *  own below `xl`, which draws only what the page put in the margin's slot - the slot's fill,
@@ -191,7 +197,7 @@ interface MarginSheetProps {
  */
 export function MarginSheet({
   collapsed = false,
-  desktopControl,
+  onCollapse,
   drawer = false,
   model,
 }: MarginSheetProps): ReactNode {
@@ -249,42 +255,24 @@ export function MarginSheet({
     COMPACT_VIEWPORT_QUERY,
     () => sheet.closedByReader("review") || model.readerNavigated()
   );
-  const dialog = useDialog<HTMLElement>({
-    onClose: () => sheet.toggle(false),
-    open: reviewOpen,
-    restoreFocusTo: restoreReview,
-  });
+  const panelRef = useRef<HTMLElement | null>(null);
 
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
     openAskCount === 1 ? "ask" : "asks"
   })`;
   // The selected thread stays in the model, with its reply's send name and draft, while Details
   // is closed. A hidden drawer hosts no phone modal.
-  const phoneThread = !drawer || drawerOpen ? sheet.thread : undefined;
+  const phoneThread = phoneThreadOf(model, drawer, drawerOpen);
   if (phoneThread !== undefined && visibleArtifact === undefined) {
     throw new Error("A phone margin thread requires its visible artifact.");
   }
-  const threadOpen = isPhoneViewport && phoneThread !== undefined;
-  const restoreThread = useMarginDialogReturn(
-    threadOpen,
-    PHONE_VIEWPORT_QUERY,
-    () =>
-      sheet.closedByReader("thread") ||
-      marginDrawer?.closedByReader() === true ||
-      model.readerNavigated()
-  );
-  const threadDialog = useDialog<HTMLElement>({
-    onClose: sheet.closeThread,
-    open: threadOpen,
-    restoreFocusTo: restoreThread,
-  });
   // What the margin's own tabs give way to: the rail it collapses to, or a phone margin thread.
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   // Collapsed below `xl`, the sheet is a bar fixed at the foot of the screen, in the foot's page
   // layer (`@legion/design/hooks/useFootInset` lists the foot's layers and the elements in each), so the hook
   // holds its band, its box on the screen, and the floats keep clear of it. Expanded, it is a
-  // modal sheet over the page, and adds nothing. The dialog's container is this same `<aside>`.
-  useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
+  // modal sheet over the page, and adds nothing.
+  useFootInset(panelRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
   // How tall the sheet stands while it is the modal one, on the document element as
   // `--margin-sheet-height`. The editor's selection bar is no element of ours - the library
   // fixes it at the foot of a touch screen, where this sheet is - so `styles.css` lifts the bar
@@ -296,7 +284,7 @@ export function MarginSheet({
   const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
     const root = document.documentElement;
-    const element = dialog.containerRef.current;
+    const element = panelRef.current;
     if (!modalSheet || element === null) return;
     const publish = () => {
       const height = Math.round(element.getBoundingClientRect().height);
@@ -309,7 +297,7 @@ export function MarginSheet({
       sizes.disconnect();
       root.style.removeProperty("--margin-sheet-height");
     };
-  }, [dialog.containerRef, modalSheet]);
+  }, [modalSheet, panelRef]);
   // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
   // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
   // column as in the compact sheet, the state its `data-expanded` says. An attribute rather than
@@ -324,38 +312,34 @@ export function MarginSheet({
   }, [sheet.expanded]);
 
   return (
-    <>
-      {sheet.expanded && compactSheet ? (
-        <div
-          aria-hidden="true"
-          className={`fixed inset-0 z-[9] ${backdrop50}`}
-          onClick={() => sheet.toggle(false)}
-        />
-      ) : null}
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the compact review sheet is an open dialog */}
-      <aside
-        aria-label={compactSheet ? "Review panel" : "Review margin"}
-        aria-modal={sheet.expanded && compactSheet ? true : undefined}
-        className={
-          drawer
-            ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
-            : `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
-                owner === undefined
-                  ? "hidden"
-                  : sheet.expanded
-                    ? "max-h-[85dvh] overflow-y-auto p-4"
-                    : "h-16 overflow-hidden"
-              } xl:sticky xl:top-0 xl:block xl:h-dvh xl:max-h-dvh xl:w-full xl:overflow-y-auto xl:border-t-0 xl:border-l xl:p-4 xl:shadow-none`
-        }
-        data-expanded={sheet.expanded ? "true" : "false"}
-        data-margin-sheet=""
-        data-testid="margin-sheet"
-        id="review-margin"
-        ref={(element) => {
-          dialog.containerRef.current = element;
-          marginRef.current = element;
+    <ReviewPanel
+      className={
+        drawer
+          ? "min-h-0 flex-1 overflow-y-auto px-4 pt-1 pb-8"
+          : `border-t shadow-[var(--shadow-popup)] ${card} ${
+              owner === undefined
+                ? "hidden"
+                : sheet.expanded
+                  ? "max-h-[85dvh] overflow-y-auto p-4"
+                  : "h-16 overflow-hidden"
+            } xl:h-dvh xl:max-h-dvh xl:w-full xl:overflow-y-auto xl:border-t-0 xl:border-l xl:p-4 xl:shadow-none`
+      }
+      drawer={drawer}
+      expanded={sheet.expanded}
+      label={compactSheet ? "Review panel" : "Review margin"}
+      marginRef={marginRef}
+      onClose={() => sheet.toggle(false)}
+      open={reviewOpen}
+      panelRef={panelRef}
+      restoreFocusTo={() => (restoreReview() === null ? false : undefined)}
+      thread={drawer ? undefined : model}
+    >
+      <Tabs
+        className="contents"
+        value={tab.value}
+        onValueChange={(value) => {
+          if (value === "comments" || value === "pinned") tab.set(value);
         }}
-        role={sheet.expanded && compactSheet ? "dialog" : undefined}
       >
         {compactSheet ? (
           <>
@@ -363,10 +347,10 @@ export function MarginSheet({
               aria-hidden="true"
               className={`mx-auto mb-1 h-1 w-10 rounded-full ${dragHandleBg}`}
             />
-            <button
+            <Button
               aria-expanded={sheet.expanded}
               aria-label={reviewToggleLabel}
-              className={`flex h-16 w-full items-center justify-between px-4 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
+              className={`h-16 w-full items-center justify-between px-4 text-left font-semibold ${textPrimaryOnSurface}`}
               onClick={() => {
                 if (sheetDragMoved.current) {
                   sheetDragMoved.current = false;
@@ -387,9 +371,10 @@ export function MarginSheet({
                 sheet.toggle(event.clientY < origin);
               }}
               type="button"
+              variant="ghost"
             >
               <span>Review ({openAskCount})</span>
-            </button>
+            </Button>
           </>
         ) : null}
         {/* The tabs and what they show. Mounted under a phone margin thread and under the
@@ -404,40 +389,37 @@ export function MarginSheet({
           {covered ? null : (
             <>
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
-                <div className="flex" role="tablist">
+                <TabList className="border-b-0">
                   {(owner?.kind === "document"
                     ? (["comments"] as MarginTab[])
                     : owner?.kind === "issue"
                       ? (["comments", "pinned"] as MarginTab[])
                       : []
                   ).map((name) => (
-                    <button
-                      aria-selected={tab.value === name}
-                      className={
-                        tab.value === name
-                          ? `min-h-11 border-b-2 px-3 py-2 text-sm font-semibold ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
-                          : `min-h-11 px-3 py-2 text-sm ${textSecondaryOnSurface}`
-                      }
-                      key={name}
-                      onClick={() => tab.set(name)}
-                      role="tab"
-                      type="button"
-                    >
+                    <Tab className="min-h-11 px-3 py-2" key={name} value={name}>
                       {name === "comments" ? "Comments" : "Pinned"}
-                    </button>
+                    </Tab>
                   ))}
-                </div>
-                {desktopControl === undefined ? null : (
-                  <span className="hidden xl:block">{desktopControl}</span>
+                </TabList>
+                {onCollapse === undefined ? null : (
+                  <Button
+                    aria-label="Hide margin"
+                    className={`hidden min-h-11 min-w-11 xl:inline-flex ${railHoverBg}`}
+                    iconOnly
+                    onClick={onCollapse}
+                    variant="ghost"
+                  >
+                    <span aria-hidden="true">›</span>
+                  </Button>
                 )}
               </div>
               {owner === undefined ? (
-                <p className={`pt-3 text-sm ${textMutedOnSurface}`}>
+                <p className={`pt-3 type-body ${textMutedOnSurface}`}>
                   Open an issue or document to review its margin.
                 </p>
               ) : null}
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (
-                <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading margin…</p>
+                <p className={`pt-3 type-body ${textMutedOnSurface}`}>Loading margin…</p>
               ) : null}
               {owner?.kind === "issue" && visibleArtifact === undefined && issueError ? (
                 <div className="pt-3">
@@ -448,30 +430,34 @@ export function MarginSheet({
                 </div>
               ) : null}
               {tab.value === "pinned" && owner?.kind === "issue" ? (
-                <PinnedTab
-                  conversations={pinnedConversations}
-                  events={pinned}
-                  onUnpin={actions.onUnpin}
-                  onUnpinConversation={actions.onUnpinConversation}
-                  pinnedIds={pinnedIds}
-                />
+                <TabPanel value="pinned">
+                  <PinnedTab
+                    conversations={pinnedConversations}
+                    events={pinned}
+                    onUnpin={actions.onUnpin}
+                    onUnpinConversation={actions.onUnpinConversation}
+                    pinnedIds={pinnedIds}
+                  />
+                </TabPanel>
               ) : null}
               {filter.blockId === undefined ? null : (
                 <div
-                  className={`mt-3 flex items-center justify-between gap-2 text-sm ${textMutedOnSurface}`}
+                  className={`mt-3 flex items-center justify-between gap-2 type-body ${textMutedOnSurface}`}
                 >
                   <span>References for this block</span>
-                  <button
+                  <Button
                     className={`min-h-11 font-medium ${textPrimaryOnSurface}`}
                     onClick={filter.clear}
                     type="button"
+                    variant="ghost"
                   >
                     Clear filter
-                  </button>
+                  </Button>
                 </div>
               )}
             </>
           )}
+          <TabPanel className="contents" keepMounted value="comments">
           {/* Keyed by its document and its compose: a newer compose on the document is the host's
               move for the one before it, so it draws a composer of its own, which takes nothing
               of that compose's draft, while Send, a kind switch and a re-written mark keep the
@@ -544,58 +530,112 @@ export function MarginSheet({
               viewerLogin={viewerLogin}
             />
           ) : null}
+          </TabPanel>
         </SheetBody>
-        {isPhoneViewport &&
-        phoneThread !== undefined &&
-        owner !== undefined &&
-        visibleArtifact !== undefined ? (
-          <section
-            aria-label="Thread"
-            aria-modal="true"
-            className={`fixed inset-0 z-20 flex flex-col ${card}`}
-            role="dialog"
-            ref={threadDialog.containerRef}
+      </Tabs>
+    </ReviewPanel>
+  );
+}
+
+function phoneThreadOf(model: MarginSheetModel, drawer: boolean, drawerOpen: boolean) {
+  return !drawer || drawerOpen ? model.sheet.thread : undefined;
+}
+
+/** The phone view belongs to its host popup's portal and focus tree, not the retained sheet. */
+export function MarginPhoneThread({
+  model,
+  drawer,
+}: {
+  model: MarginSheetModel;
+  drawer: boolean;
+}): ReactNode {
+  const {
+    actions,
+    items: {
+      actionFailure,
+      isClosed,
+      onSelectCard,
+      owner,
+      pendingActionIds,
+      viewerLogin,
+      visibleArtifact,
+    },
+    selection,
+    sheet,
+  } = model;
+  const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const marginDrawer = useMarginDrawer();
+  const phoneThread = phoneThreadOf(model, drawer, marginDrawer?.open === true);
+  const threadOpen = isPhoneViewport && phoneThread !== undefined;
+  const restoreThread = useMarginDialogReturn(
+    threadOpen,
+    PHONE_VIEWPORT_QUERY,
+    () =>
+      sheet.closedByReader("thread") ||
+      marginDrawer?.closedByReader() === true ||
+      model.readerNavigated()
+  );
+  if (
+    !isPhoneViewport ||
+    phoneThread === undefined ||
+    owner === undefined ||
+    visibleArtifact === undefined
+  ) {
+    return null;
+  }
+  return (
+    <Dialog
+      open={threadOpen}
+      onOpenChange={(next, details) => {
+        if (next) return;
+        if (sheet.replySending) details.cancel();
+        else sheet.closeThread();
+      }}
+      restoreFocusTo={() => (restoreThread() === null ? false : undefined)}
+    >
+      <DialogPopup
+        aria-label="Thread"
+        className={`inset-0 flex flex-col gap-0! p-0! ${card}`}
+        placement="bottom"
+        render={<section />}
+      >
+        <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
+          <Button
+            className={`min-h-11 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
+            disabled={sheet.replySending}
+            onClick={sheet.closeThread}
+            type="button"
+            variant="ghost"
           >
-            <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-              <button
-                className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
-                disabled={sheet.replySending}
-                onClick={sheet.closeThread}
-                type="button"
-              >
-                Back
-              </button>
-            </header>
-            <div className="min-h-0 flex-1 overflow-y-auto px-4">
-              <ThreadCard
-                actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
-                artifactSlug={visibleArtifact.slug}
-                className="min-h-full pb-32"
-                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
-                expanded
-                hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
-                editingCommentId={selection.editingCommentId}
-                savingCommentEditId={selection.savingCommentEditId}
-                onEditingChange={actions.onEditingChange}
-                isClosed={isClosed}
-                onAction={actions.onAction}
-                onEdit={actions.onEdit}
-                onRetryAction={actions.onRetryAction}
-                onSelect={() =>
-                  onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
-                }
-                onToggle={sheet.closeThread}
-                owner={owner}
-                pendingAction={pendingActionIds.has(phoneThread.key)}
-                replyMutationKey={marginReplySendKey(phoneThread.key)}
-                thread={phoneThread}
-                viewerLogin={viewerLogin}
-              />
-            </div>
-          </section>
-        ) : null}
-      </aside>
-    </>
+            Back
+          </Button>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4">
+          <ThreadCard
+            actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
+            artifactSlug={visibleArtifact.slug}
+            className="min-h-full pb-8"
+            composerClassName={`fixed inset-x-0 bottom-0 z-popup-modal border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+            expanded
+            hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
+            editingCommentId={selection.editingCommentId}
+            savingCommentEditId={selection.savingCommentEditId}
+            onEditingChange={actions.onEditingChange}
+            isClosed={isClosed}
+            onAction={actions.onAction}
+            onEdit={actions.onEdit}
+            onRetryAction={actions.onRetryAction}
+            onSelect={() => onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)}
+            onToggle={sheet.closeThread}
+            owner={owner}
+            pendingAction={pendingActionIds.has(phoneThread.key)}
+            replyMutationKey={marginReplySendKey(phoneThread.key)}
+            thread={phoneThread}
+            viewerLogin={viewerLogin}
+          />
+        </div>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -626,4 +666,130 @@ function SheetBody({
     );
   }
   return fill === undefined ? null : <div hidden={hidden}>{fill(children)}</div>;
+}
+
+/** One retained body: ordinary document flow beside the page, and the foundation's modal
+ *  host while the compact panel is expanded. Moving its container never remounts its children. */
+const NO_INITIAL_FOCUS = () => false;
+
+function ReviewPanel({
+  children,
+  className,
+  drawer,
+  expanded,
+  label,
+  marginRef,
+  onClose,
+  open,
+  panelRef,
+  restoreFocusTo,
+  thread,
+}: {
+  children: ReactNode;
+  className: string;
+  drawer: boolean;
+  expanded: boolean;
+  label: string;
+  marginRef: RefObject<HTMLElement | null>;
+  onClose: () => void;
+  open: boolean;
+  panelRef: RefObject<HTMLElement | null>;
+  restoreFocusTo: () => false | undefined;
+  thread?: MarginSheetModel;
+}): ReactNode {
+  const content = useMarginContent(open);
+  const body = createPortal(
+    <div
+      className={className}
+      data-expanded={expanded ? "true" : "false"}
+      data-margin-sheet=""
+      data-testid="margin-sheet"
+      id="review-margin"
+      ref={(element) => {
+        panelRef.current = element;
+        marginRef.current = element;
+      }}
+    >
+      {children}
+    </div>,
+    content.container
+  );
+  if (drawer) {
+    return (
+      <>
+        {body}
+        <aside aria-label={label} className="contents" ref={content.ordinaryRef} />
+      </>
+    );
+  }
+  return (
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) onClose();
+        }}
+        restoreFocusTo={restoreFocusTo}
+      >
+        <OverlayModalProvider modal={open}>
+          {body}
+          <aside
+            aria-label={label}
+            className="fixed inset-x-0 bottom-0 z-popup xl:sticky xl:top-0 xl:block xl:w-full"
+            hidden={content.inDialog}
+            ref={content.ordinaryRef}
+          />
+          {open ? (
+            <DialogPopup
+              aria-label={label}
+              backdrop={{ testId: "review-panel-backdrop" }}
+              className="gap-0! border-0! p-0!"
+              initialFocus={NO_INITIAL_FOCUS}
+              placement="bottom"
+              ref={content.popupRef}
+            >
+              {thread === undefined ? null : <MarginPhoneThread drawer={false} model={thread} />}
+            </DialogPopup>
+          ) : null}
+        </OverlayModalProvider>
+      </Dialog>
+      {!open && thread !== undefined ? <MarginPhoneThread drawer={false} model={thread} /> : null}
+    </>
+  );
+}
+
+/** The margin owns this container, not either host's React tree. Only its parent changes:
+ *  ordinary hosts carry no Base UI portal or focus manager while the dialog is closed. */
+export function useMarginContent(open: boolean) {
+  const [container] = useState(() => {
+    const element = document.createElement("div");
+    element.className = "contents";
+    return element;
+  });
+  const ordinaryElement = useRef<HTMLElement | null>(null);
+  const ordinaryRef = useCallback((element: HTMLElement | null) => {
+    ordinaryElement.current = element;
+  }, []);
+  const [popup, setPopup] = useState<HTMLElement | null>(null);
+  const focused = useRef<HTMLElement | null>(null);
+  // Capture before a host's closing commit can remove the focused node from the document.
+  const previousOpen = useRef(open);
+  if (previousOpen.current !== open) {
+    const active = document.activeElement;
+    focused.current = active instanceof HTMLElement && container.contains(active) ? active : null;
+    previousOpen.current = open;
+  }
+  useLayoutEffect(() => {
+    const host = open ? popup : ordinaryElement.current;
+    if (host === null || container.parentElement === host) return;
+    const active = document.activeElement;
+    const preserve =
+      active instanceof HTMLElement && container.contains(active) ? active : focused.current;
+    focused.current = null;
+    host.append(container);
+    if (!open || host.closest("[inert], [hidden]") !== null) return;
+    if (preserve?.isConnected) preserve.focus({ preventScroll: true });
+  }, [container, open, popup]);
+  useLayoutEffect(() => () => container.remove(), [container]);
+  return { container, ordinaryRef, popupRef: setPopup, popup, inDialog: open && popup !== null };
 }

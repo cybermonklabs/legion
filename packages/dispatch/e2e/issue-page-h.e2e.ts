@@ -9,7 +9,7 @@ import {
   blockedByControlName,
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
-import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
+import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/margin-slot";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   MARGIN_SECTION_ORDER,

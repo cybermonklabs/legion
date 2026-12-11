@@ -1,6 +1,6 @@
 import { selectedCardBg, selectedCardBorder } from "@legion/design/theme/classes";
 import { card } from "@legion/design/theme/shell-classes";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { decisionUnsureBorder } from "../../theme/classes";
 import {
   cardPaths,
@@ -12,6 +12,7 @@ import {
   DecisionCard as DecisionCardBody,
   type DecisionCardProps,
   type DecisionText,
+  decisionTextOf,
 } from "../decision-card/DecisionCard";
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
@@ -104,29 +105,19 @@ export function DecisionCard({
   // The heading's plain words name the card and word its link (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.
   const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
+  const [headingRoot, setHeadingRoot] = useState<HTMLDivElement | null>(null);
   const props: DecisionCardProps = {
     authorLine: false,
     decision: shown,
-    heading: {
-      node: (
-        <MarkdownBody
-          markdown={decisionHeading(decision)}
-          source={source}
-          surface="margin-decision-passage"
-          tree={headingTree}
-          variant="inline"
-        />
-      ),
-      words: heading,
-    },
+    heading: href === undefined ? { words: heading, rootRef: setHeadingRoot } : { words: heading },
     // A statement of the spec opens at its block's fragment on the issue's spec page, so the card
     // is handed no spec document (`specBlockPath`).
     paths: { ...cardPaths(issueKey, undefined), decision: href },
-    renderText: (text) => (
+    children: (
       <MarginDecisionText
         name={decision.question === null ? shown.heading : undefined}
         source={source}
-        text={text}
+        text={decisionTextOf(shown)}
       />
     ),
   };
@@ -135,7 +126,7 @@ export function DecisionCard({
       aria-current={selected ? "true" : undefined}
       // The card's name is its heading's plain words: the reading list's `decision-heading-words`.
       aria-label={`Decision: ${heading}`}
-      className={`rounded-xl border p-3 text-sm shadow-sm ${
+      className={`rounded-card border p-3 type-body shadow-sm ${
         active ? `${selectedCardBorder} ${selectedCardBg}` : card
       } ${unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
       data-decision-unsure={unsure ? "true" : undefined}
@@ -156,6 +147,16 @@ export function DecisionCard({
       }}
     >
       {reads}
+      {href === undefined ? (
+        <MarkdownBody
+          attachRoot={headingRoot}
+          markdown={decisionHeading(decision)}
+          source={source}
+          surface="margin-decision-passage"
+          tree={headingTree}
+          variant="inline"
+        />
+      ) : null}
       {decision.waiting_review && !isClosed && item.documentId !== undefined ? (
         <WritableDecisionCard
           {...props}

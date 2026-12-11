@@ -2,7 +2,7 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "@legion/design/shell/keymap";
 import { quietConsoleError } from "@legion/design/testing/act-rule";
-import { nextFrame as oneFrame } from "@legion/design/testing/frames";
+import { afterFrameAndTasks, nextFrame as oneFrame } from "@legion/design/testing/frames";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -47,6 +47,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
+import { MarginSheet } from "./MarginSheet";
 import { MarginProvider, marginReplySendKey, useMargin } from "./margin-context";
 import {
   anchoredAsk,
@@ -65,6 +66,7 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
+import { useMarginSheet } from "./useMarginSheet";
 
 // The reply composer the landing card opens (`MentionField`) draws again when the lazy Markdown
 // engine lands. A row that waits outside `act` - the scroll stream below waits a frame at a time -
@@ -1861,7 +1863,8 @@ for (const close of ["Close", "shade", "Escape", "Shift+M", "header toggle"] as 
       } else {
         await fixture.user.keyboard(close === "Escape" ? "{Escape}" : "{Shift>}M{/Shift}");
       }
-      expect(fixture.dialog.hidden, `${close} left Details open`).toBe(true);
+      expect(screen.queryByRole("dialog", { name: "Details" }), `${close} left Details open`).toBeNull();
+      expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
       expect(document.activeElement, `the reader's ${close} lost Details' return`).toBe(
         fixture.opener
       );
@@ -1877,7 +1880,7 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
     try {
       if (close === "Close") await fixture.user.click(fixture.field);
       else if (close === "backdrop") {
-        const backdrop = fixture.dialog.previousElementSibling;
+        const backdrop = screen.getByTestId("review-panel-backdrop");
         if (!(backdrop instanceof HTMLElement)) throw new Error("the sheet draws no backdrop");
         await fixture.user.click(backdrop);
       } else if (close === "drag") {
@@ -1975,7 +1978,11 @@ test("a fresh reader Close after an automatic phone Details opening keeps its re
   const fixture = await closeFixture("Details", { automaticOpen: true });
   try {
     await fixture.user.click(fixture.field);
-    expect(fixture.dialog.hidden, "Close left the automatically opened Details visible").toBe(true);
+    expect(
+      screen.queryByRole("dialog", { name: "Details" }),
+      "Close left the automatically opened Details visible"
+    ).toBeNull();
+    expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
     expect(
       document.activeElement,
       "a reader Close lost the automatically opened Details' return"
@@ -1990,7 +1997,11 @@ test("a reader link in Details' portal closes the phone dialog and keeps its ret
   try {
     act(() => fixture.controls.portalTo?.(fixture.dialog));
     await fixture.user.click(screen.getByRole("link", { name: "Link in the Details portal" }));
-    expect(fixture.dialog.hidden, "the reader's portal link left Details open").toBe(true);
+    expect(
+      screen.queryByRole("dialog", { name: "Details" }),
+      "the reader's portal link left Details open"
+    ).toBeNull();
+    expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
     expect(document.activeElement, "the reader's portal link lost Details' return").toBe(
       fixture.opener
     );
@@ -2172,3 +2183,257 @@ for (const { title, transition } of [
     }
   });
 }
+
+test("a sending phone Thread survives Review close and reopen across phone and 900px widths", async () => {
+  const answer = Promise.withResolvers<Comment>();
+  const send = spyOn(api, "createComment").mockImplementation(() => answer.promise);
+  const fixture = await closeFixture("Thread");
+  const replyKey = marginReplySendKey(comment.id);
+  const body = "Keep this reply across the phone hosts";
+  try {
+    await fixture.user.type(fixture.field, body);
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    const held = heldSends(fixture.client).get(replyKey);
+    if (held === undefined) throw new Error("The Thread has no pending reply");
+
+    const assertReply = (dialog: HTMLElement) => {
+      const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      expect(field.value).toBe(body);
+      expect(within(dialog).getByRole("button", { name: "Back" })).toBeDisabled();
+      const current = heldSends(fixture.client).get(replyKey);
+      expect({
+        body: current?.draft.draft.body,
+        id: current?.id,
+        mutationKey: current?.mutationKey,
+        replyTo: current?.request.replyTo?.id,
+        sendKey: current?.request.sendKey,
+      }).toEqual({
+        body,
+        id: held.id,
+        mutationKey: held.mutationKey,
+        replyTo: comment.id,
+        sendKey: held.request.sendKey,
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      return field;
+    };
+
+    // Direction 1 (nested -> standalone): widen past phone so the Thread unmounts, close Review
+    // via its exposed control, then narrow back to phone.
+    act(() => fixture.viewport.resize(900));
+    expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Review panel" })).toBeInTheDocument();
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
+    act(() => fixture.viewport.resize(PHONE_WIDTH));
+    const standalone = screen.getByRole("dialog", { name: "Thread" });
+    await nextFrame();
+    await nextFrame();
+    expect(standalone.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
+    expect(standalone.contains(document.activeElement)).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
+    assertReply(standalone);
+
+    // Direction 2 (standalone -> nested): widen to 900px so the Thread unmounts, reopen Review
+    // via its exposed control, then narrow back to phone.
+    act(() => fixture.viewport.resize(900));
+    expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
+    await fixture.user.click(screen.getByRole("button", { name: /^Open review panel/ }));
+    expect(screen.getByRole("dialog", { name: "Review panel" })).toBeInTheDocument();
+    act(() => fixture.viewport.resize(PHONE_WIDTH));
+    const nested = screen.getByRole("dialog", { name: "Thread" });
+    await nextFrame();
+    await nextFrame();
+    expect(nested.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
+    expect(nested.contains(document.activeElement)).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
+    assertReply(nested);
+
+    // Once the send settles, closing the nested Thread reveals the open Review host beneath it.
+    await act(async () => {
+      answer.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
+    });
+    const back = within(nested).getByRole("button", { name: "Back" });
+    await waitFor(() => expect(back).not.toBeDisabled());
+    await fixture.user.click(back);
+    expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Review panel" })).toBeInTheDocument();
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    fixture.restore();
+    answer.resolve({ ...comment, anchor: null, body, id: "reply-handoff", reply_to: comment.id });
+    await afterFrameAndTasks();
+    send.mockRestore();
+  }
+});
+
+interface ThreadOwnershipDriver {
+  openThread?: () => void;
+  collapseHost?: () => void;
+  reopenHost?: () => void;
+}
+
+/** Drives reachable model states, not a reader pressing a control hidden by a modal. */
+function ThreadOwnershipMargin({ driver }: { driver: ThreadOwnershipDriver }): ReactNode {
+  const addressActs = useRef<AbortController | undefined>(undefined);
+  const model = useMarginSheet(addressActs);
+  driver.openThread = () => model.actions.onToggleThread(comment.id);
+  driver.collapseHost = () => model.sheet.toggle(false);
+  driver.reopenHost = () => model.sheet.toggle(true);
+  return <MarginSheet model={model} />;
+}
+
+function threadOwnershipFixture() {
+  const viewport = closeViewport();
+  const client = landingClient([comment]);
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const driver: ThreadOwnershipDriver = {};
+  const user = userEvent.setup();
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <button type="button">Document action</button>
+            <ThreadOwnershipMargin driver={driver} />
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    client,
+    user,
+    openThread: async () => {
+      await screen.findByTestId(`margin-comment-${comment.id}`);
+      if (driver.openThread === undefined) throw new Error("The ownership fixture has no model");
+      // useMarginSheet.onToggleThread opens the host and Thread in the same state transition.
+      act(driver.openThread);
+      const thread = screen.getByRole("dialog", { name: "Thread" });
+      await nextFrame();
+      await nextFrame();
+      return thread;
+    },
+    collapseHost: () => {
+      if (driver.collapseHost === undefined) throw new Error("The ownership fixture has no model");
+      act(driver.collapseHost);
+    },
+    reopenHost: () => {
+      if (driver.reopenHost === undefined) throw new Error("The ownership fixture has no model");
+      act(driver.reopenHost);
+    },
+    restore: async () => {
+      view.unmount();
+      viewport.restore();
+      client.clear();
+      // Base UI releases its last scroll lock on a zero-delay timer after unmount; a frame alone
+      // runs as an immediate in happy-dom, before that timer.
+      await afterFrameAndTasks();
+    },
+  };
+}
+
+test("component ownership: onToggleThread exposes the active child in its host portal", async () => {
+  const fixture = threadOwnershipFixture();
+  try {
+    const thread = await fixture.openThread();
+    expect(screen.getByRole("dialog", { name: "Thread" }) === thread).toBe(true);
+    expect(thread.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Comments" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Document action" })).toBeNull();
+  } finally {
+    await fixture.restore();
+  }
+});
+
+test("component ownership: child input and Escape closeThread without closing its host", async () => {
+  const fixture = threadOwnershipFixture();
+  try {
+    const thread = await fixture.openThread();
+    const reply = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await fixture.user.click(reply);
+    await fixture.user.type(reply, "Only the child receives this input");
+    expect(reply.value).toBe("Only the child receives this input");
+    const back = within(thread).getByRole("button", { name: "Back" });
+    const steps = thread.querySelectorAll("button, a[href], textarea, input, select, [tabindex]").length + 1;
+    let reachedBack = false;
+    for (let step = 0; step < steps; step += 1) {
+      await fixture.user.tab();
+      expect(thread.contains(document.activeElement)).toBe(true);
+      if (document.activeElement === back) {
+        reachedBack = true;
+        break;
+      }
+    }
+    expect(reachedBack).toBe(true);
+    await fixture.user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Review panel" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Comments" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Document action" })).toBeNull();
+  } finally {
+    await fixture.restore();
+  }
+});
+
+test("component ownership: closeThread and pending toggleSheet preserve the remaining modal lock", async () => {
+  const originalOverflow = document.body.style.overflowY;
+  const fixture = threadOwnershipFixture();
+  const answer = Promise.withResolvers<Comment>();
+  const send = spyOn(api, "createComment").mockImplementation(() => answer.promise);
+  try {
+    // closeThread removes only the child; the still-open host owns the lock and inactive page.
+    let thread = await fixture.openThread();
+    expect(document.body.style.overflowY).toBe("hidden");
+    await fixture.user.click(within(thread).getByRole("button", { name: "Back" }));
+    expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Review panel" })).toBeInTheDocument();
+    expect(document.body.style.overflowY).toBe("hidden");
+    expect(screen.queryByRole("button", { name: "Document action" })).toBeNull();
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(document.body.style.overflowY).toBe(originalOverflow);
+    expect(screen.getByRole("button", { name: "Document action" })).toBeInTheDocument();
+
+    thread = await fixture.openThread();
+    const reply = within(thread).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await fixture.user.type(reply, "A reply keeps its modal owner");
+    await fixture.user.click(within(thread).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(within(thread).getByRole("button", { name: "Back" })).toBeDisabled());
+    const key = marginReplySendKey(comment.id);
+    const held = heldSends(fixture.client).get(key);
+    if (held === undefined) throw new Error("The ownership fixture has no pending reply");
+
+    // Drives useMarginSheet.toggleSheet(false)'s pending-send transition, not a hidden Close.
+    fixture.collapseHost();
+    const standalone = screen.getByRole("dialog", { name: "Thread" });
+    expect(standalone.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "Review panel" })).toBeNull();
+    expect(document.body.style.overflowY).toBe("hidden");
+    expect(screen.queryByRole("button", { name: "Document action" })).toBeNull();
+    expect(within(standalone).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value).toBe(
+      "A reply keeps its modal owner"
+    );
+    expect(heldSends(fixture.client).get(key)?.id).toBe(held.id);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // toggleSheet(true) restores the host while the selected pending Thread remains its child.
+    fixture.reopenHost();
+    const nested = screen.getByRole("dialog", { name: "Thread" });
+    expect(nested.closest('[aria-hidden="true"], [data-base-ui-inert]') === null).toBe(true);
+    expect(document.body.style.overflowY).toBe("hidden");
+    expect(screen.queryByRole("button", { name: "Document action" })).toBeNull();
+    expect(within(nested).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value).toBe(
+      "A reply keeps its modal owner"
+    );
+    expect(heldSends(fixture.client).get(key)?.id).toBe(held.id);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    const restoring = fixture.restore();
+    answer.resolve({ ...comment, id: "ownership-reply", reply_to: comment.id, anchor: null });
+    await restoring;
+    send.mockRestore();
+  }
+});

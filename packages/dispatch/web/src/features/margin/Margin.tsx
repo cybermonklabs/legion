@@ -1,24 +1,35 @@
+import { Button } from "@legion/design/components/Button";
+import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { armOnPress } from "@legion/design/components/focus-place";
+import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
 import { abortOnReaderAct } from "@legion/design/components/reader-acts";
 import { DIALOG_SCOPE, useKeymap } from "@legion/design/shell/keymap";
-import { dialogOpen, useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
+import { dialogOpen, useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   borderDefault,
   focusVisibleRing,
   railBg,
   railBorder,
-  railHoverBg,
   railText,
 } from "@legion/design/theme/shell-classes";
+import { SPACE_SCALE } from "@legion/design/theme/tokens";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
-import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
-import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
+import {
+  DETAILS_ATTRIBUTE,
+  DETAILS_ROW_REQUEST_EVENT,
+  type MarginDrawer,
+} from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
-import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
+import {
+  MarginPhoneThread,
+  MarginSheet,
+  type MarginSheetModel,
+  useMarginContent,
+} from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
   clampMarginWidth,
@@ -144,12 +155,13 @@ export function Margin({
       {railShown ? (
         <aside
           aria-label="Collapsed margin"
-          className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-popup hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
         >
-          <button
+          <Button
             aria-label="Show margin"
-            className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
+            className="min-h-11 min-w-11"
+            iconOnly
             onClick={(event) => {
               armOnPress(event);
               if (model.composer !== undefined) {
@@ -158,9 +170,10 @@ export function Margin({
               onCollapsedChange?.(false);
             }}
             type="button"
+            variant="ghost"
           >
             <span aria-hidden="true">‹</span>
-          </button>
+          </Button>
         </aside>
       ) : null}
       <div
@@ -175,7 +188,7 @@ export function Margin({
           aria-valuemax={maxWidth}
           aria-valuemin={MIN_MARGIN_WIDTH}
           aria-valuenow={marginWidth}
-          className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
+          className={`absolute top-0 -left-1 z-popup hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
           onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
@@ -221,17 +234,10 @@ export function Margin({
         />
         <MarginSheet
           collapsed={railShown}
-          desktopControl={
-            isCompactViewport || onCollapsedChange === undefined ? undefined : (
-              <button
-                aria-label="Hide margin"
-                className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-                onClick={() => onCollapsedChange(true)}
-                type="button"
-              >
-                <span aria-hidden="true">›</span>
-              </button>
-            )
+          onCollapse={
+            isCompactViewport || onCollapsedChange === undefined
+              ? undefined
+              : () => onCollapsedChange(true)
           }
           model={model}
         />
@@ -282,20 +288,14 @@ function DetailsDrawer({
   setOpenNow.current = setOpen;
   const pageNow = useRef(page);
   pageNow.current = page;
-  // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page
-  // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
+  // Base UI owns the phone sheet's focus trap, scroll lock and dismissal.
   const phoneOpen = open && isPhoneViewport;
+  const content = useMarginContent(phoneOpen);
   const restorePhone = useMarginDialogReturn(
     phoneOpen,
     PHONE_VIEWPORT_QUERY,
     () => drawer.closedByReader() || model.readerNavigated()
   );
-  const sheet = useDialog<HTMLElement>({
-    initialFocusRef: closeButton,
-    onClose: () => setOpenNow.current(false, "reader"),
-    open: phoneOpen,
-    restoreFocusTo: restorePhone,
-  });
   // An open dialog masks every global binding, `Shift+M` among them, so the sheet binds its own
   // in the dialog's scope: it closes Details, as the global one does at every other width, while
   // Details is the innermost dialog the focus is in. A dialog over it - another layer, or a
@@ -311,7 +311,7 @@ function DetailsDrawer({
             keys: "Shift+M",
             label: "Open or close Details",
             run: () => setOpenNow.current(false, "reader"),
-            when: () => document.activeElement?.closest('[role="dialog"]') === box.current,
+            when: () => document.activeElement?.closest('[role="dialog"]') === content.popup,
           },
         ]
       : []
@@ -371,7 +371,7 @@ function DetailsDrawer({
         opener.current.focus({ preventScroll: true });
       }
     };
-  }, [isPhoneViewport, open]);
+  }, [box, isPhoneViewport, open]);
   // On a phone the sheet covers the whole page, so a link followed inside it - a pin, an entry
   // of the history, a file - would land under it: the sheet closes as the link is followed. A
   // link that carries `KEEPS_DETAILS_ATTRIBUTE`, or stands inside an element that does, leaves
@@ -379,8 +379,8 @@ function DetailsDrawer({
   // into the drawer through a portal is outside the drawer's React tree, and a React handler here
   // never sees its clicks.
   useEffect(() => {
-    const drawerBox = box.current;
-    if (drawerBox === null || !open || !isPhoneViewport) return;
+    const surface = content.popup ?? box.current;
+    if (surface === null || !open || !isPhoneViewport) return;
     const closeOnLink = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
       const link = event.target.closest("a[href]");
@@ -393,54 +393,57 @@ function DetailsDrawer({
         setOpenNow.current(false, "reader");
       }
     };
-    drawerBox.addEventListener("click", closeOnLink, true);
-    return () => drawerBox.removeEventListener("click", closeOnLink, true);
-  }, [isPhoneViewport, open]);
+    surface.addEventListener("click", closeOnLink, true);
+    return () => surface.removeEventListener("click", closeOnLink, true);
+  }, [content.popup, isPhoneViewport, open]);
+  useEffect(() => {
+    const popup = content.popup;
+    const drawerBox = box.current;
+    if (popup === null || drawerBox === null || !open || !isPhoneViewport) return;
+    const forwardRowRequest = (event: Event) => {
+      if (event.target === popup && event instanceof CustomEvent) {
+        drawerBox.dispatchEvent(new CustomEvent(event.type, { detail: event.detail }));
+      }
+    };
+    popup.addEventListener(DETAILS_ROW_REQUEST_EVENT, forwardRowRequest);
+    return () => popup.removeEventListener(DETAILS_ROW_REQUEST_EVENT, forwardRowRequest);
+  }, [content.popup, isPhoneViewport, open]);
 
   return (
-    <>
-      {open ? (
-        // The prototype's `#scrim`, at its `isNarrow` width alone.
-        <div
-          aria-hidden="true"
-          className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
-          data-testid="details-shade"
-          onClick={() => setOpen(false, "reader")}
-        />
-      ) : null}
-      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the phone's sheet is an open dialog */}
+    <Dialog
+      open={phoneOpen}
+      modal={isPhoneViewport}
+      onOpenChange={(next) => {
+        if (!next) setOpenNow.current(false, "reader");
+      }}
+      restoreFocusTo={() => (restorePhone() === null ? false : undefined)}
+    >
+      <OverlayModalProvider modal={phoneOpen}>
+      {createPortal(
       <aside
         aria-label={page?.words.details}
-        aria-modal={open && isPhoneViewport ? true : undefined}
-        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
+        className={`relative flex h-dvh max-w-full flex-col border-l shadow-[var(--shadow-popup)] bg-surface border-border text-text ${
           isPhoneViewport ? "w-full" : ""
         }`}
         data-testid="desktop-margin-shell"
-        {...{ [DETAILS_ATTRIBUTE]: "", [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+        {...(phoneOpen ? {} : { [DETAILS_ATTRIBUTE]: "" })}
+        {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
         hidden={!open}
         ref={(element) => {
           box.current = element;
-          sheet.containerRef.current = element;
         }}
-        role={isPhoneViewport ? "dialog" : undefined}
         style={isPhoneViewport ? undefined : { width: `${width}px` }}
-        // On the phone the sheet is a modal dialog, so a press on its text keeps the focus in it:
-        // with no focusable box there the press moves the focus to the body, and the sheet's own
-        // `Shift+M` above, which acts only while the focus is inside, no longer closes it.
-        tabIndex={isPhoneViewport ? -1 : undefined}
       >
         {isPhoneViewport ? null : (
           <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
         )}
         {page === undefined ? null : (
-          <div
-            className={`flex shrink-0 items-center gap-2 border-b px-4 pt-3.5 pb-2.5 ${pageLineBorder}`}
-          >
-            <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
+          <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
+            <h2 className="flex-1 type-body font-semibold" {...page.chrome}>
               {page.words.details}
             </h2>
-            <button
-              className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
+            <Button
+              className="rounded-control border-border-strong bg-surface text-text-muted"
               data-testid="details-close"
               onClick={() => setOpen(false, "reader")}
               ref={closeButton}
@@ -448,12 +451,39 @@ function DetailsDrawer({
               {...page.chrome}
             >
               {page.words.close}
-            </button>
+            </Button>
           </div>
         )}
         <MarginSheet drawer model={model} />
-      </aside>
-    </>
+      </aside>,
+      content.container
+      )}
+      <div
+        className={`fixed inset-y-0 right-0 z-modal max-w-full ${isPhoneViewport ? "w-full" : ""}`}
+        hidden={!open || content.inDialog}
+        ref={content.ordinaryRef}
+      />
+      {phoneOpen ? (
+        <DialogPopup
+          aria-label={page?.words.details}
+          backdrop={{
+            tone: "light",
+            className: "hidden max-[761px]:block",
+            testId: "details-shade",
+          }}
+          className="w-full gap-0! border-0! p-0!"
+          {...{ [DETAILS_ATTRIBUTE]: "" }}
+          initialFocus={closeButton}
+          placement="right"
+          panelMarker={false}
+          ref={content.popupRef}
+          render={<aside />}
+        >
+          <MarginPhoneThread drawer model={model} />
+        </DialogPopup>
+      ) : null}
+      </OverlayModalProvider>
+    </Dialog>
   );
 }
 
@@ -481,8 +511,8 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
-      style={{ right: `${width - 4}px` }}
+      className={`fixed top-0 z-popup-modal h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      style={{ right: `${width - SPACE_SCALE[1]}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {

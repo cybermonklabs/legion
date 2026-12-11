@@ -4,7 +4,7 @@
  * header's actions are the foundation's Button and Menu only. Each `@ts-expect-error` fails the
  * typecheck if its line ever compiles.
  */
-import type { CardHeaderProps } from "@legion/design/components/CardHeader";
+import type { CardHeaderProps, CardHeaderRichTitle } from "@legion/design/components/CardHeader";
 import type { RowProps } from "@legion/design/components/Row";
 import { createElement, type ReactElement } from "react";
 
@@ -33,6 +33,24 @@ export const typedRow: RowProps = {
   time: { relative: "2d", full: "9 December 2026, 10:00 UTC" },
   contextLines: [{ id: "shaped", label: "Shaped by:", text: "Design against the largest" }],
 };
+
+const richTitle: CardHeaderRichTitle = { words: "The title's plain words", rootRef: () => {} };
+
+/** Only an unlinked item can own a rich title root. */
+export const typedRichHeader: CardHeaderProps = {
+  issue: { kind: "item", title: richTitle, headingLevel: 3 },
+};
+
+export const invalidRichTitles: readonly CardHeaderProps[] = [
+  // @ts-expect-error A title cannot be a free React element.
+  { issue: { kind: "item", title: free } },
+  // @ts-expect-error A title cannot be an arbitrary rendering function.
+  { issue: { kind: "item", title: () => free } },
+  // @ts-expect-error A linked item keeps a plain-word title, not a rich root.
+  { issue: { kind: "item", title: richTitle, href: "/issues/CORE-1" } },
+  // @ts-expect-error An issue link cannot take the unlinked item's rich title descriptor.
+  { issue: { kind: "issue", issueKey: "CORE-1", title: richTitle, href: "/issues/CORE-1" } },
+];
 
 export const freeHeaderPlaces: readonly CardHeaderProps[] = [
   // @ts-expect-error A free element is no issue reference.
