@@ -3,10 +3,12 @@ body: |-
   `askOpenerLines` reads a text that starts with U+FEFF, a byte order mark, as the Dispatch server
   and the browser read it: it drops that one mark before the first line, so an ask block opened
   behind it is read and front matter behind it is front matter. A second mark is the first line's
-  text. `readAskBlocks` takes `wholeText` in its reading: set, it drops the mark of a whole text;
-  unset, a piece of a text keeps it as its first character, as the server keeps it in an insert or
-  a replacement. `DISPATCH_CODE_RANGES` and `DISPATCH_TEXT_REFERENCES` gain rows that start with
-  one mark and with two, which the server's readers and the dashboard's are both held to.
+  text. The exported `typedBlockOpeners` now reads its markdown as a whole text too, so it drops
+  one leading U+FEFF before the first line, as `askOpenerLines` does. `readAskBlocks` takes
+  `wholeText` in its reading: set, it drops the mark of a whole text; unset, a piece of a text
+  keeps it as its first character, as the server keeps it in an insert or a replacement.
+  `DISPATCH_CODE_RANGES` and `DISPATCH_TEXT_REFERENCES` gain rows that start with one mark and
+  with two, which the server's readers and the dashboard's are both held to.
 time: 2026-12-10T13:45:17Z
 custom:
     Issue: pr8653

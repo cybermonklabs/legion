@@ -30,11 +30,18 @@ const BlockExcerptRunes = 480
 // server's, whose dashboard URLs are references. It is an Inbox row's subject and its reply's
 // first line, a person page row's title, and an id prefix candidate's first line.
 //
-// piece reports whether the line starts past body's first byte. A line at that byte is cut as
-// a whole text (text.HeadRefs), which drops one leading U+FEFF before reading references. Every
-// other line is cut as a piece (text.HeadRefsOfPiece), whose leading U+FEFF is text. The display
-// tree must use the same rule, reading a piece through pmdoc.PieceMarkdown. The caller keeps
-// piece beside the line in a `json:"-"` field until that read: Candidate.FirstLinePiece,
+// body is a whole text, so the line is chosen as the browser reads body: after the one U+FEFF, a
+// byte order mark, that body may start with is dropped (text.WithoutLeadingMark). A body of the
+// mark, a blank line and "Ship it" shows "Ship it"; a second mark is the first line's text.
+//
+// piece reports whether the line starts past the first byte behind that mark, which is body's
+// first byte where body starts with no mark. A line at that byte is answered with the mark still
+// ahead of it and cut as the whole text it starts (text.HeadRefs), which drops one leading U+FEFF
+// before reading references, so the read of its tree drops that one mark and no other: the line
+// without the mark, read as a whole text, would lose a second mark it starts with. Every other
+// line is cut as a piece (text.HeadRefsOfPiece), whose leading U+FEFF is text. The display tree
+// must use the same rule, reading a piece through pmdoc.PieceMarkdown. The caller keeps piece
+// beside the line in a `json:"-"` field until that read: Candidate.FirstLinePiece,
 // displaymodel.MyReplyRow.SubjectPiece or the person page row's TitlePiece
 // (api/person_nodes.go). A caller that reads no tree discards piece.
 func FirstLine(body string, origins text.Origins) (line string, piece bool) {
@@ -44,11 +51,12 @@ func FirstLine(body string, origins text.Origins) (line string, piece bool) {
 // FirstLineWithin is FirstLine cut to runes runes in place of firstLineRunes, for a surface whose
 // own design gives its first line more room: a person's page shows 240 (api/person_nodes.go).
 func FirstLineWithin(body string, origins text.Origins, runes int) (line string, piece bool) {
-	line = contracts.FirstNonEmptyLine(body)
-	if !strings.HasPrefix(body, line) {
+	rest, mark := text.WithoutLeadingMark(body)
+	line = contracts.FirstNonEmptyLine(rest)
+	if !strings.HasPrefix(rest, line) {
 		return text.HeadRefsOfPiece(line, runes, "…", origins), true
 	}
-	return text.HeadRefs(line, runes, "…", origins), false
+	return text.HeadRefs(body[:mark+len(line)], runes, "…", origins), false
 }
 
 // firstLineOfPiece is FirstLine of piece, a text cut from inside another and read alone - a

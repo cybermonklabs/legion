@@ -371,6 +371,86 @@ func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 	}
 }
 
+// A first line is chosen after the one U+FEFF its whole text starts with is dropped, as the browser
+// reads the text. A body of the mark, a blank line and "Ship it" shows "Ship it", a piece of its
+// body, whose tree is one paragraph of those words. A second mark is the first line's text, so a
+// body of two marks, a blank line and "Ship it" shows the two marks, read as the whole text they
+// start: its tree drops the one ahead and is one paragraph of the other. The Inbox's Reply and Agent
+// subjects, the person page's title and an ambiguous id prefix's candidate line each draw that tree.
+func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _, _ := directConversationFrom(t, "alice")
+	issue := createInteractionIssue(t, handler, "LINEMARK", "First lines past the mark", "A spec.")
+	for _, row := range []struct{ name, body, line, paragraph, prefix string }{
+		{"a mark, a blank line and a line", "\ufeff\nShip it", "Ship it", "Ship it", "fe000001"},
+		{"two marks, a blank line and a line", "\ufeff\ufeff\nShip it", "\ufeff\ufeff", "\ufeff", "fe000002"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// requireParagraph fails unless tree is one paragraph whose text is row.paragraph.
+			requireParagraph := func(what string, tree json.RawMessage) {
+				t.Helper()
+				if len(tree) == 0 {
+					t.Errorf("%s carries no tree, want one paragraph of %q", what, row.paragraph)
+					return
+				}
+				var drawn snippetNode
+				if err := json.Unmarshal(tree, &drawn); err != nil {
+					t.Fatalf("decode %s's tree %s: %v", what, tree, err)
+				}
+				if len(drawn.Content) != 1 || drawn.Content[0].Type != "paragraph" || treeText(t, tree) != row.paragraph {
+					t.Errorf("%s draws\n\t%s\nwant one paragraph of %q", what, tree, row.paragraph)
+				}
+			}
+			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A thread root."}, "alice")
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+			agent, _ := agentThread(t, handler, "btw", "An agent thread.", "An agent reply.")
+			// Store the leading mark and blank line byte for byte rather than letting a write's body
+			// normalization change them before the readers see them.
+			seedExec(t, database, "the comment's body", `update comments set body = $2 where id = $1::uuid`, root.ID, row.body)
+			seedExec(t, database, "the agent thread's body", `update messages set body = $2 where id = $1::uuid`, agent.ID, row.body)
+			for nth := 1; nth <= 2; nth++ {
+				seedExec(t, database, "a comment", `
+					insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
+				`, chosenID(row.prefix, nth), issue.Key, idPrefixAuthor, row.body)
+			}
+
+			page := decodeBody[displaymodel.MyRepliesResponse](t, treesRequest(t, handler, "/api/v1/me/replies?kind=reply,agent", true))
+			for _, id := range []string{root.ID, agent.ID} {
+				thread := replyRow(t, page, id)
+				if thread.Subject != row.line {
+					t.Errorf("thread %s has subject %q, want %q", id, thread.Subject, row.line)
+				}
+				requireParagraph("thread "+id, json.RawMessage(thread.SubjectTree))
+			}
+
+			nodes := decodeBody[struct {
+				Rows []personNode `json:"rows"`
+			}](t, treesRequest(t, handler, "/api/v1/people/alice/nodes", true))
+			found := false
+			for _, node := range nodes.Rows {
+				if node.ID != root.ID {
+					continue
+				}
+				found = true
+				if node.Title != row.line {
+					t.Errorf("node %s has title %q, want %q", root.ID, node.Title, row.line)
+				}
+				requireParagraph("node "+root.ID, json.RawMessage(node.TitleTree))
+			}
+			if !found {
+				t.Fatalf("the person page lists no row for comment %s", root.ID)
+			}
+
+			for _, candidate := range ambiguousCandidates(t, handler, "/api/v1/comments/"+row.prefix, false, true) {
+				if candidate.FirstLine != row.line {
+					t.Errorf("candidate %s has the first line %q, want %q", candidate.ID, candidate.FirstLine, row.line)
+				}
+				requireParagraph("candidate "+candidate.ID, json.RawMessage(candidate.FirstLineTree))
+			}
+		})
+	}
+}
+
 // An ambiguous candidate's first-line tree uses the extent returned with the cut, not its kind:
 // a comment's first line after a blank line keeps its mark as text, a comment's line at byte zero
 // drops it, and a document block's line keeps it even at the block's first byte.

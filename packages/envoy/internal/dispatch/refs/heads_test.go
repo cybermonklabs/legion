@@ -101,6 +101,38 @@ func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
 	}
 }
 
+// A first line is chosen after the one U+FEFF its whole text starts with is dropped, as the browser
+// reads the text: a body of the mark, a blank line and "Ship it" shows "Ship it", a piece of the
+// body, since it starts past the byte behind the mark. A second mark is no byte order mark but the
+// first line's text, so a body of two marks starts its first line at that byte: the line keeps
+// the dropped mark ahead of the second and is cut as the whole text it starts, whose tree read
+// drops that one mark. Each candidate carries the rule its first line was cut by.
+func TestAFirstLineIsChosenPastTheMarkItsTextStartsWith(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, body, want string
+		piece            bool
+	}{
+		{"a body of the mark, a blank line and a line", "\ufeff\nShip it", "Ship it", true},
+		{"a body of two marks, a blank line and a line", "\ufeff\ufeff\nShip it", "\ufeff\ufeff", false},
+		{"a body of two marks and a word", "\ufeff\ufeffX", "\ufeff\ufeffX", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
+				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
+			}
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			if err != nil {
+				t.Fatalf("itemCandidate: %v", err)
+			}
+			if candidate.FirstLine != test.want || candidate.FirstLinePiece != test.piece {
+				t.Errorf("the comment candidate of %q has the first line %q (a piece: %v), want %q (a piece: %v)",
+					test.body, candidate.FirstLine, candidate.FirstLinePiece, test.want, test.piece)
+			}
+		})
+	}
+}
+
 // TestEveryHeadCutOfDispatchTextIsListed is the inventory of the cuts that never split a
 // reference. A head of stored text a reader draws with its references is cut by heads.go
 // (FirstLine, itemExcerpt, BlockExcerpt, findingExcerpt), which cut where no reference crosses the

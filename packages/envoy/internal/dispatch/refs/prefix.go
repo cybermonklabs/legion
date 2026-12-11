@@ -38,10 +38,10 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // takes its document's owner, and a document candidate of a project sets neither, its own Ref
 // being that document. An item with no owner of either kind - a direct message - sets neither.
 //
-// FirstLine is the head of what a person reads to tell two candidates apart, as the function
-// FirstLine cuts it: an ask's question, a comment's or a message's body, a document's name, a
-// block's text. A direct message's is left out for a caller that may not read the conversation
-// (Viewer).
+// FirstLine is the head of what a person reads to tell two candidates apart: an ask's question,
+// a comment's or a message's body and a document's name, each as the function FirstLine cuts it,
+// and a block's text, as firstLineOfPiece cuts it. A direct message's is left out for a caller
+// that may not read the conversation (Viewer).
 //
 // FirstLineTree is the display tree of FirstLine, which this package never fills: the API fills
 // it for a caller that sends `Dispatch-Trees: 1`, beside the first line of every candidate but a
@@ -50,10 +50,10 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 //
 // FirstLinePiece is whether FirstLine is read as a piece of the text it was cut from, a U+FEFF it
 // starts with being its first character, rather than as the whole text it starts, whose leading
-// U+FEFF is a byte order mark: the piece the function FirstLine answers for an item's text or a
-// document's name, and always for a block's, whose text is a piece of its document
-// (firstLineOfPiece). It is the rule FirstLine was cut by, carried to the read of FirstLineTree,
-// which reads a piece through pmdoc.PieceMarkdown; no answer carries it.
+// U+FEFF is a byte order mark: the piece the function FirstLine answers for an item's text, and
+// always for a block's, whose text is a piece of its document (firstLineOfPiece). It is the rule
+// FirstLine was cut by, carried to the read of FirstLineTree, which reads a piece through
+// pmdoc.PieceMarkdown; no answer carries it.
 //
 // EditedAt, DeletedAt and DeletedBy are a comment's or a message's marks, as the reads of the post
 // itself carry them (model.Comment, model.Message): the time its author last edited it, and the
@@ -428,7 +428,7 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 
 func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
 	candidate := Candidate{Kind: "artifact", ID: *document.id}
-	candidate.FirstLine, candidate.FirstLinePiece = FirstLine(name, origins)
+	candidate.FirstLine, _ = FirstLine(name, origins)
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = parent.Ref
 	}
