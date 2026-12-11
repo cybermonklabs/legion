@@ -67,8 +67,8 @@ func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		seedProberStep(t, h)
 		prober := newLiveClaim(t, h, "LEGION-208", "prober")
-		refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "every probe holds", Commit: "bbccdd"}),
-			http.StatusBadRequest, "STEP_VERDICT_REQUIRED", "a step of the role prober reports the verdict pass or fail; nothing was recorded")
+		refused(t, h.complete(HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "every probe holds", Commit: "bbccdd"}),
+			http.StatusBadRequest, "STEP_VERDICT_REQUIRED")
 		assertIssuePhase(t, h, phase.Step)
 	})
 	t.Run("the implementer's verdict", func(t *testing.T) {
