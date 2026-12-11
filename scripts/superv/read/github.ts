@@ -16,7 +16,7 @@ interface HeadResponse { commits: { sha: string; suites: Suite[]; latestStatusCo
 export interface PullRequest { repo: string; number: number; headRefName: string; headRefOid?:string | null; body: string; openedAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?: string; state?: string }
 interface Page<T> { nodes: T[]; pageInfo: {hasNextPage: boolean; endCursor: string | null} }
 interface SearchPr { number: number; headRefName: string; headRefOid?:string | null; body: string; createdAt: string; mergedAt: string | null; closedAt: string | null; updatedAt?:string; state?:string }
-interface GhSuite { id: string; createdAt: string | null; status: string; app?:{slug?:string | null} | null; workflowRun?:{url?:string | null;runAttempt?:number | null} | null }
+interface GhSuite { id: string; createdAt: string | null; status: string; app?:{slug?:string | null} | null; workflowRun?:{url?:string | null;runAttempt?:number | null} | null; checkRuns?:Page<GhRun> & {totalCount:number} }
 interface GhRun { name?:string | null; status?:string | null; startedAt?:string | null; completedAt?:string | null }
 interface TimelineEvent { createdAt?: string; afterCommit?: {oid: string} | null }
 const timeMs = (value:string) => Date.parse(value.includes('T') ? value : `${value.replace(' ','T')}Z`);
@@ -60,14 +60,14 @@ export function applyTranscriptPushes(heads:readonly HeadRecord[],pushes:readonl
   return result;
 }
 
-export function reserveBudget(store: Store, kind: string, estimate: number, now = new Date()): string | null {
+export function reserveBudget(store: Store, kind: string, estimate: number, now = new Date(), batchSize:number | null = null): string | null {
   const spent = store.query<{ cost: number }, [string]>("SELECT coalesce(sum(CAST(note AS REAL)),0) AS cost FROM runs WHERE kind LIKE 'github:%' AND julianday(started_at) > julianday(?)").get(new Date(now.getTime() - 3_600_000).toISOString())?.cost ?? 0;
   const maximum = store.query<{ cost: number }, [string]>("SELECT coalesce(max(CAST(note AS REAL)),0) AS cost FROM runs WHERE kind = ? AND ok = 1").get(`github:${kind}`)?.cost ?? 0;
   const need = Math.max(estimate, maximum);
   if (spent + need > 150) return null;
   const id = crypto.randomUUID();
   const context=requestContext.getStore();
-  store.query('INSERT INTO runs(id,kind,started_at,ok,note,run_id,issue) VALUES(?,?,?,?,?,?,?)').run(id,`github:${kind}`,now.toISOString(),0,String(need),context?.runId ?? null,context?.issue ?? null);
+  store.query('INSERT INTO runs(id,kind,started_at,ok,note,run_id,issue,batch_size) VALUES(?,?,?,?,?,?,?,?)').run(id,`github:${kind}`,now.toISOString(),0,String(need),context?.runId ?? null,context?.issue ?? null,batchSize);
   return id;
 }
 
@@ -90,9 +90,9 @@ async function executeGithub(args:string[],env:NodeJS.ProcessEnv):Promise<string
 
 export class GithubReader {
   constructor(private readonly store: Store, private readonly execute:GithubExecutor = executeGithub) {}
-  async graphql<T>(kind: string, estimate: number, query: string, variables: Record<string, string | number | null>, repo?:string): Promise<T> {
+  async graphql<T>(kind: string, estimate: number, query: string, variables: Record<string, string | number | null>, repo?:string, batchSize:number | null = null): Promise<T> {
     return readWithRetry(this.store,`github:${kind}`,async () => {
-      const ticket = reserveBudget(this.store, kind, estimate);
+      const ticket = reserveBudget(this.store, kind, estimate, new Date(), batchSize);
       if (ticket === null) throw new GithubBudgetError();
       const args = ['gh','api','graphql','-f',`query=${query.replace(/rateLimit\s*\{[^}]*\}/,'rateLimit{cost remaining limit resetAt}')}`];
       for (const [name,value] of Object.entries(variables)) {
@@ -189,11 +189,11 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
   const vars = {owner,name,number:pr.number};
   const scope=JSON.stringify([sourceSchema,pr.repo,pr.number,pr.updatedAt ?? null,pr.state ?? null]);
   const cache=db && (pr.updatedAt || pr.state === 'MERGED' || pr.state === 'CLOSED') ? db : undefined;
-  async function load<T>(kind:string,estimate:number,query:string,variables:Record<string,string | number | null>,canCache:(data:T) => boolean = () => true,fresh=false):Promise<T> {
+  async function load<T>(kind:string,estimate:number,query:string,variables:Record<string,string | number | null>,canCache:(data:T) => boolean = () => true,fresh=false,batchSize:number | null = null):Promise<T> {
     const request=JSON.stringify([kind,query,variables]);
     const saved=fresh ? null : cache?.query<{data:string},[string,string]>('SELECT data FROM graphql_checkpoint WHERE scope=? AND request=?').get(scope,request);
     if (saved) return JSON.parse(saved.data) as T;
-    const data=await reader.graphql<T>(kind,estimate,query,variables,pr.repo);
+    const data=await reader.graphql<T>(kind,estimate,query,variables,pr.repo,batchSize);
     if (cache && !fresh && canCache(data)) cache.query('INSERT OR REPLACE INTO graphql_checkpoint(scope,request,data) VALUES(?,?,?)').run(scope,request,JSON.stringify(data));
     return data;
   }
@@ -259,10 +259,10 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
   const headShas=[...shas];
   for (let offset=0;offset<headShas.length;offset+=25) {
     const batch=headShas.slice(offset,offset+25);
-    const fields=batch.map((sha,index) => `h${index}:object(oid:${JSON.stringify(sha)}){... on Commit{status{contexts{context state createdAt}} checkSuites(first:10){nodes{id createdAt status app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}`).join(' ');
+    const fields=batch.map((sha,index) => `h${index}:object(oid:${JSON.stringify(sha)}){... on Commit{status{contexts{context state createdAt}} checkSuites(first:10){nodes{id createdAt status app{slug} workflowRun{url runAttempt} checkRuns(first:20){totalCount nodes{name status startedAt completedAt} pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}}}}`).join(' ');
     const query=`query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields}} rateLimit{cost remaining}}`;
     const currentOpen=pr.state === 'OPEN' && !!pr.headRefOid && batch.includes(pr.headRefOid);
-    const response=await load<{repository:Record<string,HeadPage | null>}>('heads-batch',2+Math.ceil(batch.length/4),query,{},value => Object.values(value.repository).every(head => head !== null && head.checkSuites.nodes.every(suite => suite.status === 'COMPLETED')),currentOpen);
+    const response=await load<{repository:Record<string,HeadPage | null>}>('heads-batch',2+Math.ceil(batch.length/4),query,{},value => Object.values(value.repository).every(head => head !== null && head.checkSuites.nodes.every(suite => suite.status === 'COMPLETED')),currentOpen,batch.length);
     for (let index=0;index<batch.length;index++) {
       const sha=batch[index],head=response.repository[`h${index}`];
       if (!head || !head.checkSuites || !Array.isArray(head.checkSuites.nodes) || !head.checkSuites.pageInfo) throw new Error(pushedShas.has(sha) ? `GitHub cannot read pushed head ${sha}; CI settlement unknown` : `GitHub cannot read commit ${sha}`);
@@ -283,8 +283,12 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
           let runs:GhRun[] | null = [];
           if (appSlug === null && !workflowRun) runs=null;
           else if (appSlug !== 'github-actions' && !workflowRun) {
-            let runCursor:string | null=null;
-            do {
+            const initial=suite.checkRuns;
+            if (!initial || !Array.isArray(initial.nodes) || !initial.pageInfo || !Number.isInteger(initial.totalCount)) throw new Error('GitHub check runs unreadable; CI settlement unknown');
+            runs.push(...initial.nodes);
+            let runCursor:string | null=initial.pageInfo.hasNextPage ? initial.pageInfo.endCursor : null;
+            if (initial.pageInfo.hasNextPage && !runCursor) throw new Error('GitHub check runs returned no next cursor');
+            while (runCursor) {
               const data:{node:{checkRuns:Page<GhRun>} | null}=await load('check-runs',2,
                 `query($id:ID!,$cursor:String){node(id:$id){... on CheckSuite{checkRuns(first:50,after:$cursor){nodes{name status startedAt completedAt} pageInfo{hasNextPage endCursor}}}} rateLimit{cost}}`,
                 {id:suite.id,cursor:runCursor},value => suite.status === 'COMPLETED' && !!value.node?.checkRuns);
@@ -293,7 +297,7 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
               runs.push(...runPage.nodes);
               runCursor=runPage.pageInfo.hasNextPage ? runPage.pageInfo.endCursor : null;
               if (runPage.pageInfo.hasNextPage && !runCursor) throw new Error('GitHub check runs returned no next cursor');
-            } while (runCursor);
+            }
           }
           const workflowIdentityUnknown=appSlug === null ? null : appSlug === 'github-actions' && (!workflowRun?.runId || !workflowRun.runAttempt);
           const source:SourceCheckSuite={createdAt:textOrNull(suite.createdAt),appSlug,workflowRun,workflowIdentityUnknown,runs:runs?.map(run => ({name:textOrNull(run?.name),status:textOrNull(run?.status),startedAt:textOrNull(run?.startedAt),completedAt:textOrNull(run?.completedAt)})) ?? null};
@@ -305,7 +309,7 @@ export async function readHeads(reader: Pick<GithubReader,'graphql'>, pr: PullRe
         const cursor=page.pageInfo.endCursor;
         if (!cursor) throw new Error('GitHub suites returned no next cursor');
         const data=await load<{repository:{object:{checkSuites:Page<GhSuite>} | null}}>('check-suites',2,
-          `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:10,after:$cursor){nodes{id createdAt status app{slug} workflowRun{url runAttempt}} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
+          `query($owner:String!,$name:String!,$oid:GitObjectID!,$cursor:String){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{checkSuites(first:10,after:$cursor){nodes{id createdAt status app{slug} workflowRun{url runAttempt} checkRuns(first:20){totalCount nodes{name status startedAt completedAt} pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}}}}} rateLimit{cost}}`,
           {owner,name,oid:sha,cursor},value => value.repository.object !== null && value.repository.object.checkSuites.nodes.every(suite => suite.status === 'COMPLETED'),current);
         const next=data.repository.object?.checkSuites;
         if (!next || !Array.isArray(next.nodes) || !next.pageInfo) throw new Error('GitHub suites unreadable; CI settlement unknown');

@@ -46,6 +46,7 @@ export function openStore(path = join(homedir(), '.local/state/superv/superv.db'
   if (!columns.some(column => column.name === 'reset_at')) db.exec('ALTER TABLE runs ADD COLUMN reset_at TEXT');
   if (!columns.some(column => column.name === 'run_id')) db.exec('ALTER TABLE runs ADD COLUMN run_id TEXT');
   if (!columns.some(column => column.name === 'issue')) db.exec('ALTER TABLE runs ADD COLUMN issue TEXT');
+  if (!columns.some(column => column.name === 'batch_size')) db.exec('ALTER TABLE runs ADD COLUMN batch_size INTEGER');
   const headColumns=db.query<{name:string},[]>('PRAGMA table_info(heads)').all();
   for (const column of ['repo','push_kind','checks_state','ci_intervals','ci_sources']) if (!headColumns.some(existing => existing.name === column)) db.exec(`ALTER TABLE heads ADD COLUMN ${column} TEXT`);
   const turnColumns=db.query<{name:string},[]>('PRAGMA table_info(turns)').all();

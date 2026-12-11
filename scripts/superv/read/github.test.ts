@@ -85,8 +85,8 @@ test('resumes a pull request after the budget ends without repeating successful 
     const value=kind === 'pr-commits' ? {repository:{pullRequest:{commits:{nodes:[{commit:{oid:'sha-one'}}],totalCount:1,pageInfo}}}}
       : kind === 'pr-force-pushes' ? {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}}
       : kind === 'heads-batch' ? {repository:{h0:{status:null,checkSuites:{nodes:[
-        {id:'suite-one',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'example-ci'}},
-        {id:'suite-two',createdAt:'2026-12-01T00:01:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'example-ci'}},
+        {id:'suite-one',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'example-ci'},checkRuns:{totalCount:2,nodes:[],pageInfo:{hasNextPage:true,endCursor:'next'}}},
+        {id:'suite-two',createdAt:'2026-12-01T00:01:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'example-ci'},checkRuns:{totalCount:2,nodes:[],pageInfo:{hasNextPage:true,endCursor:'next'}}},
       ],pageInfo}}}}
       : {node:{checkRuns:{nodes:[{completedAt:'2026-12-01T00:10:00Z'}],pageInfo}}};
     return value as T;
@@ -161,7 +161,7 @@ test('recovers a transcript-only head beyond the 250 commit connection cap', asy
     if (kind === 'resolve-push') return {repository:{object:{oid:recovered}}} as T;
     if (kind === 'heads-batch') {
       const aliases=[...query.matchAll(/h(\d+):object\(oid:"([0-9a-f]+)"\)/g)];
-      return {repository:Object.fromEntries(aliases.map(match => [`h${match[1]}`,{status:null,checkSuites:{nodes:match[2] === recovered ? [{id:'recovered-suite',createdAt:'2026-12-10T00:01:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'example-ci'}}] : [],pageInfo}}]))} as T;
+      return {repository:Object.fromEntries(aliases.map(match => [`h${match[1]}`,{status:null,checkSuites:{nodes:match[2] === recovered ? [{id:'recovered-suite',createdAt:'2026-12-10T00:01:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'example-ci'},checkRuns:{totalCount:1,nodes:[{completedAt:'2026-12-10T00:05:00Z'}],pageInfo}}] : [],pageInfo}}]))} as T;
     }
     if (kind === 'check-runs') return {node:{checkRuns:{nodes:[{completedAt:'2026-12-10T00:05:00Z'}],pageInfo}}} as T;
     throw new Error(`unexpected ${kind}`);
@@ -238,7 +238,12 @@ function sourceReader(suites:unknown[], pages:Record<string,unknown[]>, status:u
       expect(query).toContain(`h0:object(oid:"${sourceSha}")`);
       if (!query.includes('contexts') || !query.includes('createdAt')) throw new Error('status facts not requested');
       if (!query.includes('workflowRun') || !query.includes('runAttempt') || !query.includes('url') || !query.includes('app') || !query.includes('checkSuites(first:10)')) throw new Error('suite facts not requested');
-      return {repository:{h0:{status,checkSuites:{nodes:suites,pageInfo:sourcePage}}}} as T;
+      const withRuns=suites.map(value => {
+        const suite=value as {id:string};
+        const all=pages[suite.id] ?? [];
+        return {...suite,checkRuns:{totalCount:all.length,nodes:all.slice(0,1),pageInfo:{hasNextPage:all.length>1,endCursor:all.length>1?'next':null}}};
+      });
+      return {repository:{h0:{status,checkSuites:{nodes:withRuns,pageInfo:sourcePage}}}} as T;
     }
     if (kind === 'check-runs') {
       if (!query.includes('name') || !query.includes('startedAt') || !query.includes('completedAt') || !query.includes('status')) throw new Error('run facts not requested');
@@ -301,7 +306,7 @@ test('missing workflow object for an Actions run is unknown', async () => {
 });
 
 test('an unreadable check-run page refuses to report an empty list', async () => {
-  const base=sourceReader([{id:'other',createdAt:'2026-12-10T00:00:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null}],{other:[]});
+  const base=sourceReader([{id:'other',createdAt:'2026-12-10T00:00:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null}],{other:[{name:'one'},{name:'two'}]});
   const reader={graphql:async <T>(kind:string,estimate:number,query:string,vars:Record<string,string | number | null>):Promise<T> =>
     kind === 'check-runs' ? {node:null} as T : base.graphql<T>(kind,estimate,query,vars)};
   await expect(readHeads(reader,sourcePr)).rejects.toThrow('check runs unreadable');
@@ -337,10 +342,10 @@ test('a current head refreshes a completed Actions suite when the workflow rerun
 test('reads check suites on subsequent pages', async () => {
   const base=sourceReader([],{first:[],second:[]});
   const reader={graphql:async <T>(kind:string,estimate:number,query:string,vars:Record<string,string | number | null>):Promise<T> => {
-    if (kind === 'heads-batch') return {repository:{h0:{status:null,checkSuites:{nodes:[{id:'first',createdAt:'2026-12-10T00:00:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null}],pageInfo:{hasNextPage:true,endCursor:'next-suite'}}}}} as T;
+    if (kind === 'heads-batch') return {repository:{h0:{status:null,checkSuites:{nodes:[{id:'first',createdAt:'2026-12-10T00:00:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null,checkRuns:{totalCount:0,nodes:[],pageInfo:sourcePage}}],pageInfo:{hasNextPage:true,endCursor:'next-suite'}}}}} as T;
     if (kind === 'check-suites') {
       expect(vars.cursor).toBe('next-suite');
-      return {repository:{object:{checkSuites:{nodes:[{id:'second',createdAt:'2026-12-10T00:01:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null}],pageInfo:sourcePage}}}} as T;
+      return {repository:{object:{checkSuites:{nodes:[{id:'second',createdAt:'2026-12-10T00:01:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null,checkRuns:{totalCount:0,nodes:[],pageInfo:sourcePage}}],pageInfo:sourcePage}}}} as T;
     }
     return base.graphql<T>(kind,estimate,query,vars);
   }};
@@ -351,7 +356,7 @@ test('reads check suites on subsequent pages', async () => {
 test('an unreadable latest status remains unknown without losing readable check facts', async () => {
   const base=sourceReader([{id:'other',createdAt:'2026-12-10T00:00:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null}],{other:[{name:'build',status:'QUEUED',startedAt:null,completedAt:null}]});
   const reader={graphql:async <T>(kind:string,estimate:number,query:string,vars:Record<string,string | number | null>):Promise<T> => {
-    if (kind === 'heads-batch') return {repository:{h0:{checkSuites:{nodes:[{id:'other',createdAt:'2026-12-10T00:00:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null}],pageInfo:sourcePage}}}} as T;
+    if (kind === 'heads-batch') return {repository:{h0:{checkSuites:{nodes:[{id:'other',createdAt:'2026-12-10T00:00:00Z',status:'IN_PROGRESS',conclusion:null,app:{slug:'example-ci'},workflowRun:null,checkRuns:{totalCount:1,nodes:[{name:'build',status:'QUEUED',startedAt:null,completedAt:null}],pageInfo:sourcePage}}],pageInfo:sourcePage}}}} as T;
     return base.graphql<T>(kind,estimate,query,vars);
   }};
   const [head]=await readHeads(reader,sourcePr);
@@ -389,7 +394,7 @@ test('a current open head refreshes suite discovery when a later check appears',
   const reader={graphql:async <T>(kind:string):Promise<T> => {
     if (kind==='pr-commits') return {repository:{pullRequest:{commits:{nodes:[{commit:{oid:sha}}],totalCount:1,pageInfo}}}} as T;
     if (kind==='pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
-    if (kind==='heads-batch') {suiteReads++;return {repository:{h0:{status:null,checkSuites:{nodes:[{id:'suite-a',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'other'},workflowRun:null},...(suiteReads>1?[{id:'suite-b',createdAt:'2026-12-02T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'other'},workflowRun:null}]:[])],pageInfo}}}} as T;}
+    if (kind==='heads-batch') {suiteReads++;return {repository:{h0:{status:null,checkSuites:{nodes:[{id:'suite-a',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'other'},workflowRun:null,checkRuns:{totalCount:0,nodes:[],pageInfo}},...(suiteReads>1?[{id:'suite-b',createdAt:'2026-12-02T00:00:00Z',status:'COMPLETED',conclusion:'SUCCESS',app:{slug:'other'},workflowRun:null,checkRuns:{totalCount:0,nodes:[],pageInfo}}]:[])],pageInfo}}}} as T;}
     if (kind==='check-runs') return {node:{checkRuns:{nodes:[{name:'check',status:'COMPLETED',startedAt:'2026-12-01T00:00:00Z',completedAt:'2026-12-01T00:01:00Z'}],pageInfo}}} as T;
     throw Error(`unexpected ${kind}`);
   }};
@@ -423,17 +428,58 @@ test('reads 26 heads in 25-head batches and never queries Actions check runs', a
   expect(batches).toEqual([25,1]);
 });
 
+test('25 heads with empty non-Actions suites need only one head query', async () => {
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const shas=Array.from({length:25},(_,index)=>(index+1).toString(16).padStart(40,'0'));
+  const kinds:string[]=[];
+  const reader={graphql:async <T>(kind:string,_estimate:number,query:string):Promise<T> => {
+    kinds.push(kind);
+    if (kind==='pr-commits') return {repository:{pullRequest:{commits:{nodes:shas.map(oid=>({commit:{oid}})),totalCount:25,pageInfo}}}} as T;
+    if (kind==='pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
+    if (kind==='heads-batch') {
+      expect(query).toContain('checkRuns(first:20)');
+      const aliases=[...query.matchAll(/h(\d+):object\(oid:"([0-9a-f]+)"\)/g)];
+      return {repository:Object.fromEntries(aliases.map(match => [`h${match[1]}`,{status:null,checkSuites:{nodes:[{id:`suite-${match[1]}`,createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',app:{slug:'external-ci'},workflowRun:null,checkRuns:{totalCount:0,nodes:[],pageInfo}}],pageInfo}}]))} as T;
+    }
+    if (kind==='check-runs') return {node:{checkRuns:{nodes:[],pageInfo}}} as T;
+    throw Error(`unexpected ${kind}`);
+  }};
+  const pr={...sourcePr,headRefOid:shas[0],state:'MERGED',mergedAt:'2026-12-02',closedAt:'2026-12-02'};
+  const heads=await readHeads(reader,pr);
+  expect(heads).toHaveLength(25);
+  expect(heads.every(head => head.suites?.[0].runs?.length===0)).toBe(true);
+  expect(kinds.filter(kind => kind==='heads-batch')).toHaveLength(1);
+  expect(kinds.filter(kind => kind==='check-runs')).toHaveLength(0);
+});
+
+test('records head batch size beside the measured GraphQL cost', async () => {
+  const db=openStore(':memory:');
+  const pageInfo={hasNextPage:false,endCursor:null};
+  const shas=['a'.repeat(40),'b'.repeat(40)];
+  const reader=new GithubReader(db,async args => {
+    const query=args.find(arg => arg.startsWith('query=')) ?? '';
+    const rateLimit={cost:3,remaining:99,limit:100,resetAt:'2026-12-11T01:00:00Z'};
+    if (query.includes('commits(first:100')) return JSON.stringify({data:{repository:{pullRequest:{commits:{nodes:shas.map(oid=>({commit:{oid}})),totalCount:2,pageInfo}}},rateLimit}});
+    if (query.includes('timelineItems')) return JSON.stringify({data:{repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}},rateLimit}});
+    return JSON.stringify({data:{repository:{h0:{status:null,checkSuites:{nodes:[],pageInfo}},h1:{status:null,checkSuites:{nodes:[],pageInfo}}},rateLimit}});
+  });
+  await readHeads(reader,{...sourcePr,state:'MERGED',mergedAt:'2026-12-02',closedAt:'2026-12-02'});
+  expect(db.query('SELECT note,batch_size FROM runs WHERE kind=?').get('github:heads-batch')).toEqual({note:'3',batch_size:2});
+  db.close();
+});
+
 test('non-Actions suite check runs use 50-item pages', async () => {
   const pageInfo={hasNextPage:false,endCursor:null},sha='a'.repeat(40);
   let reads=0;
   const reader={graphql:async <T>(kind:string,_estimate:number,query:string):Promise<T> => {
     if (kind==='pr-commits') return {repository:{pullRequest:{commits:{nodes:[{commit:{oid:sha}}],totalCount:1,pageInfo}}}} as T;
     if (kind==='pr-force-pushes') return {repository:{pullRequest:{timelineItems:{nodes:[],pageInfo}}}} as T;
-    if (kind==='heads-batch') return {repository:{h0:{status:null,checkSuites:{nodes:[{id:'external',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',app:{slug:'external-ci'},workflowRun:null}],pageInfo}}}} as T;
-    if (kind==='check-runs') {reads++;expect(query).toContain('checkRuns(first:50');return {node:{checkRuns:{nodes:[],pageInfo}}} as T;}
+    if (kind==='heads-batch') return {repository:{h0:{status:null,checkSuites:{nodes:[{id:'external',createdAt:'2026-12-01T00:00:00Z',status:'COMPLETED',app:{slug:'external-ci'},workflowRun:null,checkRuns:{totalCount:21,nodes:Array.from({length:20},(_,i)=>({name:`run-${i}`})),pageInfo:{hasNextPage:true,endCursor:'next'}}}],pageInfo}}}} as T;
+    if (kind==='check-runs') {reads++;expect(query).toContain('checkRuns(first:50');return {node:{checkRuns:{nodes:[{name:'last'}],pageInfo}}} as T;}
     throw Error(`unexpected ${kind}`);
   }};
   const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'MERGED',mergedAt:'2026-12-02',closedAt:'2026-12-02'};
-  await readHeads(reader,pr);
+  const [head]=await readHeads(reader,pr);
+  expect(head.suites?.[0].runs).toHaveLength(21);
   expect(reads).toBe(1);
 });
