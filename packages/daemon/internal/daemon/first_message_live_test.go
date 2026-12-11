@@ -51,10 +51,19 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	reviewer := r.token(issue, claim.RoleReviewer)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
+	assertFirstMessageClaimVisible(t, r, implementer)
 	assertNoFirstMessageClaim(t, r, tester)
 	assertNoFirstMessageClaim(t, r, reviewer)
 	r.boot()
 	r.awaitReady(implementer)
+	assertFirstMessageClaimVisible(t, r, implementer)
+	r.await("the seeded implementer to hold its Envoy role", 3*time.Minute, func() bool {
+		holder, _, err := r.roleHolder(implementer)
+		if err != nil {
+			t.Fatalf("control: read the implementer's role holder: %v", err)
+		}
+		return holder != "" && holder == r.claim(implementer).Session
+	})
 	assertNoFirstMessageClaim(t, r, tester)
 	assertNoFirstMessageClaim(t, r, reviewer)
 
@@ -107,11 +116,22 @@ func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token)
 
 func assertNoFirstMessageClaim(t *testing.T, r *rig, token claim.Token) {
 	t.Helper()
-	if _, found, err := r.st.ClaimOfProject(testwait.Context(t), r.cfg.Project, token); err != nil || found {
+	if _, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token); err != nil || found {
 		t.Fatalf("claim %s before a message: found=%t error=%v, want absent", token, found, err)
+	}
+	holder, _, err := r.roleHolder(token)
+	if err != nil || holder != "" {
+		t.Fatalf("role holder %s before a message: holder=%q error=%v, want none", token, holder, err)
 	}
 	if pane := r.rt.current(token); pane != nil {
 		t.Fatalf("process for %s before a message: pid %d", token, pane.pid)
+	}
+}
+
+func assertFirstMessageClaimVisible(t *testing.T, r *rig, token claim.Token) {
+	t.Helper()
+	if _, found, err := r.st.ClaimOfProject(testwait.Context(t), r.project, token); err != nil || !found {
+		t.Fatalf("control: seeded claim %s: found=%t error=%v, want present", token, found, err)
 	}
 }
 
