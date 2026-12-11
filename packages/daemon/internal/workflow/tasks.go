@@ -184,9 +184,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report (readPull(nil)); its reason names what a next change carries
-		// (startReason, changing), and is empty for every other start.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, readPull(nil)); err != nil {
+		// one, and no report (firstStartPull), though its step's record still starts at the task's
+		// head; its reason names what a next change carries (startReason, changing), and is empty for
+		// every other start.
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

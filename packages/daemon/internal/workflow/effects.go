@@ -669,8 +669,10 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 // done, which holds no place in the line of an issue's plan, has no standing to name. s is the
 // scope of the started task as its caller read it, after any move of its task (moveTask), which the
 // standing and the entry read in place of a read of their own: a transition reads its walk once.
-// pull is the pull request of s's task as the caller read it (readPull), or none read (the zero
-// taskPull), which the standing names and reads only where none was read (taskPull).
+// pull is the pull request of s's task as the caller read it (readPull), none named at a task's
+// first start (firstStartPull), or none read (the zero taskPull), which the start reads once
+// (readTaskPull): the standing names that row and the step's record starts at its head (enter,
+// startStep), with no second read of it.
 //
 // It is the one place a phase worker's step starts, and an agent does one step at a time: where
 // the step's agent does a step of another task, or a step of another task has waited for it since
@@ -717,11 +719,14 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if waits {
 		return e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, begun)
 	}
+	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
+		return err
+	}
 	at, err := e.standingPart(ctx, tx, s, nil, pull)
 	if err != nil {
 		return err
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil)
+	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
 	if err != nil {
 		return err
 	}
@@ -1208,7 +1213,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		return false, e.store.KeepWaitedStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task,
 			record.WaitedStart{StartTask: task, Readmission: readmission})
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil)
+	entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, taskPull{})
 	if err != nil {
 		return false, err
 	}
@@ -1753,9 +1758,12 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // (record.ArchitectRow): its raise writes the number one above the row's, its task, the wait and
 // the moment there. s is the scope of the step's task as the caller read it, after any move of its
 // task (moveTask), which only a phase worker's raise reads; EnterArchitect gives the root's no-plan
-// scope, whose walk its raise does not read.
+// scope, whose walk its raise does not read. pull is the pull request of s's task as the caller
+// read it (taskPull), which the run's start names the head of (startStep) with no read of its own
+// where the caller read it; a raise whose caller read none (the zero taskPull) leaves that read to
+// the start, and the architect's raise reads none.
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
-	movedBack bool, awaiting *record.Awaiting,
+	movedBack bool, awaiting *record.Awaiting, pull taskPull,
 ) (int64, string, error) {
 	issue, w := s.issue, s.walk
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
@@ -1836,7 +1844,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The run keeps the
 	// entry this start raised (record.RunEntry), the one record of it.
-	if err := e.startStep(ctx, tx, s, step, token, record.RunEntry{Entry: entry, Task: sent, Given: work, From: from, MovedBack: movedBack}); err != nil {
+	if err := e.startStep(ctx, tx, s, step, token, record.RunEntry{Entry: entry, Task: sent, Given: work, From: from, MovedBack: movedBack}, pull); err != nil {
 		return 0, "", err
 	}
 	if token != before && e.cfg.PublishRoleHolders != nil {
@@ -1917,7 +1925,7 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 // is the entry fence (intake.EntryFence), and the architect completes nothing there.
 func (e *Engine) EnterArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, task string, awaiting *record.Awaiting) (int64, error) {
 	scope := noPlanScope(root)
-	entry, _, err := e.enter(ctx, tx, &scope, claim.RoleArchitect, task, "", false, awaiting)
+	entry, _, err := e.enter(ctx, tx, &scope, claim.RoleArchitect, task, "", false, awaiting, taskPull{})
 	return entry, err
 }
 

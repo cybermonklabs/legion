@@ -240,6 +240,11 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	recordPullRequest(t, r.pool, r.records, leftRoot, "legion/"+leftRoot, 42, "head", record.PullRequestOpen)
 	token := r.launch(leftRoot, leftRoot, claim.RoleMerger)
 	secret := r.registersThroughTheAPI(token, session)
+	// The merger's ready queued the start that hands it its merging task (workflow's
+	// readyWorkerTask), which it takes: its claim then serves its generation's task, the stored run
+	// the wait route reads (supervise.Claim.ServingRun).
+	r.runStarts(leftRoot, claim.RoleMerger)
+	r.takeTask(token)
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
