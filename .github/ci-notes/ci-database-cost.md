@@ -384,7 +384,9 @@ Every clone, template, seed, migration, drop and checkpoint figure, the servers,
 A cache hit, and a `test.xml` that is missing, does not parse, holds a suite whose counts are not its cases, or whose failed cases disagree with the result's status, read `not read: <reason>`, never 0.
 The row is given only where an entry names a target of the package in that job (`.github/scripts/database_cost.py#unset_reads`).
 Each other target of the package there reads `not read`, naming why: no entry names the job and target, its plan refuses the entry, the entry names no pin of the run, or the hash of a path it binds differs.
-A job's missing go-test-events artifact is no lack where every result of every Go target of a listed package it ran is read so, since R2 needs no events of a target of an unlisted package (`.github/scripts/database_cost_bazel.py#job_gaps`).
+A job's missing go-test-events artifact is no lack where every result of every Go target of a listed package it ran is read so (`.github/scripts/database_cost_bazel.py#job_gaps`).
+Those source-proved zero rows consume no peer timeline or request evidence; this is not a general exemption for unlisted binaries.
+An unlisted peer still needs every observation that a listed package's overlap or checkpoint-request figure reads.
 The method names each job whose rows come from a `test.xml`, and whether its missing artifact stays a lack.
 Fifth, a create span that names no server, of a build that a rename turns into a final name, is on the server of the test that owns that final name ("build owner"), when a `build_owners` entry shows three things at the run's pin.
 The helper that made the build renames it to that final name, with its bodies bound by hash and holding the create and rename keys as string literals (`.github/scripts/database_cost.py#build_holds`).
@@ -457,6 +459,34 @@ No run is started only to make such a figure.
 Every supplied figure still requires exact heads, runs, attempts, a common main tip, successful complete jobs and preserved test occurrences.
 The two-attempt R2 work-selection evidence and matched design-trial records remain required where their rules apply.
 In particular, `--trial` and `--wal-trial` retain their two-attempt requirements.
+
+### Candidate evidence and measured trial jobs
+
+`.github/scripts/database_cost.py#trial_jobs` distinguishes jobs that actually ran a listed package from jobs whose evidence a candidate may need.
+Every job in the first set stays measured, without a bar filter.
+That set includes source-bound `test.xml` readings admitted by `.github/scripts/database_cost.py#unset_reads`, not just executions in go-test-events.
+The reader keeps each admitted result's XML cases, elapsed time and unit/leg/target/configuration/run/shard/attempt identity; its occurrence comparisons do not invent events or collapse results.
+An unadmitted, cached, incomplete or unread XML result keeps its refusal.
+The source-admission table and its zero rules do not change.
+
+Required candidate evidence does not by itself put a no-listed job in the trial's timing sum.
+The candidate projection reads the pinned source's native assignments and their resolution failures, canonical saved selection and BEP command identities, and the source-selected Bun rig's Go packages (`.github/scripts/database_cost_bazel.py#trial_candidate`).
+A missing events artifact and a configured unlisted Go target establish no listed-package execution.
+Unknown selection remains required and refused.
+The indirect Go rig keeps its actual Bazel JUnit evidence, every package requirement and every batch requirement.
+A canonical empty leg with no server, native run step, recorded execution, row or span need not invent CPU, live or database records.
+Neither a build label, a list command nor an absent workflow service proves that no database startup work occurred.
+
+A no-listed job can still matter through package, helper, workflow or service changes.
+In a whole-suite trial, `.github/scripts/database_cost.py#measure_cuts` compares pinned service and database settings across the before and after heads (`.github/scripts/database_cost.py#job_service_settings`, `.github/scripts/database_cost.py#service_changed_jobs`) without adding a recording field.
+Where relevance is unproved, the candidate retains the same required outcome, source, timing, workload and restore evidence as a concretely service-changed job.
+A missing or skipped required candidate on another supplied attempt refuses the comparison; it does not disappear or enter the measured listed-package timing sum.
+Only a proved-irrelevant gate can ignore an unrelated red job.
+Database and WAL evidence is required where a figure consumes it; a producer step alone establishes no consumer.
+The existing global evidence checks remain unchanged.
+Candidate evidence retention is separate from the rule that keeps suites affected through workflow or service settings.
+The global report and `check` still keep the whole cohort, costs, times and lack reasons, including those no supplied cut reads.
+Without cut arguments a diagnostic establishes no completed cut-table comparison.
 
 `database_cost.py report` and `check` read each job log a line at a time, and `report` writes its document and its `--detail` file a line at a time.
 Only what a log reader parses stays in memory: `.github/scripts/database_cost.py#log_groups` keeps the log's step groups, `.github/scripts/database_cost.py#parse_case_lines` the skip counter's cases and `.github/scripts/database_cost.py#read_checkout` the checked-out commit and the first merge's target parent.

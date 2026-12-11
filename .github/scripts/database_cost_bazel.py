@@ -259,13 +259,13 @@ class Source:
             script = str(step.get('run') or '')
             if 'go_legs.py' not in script or api.step_state(job.steps, job.plan.steps(), step) == 'skipped':
                 continue
-            match = re.search(r'go_legs\.py\s+(\S+)\s+(\S+)\s+', script)
-            variants = self.variants(job.plan, job.name)
-            if not match or len(variants) != 1 or 'leg' not in variants[0]:
-                gaps.append(f'{job.name}: not read: ambiguous native go_legs module/job/leg identity')
-                continue
-            module, native_job = match.groups()
             try:
+                match = re.search(r'go_legs\.py\s+(\S+)\s+(\S+)\s+', script)
+                variants = self.variants(job.plan, job.name)
+                if not match or len(variants) != 1 or 'leg' not in variants[0]:
+                    gaps.append(f'{job.name}: not read: ambiguous native go_legs module/job/leg identity')
+                    continue
+                module, native_job = match.groups()
                 entry = self.legs.module_entry(module, self.repo.root / self.legs.LEGS)
                 legs = entry[native_job]
                 key = self.legs.leg_key(legs, str(variants[0]['leg']))
@@ -280,7 +280,10 @@ class Source:
                     assigned += self.legs.unlisted(entry, population)
                 if any(package is None for package in assigned):
                     raise ValueError('malformed native package assignment')
-                expected.extend(self.repo.import_path(f'{module}/{package}') for package in assigned)
+                packages = [self.repo.import_path(f'{module}/{package}') for package in assigned]
+                if any(package is None for package in packages):
+                    raise ValueError('native package assignment has no source import path')
+                expected.extend(packages)
             except (KeyError, LookupError, ValueError) as error:
                 gaps.append(f'{job.name}: not read: native expected workload: {error}')
         return expected, gaps
@@ -322,6 +325,8 @@ class Leg:
         self.options = []
         self.state = 'not read: no selection'
         self.read()
+        # Later live/CPU gaps do not change which packages the saved selection can run.
+        self.selection_gaps = tuple(self.gaps)
 
     def gap(self, reason):
         self.gaps.append(f'{self.label}: not read: {reason}')
@@ -790,6 +795,69 @@ class Evidence:
         for leg in legs:
             self.untimed(leg)
             self.run.lacks[job.id].extend(gap for gap in leg.gaps if gap not in self.run.lacks[job.id])
+
+    def trial_candidate(self, job, users):
+        """The job's evidence applicability: listed, unresolved, candidate, or none.
+
+        Only actual/potential listed executions establish R1 reach. Other test/build work and
+        native commands may still be affected through a helper, workflow or service; the cut's
+        package/job declaration alone cannot prove those observations irrelevant. Keep that
+        uncertainty separate from measured listed-package jobs. No artifact's absence is a
+        population claim, and this projection changes no global evidence requirement.
+        """
+        if self.source is None or not job.plan.resolved:
+            return 'unresolved'
+        expected, gaps = self.source.native(job, users, self.api)
+        if gaps:
+            return 'unresolved'
+        if any(package in users.dir_of for package in expected):
+            return 'listed'
+        try:
+            calls = self.source.calls(job)
+        except ValueError:
+            return 'unresolved'
+        legs = [leg for leg in self.legs if leg.job is job]
+        if len(legs) != len(calls) or any(leg.call not in calls for leg in legs):
+            return 'unresolved'
+        for leg in legs:
+            if leg.targets is None or leg.selection_gaps:
+                return 'unresolved'
+            if leg.call['command'] != 'test':
+                continue
+            # Saved listed labels remain potential even with no Go metadata or execution.
+            # Conversely, a configured unlisted Go target establishes no R1 membership.
+            if (any(label[2:].partition(':')[0] in users.dirs for label in leg.targets)
+                    or any(package in users.dir_of for package in leg.go_targets.values())):
+                return 'listed'
+            if any(package is None for package in leg.go_targets.values()):
+                return 'unresolved'
+            # Reuse bun_report's source-selected rig lanes and the kept helper's own Go
+            # package declaration, not a Bun-only/job-name exception. The actual XML, every
+            # package and every batch remain subject to the existing job_evidence refusals.
+            if any(label.startswith('//packages/pi-legion:') for label in leg.targets):
+                try:
+                    rigs = self.source.rig_bun_targets(leg, self.api.RIG_TEST)
+                    if rigs and any(package in users.dir_of
+                                    for package in self.api.pi_legion_packages(self.source.repo)):
+                        return 'listed'
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, StopIteration,
+                        self.api.Failure) as error:
+                    gap = f'{job.name}: not read: indirect Go rig selection: {error}'
+                    if gap not in self.run.lacks[job.id]:
+                        self.run.lacks[job.id].append(gap)
+                    return 'unresolved'
+        # A build label or list command does not prove that no startup/database work could
+        # be affected. Retain/refuse any unproved consumer rather than infer cut neutrality.
+        if expected or job.plan.has_server() or any(leg.targets for leg in legs):
+            return 'candidate'
+        if (any(ex.job is job for ex in self.run.executions) or self.run.rows.get(job.id)
+                or self.run.spans.get(job.id)):
+            return 'candidate'
+        if any(isinstance(step.get('run'), str)
+               and self.api.step_state(job.steps, job.plan.steps(), step) != 'skipped'
+               for step in job.plan.steps()):
+            return 'candidate'
+        return 'none'
 
     def job_gaps(self, job, users):
         if self.source is None:

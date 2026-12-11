@@ -3860,13 +3860,14 @@ def test_xml_cases(path: Path, rel: str) -> tuple[dict[str, str], float | None] 
     return cases, (max(ends) - min(starts) if timed and starts else None)
 
 
-def xml_figures(run: Run, leg: "database_cost_bazel.Leg", key: tuple, result: dict) -> dict | str:
+def xml_figures(run: Run, leg: "database_cost_bazel.Leg", key: tuple, result: dict) -> tuple[dict, dict[str, str], str] | str:
     """A Bazel result's figures, as COLUMNS names them, from its test.xml (test_xml_cases): its tests passed,
     failed and skipped, its top-level cases by outcome; its subtests, the cases whose name holds a `/`; its
     elapsed s, the BEP result's own attempt duration (bazel_events.attempt_seconds), or the test.xml's span
-    where the result gives none; and every other figure 0, a binary that reached no server. `not read:
-    <why>` where its one test.xml is not in the artifact or not read, or where its failed cases disagree
-    with the result's status: PASSED with a failed case, FAILED with none, or any other status."""
+    where the result gives none; and every other figure 0, a binary that reached no server. Returns those
+    figures with their observed case outcomes and XML path, so cuts keep the same test occurrences.
+    `not read: <why>` where its one test.xml is not in the artifact or not read, or where its failed cases
+    disagree with the result's status: PASSED with a failed case, FAILED with none, or any other status."""
     label = key[0]
     outputs = [entry.get("uri", "") for entry in result.get("testActionOutput") or [] if entry.get("name") == "test.xml"]
     if len(outputs) != 1:
@@ -3895,7 +3896,7 @@ def xml_figures(run: Run, leg: "database_cost_bazel.Leg", key: tuple, result: di
         figures["elapsed s"] = go_cpu_record.bazel_events.attempt_seconds(identity, result)
     except ValueError:
         figures["elapsed s"] = span if span is not None else f"not read: {label}: neither its BEP result nor {rel} gives a time"
-    return figures
+    return figures, cases, rel
 
 
 class XmlRead:
@@ -3907,8 +3908,10 @@ class XmlRead:
 
     case = None
 
-    def __init__(self, job: Job, package: str, entries: list[dict], figures: dict | str):
+    def __init__(self, job: Job, package: str, entries: list[dict], figures: dict | str, *,
+                 cases: dict[str, str] | None = None, file: str | None = None, identity: tuple | None = None):
         self.job, self.package, self.entries = job, package, entries
+        self.cases, self.file, self.identity = cases or {}, file, identity
         self.read = isinstance(figures, dict) and not any(isinstance(value, str) for value in figures.values())
         if isinstance(figures, str):
             self.figures = {column: figures for column in COLUMNS}
@@ -3949,7 +3952,11 @@ def xml_read(run: Run, leg: "database_cost_bazel.Leg", key: tuple, result: dict,
             why = f"{name}: {unset_differs(repo, head, binding, entry)} at the run's pin {head}"
     if why is None and database_cost_bazel.cache_served(result, leg.summaries.get(key[:2]) or {}):
         why = f"{key}: cache-served result is not a fresh database measurement"
-    return XmlRead(job, package, entries, f"not read: {why}" if why else xml_figures(run, leg, key, result))
+    reading = f"not read: {why}" if why else xml_figures(run, leg, key, result)
+    if isinstance(reading, str):
+        return XmlRead(job, package, entries, reading)
+    figures, cases, file = reading
+    return XmlRead(job, package, entries, figures, cases=cases, file=file, identity=(leg.unit, leg.leg, *key))
 
 
 def unset_reads(run: Run, users: Users) -> tuple[list[XmlRead], list[str]]:
@@ -6509,47 +6516,150 @@ def wal_trial_run(run: Run, job: Job, package: str) -> dict:
             "windows": windows}
 
 
-def measured_job(run: Run, job: Job, packages: set[str], users: Users, repo: Repo, by_package: bool) -> dict:
+def measured_job(run: Run, job: Job, packages: set[str], users: Users, repo: Repo, by_package: bool,
+                 xml_reads: list[XmlRead] | None = None) -> dict:
     """What a cut reads of one job in one run while the run is loaded: its result, its lacks
     (job_evidence), each of its executions of the packages it measures (the cut's package; for a
     whole-suite trial, each package of users.txt too) outside the control cases, with its package,
     its file, its elapsed and why it ran no binary, its work time (Job.work), its head, the
     occurrences of its tests of those packages, keyed by job and test as kept's are (the test named
     after its package's directory where by_package), and its method facts: the number of its tests
-    and of its subtests that reached a result, its workload and its cache restores."""
+    and of its subtests that reached a result, its workload and its cache restores. Valid source-bound
+    XML readings contribute their actual cases, identities and elapsed time, never invented go events."""
+    if xml_reads is None:
+        xml_reads, _ = unset_reads(run, users)
+    xml = [read for read in xml_reads if read.read and read.job is job and read.package in packages]
     executions = [ex for ex in run.executions if ex.job is job and ex.package in packages and ex.case is None]
     tests: dict[tuple[str, str], Counter] = defaultdict(Counter)
     for ex in executions:
         prefix = f"{users.dir_of.get(ex.package, ex.package)}: " if by_package else ""
         for test, entry in ex.tests.items():
             tests[job.name, prefix + test].update(entry["occurrences"])
-    finished = {top: sum(entry["occurrences"][result] for ex in executions for test, entry in ex.tests.items()
-                         if ("/" not in test) == top for result in ("pass", "fail", "skip")) for top in (True, False)}
+    for read in xml:
+        prefix = f"{users.dir_of.get(read.package, read.package)}: " if by_package else ""
+        for test, outcome in read.cases.items():
+            tests[job.name, prefix + test][outcome] += 1
+    finished = {top: (sum(entry["occurrences"][result] for ex in executions for test, entry in ex.tests.items()
+                          if ("/" not in test) == top for result in ("pass", "fail", "skip"))
+                      + sum(("/" not in test) == top for read in xml for test in read.cases))
+                for top in (True, False)}
     return {"job": job, "lacks": job_evidence(run, job, users, repo),
-            "executions": [(ex.package, ex.file, ex.elapsed, ex.no_binary) for ex in executions],
+            "executions": ([(ex.package, ex.file, ex.elapsed, ex.no_binary) for ex in executions]
+                           + [(read.package, read.file, read.figures["elapsed s"], None) for read in xml]),
+            "xml_complete": job.id in run.test_xml_jobs,
             "work": job.work, "head": job.head_sha, "tests": tests,
             "population": (finished[True], finished[False]),
             "workload": workload(repo, job, run.meta.get("event")), "restores": restore_rows(repo, job)}
 
 
-def trial_jobs(run: Run, users: Users) -> tuple[set[int], set[int]]:
+def trial_jobs(run: Run, users: Users, xml_reads: list[XmlRead] | None = None) -> tuple[set[int], set[int]]:
     """The jobs of a run a whole-suite trial reads. --trial declares that the trial changes every test
     database, a declaration the reader does not prove, so it affects each package of users.txt, and
     each job that ran one (an execution of it outside the control cases) is affected: the first set.
-    The second also includes jobs whose steps that ran may run a listed package (step_expectations,
-    may_run_listed), even when their artifact exists but holds none of its expected executions, and
-    jobs that ran with no artifact. measure_cuts reads their job_evidence: missing evidence makes a
-    candidate required and refuses the trial, even if every attempt lacks its executions."""
+    The second also keeps jobs whose canonical saved selection/BEP or native commands may run a
+    listed package, and unresolved or potentially candidate-relevant evidence. A missing artifact
+    alone establishes no population. Nonpopulation candidate evidence can refuse a trial without
+    making that job a measured listed-package job; report/check still keep its global lacks."""
     affected = {ex.job.id for ex in run.executions if ex.package in users.dir_of and ex.case is None}
-    expected = ({job.id for job in run.jobs if job.ran and (
-                    run.bazel.source is None or
-                    any(leg.job is job and (leg.go_targets or leg.targets is None) for leg in run.bazel.legs) or
-                    run.bazel.source.native(job, users, sys.modules[__name__])[0])}
+    if xml_reads is None:
+        xml_reads, _ = unset_reads(run, users)
+    affected.update(read.job.id for read in xml_reads if read.read and read.package in users.dir_of)
+    expected = ({job.id for job in run.jobs if not job.skipped and run.bazel.trial_candidate(job, users) != "none"}
                 if run.bazel is not None else
                 {job.id for job in run.jobs if job.ran
                  for step in job.plan.steps() if step_ran(job.steps, step)
-                 for entry in step_expectations(run.repo, job.plan, step) if may_run_listed(users, entry)})
-    return affected, affected | expected | {job.id for job in run.jobs if job.ran and job.artifact is None}
+                 for entry in step_expectations(run.repo, job.plan, step) if may_run_listed(users, entry)}
+                | {job.id for job in run.jobs if job.ran and job.artifact is None})
+    return affected, affected | expected
+
+
+def job_service_settings(plan: JobPlan) -> tuple[bool, str | None, bool]:
+    """Concrete service/database-setting signature of a pinned JobPlan, or (False, None, False)
+    when unresolved. Compares workflow/job services, Postgres/DB env vars, and steps touching
+    job.services or Postgres service helpers, without adding a recording field."""
+    if not plan.resolved:
+        return False, None, False
+    workflow = plan.repo.workflow(plan.workflow or "")
+    db_vars = plan.repo.db_vars
+
+    def service_env(mapping):
+        if not isinstance(mapping, dict):
+            return {}
+        return {k: v for k, v in mapping.items()
+                if isinstance(k, str) and (k in db_vars or "postgres" in k.lower()
+                                           or k.startswith("PG_") or "POSTGRES" in k)}
+
+    service_steps = []
+    for index, step in enumerate(plan.steps()):
+        dumped = json.dumps(step, sort_keys=True, default=str)
+        if ("job.services." in dumped or "postgres-service-settings" in dumped
+                or "pg-connection-ceiling" in dumped or "pg-service-readings" in dumped
+                or any(var in dumped for var in db_vars)):
+            service_steps.append((index, step))
+    signature = {
+        "workflow": plan.workflow,
+        "job_id": plan.job_id,
+        "services": plan.job.get("services"),
+        "workflow_env": service_env(workflow.get("env")),
+        "job_env": service_env(plan.job.get("env")),
+        "service_steps": service_steps,
+    }
+    return True, json.dumps(signature, sort_keys=True, default=str), plan.has_server()
+
+
+def service_changed_jobs(records: dict[str, list[dict]]) -> tuple[set[str], list[str]]:
+    """Jobs whose pinned JobPlan service/database settings differ between before and after
+    runs, plus any job whose workflow/job plan was unresolved on a run where it ran."""
+    changed: set[str] = set()
+    unresolved: list[str] = []
+    names = sorted({other for side in ("before", "after") for record in records[side]
+                    for other in record["service_settings"]})
+    for other_name in names:
+        by_side: dict[str, set[str]] = {"before": set(), "after": set()}
+        has_any_server = False
+        for side in ("before", "after"):
+            for record in records[side]:
+                entry = record["service_settings"].get(other_name)
+                if entry is None:
+                    continue
+                resolved, signature, has_server = entry
+                has_any_server = has_any_server or has_server
+                if not resolved:
+                    if record["ran"].get(other_name):
+                        unresolved.append(f"{side} side's run {record['run_id']} attempt {record['attempt']}: "
+                                          f"job {other_name}: unresolved workflow/service settings")
+                elif signature is not None:
+                    by_side[side].add(signature)
+        if by_side["before"] and by_side["after"] and by_side["before"] != by_side["after"]:
+            changed.add(other_name)
+        elif has_any_server and bool(by_side["before"]) != bool(by_side["after"]):
+            changed.add(other_name)
+    return changed, unresolved
+
+
+def candidate_evidence_failure(where: str, measured: dict) -> str | None:
+    """Refusal reason for any required, non-measured candidate, including unproved relevance."""
+    job = measured["job"]
+    if measured["lacks"]:
+        return (f"{where}: job {job.name} (id {job.id}) lacks required candidate evidence: "
+                f"{'; '.join(measured['lacks'])}")
+    if not job.measurable:
+        return (f"{where}: job {job.name} (id {job.id}) has {job.result}. "
+                "A required candidate job must have status 'completed' and conclusion 'success'.")
+    if not job.plan.resolved or not isinstance(measured["head"], str) or not SHA.fullmatch(measured["head"]):
+        return f"{where}: job {job.name} (id {job.id}): not read: required candidate source identity"
+    if measured["work"] is None:
+        return f"{where}: job {job.name} (id {job.id}): {job.no_work}, so required candidate timing is missing"
+    entries = measured["workload"]
+    if entries is None:
+        return f"{where}: job {job.name} (id {job.id}): its workload: not read: its workflow job is not resolved"
+    unread_workload = [f"{variable}: {value}" for variable, _, value in entries if value.startswith("not read")]
+    if unread_workload:
+        return f"{where}: job {job.name} (id {job.id}): its workload: {'; '.join(unread_workload)}"
+    unread_restores = [restore_gap(row) for row in measured["restores"] if row["outcome"].startswith("not read")]
+    if unread_restores:
+        return f"{where}: job {job.name} (id {job.id}): {'; '.join(unread_restores)}"
+    return None
 
 
 def attempt_jobs(run: Run) -> dict:
@@ -6626,7 +6736,7 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
             elif selected.get(key, set()) is not None:
                 selected.setdefault(key, set()).add(job_name)
             uses[key] += 1
-    loaded: dict[Path, Run] = {}
+    loaded: dict[Path, tuple[Run, list[XmlRead], list[str]]] = {}
     # The jobs the cuts read in each attempt, and what its unread jobs' minutes are reckoned from.
     read: dict[Path, set[str]] = defaultdict(set)
     facts: dict[Path, dict] = {}
@@ -6641,43 +6751,67 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
         for side in ("before", "after"):
             for directory in runs[side]:
                 key = directory.resolve()
-                run = loaded.get(key)
-                if run is None:
-                    run = loaded[key] = Run(str(directory), repo, None, selected[key])
+                held = loaded.get(key)
+                if held is None:
+                    run = Run(str(directory), repo, None, selected[key])
                     prepare_figures(run, users)
+                    xml_reads, xml_lacks = unset_reads(run, users)
+                    loaded[key] = run, xml_reads, xml_lacks
                     facts[key] = attempt_jobs(run)
+                else:
+                    run, xml_reads, xml_lacks = held
                 uses[key] -= 1
                 if not uses[key]:
                     del loaded[key]
                 job = next((job for job in run.jobs if job.name == job_name), None)
                 if job is None:
                     raise Failure(f"{directory} holds no job named {job_name}")
-                affected, candidates = trial_jobs(run, users) if trial else (set(), set())
-                jobs = [other for other in run.jobs if other is job or other.id in candidates]
-                measured_jobs = {other.name: measured_job(run, other, packages, users, repo, trial) for other in jobs}
-                # A candidate whose steps may run a listed package must not disappear because all
-                # attempts lack its expected events, even when its artifact directory exists.
-                # job_evidence names the missing file or execution and refuses the trial.
-                incomplete = {other.name for other in jobs if measured_jobs[other.name]["lacks"]}
+                affected, candidates = trial_jobs(run, users, xml_reads) if trial else (set(), set())
+                # Keep all ran jobs available until both sides' source settings have been compared.
+                # Only the actual listed population (including admitted XML results) is timed below.
+                jobs = [other for other in run.jobs if other is job or (trial and other.ran)]
+                measured_jobs = {other.name: measured_job(run, other, packages, users, repo, trial, xml_reads)
+                                 for other in jobs}
+                for other, measured in measured_jobs.items():
+                    measured["lacks"].extend(why for why in xml_lacks if why.startswith(other + ":"))
                 records[side].append({"directory": directory, "key": key, "run_id": run.run_id, "attempt": run.attempt,
                                       "event": run.meta.get("event"),
-                                      "affected": {other.name for other in run.jobs if other.id in affected} | incomplete,
-                                      "jobs": measured_jobs})
+                                      "affected": {other.name for other in run.jobs if other.id in affected},
+                                      "candidates": {other.name for other in run.jobs if other.id in candidates},
+                                      "jobs": measured_jobs,
+                                      "ran": {other.name: other.ran for other in run.jobs} if trial else {},
+                                      "service_settings": ({other.name: job_service_settings(other.plan)
+                                                            for other in run.jobs} if trial else {})})
                 if name in wal_trials:
                     wal[side].append(wal_trial_run(run, job, package))
         cut_jobs = [job_name]
+        service_changed: set[str] = set()
         if trial:
             cut_jobs += sorted({other for side in records for record in records[side] for other in record["affected"]}
                                - {job_name})
+            service_changed, unresolved_plans = service_changed_jobs(records)
+            if unresolved_plans:
+                raise Failure(f"cut {name}: {'; '.join(unresolved_plans)}")
+        cut_set = set(cut_jobs)
+        required_candidates = (sorted(({other for side in records for record in records[side]
+                                        for other in record["candidates"]} | service_changed) - cut_set)
+                               if trial else [])
         for side in ("before", "after"):
             if trial and len(records[side]) != 2:
                 raise Failure(f"cut {name}: a whole-suite trial reads two runs of each side, each affected job's time "
                               f"the slower of its two, and its {side} side holds {len(records[side])}")
             for record in records[side]:
-                # The jobs the cut reads in this run: the ones it measures, and the changes job, whose log
-                # gives main_tip the run's merge commit. Every other job it ran is unread_work's.
-                read[record["key"]].update(cut_jobs + [CHANGES_JOB])
+                # Candidate timing/source/workload is read too, but is not added to the timing sum.
+                read[record["key"]].update(cut_jobs + required_candidates + [CHANGES_JOB])
                 where = f"cut {name}: its {side} side's run {record['run_id']} attempt {record['attempt']}"
+                for other_name in required_candidates:
+                    measured = record["jobs"].get(other_name)
+                    if measured is None or not record["ran"].get(other_name):
+                        raise Failure(f"{where}: holds no run of required candidate job {other_name}, "
+                                      "which the supplied source/selection or another attempt requires")
+                    reason = candidate_evidence_failure(where, measured)
+                    if reason:
+                        raise Failure(reason)
                 for other in cut_jobs:
                     measured = record["jobs"].get(other)
                     if measured is None:
@@ -6687,7 +6821,7 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
                     if not job.measurable:
                         raise Failure(f"{where}: job {job.name} (id {job.id}) has {job.result}. "
                                       "A measured job must have status 'completed' and conclusion 'success'.")
-                    if job.artifact is None:
+                    if job.artifact is None and not measured["xml_complete"]:
                         raise Failure(f"{where}: job {job.name} (id {job.id}) ran and the run holds no go test events "
                                       f"of it ({job.events_status}): a missing reading of a job the cut measures, which "
                                       f"no other run stands in for")
