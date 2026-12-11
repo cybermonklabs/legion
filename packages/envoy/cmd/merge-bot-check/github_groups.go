@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+const queueWriterAppID int64 = 5341240
+
+// The head check and enqueue use the same immutable installation token.
+func requiredEnqueueIdentity(pr pullRequest) bool {
+	check := pr.EnqueueCheck
+	return pr.Head != "" && check != nil && check.ID > 0 && check.Name == "merge-bot" && check.HeadSHA == pr.Head && check.App.ID == queueWriterAppID
+}
+
 func collectGithubGroups(ctx context.Context, c *apiClient, o options, data any) error {
 	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
 		return fmt.Errorf("github-groups refuses the production repository")
@@ -117,8 +125,15 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, data any)
 		}
 		r.PullRequests = append(r.PullRequests, pr)
 		for _, name := range []string{"pr-title", "merge-bot"} {
-			if _, err := c.postMeasurementCheck(ctx, o.repo, commit.SHA, name, "success"); err != nil {
+			check, err := c.postMeasurementCheck(ctx, o.repo, commit.SHA, name, "success")
+			if err != nil {
 				return err
+			}
+			if name == "merge-bot" {
+				r.PullRequests[len(r.PullRequests)-1].EnqueueCheck = &check
+				if !requiredEnqueueIdentity(r.PullRequests[len(r.PullRequests)-1]) {
+					return fmt.Errorf("#%d enqueue App identity cannot be proved as %d", pr.Number, queueWriterAppID)
+				}
 			}
 		}
 	}
@@ -178,10 +193,11 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, data any)
 			if group.Tree == r.TestedTree {
 				group.CheckConclusion = "success"
 			}
-			group.CheckAt, err = c.postMeasurementCheck(bounded, o.repo, group.HeadSHA, "merge-bot", group.CheckConclusion)
+			check, err := c.postMeasurementCheck(bounded, o.repo, group.HeadSHA, "merge-bot", group.CheckConclusion)
 			if err != nil {
 				return err
 			}
+			group.CheckAt = check.CompletedAt
 			group.Checks, err = c.checks(bounded, o.repo, group.HeadSHA)
 			if err != nil {
 				return err
@@ -195,6 +211,7 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, data any)
 			if err != nil {
 				return err
 			}
+			updated.EnqueueCheck = pr.EnqueueCheck
 			r.PullRequests[i] = updated
 			if updated.MergedAt == nil {
 				allMerged = false
@@ -239,17 +256,17 @@ func collectGithubGroups(ctx context.Context, c *apiClient, o options, data any)
 	return nil
 }
 
-func (c *apiClient) postMeasurementCheck(ctx context.Context, repo, sha, name, conclusion string) (time.Time, error) {
+func (c *apiClient) postMeasurementCheck(ctx context.Context, repo, sha, name, conclusion string) (checkRun, error) {
 	at := time.Now().UTC()
 	var answer checkRun
 	err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/check-runs", map[string]any{"name": name, "head_sha": sha, "status": "completed", "conclusion": conclusion, "completed_at": at.Format(time.RFC3339Nano), "output": map[string]string{"title": "Merge queue tree measurement", "summary": "The check compares this group's root tree with the recorded tested tree."}}, &answer)
 	if err != nil {
-		return time.Time{}, err
+		return checkRun{}, err
 	}
 	if answer.CompletedAt.IsZero() {
-		return at, nil
+		answer.CompletedAt = at
 	}
-	return answer.CompletedAt, nil
+	return answer, nil
 }
 
 func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, error) {
@@ -357,6 +374,9 @@ func checkGithubGroups(data any, o options) result {
 	members := make([]int, len(r.PullRequests))
 	for i, pr := range r.PullRequests {
 		members[i] = pr.Number
+		if !requiredEnqueueIdentity(pr) {
+			out.unread("#%d enqueue App identity cannot be proved as %d", pr.Number, queueWriterAppID)
+		}
 	}
 	var final *measuredGroup
 	for i := range r.Groups {

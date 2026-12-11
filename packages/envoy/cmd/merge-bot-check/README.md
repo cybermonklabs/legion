@@ -22,6 +22,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   plan, job set, shared-cache reads and native Bazel writes. It reads attempt 1 only.
   The run and every required job must complete successfully. Each Bazel job supplies
   its own log and canonical invocation options from its attempt-1 result artifact.
+  Artifact names use CI's job and matrix entry. Lint requires exactly one plan entry
+  and reads `bazel-results-lint-<entry>-1`.
   The invocation must name a remote cache and enable `--remote_upload_local_results`.
   Disabled cache reads or test-result reuse fail the check. Unreadable logs or
   invocation evidence give UNKNOWN. It reads no other workflow's cache evidence.
@@ -37,6 +39,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   binding gives UNKNOWN. The journal route must exist.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
+  Workflow runs use separate push and merge-group queries for each UTC day.
+  A daily slice at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict.
   Failed targets must occur at the same input key in the complete main record
   selected at the landed commit's merge time. Evidence comes from the exact
   tree's bound staging run or its own CI run, never a later descendant.
@@ -73,6 +77,9 @@ binary when a caller needs to distinguish exit 3 from exit 1.
 The recording must retain all these settings. An absent setting gives UNKNOWN.
 Use an installation token in `GH_TOKEN` that can create refs, commits, pull
 requests and check runs, and enqueue pull requests.
+For each pull request, retain the head check made with that same enqueue token.
+Its `app.id` must identify GitHub App 5341240 and its head must match the pull request.
+Missing, different or unbound App identity gives UNKNOWN, before any queue entry.
 
 ```sh
 go run ./cmd/merge-bot-check github-groups --repo owner/scratch --entries 10 --record groups.json
