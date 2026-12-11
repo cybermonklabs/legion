@@ -41,9 +41,10 @@ measured the job's other work.
 
 ## The Kind row's job limit
 
-The four `dispatch_only` Kind rows (shared-clone-kind.sh, cache-remake-kind.sh,
-issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh) keep `main`'s job limits
-(75 minutes for shared-clone-kind.sh and 120 minutes for the other three). None ran in the
-14 main runs read for the Round 94 measurement sample, so they are reported as unmeasured; their
-`run_timeout_minutes` stand one minute below `timeout_minutes` (74 and 119 minutes) as
+The five `dispatch_only` Kind rows (shared-clone-kind.sh, shared-review-kind.sh,
+cache-remake-kind.sh, issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh) keep `main`'s
+job limits (75 minutes for shared-clone-kind.sh, 90 minutes for shared-review-kind.sh and
+120 minutes for the other three). None ran in the 14 main runs read for the Round 94 measurement
+sample, and shared-review-kind.sh came later, so they are reported as unmeasured; their
+`run_timeout_minutes` stand one minute below `timeout_minutes` (74, 89 and 119 minutes) as
 `.github/scripts/select-e2e-proofs.sh` requires.
