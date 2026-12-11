@@ -13,7 +13,7 @@
 // With HEAD_SHA, BASELINE_SHA, $TMPDIR/base-dispatch and DISPATCH_TEST_DATABASE_URL set as the
 // named-build harness describes, the legacy producer first creates every legacy case through real
 // routes on the test's empty database. It stops before any head migration or restore runs. The
-// exact native test, run before broader proof jobs, is
+// exact native test is
 //
 //	go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments$' -count=1 -v
 

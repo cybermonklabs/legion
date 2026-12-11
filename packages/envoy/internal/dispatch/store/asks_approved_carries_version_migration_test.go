@@ -341,14 +341,11 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	}
 	admin.Path = "/postgres"
 	ctx := context.Background()
-	name := "dispatch_carries_version_size_" + randomDatabaseSuffix(t)
-	adminExec(t, *admin, "create database "+name+" strategy file_copy")
-	t.Cleanup(func() { adminExec(t, *admin, "drop database if exists "+name+" with (force)") })
-	adminExec(t, *admin, testdb.WithoutJIT(name))
-	database, err := Open(ctx, databaseOn(*admin, name))
+	database, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_carries_version_size"))
 	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
+		t.Fatalf("open isolated database: %v", err)
 	}
+	name := database.Pool.Config().ConnConfig.Database
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)
 	})
