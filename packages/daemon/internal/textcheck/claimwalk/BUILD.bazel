@@ -9,6 +9,7 @@ go_library(
     srcs = [
         "collections.go",
         "driver.go",
+        "dump.go",
         "engine.go",
         "execute.go",
         "functions.go",

@@ -740,8 +740,16 @@ var Unread = regexp.MustCompile(`\{[^{}]*[^{}0-9,][^{}]*\}`)
 
 // Matcher compiles this result's runtime text alternatives, not its migrations.
 func (r Result) Matcher() *Matcher {
-	m := &Matcher{statements: r.Statements}
-	for _, statement := range r.Statements {
+	return NewMatcher(r.Statements)
+}
+
+// NewMatcher compiles the text alternatives of statements, each into a pattern of its whole text
+// in which each placeholder (Unread) stands for any part. Match names a statement of the list for
+// each pattern a text matches, so a list that ReadStatements reads matches as the Result it was
+// written from.
+func NewMatcher(statements []Statement) *Matcher {
+	m := &Matcher{statements: statements}
+	for _, statement := range statements {
 		var pattern strings.Builder
 		pattern.WriteString("^")
 		last := 0

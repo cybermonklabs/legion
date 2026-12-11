@@ -15,6 +15,7 @@ _REPOSITORY_WALK = [
 _CLAIMS_WALK = [
     "TestEveryStatementThatReadsClaimsIsInTheInventory",
     "TestTheClaimsMatcherNamesEachStatementAsItIsSent",
+    "TestTheClaimsStatementTextsFileIsTheWalks",
 ]
 
 go_library(

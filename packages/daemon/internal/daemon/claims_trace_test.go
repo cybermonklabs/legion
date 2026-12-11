@@ -1,14 +1,13 @@
 package daemon
 
-//ci:reads packages/daemon/**/*.go claimsInventory, which internal/daemon's claims-read tests use, walks the checkout's non-test Go source through testcheckout
-//ci:reads packages/daemon/internal/store/testdata/claims-statements.txt claimsInventory reads each statement's kind from the same checkout
+//ci:reads packages/daemon/internal/store/testdata/claims-statement-texts.txt claimsInventory, which internal/daemon's claims-read tests use, compiles its matcher from the walk's statements through ../store/testdata
+//ci:reads packages/daemon/internal/store/testdata/claims-statements.txt claimsInventory reads each statement's kind through ../store/testdata
 
 import (
 	"bufio"
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
@@ -152,8 +150,8 @@ func claimsReads(t *testing.T, sent []tracedStatement) []claimsRead {
 	return reads
 }
 
-// inventory is the walk of packages/daemon and the kinds the inventory gives its statements, read
-// once for the test binary.
+// inventory is the matcher of the walk's statements of claims and the kinds the inventory gives
+// them, read once for the test binary.
 var inventory struct {
 	once    sync.Once
 	matcher *claimwalk.Matcher
@@ -161,28 +159,43 @@ var inventory struct {
 	err     error
 }
 
-// claimsInventory is the matcher of every statement of claims the daemon's source sends, and each
-// statement's kind by its key.
+// claimsStatementTexts is the walk's statements of claims in packages/daemon, a line for each text
+// a statement can send (claimwalk.WriteStatements), which internal/textcheck's
+// TestTheClaimsStatementTextsFileIsTheWalks holds to the walk of the source.
+const claimsStatementTexts = "../store/testdata/claims-statement-texts.txt"
+
+// claimsInventory is the matcher of every statement of claims the daemon's source sends, compiled
+// from claimsStatementTexts as the walk's own Result compiles it, and each statement's kind by its
+// key, from the inventory (claims-statements.txt).
 func claimsInventory(t *testing.T) (*claimwalk.Matcher, map[string]string) {
 	t.Helper()
 	inventory.once.Do(func() {
-		root, err := testcheckout.Path("../..")
+		statements, err := readStatementTexts(claimsStatementTexts)
 		if err != nil {
 			inventory.err = err
 			return
 		}
-		result, err := claimwalk.Walk(root, "claims")
-		if err != nil {
-			inventory.err = err
-			return
-		}
-		inventory.matcher = result.Matcher()
-		inventory.kinds, inventory.err = readInventoryKinds(filepath.Join(root, "internal", "store", "testdata", "claims-statements.txt"))
+		inventory.matcher = claimwalk.NewMatcher(statements)
+		inventory.kinds, inventory.err = readInventoryKinds("../store/testdata/claims-statements.txt")
 	})
 	if inventory.err != nil {
 		t.Fatalf("read the inventory of claims reads: %v", inventory.err)
 	}
 	return inventory.matcher, inventory.kinds
+}
+
+// readStatementTexts is each statement path holds, a line for each of its texts.
+func readStatementTexts(path string) ([]claimwalk.Statement, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	statements, err := claimwalk.ReadStatements(file)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return statements, nil
 }
 
 // readInventoryKinds is each inventory line's kind by its key.
