@@ -102,7 +102,6 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
