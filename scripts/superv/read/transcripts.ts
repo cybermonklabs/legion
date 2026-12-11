@@ -47,8 +47,9 @@ function safeSession(session: string): string {
   if (!/^[a-zA-Z0-9-]+$/.test(session)) throw new Error('invalid session id');
   return session;
 }
+const taskOpeningSql="if(role='user' AND startsWith(text,'Working copy: branch '),concat(splitByChar('\\n',text)[1],'\\n',splitByChar('\\n',text)[2],if(position(text,'Resume the existing phase work.')>0,' Resume the existing phase work.','')),'')";
 export async function readTurns(session: string): Promise<Message[]> {
-  return query<Message>(`SELECT session_id, ts, role, kind FROM messages WHERE session_id = '${safeSession(session)}' AND kind != 'file' ORDER BY ts, seq`);
+  return query<Message>(`SELECT session_id, ts, role, kind, ${taskOpeningSql} AS text FROM messages WHERE session_id = '${safeSession(session)}' AND kind != 'file' ORDER BY ts, seq`);
 }
 export async function readCalls(session: string, since: Date) {
   const id = safeSession(session);
@@ -65,7 +66,7 @@ export async function readSessionBatch(sessions:readonly string[],since:Date) {
   const ids=sessions.map(session => `'${safeSession(session)}'`).join(',');
   const timestamp=since.toISOString();
   const [messages,calls]=await Promise.all([
-    query<MessageRow>(`SELECT session_id,ts,role,kind,tool_call_id,if(role='toolResult' AND kind='tool_result',if(position(text,'Changes to push to')>0,text,splitByChar('\\n',text)[1]),'') AS text FROM messages WHERE session_id IN (${ids}) AND kind != 'file' AND ts >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,ts,seq`),
+    query<MessageRow>(`SELECT session_id,ts,role,kind,tool_call_id,if(role='toolResult' AND kind='tool_result',if(position(text,'Changes to push to')>0,text,splitByChar('\\n',text)[1]),${taskOpeningSql}) AS text FROM messages WHERE session_id IN (${ids}) AND kind != 'file' AND ts >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,ts,seq`),
     query<CallRow>(`SELECT * FROM calls WHERE session_id IN (${ids}) AND started_at >= parseDateTime64BestEffort('${timestamp}') ORDER BY session_id,started_at`),
   ]);
   return groupTranscripts(messages,calls);

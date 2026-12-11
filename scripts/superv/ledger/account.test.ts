@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { account, type Facts } from './account';
 
 const t = (hour: number) => `2026-12-01T${String(hour).padStart(2,'0')}:00:00Z`;
-const base: Facts = {steps:[{id:'s1',role:'implementer',session:'s',started_at:t(0),ended_at:t(6),returned_to:null,result:null}],statuses:[],turns:[],heads:[],asks:[],slots:null,prs:[],sessions:[]};
+const base: Facts = {steps:[{id:'s1',role:'implementer',session:'s',started_at:t(0),ended_at:t(6),returned_to:null,result:null}],statuses:[],turns:[],heads:[],asks:[],slots:null,prs:[],sessions:[],waits:[],awaitingChildren:[]};
 
 test('missing slot source is unknown while hours take the next bucket and backlog is off clock', () => {
   const facts: Facts = {...base,statuses:[{status:'backlog',from:t(1),to:t(2)}],turns:[{session:'s',started_at:t(0),ended_at:t(1),made:true},{session:'s',started_at:t(2),ended_at:t(3),made:false}]};
@@ -114,4 +114,11 @@ test('does not mistake a failed verdict for a recorded return cause', () => {
   const facts:Facts = {...base,steps:[base.steps[0],{id:'r',role:'reviewer',session:'r',started_at:t(0),ended_at:t(1),returned_to:1,result:'failed'}]};
   const result=account('ACME-1',facts,new Date(t(6)));
   expect(result.reworkCauses).toEqual(['unknown (no cause recorded)']);
+});
+
+test('clips agent work at the end of the joined step', () => {
+  const facts:Facts={...base,steps:[{...base.steps[0],ended_at:t(2)},{id:'review',role:'reviewer',session:'r',started_at:t(4),ended_at:t(5),returned_to:null,result:null}],turns:[{session:'s',started_at:t(1),ended_at:t(3),made:true}]};
+  const result=account('ACME-1',facts,new Date(t(6)));
+  expect(result.buckets.agent_work).toBe(1);
+  expect(result.buckets.handoff_wait).toBe(2);
 });

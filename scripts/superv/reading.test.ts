@@ -49,3 +49,39 @@ test('the reading marks an unfinished rework interval as open', () => {
   expect(reading).toContain("rework, open since 2026-12-09T12:00:00Z, waiting on reviewer's next step");
   db.close();
 });
+
+test('shows slot-state unknown time and idle-wake evidence without counting it as idle', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO issues(key,project) VALUES('ACME-1','ACME')");
+  db.run("INSERT INTO accounts(day,issue,bucket,hours,rework_cause) VALUES('2026-12-10','ACME-1','unknown',2,'slot state')");
+  db.run("INSERT INTO slot_unknown(day,issue,\"from\",\"to\",idle_wake) VALUES('2026-12-10','ACME-1','2026-12-10T01:00:00Z','2026-12-10T03:00:00Z',1)");
+  const reading=renderReading(db,'2026-12-10',['ACME']);
+  expect(reading).toContain('unknown (slot state)');
+  expect(reading).toContain('idle-wake evidence');
+  expect(reading).toContain('2026-12-10T01:00:00Z');
+  db.close();
+});
+
+test('shows dependency windows and gated-start evidence beside slot uncertainty', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO issues(key,project) VALUES('ACME-1','ACME')");
+  db.run("INSERT INTO accounts(day,issue,bucket,hours) VALUES('2026-12-10','ACME-1','unknown',1)");
+  db.run("INSERT INTO dependency_waits(day,issue,\"from\",\"to\",reason) VALUES('2026-12-10','ACME-1','2026-12-10T01:00:00Z','2026-12-10T02:00:00Z','child: ACME-2')");
+  db.run("INSERT INTO turns(issue,session,role,started_at,gated_start) VALUES('ACME-1','s','implementer','2026-12-10T03:00:00Z',1)");
+  const reading=renderReading(db,'2026-12-10',['ACME']);
+  expect(reading).toContain('child: ACME-2');
+  expect(reading).toContain('gated start');
+  expect(reading).toContain('2026-12-10T03:00:00Z');
+  db.close();
+});
+
+test('shows a remote wait call as evidence beside unknown slot hours', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO issues(key,project) VALUES('ACME-1','ACME')");
+  db.run("INSERT INTO accounts(day,issue,bucket,hours) VALUES('2026-12-10','ACME-1','unknown',1)");
+  db.run("INSERT INTO slot_call_evidence(day,issue,call_id,\"from\",\"to\",class) VALUES('2026-12-10','ACME-1','call-one','2026-12-10T01:00:00Z','2026-12-10T01:30:00Z','remote_wait')");
+  const reading=renderReading(db,'2026-12-10',['ACME']);
+  expect(reading).toContain('remote_wait evidence');
+  expect(reading).toContain('call-one');
+  db.close();
+});

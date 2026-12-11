@@ -1,8 +1,8 @@
 import { segments } from './toolclass';
 
-export interface Message { session_id: string; ts: string | null; role: string; kind: string }
+export interface Message { session_id: string; ts: string | null; role: string; kind: string; text?:string | null }
 export interface Call { session_id: string; call_id: string; started_at: string | null; ended_at: string | null; exit_code: number | null; is_error: boolean | null; command: string | null }
-export interface Turn { session: string; started_at: string; ended_at: string; calls: Call[] }
+export interface Turn { session: string; started_at: string; ended_at: string; calls: Call[]; inputRole?:string; inputText?:string | null }
 export interface Change { at: string; session?: string | null; kind: string }
 export interface Head { pushed_at: string | null; checks_started_at: string | null }
 const instant = (time: string) => Date.parse(time.includes('T') ? time : time.replace(' ','T') + 'Z');
@@ -20,7 +20,7 @@ export function turnsOf(messages: readonly Message[], calls: readonly Call[], _c
       const input=row.role === 'user' || ['custom:envoy-message','custom:irc:incoming','custom:async-result'].includes(row.role);
       const pending=input && current !== null && last === 'assistant' && sessionCalls.some(call => instant(call.started_at!) <= at && (!call.ended_at || instant(call.ended_at) > at));
       if (input && (!current || (last === 'assistant' && !pending))) {
-        current={session,started_at:row.ts!,ended_at:row.ts!,calls:[]};
+        current={session,started_at:row.ts!,ended_at:row.ts!,calls:[],inputRole:row.role,inputText:row.text};
         result.push(current);
       }
       if (!current) continue;

@@ -32,7 +32,7 @@ bun scripts/superv/run.ts --day YYYY-MM-DD
 
 The dry run writes the store and a local reading but sends nothing. Inspect the reading before a live run. The live run uploads the reading and sends one wake. `--today` uses the current UTC date. `--issues ACME-1,ACME-2` reads only those issues and does not upload or send a wake.
 
-The store is `~/.local/state/superv/superv.db`. A separate exclusive lock stops concurrent runs. GitHub reads share this package's 150-point rolling-hour budget and record their costs in the store. A source that is not read is unknown, not zero. The reading says when the slot source is missing; hand-off time can then include slot wait.
+The store is `~/.local/state/superv/superv.db`. A separate exclusive lock stops concurrent runs. GitHub reads share this package's 150-point rolling-hour budget and record their costs in the store. A source that is not read is unknown, not zero. Without slot observations, dependency waits and returns from slotless steps remain unknown until a gated start task proves a slot is held. Those hours do not enter another bucket; the reading shows idle-wake evidence beside them. An open child is treated as a possible wait, so the unknown interval can include time in the slotless awaiting-children phase.
 
 ## Timer
 

@@ -11,12 +11,20 @@ export function renderReading(db: Store, day: string, projects: readonly string[
   const getMembers = db.query<{cohort:string;issue:string;included:number;reason:string | null},[string,string]>('SELECT cohort,issue,included,reason FROM outcome_members WHERE day=? AND project=? ORDER BY issue');
   const getFailures = db.query<{issue:string;stage:string;reason:string},[string,string]>('SELECT f.issue,f.stage,f.reason FROM source_failures f JOIN issues i ON i.key=f.issue WHERE f.day=? AND i.project=? ORDER BY f.issue');
   const getOpenRework = db.query<{issue:string;since:string;role:string},[string,string]>('SELECT r.issue,r.since,r.role FROM open_rework r JOIN issues i ON i.key=r.issue WHERE r.day=? AND i.project=? ORDER BY r.issue,r.since');
+  const getSlotUnknown = db.query<{issue:string;from:string;to:string;idle_wake:number},[string,string]>('SELECT s.issue,s."from",s."to",s.idle_wake FROM slot_unknown s JOIN issues i ON i.key=s.issue WHERE s.day=? AND i.project=? ORDER BY s.issue,s."from"');
+  const getWaits = db.query<{issue:string;from:string;to:string | null;reason:string},[string,string]>('SELECT w.issue,w."from",w."to",w.reason FROM dependency_waits w JOIN issues i ON i.key=w.issue WHERE w.day=? AND i.project=? ORDER BY w.issue,w."from"');
+  const getStarts = db.query<{issue:string;role:string;started_at:string},[string,string]>('SELECT t.issue,t.role,t.started_at FROM turns t JOIN issues i ON i.key=t.issue WHERE t.gated_start=1 AND i.project=? AND EXISTS (SELECT 1 FROM accounts a WHERE a.day=? AND a.issue=t.issue) ORDER BY t.issue,t.started_at');
+  const getSlotCalls=db.query<{issue:string;call_id:string;from:string;to:string;class:string},[string,string]>('SELECT e.issue,e.call_id,e."from",e."to",e.class FROM slot_call_evidence e JOIN issues i ON i.key=e.issue WHERE e.day=? AND i.project=? ORDER BY e.issue,e."from"');
   for (const project of projects) {
     const accounts = getAccounts.all(day,project);
     const outcomes = getOutcomes.all(day,project);
     const members = getMembers.all(day,project);
     const failures = getFailures.all(day,project);
     const openRework = getOpenRework.all(day,project);
+    const slotUnknown = getSlotUnknown.all(day,project);
+    const waits = getWaits.all(day,project);
+    const starts = getStarts.all(project,day);
+    const slotCalls=getSlotCalls.all(day,project);
     lines.push(`## ${project}`,'','### Outcome','','| Cohort | Issues | Median hours | 90th percentile hours | Admission to production median | Admission to production 90th percentile |','| --- | ---: | ---: | ---: | ---: | ---: |');
     for (const row of outcomes) {
       const anchor = `#outcome-${project}-${row.cohort}`;
@@ -37,7 +45,7 @@ export function renderReading(db: Store, day: string, projects: readonly string[
       lines.push(`| ${bucket} | [${unknown ? 'unknown' : show(hours)}](${anchor}) | [${unknown || total === 0 ? 'unknown' : `${(hours/total*100).toFixed(1)}%`}](${anchor}) |`);
     }
     if (!accounts.length) lines.push('| unknown | unknown | unknown |');
-    lines.push('','Hand-off wait may include slot wait when the slot source is missing.','','### Rows','');
+    lines.push('','Unknown slot-state hours are not counted in another bucket. Idle-wake evidence is shown beside those intervals.','','### Rows','');
     if (failures.length) {
       lines.push('### Unread sources','');
       for (const failure of failures) lines.push(`- ${failure.issue}: ${failure.stage} — ${failure.reason}`);
@@ -54,6 +62,10 @@ export function renderReading(db: Store, day: string, projects: readonly string[
       lines.push(`<a id="row-${issue}"></a>`,`**${issue}**`);
       for (const row of accounts.filter(item => item.issue === issue)) lines.push(`- ${row.bucket}: ${show(row.hours)}${row.rework_cause ? ` (${row.rework_cause})` : ''}`);
       for (const interval of openRework.filter(item => item.issue === issue)) lines.push(`- rework, open since ${interval.since}, waiting on ${interval.role}'s next step`);
+      for (const interval of slotUnknown.filter(item => item.issue === issue)) lines.push(`- unknown (slot state): ${interval.from} to ${interval.to}${interval.idle_wake ? ' (idle-wake evidence)' : ''}`);
+      for (const wait of waits.filter(item => item.issue === issue)) lines.push(`- dependency ${wait.reason}: ${wait.from} to ${wait.to ?? 'open'}`);
+      for (const start of starts.filter(item => item.issue === issue)) lines.push(`- gated start (${start.role}): ${start.started_at}`);
+      for (const call of slotCalls.filter(item => item.issue === issue)) lines.push(`- ${call.class} evidence, call ${call.call_id}: ${call.from} to ${call.to}`);
       lines.push('');
     }
   }

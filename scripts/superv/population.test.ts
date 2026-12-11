@@ -49,3 +49,17 @@ test('head rows preserve repository and push/check provenance', () => {
   expect(row).toEqual({repo:'example/app',push_kind:'force',checks_state:'complete'});
   db.close();
 });
+
+test('retains current child keys for wait-history discovery', async () => {
+  const found=await populationFromRows(rows,projects,async key => ({
+    key,project:key.split('-')[0],status:'in_progress',parent:null,children:[{key:'ACME-2',status:'todo'}],
+  }));
+  expect(found[0].children).toEqual(['ACME-2']);
+});
+
+test('turn rows retain gated-start evidence', () => {
+  const db=openStore(':memory:');
+  db.run("INSERT INTO turns(issue,session,input_role,gated_start) VALUES('ACME-1','session','user',1)");
+  expect(db.query<{input_role:string;gated_start:number},[]>("SELECT input_role,gated_start FROM turns").get()).toEqual({input_role:'user',gated_start:1});
+  db.close();
+});

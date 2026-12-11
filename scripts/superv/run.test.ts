@@ -60,7 +60,7 @@ test('reads linked pull requests in their own repository and preserves non-budge
     if (query.includes('\"other\"')) return {repository:{p0:{number:42,headRefName:'feature',body:'',createdAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null}}} as T;
     throw new Error('access denied');
   }};
-  const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'in_progress',parent:null,root:null,sessions:[],linkedPrs:[{repo:'example/other',number:42}],updatedAt:null};
+  const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'in_progress',parent:null,root:null,sessions:[],linkedPrs:[{repo:'example/other',number:42}],children:[],updatedAt:null};
   const result=await pullRequests(db,reader,[{issue,steps:[]}]);
   expect(result.values.get('ACME-1')?.map(entry => entry.pr.repo)).toEqual(['example/other']);
   const denied=await pullRequests(db,{graphql:async () => {throw new Error('access denied');}},[{issue,steps:[]}]);
