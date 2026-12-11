@@ -18,6 +18,7 @@ go_library(
         "design_news_store.go",
         "dispatch_issues.go",
         "fact_writes.go",
+        "forward_merge.go",
         "gate_basis.go",
         "gate_publish.go",
         "gate_reset.go",
@@ -60,6 +61,7 @@ go_library(
         "step_agent.go",
         "step_starts.go",
         "store.go",
+        "todo_wake.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/record",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -124,6 +126,7 @@ go_test(
         "held_before_test.go",
         "held_parent_test.go",
         "held_plan_words_test.go",
+        "holder_lifetime_test.go",
         "holder_state_test.go",
         "holds_start_test.go",
         "hook_prompt_pairs_test.go",
@@ -145,6 +148,7 @@ go_test(
         "next_change_start_head_test.go",
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
+        "outbox_due_plan_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
         "outbox_step_record_test.go",
@@ -207,6 +211,7 @@ go_test(
         "store_test.go",
         "store_view_test.go",
         "tick_slots_notice_test.go",
+        "todo_wake_test.go",
         "tree_generation_test.go",
         "tree_steps_test.go",
         "verifying_beneath_test.go",
@@ -220,6 +225,9 @@ go_test(
         "//packages/daemon:tree",  # keep
     ],
     embed = [":record"],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

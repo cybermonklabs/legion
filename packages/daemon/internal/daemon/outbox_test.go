@@ -353,6 +353,9 @@ type noArtifacts struct{}
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
 }
+func (noArtifacts) ForwardMerges(_ context.Context, repo, _, _, _ string) (dispatch.ForwardMergeAnswer, error) {
+	return dispatch.ForwardMergeAnswer{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for GET /api/v2/repositories/" + repo + "/forward-merge"}
+}
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
@@ -2261,9 +2264,10 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// A claim release writes Dispatch's claim and publishes no role message.
 		record.OutboxKindClaimRelease: false,
 		// These read Dispatch or GitHub and apply facts, publishing no role message themselves.
-		record.OutboxKindDesignChanges: false,
-		record.OutboxKindCloseRead:     false,
-		record.OutboxKindMergeRead:     false,
+		record.OutboxKindDesignChanges:    false,
+		record.OutboxKindCloseRead:        false,
+		record.OutboxKindMergeRead:        false,
+		record.OutboxKindForwardMergeRead: false,
 		// Records write the history of work to Dispatch, not to a role.
 		record.OutboxKindStepRecord: false,
 		record.OutboxKindPlanRecord: false,

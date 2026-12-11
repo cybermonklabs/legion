@@ -373,7 +373,11 @@ session routes read; a view that is not complete (`store.ErrRoleViewNotReady`) l
 and the send goes on.
 
 A publish whose caller's context has already ended puts nothing on the wire; on these two routes it
-is answered the 503 above. A role send's forward, published as a core message whose reply carries
+is answered the 503 above, with one exception. A publish that reads the connected server's payload
+limit before its send and before its context check (`checkEnvelopePayload`, `internal/bus/nats.go`)
+is answered the 413 above (`bus.ErrTooLarge`) when that read answers and the envelope is past that
+limit. A fitting envelope, or one whose limit read did not answer or reported no limit, is answered
+the 503. A role send's forward, published as a core message whose reply carries
 the stream's acknowledgement, checks its context
 immediately before it publishes (`publishConfirmed`, `internal/bus/confirm.go`): one check sees
 both a spent deadline and a cancel while the deadline is still ahead, so a cancel during a wait for
@@ -781,6 +785,11 @@ forwards to, and a read that did not answer ends the walk as a failed one. Each 
 carries `kept_at`, the Unix-millisecond time the listener kept it, so the holder can judge the
 message's age.
 
+On shutdown, the listener cancels every handover of a kept role lane. It waits for them within
+the existing HTTP shutdown budget before draining the role lane or the main client. A wait whose
+work has finished reports success even when its shutdown context has also ended. If handovers are
+still running at the deadline, the listener warns and continues its bounded shutdown.
+
 Each copy is kept for one hour from the time the stream stored it, or for the keep time Dispatch
 asked (`keep_for`, below). No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
@@ -877,9 +886,10 @@ the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`,
 listener writes, and only after it proved Dispatch's principal, so every reader of the copy
 measures it by its own keep (`keptCopyWindow`). A holder's claim drains each of the role's lanes,
 the default lane and each keep-time lane the stream's subject list names for the role (`keptRoleLanes`;
-when the stream does not give that list - no answer within `roleKeepDrainWindow`, a lost
-connection or a stream error - a claim's handover drains only the default lane, and a sweep's
-handover the lanes on which the sweep found copies left, and the default lane),
+when the stream does not give that list - no answer within `roleKeepDrainWindow` (a lookup
+lost with its connection is sent again within that window) or a stream error - a claim's
+handover drains only the default lane, and a sweep's handover the lanes on which the sweep
+found copies left, and the default lane),
 under the role's guard, each from its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
