@@ -112,8 +112,9 @@ bun_script_test(
         "scripts/e2e/lib",
     ],
     # The drivers' imports outside these packages: scripts/e2e/codegraph-text.ts imports the
-    # worker image's forbidden-text plugin and pi-shared's OMP harness and natives, and the live
-    # stop drivers import claude-envoy's mod protocol and Claude rows.
+    # worker image's forbidden-text plugin and pi-shared's OMP harness and natives, the live
+    # stop drivers import claude-envoy's mod protocol and Claude rows, and
+    # scripts/e2e/typed-block-parity.ts imports the proof editor's strict reader.
     data = glob(["**"]) + [
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -123,6 +124,7 @@ bun_script_test(
         "//packages/pi-envoy:reads_scripts_e2e_lib",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/pi-shared:test_support",
+        "//packages/proof-editor:reads_scripts_e2e_lib",
         "//scripts:e2e_files",
     ],
     directory = "",
