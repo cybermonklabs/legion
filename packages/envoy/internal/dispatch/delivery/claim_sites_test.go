@@ -36,11 +36,6 @@ import (
 // its claim also forms a cycle there with an older writer that holds the claim and waits for that
 // lock, and Postgres breaks it with `deadlock detected`.
 
-// claimSiteOlderClaim is the claim statement of a writer of the build before this one, copied as
-// that build sends it (applied_deliveries.go at 40a5aa63).
-const claimSiteOlderClaim = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`
-
 // claimSite is one site that claims a delivery's effect in the transaction of the effect.
 type claimSite struct {
 	name string
@@ -210,25 +205,10 @@ func claimSitePool(t *testing.T, database *store.Store, name string, tracer pgx.
 	}).Pool
 }
 
-// claimSiteBegin begins a transaction on pool and answers it with its backend.
-func claimSiteBegin(t *testing.T, pool *store.Pool) (pgx.Tx, uint32) {
-	t.Helper()
-	tx, err := pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	var pid uint32
-	if err := tx.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	return tx, pid
-}
-
 // claimSiteHold has tx claim effect for delivery as a writer of the build before this one does.
 func claimSiteHold(t *testing.T, tx pgx.Tx, delivery, effect string) {
 	t.Helper()
-	if _, err := tx.Exec(context.Background(), claimSiteOlderClaim, delivery, effect); err != nil {
+	if _, err := tx.Exec(context.Background(), beforeClaimEffect, delivery, effect); err != nil {
 		t.Fatalf("claim %s of %s as an older writer: %v", effect, delivery, err)
 	}
 }
@@ -423,7 +403,7 @@ func TestAnOlderClaimHeldPastFiveSecondsKeepsNoClaimSiteTransactionOpen(t *testi
 				call := site.ready(t, ctx, database.Pool)
 				const name, delivery = "dispatch-long-held-claim-site", "long-held-claim-site"
 				pool := claimSitePool(t, database, name, nil)
-				older, olderPID := claimSiteBegin(t, database.Pool)
+				older, olderPID := beginOn(t, database.Pool)
 				var witness *storetest.WriteWitness
 				if !commits {
 					witness = storetest.StartWriteWitness(t, database, olderPID)
@@ -501,12 +481,12 @@ func TestSuccessiveOlderClaimsKeepEveryClaimSiteTransactionShort(t *testing.T) {
 			ctx := t.Context()
 			call := site.ready(t, ctx, database.Pool)
 			const name, delivery = "dispatch-successive-claim-site", "successive-claim-site"
-			first, firstPID := claimSiteBegin(t, database.Pool)
+			first, firstPID := beginOn(t, database.Pool)
 			claimSiteHold(t, first, delivery, site.effect)
-			second, secondPID := claimSiteBegin(t, database.Pool)
+			second, secondPID := beginOn(t, database.Pool)
 			granted := make(chan error, 1)
 			go func() {
-				_, err := second.Exec(context.Background(), claimSiteOlderClaim, delivery, site.effect)
+				_, err := second.Exec(context.Background(), beforeClaimEffect, delivery, site.effect)
 				granted <- err
 			}()
 			claimSiteAwaitBlocked(t, database.Pool, secondPID, "the second older claim writer")
@@ -565,7 +545,7 @@ func TestCancellingAClaimSiteWhileItWaitsLeavesNoClaimOrBackend(t *testing.T) {
 			base := t.Context()
 			call := site.ready(t, base, database.Pool)
 			const name, delivery = "dispatch-cancelled-claim-site", "cancelled-claim-site"
-			older, olderPID := claimSiteBegin(t, database.Pool)
+			older, olderPID := beginOn(t, database.Pool)
 			claimSiteHold(t, older, delivery, site.effect)
 			pool := claimSitePool(t, database, name, nil)
 			ctx, cancel := context.WithCancel(base)
@@ -623,7 +603,7 @@ func TestAClaimSiteWritesUnderTheLockTimeoutItHadBeforeItsClaim(t *testing.T) {
 			ctx := t.Context()
 			call := site.ready(t, ctx, database.Pool)
 			const name, delivery = "dispatch-restored-claim-site", "restored-claim-site"
-			blocker, blockerPID := claimSiteBegin(t, database.Pool)
+			blocker, blockerPID := beginOn(t, database.Pool)
 			if _, err := blocker.Exec(ctx, `lock table `+pgx.Identifier{site.writes}.Sanitize()+` in share mode`); err != nil {
 				t.Fatal(err)
 			}
@@ -758,7 +738,7 @@ func TestAnOlderClaimWaitingForALockTheSiteHoldsFormsNoCycle(t *testing.T) {
 				ctx := t.Context()
 				call := cycle.site.ready(t, ctx, database.Pool)
 				const name, delivery = "dispatch-claim-cycle", "claim-cycle"
-				older, olderPID := claimSiteBegin(t, database.Pool)
+				older, olderPID := beginOn(t, database.Pool)
 				claimSiteHold(t, older, delivery, cycle.site.effect)
 				pause := newClaimSitePause(cycle.site.effect)
 				release := sync.OnceFunc(func() { close(pause.release) })

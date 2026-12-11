@@ -151,13 +151,14 @@ func TestAnIntakeChangeReachesTheLogOnTheNoticeOfItsCommit(t *testing.T) {
 	}
 
 	var heldFromCommit, heldFromRelease []time.Duration
+	changeLog := delivery.ChangeLogKey()
 	for i := range 3 {
 		number := 101 + i
 		holder, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
 		if err != nil {
 			t.Fatalf("open the change log lock's holder: %v", err)
 		}
-		if _, err := holder.Exec(ctx, `select pg_advisory_lock(6900, 0)`); err != nil {
+		if _, err := holder.Exec(ctx, changeLog.Session); err != nil {
 			t.Fatalf("hold the change log's lock: %v", err)
 		}
 		held := time.Now()
@@ -172,7 +173,7 @@ func TestAnIntakeChangeReachesTheLogOnTheNoticeOfItsCommit(t *testing.T) {
 			t.Errorf("#%d's change reached the log %s after its commit, while the change log's lock was held: a drain moved it without the lock", number, arrived.Sub(committed).Round(time.Millisecond))
 		}
 		var freed bool
-		if err := holder.QueryRow(ctx, `select pg_advisory_unlock(6900, 0)`).Scan(&freed); err != nil || !freed {
+		if err := holder.QueryRow(ctx, changeLog.Unlock).Scan(&freed); err != nil || !freed {
 			t.Fatalf("let the change log's lock go: freed %t, %v", freed, err)
 		}
 		released := time.Now()

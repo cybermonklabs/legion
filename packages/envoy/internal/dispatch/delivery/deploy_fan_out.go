@@ -115,13 +115,19 @@ type fanOutRead struct {
 	issues []string
 }
 
+// oldestDeployOwingEvents reads the oldest deploy that owes events and its cursor, skipping the
+// deploys another worker's transaction holds. It takes the row for no key update, so a
+// pull_request_deploys row that names the deploy, whose foreign key takes the row for key share,
+// is not held up by a batch.
+const oldestDeployOwingEvents = `select ` + deployColumns + `, fan_out_cursor from deploys
+		where fanned_out_at is null order by id limit 1 for no key update skip locked`
+
 // readFanOutBatch reads on pool the batch fanOutBatchHolding announces, and answers false where no
 // deploy owes events but those another worker's transaction holds, which it skips as that
 // transaction's own read does.
 func readFanOutBatch(ctx context.Context, pool *store.Pool) (fanOutRead, bool, error) {
 	var batch fanOutRead
-	deploy, err := scanDeploy(pool.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
-		where fanned_out_at is null order by id limit 1 for no key update skip locked`), &batch.cursor)
+	deploy, err := scanDeploy(pool.QueryRow(ctx, oldestDeployOwingEvents), &batch.cursor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fanOutRead{}, false, nil
 	}
@@ -154,18 +160,15 @@ func fanOutBatchHolding(ctx context.Context, pool *store.Pool, broker *events.Br
 		return 0, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// For no key update, so a pull_request_deploys row that names the deploy, whose foreign key
-	// takes the row for key share, is not held up by a batch.
 	var cursor *string
-	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
-		where fanned_out_at is null order by id limit 1 for no key update skip locked`), &cursor)
+	deploy, err := scanDeploy(tx.QueryRow(ctx, oldestDeployOwingEvents), &cursor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, err
 	}
-	if deploy.ID != batch.deploy.ID || !equalCursors(cursor, batch.cursor) {
+	if deploy.ID != batch.deploy.ID || !sameText(cursor, batch.cursor) {
 		return 0, false, errFanOutMoved
 	}
 	issues := batch.issues
@@ -207,11 +210,6 @@ func fanOutBatchHolding(ctx context.Context, pool *store.Pool, broker *events.Br
 		broker.Publish(event)
 	}
 	return len(recorded), true, nil
-}
-
-// equalCursors reports whether two fan-out cursors name the same issue, or are both none.
-func equalCursors(a, b *string) bool {
-	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
 // liveCheckIssues reads stored result attributes, never a document: the open issues, after the key

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -97,20 +98,10 @@ func inHeldBatch(ctx context.Context, database *store.Store, read ownersRead, lo
 func lockHeld(ctx context.Context, tx pgx.Tx, held, owners events.OwnerRows) error {
 	for key := range owners {
 		if _, ok := held[key]; !ok {
-			return fmt.Errorf("%w: the batch stands under the owners %v, and stood under %v before its transaction", store.ErrHoldStale, ownerKeys(owners), ownerKeys(held))
+			return fmt.Errorf("%w: the batch stands under the owners %v, and stood under %v before its transaction", store.ErrHoldStale, slices.Sorted(maps.Keys(owners)), slices.Sorted(maps.Keys(held)))
 		}
 	}
 	return events.LockOwnerRows(ctx, tx, owners)
-}
-
-// ownerKeys is the owner keys of owners, sorted, as an error names them.
-func ownerKeys(owners events.OwnerRows) []string {
-	keys := make([]string, 0, len(owners))
-	for key := range owners {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // lockBlockDocuments takes the locks the fence's writers hold while they write a document's blocks

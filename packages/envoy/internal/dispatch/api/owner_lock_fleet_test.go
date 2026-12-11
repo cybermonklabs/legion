@@ -31,7 +31,7 @@ import (
 // registerEarlierBuildProcess writes a server_processes row as a process of a build before the
 // owner lock protocol leaves it: no owner_lock_protocol, so the column's default 0, which keeps
 // that build in the fleet for store.OwnerLockLegacyWindow, however slow the run.
-func registerEarlierBuildProcess(t *testing.T, database *store.Store) {
+func registerEarlierBuildProcess(t testing.TB, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys)

@@ -802,9 +802,10 @@ var ErrPreparationStale = errors.New("docs: the document state prepared before t
 // lasts until the transaction it serves ends (Ledger.endPreparation), not through what the route
 // does once that transaction has committed.
 type Preparation struct {
-	service   *Service
+	service *Service
+	// documents is nil for an inactive preparation - one requested inside a transaction or already
+	// released (active) - and a map, empty for no documents, for every other.
 	documents map[string]*preparedDocument
-	active    bool
 	// order holds the unique document IDs. Discovery adds IDs without taking any new lock.
 	order []string
 	// ledger is the transaction the preparation serves since its last preparation: the first
@@ -860,7 +861,7 @@ type preparationContextKey struct{}
 // locks is registered for the next preparation; it is never loaded inside this transaction.
 func preparedDocumentFor(ctx context.Context, artifactID string) *preparedDocument {
 	prepared, _ := ctx.Value(preparationContextKey{}).(*Preparation)
-	if prepared == nil || !prepared.active {
+	if prepared == nil || !prepared.active() {
 		return nil
 	}
 	ledger := ledgerFrom(ctx)
@@ -936,7 +937,7 @@ func (s *Service) withPreparedOnce(ctx context.Context, artifactIDs []string, at
 	defer prepared.Release()
 	for {
 		err := attempt(prepared.Context(ctx))
-		if !errors.Is(err, ErrPreparationStale) || !prepared.active {
+		if !errors.Is(err, ErrPreparationStale) || !prepared.active() {
 			return err
 		}
 		s.log().Debug("dispatch: prepare a transaction's documents again outside it", "error", err)
@@ -971,13 +972,19 @@ func (s *Service) newPreparation(artifactIDs []string) *Preparation {
 	for _, artifactID := range order {
 		documents[artifactID] = &preparedDocument{artifactID: artifactID}
 	}
-	return &Preparation{service: s, active: true, documents: documents, order: order}
+	return &Preparation{service: s, documents: documents, order: order}
+}
+
+// active says the preparation serves a transaction: it was not requested inside one, and it has
+// not been released (Release).
+func (p *Preparation) active() bool {
+	return p.documents != nil
 }
 
 // Context carries preparation and discovery state for one retryable transaction. An inactive
 // preparation (one requested inside a transaction or already released) leaves ctx unchanged.
 func (p *Preparation) Context(ctx context.Context) context.Context {
-	if !p.active {
+	if !p.active() {
 		return ctx
 	}
 	return context.WithValue(ctx, preparationContextKey{}, p)
@@ -995,7 +1002,7 @@ func (p *Preparation) Again(ctx context.Context) error {
 	if _, joined := txFromContext(ctx); joined || store.HoldsPooledConnection(ctx) {
 		return store.ErrNestedAcquire
 	}
-	if !p.active {
+	if !p.active() {
 		return nil
 	}
 	p.ledger = nil
@@ -1196,7 +1203,7 @@ func (s *Service) catchUpPrepared(ctx context.Context, q store.Queryer, prepared
 	if prepared.err != nil {
 		return s.storedReadFailure(prepared.artifactID, prepared.err, failRoom)
 	}
-	current, err := s.currentPrepared(ctx, q, prepared, roomAppendBatchBytes)
+	current, err := s.currentPrepared(ctx, q, prepared)
 	if err != nil {
 		return err
 	}
@@ -1225,7 +1232,6 @@ func (p *Preparation) drop() {
 // nothing more (Again). It may be called more than once.
 func (p *Preparation) Release() {
 	p.drop()
-	p.active = false
 	p.documents, p.ledger = nil, nil
 }
 
@@ -1251,14 +1257,14 @@ const preparedRowsStatement = `
 // once d stands at the store's DocumentStamp: it did already, or the stored history still extends
 // what d read - the head is at or past d's version, and the row at that version is the very row d
 // read there (or d read no row at all) - and the rows past d's version through the head, at most
-// budget bytes of them where budget is not negative, applied to d's document as one merged
-// update, left it parking nothing it did not park before (parksMore): a stored history can park
-// an item already, which a load of it parks as well. It answers false where the history no longer
-// extends d's, where more than budget landed since, or where the rows read cannot be told to run
-// to the head the first read named (their last is not that head's row); a document the rows could
-// not be applied to cleanly is dropped. A compaction that folded rows below d's version leaves the
-// row at it and the state it reads as is. Only a read that fails is an error.
-func (s *Service) currentPrepared(ctx context.Context, q store.Queryer, d *preparedDocument, budget int64) (bool, error) {
+// roomAppendBatchBytes of them, applied to d's document as one merged update, left it parking
+// nothing it did not park before (parksMore): a stored history can park an item already, which a
+// load of it parks as well. It answers false where the history no longer extends d's, where more
+// than roomAppendBatchBytes landed since, or where the rows read cannot be told to run to the head
+// the first read named (their last is not that head's row); a document the rows could not be
+// applied to cleanly is dropped. A compaction that folded rows below d's version leaves the row at
+// it and the state it reads as is. Only a read that fails is an error.
+func (s *Service) currentPrepared(ctx context.Context, q store.Queryer, d *preparedDocument) (bool, error) {
 	var head DocumentStamp
 	var rowAt string
 	var bytes int64
@@ -1268,7 +1274,7 @@ func (s *Service) currentPrepared(ctx context.Context, q store.Queryer, d *prepa
 	if head == d.stamp {
 		return true, nil
 	}
-	if head.Version < d.stamp.Version || (d.stamp.Version > 0 && rowAt != d.stamp.Row) || (budget >= 0 && bytes > budget) {
+	if head.Version < d.stamp.Version || (d.stamp.Version > 0 && rowAt != d.stamp.Row) || bytes > roomAppendBatchBytes {
 		return false, nil
 	}
 	rows, err := q.Query(ctx, preparedRowsStatement, d.artifactID, d.stamp.Version, head.Version)

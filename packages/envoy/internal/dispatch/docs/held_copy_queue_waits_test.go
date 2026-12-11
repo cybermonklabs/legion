@@ -737,7 +737,7 @@ func TestAPreparedHeldWriteReleasesEverythingBeforeWaitingForALegacyOwnerRow(t *
 			} else if err != nil {
 				t.Fatalf("prepared write after release: %v", err)
 			}
-			if len(preparations) == 0 || preparations[0] == nil || preparations[0].active {
+			if len(preparations) == 0 || preparations[0] == nil || preparations[0].active() {
 				t.Fatalf("the first attempt's preparation was not released")
 			}
 			if !canceled && (len(preparations) < 2 || preparations[0] == preparations[len(preparations)-1]) {
@@ -849,8 +849,8 @@ func TestEachPassWaitsForALegacyOwnerRowOutsideItsTransaction(t *testing.T) {
 	for _, row := range legacyOwnerPasses {
 		t.Run(row.name, func(t *testing.T) {
 			pass := row.ready(t)
-			publishEarlierBuild(t, pass.database)
-			statement := legacyOwnerRowStatement(t, pass.owner)
+			publishAsAnEarlierBuild(t, pass.database)
+			statement := heldOwnerRowStatement(t, pass.owner)
 			lock := storetest.HeldOwnerRow(t, pass.database, pass.owner, statement)
 			err, samples := storetest.HoldPastTries(t, pass.database, backendOf(t, pass.runner), lock, func() error {
 				return pass.run(store.WithTransactionTracking(context.Background()))
@@ -877,8 +877,8 @@ func TestAPassWhoseLegacyOwnerRowWaitIsCancelledLeavesNothingBehind(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pass := row.ready(t)
-			publishEarlierBuild(t, pass.database)
-			statement := legacyOwnerRowStatement(t, pass.owner)
+			publishAsAnEarlierBuild(t, pass.database)
+			statement := heldOwnerRowStatement(t, pass.owner)
 			ctx := context.Background()
 			holder, err := pass.database.Pool.Begin(ctx)
 			if err != nil {
@@ -928,35 +928,6 @@ func TestAPassWhoseLegacyOwnerRowWaitIsCancelledLeavesNothingBehind(t *testing.T
 			}
 		})
 	}
-}
-
-// publishEarlierBuild publishes a dashboard build as a build before the owner lock protocol
-// publishes one (a dashboard_builds row of its own), which stamps that build's arrival mark, so every
-// owner lock reads an earlier build in the fleet for the mark's window. It registers no process.
-func publishEarlierBuild(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		`insert into dashboard_builds (build, entry) values ($1, '')`, "earlier-"+t.Name()); err != nil {
-		t.Fatalf("publish as an earlier build: %v", err)
-	}
-}
-
-// legacyOwnerRowStatement is the row lock a writer of owner takes beside an earlier build, `for no
-// key update`, as owner's kind spells it: the statement a wait for that row runs while it waits,
-// outside its transaction (store.WaitForOwnerRows) and, in a build that waits inside, in its owner
-// call.
-func legacyOwnerRowStatement(t *testing.T, owner store.Owner) string {
-	t.Helper()
-	switch owner.Kind {
-	case store.OwnerIssue:
-		return `select key from issues where key = any($1::text[]) order by key collate "C" for no key update`
-	case store.OwnerArtifact:
-		return `select id::text from artifacts where id = any($1::uuid[]) order by id for no key update`
-	case store.OwnerProject:
-		return `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`
-	}
-	t.Fatalf("owner %s has no row", owner.LockKey())
-	return ""
 }
 
 // readyLegacySettlement is the settlement (settleRoomWithin) of a document of DOC-1 that a

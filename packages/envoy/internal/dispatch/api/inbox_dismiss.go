@@ -395,7 +395,7 @@ func (s *server) dismissInboxUnder(
 func (s *server) dismissInboxThreads(
 	ctx context.Context, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, error) {
-	tx, err := s.beginHolding(ctx, store.HoldKeys(store.PersonMarksKey(model.CanonicalLogin(actor.ID), true)))
+	tx, err := s.beginHolding(ctx, store.HoldKeys(personMarksKey(model.CanonicalLogin(actor.ID), marksBesideTheInbox)))
 	if err != nil {
 		return 0, nil, err
 	}

@@ -28,7 +28,7 @@ func TestAClaimTryRestoresTheExactLockTimeoutItFound(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := t.Context()
-			tx, _ := claimSiteBegin(t, database.Pool)
+			tx, _ := beginOn(t, database.Pool)
 			if row.session != "" {
 				if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, false)`, row.session); err != nil {
 					t.Fatal(err)
@@ -61,9 +61,9 @@ func TestABusyClaimTryAnswersWithinItsTryAndNamesTheClaim(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	const delivery = "busy-claim-try"
-	older, _ := claimSiteBegin(t, database.Pool)
+	older, _ := beginOn(t, database.Pool)
 	claimSiteHold(t, older, delivery, effectRun)
-	tx, _ := claimSiteBegin(t, database.Pool)
+	tx, _ := beginOn(t, database.Pool)
 	started := time.Now()
 	claimed, err := claimEffect(withDeliveryID(ctx, delivery), tx, effectRun)
 	took := time.Since(started)
@@ -99,7 +99,7 @@ func TestAClaimProbeNeverCommitsItsClaim(t *testing.T) {
 		t.Fatalf("a probe left %d claims, want none", claims)
 	}
 	const delivery = "held-claim-probe"
-	older, olderPID := claimSiteBegin(t, database.Pool)
+	older, olderPID := beginOn(t, database.Pool)
 	claimSiteHold(t, older, delivery, effectRun)
 	probed := make(chan error, 1)
 	go func() {
@@ -143,7 +143,7 @@ func TestBusyClaimProbesEndingAtTheirBoundKeepTheirPooledConnection(t *testing.T
 		t.Fatalf("read the backend of the call's pool: %v", err)
 	}
 	opened := pool.Stat().NewConnsCount()
-	older, olderPID := claimSiteBegin(t, database.Pool)
+	older, olderPID := beginOn(t, database.Pool)
 	claimSiteHold(t, older, delivery, effectRun)
 	answered := make(chan error, 1)
 	go func() {

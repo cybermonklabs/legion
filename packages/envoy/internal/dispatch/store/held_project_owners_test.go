@@ -95,23 +95,6 @@ func TestTheBootsOwnerFillWaitsForTheProjectOutsideItsTransaction(t *testing.T) 
 // build that waits for that row inside the grant's transaction.
 const heldProjectRowStatement = `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`
 
-// earlierBuildLive registers a live process of a build before owner locks in db's registry of
-// server processes (no owner_lock_protocol), so every owner lock beside it takes the owner's row
-// too, until t ends.
-func earlierBuildLive(t *testing.T, db *store.Store) {
-	t.Helper()
-	var instance string
-	if err := db.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), '{fingerprint}', now()) returning instance::text
-	`).Scan(&instance); err != nil {
-		t.Fatalf("register a live process of an earlier build: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = db.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance)
-	})
-}
-
 // TestABootGrantBesideAnEarlierBuildWaitsForTheProjectsRowOutsideItsTransaction runs the boot's
 // fill beside a live process of a build before owner locks while a writer of that build holds
 // LOST's row for storetest.HeldWaitSpan. The grant holds LOST's owner lock before it begins; its
@@ -124,7 +107,7 @@ func TestABootGrantBesideAnEarlierBuildWaitsForTheProjectsRowOutsideItsTransacti
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold, a wall-clock
 	// bound the parallel tests' load could make a correct grant miss.
 	db := ownerlessStore(t)
-	earlierBuildLive(t, db)
+	storetest.EarlierBuildLive(t, db)
 	held := storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement).Writing("projects")
 	got, samples := storetest.HoldPastTries(t, db, 0, held, func() error {
 		return store.EnsureProjectOwners(store.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
@@ -158,7 +141,7 @@ func TestABootGrantBesideAnEarlierBuildThatWaitedForTheProjectsRowWritesInAnothe
 	// Not parallel: it reads pg_locks every 20 ms through a wait and a write it holds back, timing
 	// the parallel tests' load could stretch past a sample.
 	db := ownerlessStore(t)
-	earlierBuildLive(t, db)
+	storetest.EarlierBuildLive(t, db)
 	held := storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement).Writing("projects")
 	got, witnessed := storetest.ContendedWrite(t, db, held, func() error {
 		return store.EnsureProjectOwners(store.WithTransactionTracking(context.Background()), db.Pool, heldFallback, giveOwnerless)
@@ -181,7 +164,7 @@ func TestABootGrantCancelledWhileItWaitsForTheProjectLeavesNothing(t *testing.T)
 	}{
 		{"the project's owner lock", func(*testing.T, *store.Store) storetest.HeldWaitLock { return heldOwnerlessProject }},
 		{"the project's row beside an earlier build", func(t *testing.T, db *store.Store) storetest.HeldWaitLock {
-			earlierBuildLive(t, db)
+			storetest.EarlierBuildLive(t, db)
 			return storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement)
 		}},
 	} {

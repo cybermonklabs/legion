@@ -1111,11 +1111,7 @@ func (s *server) writeCommentPrepared(w http.ResponseWriter, r *http.Request, ow
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
 	if err != nil {
-		if documentWriteRetry(err) {
-			return err
-		}
-		s.writeHandlerError(w, r, err)
-		return
+		return s.documentWriteError(w, r, err)
 	}
 
 	projection := model.Comment{Anchor: anchor}

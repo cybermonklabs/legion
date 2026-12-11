@@ -123,8 +123,7 @@ func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if store.IsLockNotAvailable(err) {
 		return false, &claimBusy{delivery: delivery, effect: effect}
 	}
 	return claimed, err
@@ -183,8 +182,7 @@ func waitForClaim(ctx context.Context, pool *store.Pool, busy *claimBusy) error 
 		if err == nil {
 			return nil
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") {
+		if store.TryEndedAtBound(err) {
 			continue
 		}
 		return err

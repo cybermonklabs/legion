@@ -33,6 +33,12 @@ var sessionLockTryTimeout = strconv.FormatInt(SessionLockTry.Milliseconds(), 10)
 // connection goes back to its pool as it came.
 const sessionLockTryBound = `select set_config('lock_timeout', $1, true)`
 
+// RowTryBound sets a bounded row try's bound, $1 milliseconds, as both its lock_timeout, which
+// bounds each lock wait apart, and its statement_timeout, which bounds the whole statement with its
+// table, tuple and transaction waits in turn. Both are local to the transaction the try runs in, so
+// the connection's own settings are back once that transaction ends.
+const RowTryBound = `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`
+
 // WaitForSessionLock takes the session-level advisory lock that lock, a pg_advisory_lock call,
 // takes on conn with args, waiting for it while ctx lasts, in tries of at most SessionLockTry
 // each. Each try is one batch, sessionLockTryBound and then lock, and so one implicit transaction
@@ -205,7 +211,7 @@ func waitForSessionLockUntil(ctx context.Context, conn *pgxpool.Conn, deadline t
 		if tryErr == nil {
 			return true, ctx.Err()
 		}
-		if !isLockNotAvailable(tryErr) {
+		if !IsLockNotAvailable(tryErr) {
 			return true, tryErr
 		}
 		// The grant a try ended at its lock_timeout may have kept (the comment above

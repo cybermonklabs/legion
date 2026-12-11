@@ -236,17 +236,17 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		writeError(w, r, apicode.PriorityInput, refusal)
 		return
 	}
-	// The new priority takes the last place of the one order. RankAt with neither neighbour
-	// named answers the key after the last one, under the allocation lock, so two creates at once
-	// write two keys rather than one (prioritystore.RankAt). That lock is the transaction's first,
-	// so the create waits for it before the transaction begins, and RankAt's own is granted at once.
+	// The new priority takes the last place of the one order. RankAt answers the key after the
+	// last one, under the allocation lock, so two creates at once write two keys rather than one
+	// (prioritystore.RankAt). That lock is the transaction's first, so the create waits for it
+	// before the transaction begins, and RankAt's own is granted at once.
 	tx, err := s.beginHolding(r.Context(), store.HoldKeys(prioritystore.RankAllocationKey()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	order, err := prioritystore.RankAt(r.Context(), tx, id, "", "")
+	order, err := prioritystore.RankAt(r.Context(), tx, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

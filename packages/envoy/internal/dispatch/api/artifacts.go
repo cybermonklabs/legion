@@ -854,8 +854,8 @@ func (s *server) storeArtifact(
 		// where no room holds it. A document discovered only under the lock is registered for the
 		// next outside-TX preparation.
 		var prepare []string
-		if kind == "doc" && s.deps.Store != nil && s.deps.Store.Pool != nil {
-			if existing, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name); err == nil && existing.Kind == "doc" {
+		if pool, err := s.readyPool(); err == nil && kind == "doc" {
+			if existing, err := lookupArtifactByNameOrSlug(r.Context(), pool, target, input.name); err == nil && existing.Kind == "doc" {
 				prepare = []string{existing.ID}
 			}
 		}
@@ -1930,8 +1930,8 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	// and checks its stamp under the existing document lock. No room is loaded for preparation.
 	// The transaction resolves the artifact again; a newly discovered one is prepared on retry.
 	var prepare []string
-	if s.deps.Store != nil && s.deps.Store.Pool != nil {
-		if found, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r); err == nil && found.Kind == "doc" {
+	if pool, err := s.readyPool(); err == nil {
+		if found, err := s.loadArtifactRowForRequest(r.Context(), pool, r); err == nil && found.Kind == "doc" {
 			prepare = []string{found.ID}
 		}
 	}
@@ -2827,20 +2827,20 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 	return artifact, nil
 }
 
-func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
-	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`
+// artifactByRefKeyStatement reads one artifact's own row by ref_key ($1).
+const artifactByRefKeyStatement = `
+		select ` + docs.ArtifactColumns + `
 		from artifacts where ref_key = $1
-	`, refKey))
+	`
+
+func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
 }
 
 // loadArtifactRowByRefKey reads one artifact's own row by ref_key, without the versions and the
 // approval loadArtifactByRefKey carries.
 func loadArtifactRowByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
-	return scanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`
-		from artifacts where ref_key = $1
-	`, refKey))
+	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
 }
 
 // loadArtifactRow reads one artifact from the row a lookup by ref_key or by any other column
@@ -3496,7 +3496,7 @@ func (s *server) beginUploadHolding(ctx context.Context, target artifactTarget, 
 		steps := make([]store.HoldStep, 1, 2)
 		steps[0] = first
 		if prior.ID != "" {
-			steps = append(steps, store.HoldOwners(store.ArtifactOwner(prior.ID)))
+			steps = append(steps, documentOwner(prior.ID).hold())
 		}
 		tx, err := s.beginHolding(ctx, steps...)
 		if attempt == attempts || !errors.Is(err, store.ErrHoldStale) {

@@ -146,13 +146,6 @@ func requireStoredGroups(t *testing.T, database *store.Store, want map[string][]
 	}
 }
 
-// latestDeliveryChange is the delivery change log's newest seq once its outbox is drained
-// (latestChange), 0 while it is empty.
-func latestDeliveryChange(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	return latestChange(t, database)
-}
-
 // requireGroupChangeLogged fails t unless, once the outbox is drained, the change log holds a
 // session_group change after seq before, which write's trigger recorded.
 func requireGroupChangeLogged(t *testing.T, database *store.Store, write string, before int64) {
@@ -182,7 +175,7 @@ func TestSessionGroupWritesWaitForTheirLocksOutsideTheirTransactions(t *testing.
 				ready := write.ready(t, handler, database)
 				request := ready.request(t)
 				callHandler, pid := oneConnectionHandler(t, deps)
-				before := latestDeliveryChange(t, database)
+				before := latestChange(t, database)
 				answer, samples := storetest.HoldPastTries(t, database, pid, heldAsBefore(lock.before, lock.held), func() *httptest.ResponseRecorder {
 					recorder := httptest.NewRecorder()
 					callHandler.ServeHTTP(recorder, request)
@@ -213,7 +206,7 @@ func TestEachSessionGroupWriteWaitsAndWritesInTwoTransactions(t *testing.T) {
 				handler, database, _ := newTestServer(t, testServerOptions{})
 				ready := write.ready(t, handler, database)
 				request := ready.request(t)
-				before := latestDeliveryChange(t, database)
+				before := latestChange(t, database)
 				answer, transactions := storetest.ContendedWrite(t, database, heldAsBefore(lock.before, lock.held), func() *httptest.ResponseRecorder {
 					recorder := httptest.NewRecorder()
 					handler.ServeHTTP(recorder, request)
@@ -325,7 +318,7 @@ func TestSessionGroupWritesAnswerWhileTheChangeLogLockIsHeld(t *testing.T) {
 			handler, database, deps := newTestServer(t, testServerOptions{})
 			ready := write.ready(t, handler, database)
 			callHandler, _ := oneConnectionHandler(t, deps)
-			before := latestDeliveryChange(t, database)
+			before := latestChange(t, database)
 			ctx := context.Background()
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {

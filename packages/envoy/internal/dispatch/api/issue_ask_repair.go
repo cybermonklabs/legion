@@ -295,7 +295,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 
 func (s *server) repairIssueAsksPrepared(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
-	tx, reservedCtx, reserved, err := s.beginAskStatesWrite(ctx, issueKey, s.repairHold)
+	tx, reserved, err := s.beginAskStatesWrite(ctx, issueKey, s.repairHold)
 	if err != nil {
 		return repair, err
 	}
@@ -304,7 +304,7 @@ func (s *server) repairIssueAsksPrepared(ctx context.Context, issueKey string) (
 	// Every read and the document work run first, holding no transaction id; the asks' rows, their
 	// events and the document writes are queued on the ledger and run as one batch at its commit,
 	// in the order made (INFRA-636), as the close and the reopen this stands in for run them.
-	documentCtx, ledger := s.deps.Docs.Join(reservedCtx, tx)
+	documentCtx, ledger := s.deps.Docs.Join(reserved.Context(ctx), tx)
 	defer ledger.Discard()
 	var closed, owesSettlement bool
 	var open, withdrawn int

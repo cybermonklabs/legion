@@ -3187,10 +3187,7 @@ func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Nod
 func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unstored []byte) (*pmdoc.Node, error) {
 	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
 	if err != nil {
-		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, s.storedReadFailure(artifactID, err, false)
 	}
 	doc := loaded.Doc
 	if doc == nil {

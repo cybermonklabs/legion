@@ -581,9 +581,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	// share its stamp-checked stored state, without loading a room. The owner-locked comment read
 	// still decides the operation; discovery handles any document not found by this unlocked read.
 	var prepare []string
-	if s.deps.Store != nil && s.deps.Store.Pool != nil {
+	if pool, err := s.readyPool(); err == nil {
 		var anchored *string
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select anchor->>'artifact_id' from comments where id = $1`, r.PathValue("id")).Scan(&anchored); err == nil && anchored != nil {
+		if err := pool.QueryRow(r.Context(), `select anchor->>'artifact_id' from comments where id = $1`, r.PathValue("id")).Scan(&anchored); err == nil && anchored != nil {
 			prepare = []string{*anchored}
 		}
 	}
@@ -804,12 +804,8 @@ func (s *server) commentActionIn(w http.ResponseWriter, r *http.Request, actor m
 		// transactional apply never schedules a settle (R30), so this is the only version write.
 		summary := acceptedVersionName(comment.Body, comment.Anchor.Quote, comment.Suggestion.ReplaceWith)
 		named, err := s.deps.Docs.NamedVersion(documentCtx, comment.Anchor.ArtifactID, summary, actor)
-		if documentWriteRetry(err) {
-			return err
-		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		// The version records the comment whose accept named it (artifact_versions.accepted_from),
 		// in this transaction, so the comment's delete finds the version by that link and renames

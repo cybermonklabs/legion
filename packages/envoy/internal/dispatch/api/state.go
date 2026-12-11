@@ -449,7 +449,7 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 // and the prune - in an order of its own, so it takes the person's marks lock first
 // (lockPersonMarks).
 func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (userAgentState, error) {
-	tx, err := s.beginHolding(ctx, store.HoldKeys(store.PersonMarksKey(model.CanonicalLogin(actor.ID), false)))
+	tx, err := s.beginHolding(ctx, store.HoldKeys(personMarksKey(model.CanonicalLogin(actor.ID), marksAlone)))
 	if err != nil {
 		return userAgentState{}, err
 	}
@@ -686,11 +686,17 @@ const personMarksLockNamespace = store.PersonMarksLockNamespace
 // holding nothing; two people's never share such a row. It is held to the commit, as every
 // transaction-scoped advisory lock is.
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	key := store.PersonMarksKey(login, mode == marksBesideTheInbox)
+	key := personMarksKey(login, mode)
 	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
 	}
 	return nil
+}
+
+// personMarksKey is the marks lock of the person login names, held in mode: the key a hold takes
+// before its transaction begins and the one lockPersonMarks takes inside it.
+func personMarksKey(login string, mode personMarksLock) store.AdvisoryKey {
+	return store.PersonMarksKey(login, mode == marksBesideTheInbox)
 }
 
 // pruneAgentReplies is the one prune of user_agent_reply_read, shared by the two writers that

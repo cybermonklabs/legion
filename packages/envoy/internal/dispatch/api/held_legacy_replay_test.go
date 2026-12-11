@@ -36,17 +36,13 @@ import (
 // that waits for the row inside the write's transaction keeps that transaction open for as long as
 // the row is held, which is what each row's base control shows.
 
-// earlierBuildStore is a database whose fleet holds a live process of an earlier build, registered
-// as registerEarlierBuildProcess registers one, before any server of the test runs on it, so the
+// earlierBuildStore is a database whose fleet holds a live process of an earlier build
+// (registerEarlierBuildProcess), registered before any server of the test runs on it, so the
 // registration's wait for the owner lock gate waits for no transaction of the test's.
 func earlierBuildStore(t testing.TB) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys)
-		values (gen_random_uuid(), 'earlier0build', '{fingerprint}')`); err != nil {
-		t.Fatalf("register a process of an earlier build: %v", err)
-	}
+	registerEarlierBuildProcess(t, database)
 	return database
 }
 
@@ -62,8 +58,8 @@ func earlierBuildRoute(t *testing.T) routeFixture {
 // `for no key update`: the statement a wait for that row runs, outside its transaction
 // (store.WaitForOwnerRows), or, in a build that waits inside, in its owner call (lockOwnerRows).
 var rowWaitStatements = map[store.OwnerKind]string{
-	store.OwnerIssue:   `select key from issues where key = any($1::text[]) order by key collate "C" for no key update`,
-	store.OwnerProject: `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`,
+	store.OwnerIssue:   issueOwnerRowWait,
+	store.OwnerProject: projectOwnerRowWait,
 }
 
 // heldEarlierBuildRow is owner's row as an earlier build's writer holds it (storetest.HeldOwnerRow),

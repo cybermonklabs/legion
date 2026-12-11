@@ -65,11 +65,11 @@ func ownerRowWaitStatement(t *testing.T, owner store.Owner) string {
 	t.Helper()
 	switch owner.Kind {
 	case store.OwnerIssue:
-		return `select key from issues where key = any($1::text[]) order by key collate "C" for no key update`
+		return issueOwnerRowWait
 	case store.OwnerArtifact:
-		return `select id::text from artifacts where id = any($1::uuid[]) order by id for no key update`
+		return artifactOwnerRowWait
 	case store.OwnerProject:
-		return `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`
+		return projectOwnerRowWait
 	}
 	t.Fatalf("owner %s has no row", owner.LockKey())
 	return ""

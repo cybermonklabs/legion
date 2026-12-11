@@ -488,24 +488,24 @@ type askStatesHolder func(ctx context.Context, issueKey string) ([]store.HoldSte
 // beginAskStatesWrite begins the transaction of a write of issueKey's ask states into the issue's
 // documents (docs.WriteIssueAskStates), holding before it begins the locks the hold reads, the ones
 // that transaction takes first, in the order it takes them, so the transaction waits for no owner
-// and no room. It answers the transaction, ctx carrying the documents' reservations for the
-// write's document operations, and those reservations, whose Release - of every slot no write
-// took - the caller defers. A hold whose check finds what it was read from moved
-// (store.ErrHoldStale) is read and taken again, at most askStatesHoldAttempts times in all; past
-// that it answers that error, as it answers a read of the hold that fails.
-func (s *server) beginAskStatesWrite(ctx context.Context, issueKey string, hold askStatesHolder) (pgx.Tx, context.Context, *docs.LiveWriteReservations, error) {
+// and no room. It answers the transaction and the documents' reservations, which the caller
+// carries on ctx for the write's document operations (docs.LiveWriteReservations.Context) and
+// whose Release - of every slot no write took - it defers. A hold whose check finds what it was
+// read from moved (store.ErrHoldStale) is read and taken again, at most askStatesHoldAttempts
+// times in all; past that it answers that error, as it answers a read of the hold that fails.
+func (s *server) beginAskStatesWrite(ctx context.Context, issueKey string, hold askStatesHolder) (pgx.Tx, *docs.LiveWriteReservations, error) {
 	for attempt := 1; ; attempt++ {
 		steps, reserved, err := hold(ctx, issueKey)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		tx, err := s.beginHolding(ctx, steps...)
 		if err == nil {
-			return tx, reserved.Context(ctx), reserved, nil
+			return tx, reserved, nil
 		}
 		reserved.Release()
 		if attempt == askStatesHoldAttempts || !errors.Is(err, store.ErrHoldStale) {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 	}
 }
@@ -565,9 +565,8 @@ func (s *server) repairHold(ctx context.Context, issueKey string) ([]store.HoldS
 		return nil, nil, err
 	}
 	owner := issueOwner(issueKey).hold()
-	const closedRead = `select closed_at is not null from issues where key = $1`
 	var closed bool
-	switch err := pool.QueryRow(ctx, closedRead, issueKey).Scan(&closed); {
+	switch err := pool.QueryRow(ctx, issueClosedRead, issueKey).Scan(&closed); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return []store.HoldStep{owner}, nil, nil
 	case err != nil:
@@ -575,7 +574,7 @@ func (s *server) repairHold(ctx context.Context, issueKey string) ([]store.HoldS
 	}
 	asRead := func(ctx context.Context, q store.Queryer) error {
 		var held bool
-		if err := q.QueryRow(ctx, closedRead, issueKey).Scan(&held); err != nil {
+		if err := q.QueryRow(ctx, issueClosedRead, issueKey).Scan(&held); err != nil {
 			return err
 		}
 		if held != closed {
@@ -594,13 +593,13 @@ func (s *server) repairHold(ctx context.Context, issueKey string) ([]store.HoldS
 }
 
 func (s *server) sweepClosedIssueAsksPrepared(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	tx, reservedCtx, reserved, err := s.beginAskStatesWrite(ctx, issueKey, s.askStatesHold)
+	tx, reserved, err := s.beginAskStatesWrite(ctx, issueKey, s.askStatesHold)
 	if err != nil {
 		return err
 	}
 	defer reserved.Release()
 	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(reservedCtx, tx)
+	documentCtx, ledger := s.deps.Docs.Join(reserved.Context(ctx), tx)
 	defer ledger.Discard()
 	var closed bool
 	// The issue's owner lock, then its read in a statement of its own (store.LockOwnerAndRead). The

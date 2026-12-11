@@ -185,13 +185,13 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, `lock table events in access share mode nowait`); err != nil {
-		if isLockNotAvailable(err) {
+		if IsLockNotAvailable(err) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock events for an issue_sessions fill batch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); err != nil {
-		if isLockNotAvailable(err) {
+		if IsLockNotAvailable(err) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock issue_sessions for a fill batch: %w", err)
@@ -234,7 +234,17 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 	return written, lastIssueKey == nil, true, nil
 }
 
-func isLockNotAvailable(err error) bool {
+// IsLockNotAvailable reports whether err is a lock a statement could not take: NOWAIT finding it
+// held, or its lock_timeout ending the wait (SQLSTATE 55P03, lock_not_available).
+func IsLockNotAvailable(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+}
+
+// TryEndedAtBound reports whether err is a bounded try ending at either of its bounds: its
+// lock_timeout (IsLockNotAvailable) or its statement_timeout (SQLSTATE 57014, query_canceled,
+// which a pg_cancel_backend of the try answers too).
+func TryEndedAtBound(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
 }

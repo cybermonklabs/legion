@@ -514,10 +514,7 @@ func (s *Service) artifactOwnerHold(ctx context.Context, artifactID string) (sto
 	case err != nil:
 		return store.HoldStep{}, false, fmt.Errorf("read the owner of document %s before its transaction: %w", artifactID, err)
 	}
-	if issue != nil {
-		return store.HoldOwners(store.IssueOwner(*issue)), true, nil
-	}
-	return store.HoldOwners(store.ArtifactOwner(artifactID)), true, nil
+	return store.HoldOwners(*store.OwnerOf(issue, &artifactID)), true, nil
 }
 
 // lockSettlementFence queues the take of the document's document_block_versions row `for no key

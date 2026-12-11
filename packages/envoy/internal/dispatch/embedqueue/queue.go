@@ -1325,7 +1325,12 @@ var retryOwedStatement = owedWrite(`$6::int[], $7::int[], $8::timestamptz[], $9:
 // holds, which moves owed_at as it commits; a row a version moved since the claim it leaves too,
 // so the issue stays owed and a later claim builds its text again.
 const clearOwedStatement = `
-	delete from embeddings_issue_owed o
+	delete from embeddings_issue_owed o` + owedRowsAsClaimed
+
+// owedRowsAsClaimed is the condition of a write of embeddings_issue_owed o that takes the owed rows
+// of the issues $1 whose owed_at is still the one their claim read ($2), skipping a row an open
+// version insert holds (clearOwedStatement, extendOwedClaimStatement).
+const owedRowsAsClaimed = `
 	where o.issue_key in (
 		select l.issue_key
 		from embeddings_issue_owed l

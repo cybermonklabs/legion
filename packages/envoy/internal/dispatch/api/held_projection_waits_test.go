@@ -511,6 +511,7 @@ func TestAPriorityOrApprovalWriteCancelledWhileItWaitsHoldsNothing(t *testing.T)
 const (
 	issueOwnerRowWait    = `select key from issues where key = any($1::text[]) order by key collate "C" for no key update`
 	artifactOwnerRowWait = `select id::text from artifacts where id = any($1::uuid[]) order by id for no key update`
+	projectOwnerRowWait  = `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`
 )
 
 // legacyOwnerRowWait is the statement the retry of a write of owner waits on outside its

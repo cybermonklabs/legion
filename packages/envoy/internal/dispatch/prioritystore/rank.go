@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
@@ -33,26 +32,28 @@ import (
 // keys come back: TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt reads them.
 const rankKey = `attributes->>'` + AttributeRank + `' collate "C"`
 
-// RankAt answers the order key one priority takes between two of its neighbours, and takes the
-// allocation lock first (lockRankAllocation), so two creates cannot read one gap and write two
-// keys into it. It is a create's first lock, so a create holds RankAllocationKey before its
-// transaction begins (api/priorities.go) and the lock here is granted at once. Each neighbour is
-// named by its priority id or is empty, which means unbounded: before is the priority this one
-// lands above, after the one it lands below, as `rank.before` and `rank.after` name them on the
-// issue board. Naming neither puts it last.
-//
-// The id is the priority being moved, which is left out of its own neighbourhood: a move that
-// named it would read its own key as the bound and never leave where it is. It need not be a
-// priority the store holds, so a caller that is about to create one asks for the key with the id
-// it is about to write.
-func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, error) {
+// RankAt answers the order key a priority takes last in the order, and takes the allocation lock
+// first (lockRankAllocation), so two creates cannot read one gap and write two keys into it. It is
+// a create's first lock, so a create holds RankAllocationKey before its transaction begins
+// (api/priorities.go) and the lock here is granted at once. The id need not be a priority the
+// store holds, so a caller that is about to create one asks for the key with the id it is about to
+// write (rankBetween).
+func RankAt(ctx context.Context, tx pgx.Tx, id string) (string, error) {
 	if err := lockRankAllocation(ctx, tx); err != nil {
 		return "", err
 	}
-	return rankBetween(ctx, tx, id, before, after)
+	return rankBetween(ctx, tx, id, "", "")
 }
 
-// rankBetween is RankAt's key, read under the allocation lock the caller holds.
+// rankBetween answers the order key one priority takes between two of its neighbours, read under
+// the allocation lock the caller holds (RankAt, Move). Each neighbour is named by its priority id
+// or is empty, which means unbounded: before is the priority this one lands above, after the one
+// it lands below, as `rank.before` and `rank.after` name them on the issue board. Naming neither
+// puts it last.
+//
+// The id is the priority being moved, which is left out of its own neighbourhood: a move that
+// named it would read its own key as the bound and never leave where it is. It need not be a
+// priority the store holds.
 func rankBetween(ctx context.Context, tx pgx.Tx, id, before, after string) (string, error) {
 	var (
 		previous string
@@ -87,7 +88,7 @@ func rankBetween(ctx context.Context, tx pgx.Tx, id, before, after string) (stri
 	return rank.Between(previous, next), nil
 }
 
-// Move writes one priority's order: the key RankAt answers for the neighbours named, onto the
+// Move writes one priority's order: the key rankBetween answers for the neighbours named, onto the
 // node row and into the log, in the caller's one transaction. It answers the key it wrote, which
 // is what the route hands back. An id the store does not hold is ErrNoPriority, and a neighbour
 // it does not hold is ErrRankNeighbor.
@@ -170,8 +171,7 @@ func tryRankAllocation(ctx context.Context, tx pgx.Tx) error {
 // (AwaitNode). An id no row carries locks nothing; the patch's own write refuses it.
 func LockNodeNowait(ctx context.Context, tx pgx.Tx, id string) error {
 	_, err := tx.Exec(ctx, nodeLock+` nowait`, id)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if store.IsLockNotAvailable(err) {
 		return ErrNodeBusy
 	}
 	if err != nil {
@@ -188,20 +188,15 @@ type Batcher interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
-// nodeTryBound sets a row-readiness try's bound, $1 milliseconds, as both its lock_timeout, which
-// bounds each lock wait apart, and its statement_timeout, which bounds the whole statement. Both
-// are local to the batch's implicit transaction, so the connection's own settings are back once the
-// try ends.
-const nodeTryBound = `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`
-
 // AwaitNode waits, with no transaction open, until no other transaction holds priority id's node
 // row: each try is one implicit transaction that locks the row and gives it back as it ends,
-// bounded whole by its own statement_timeout and lock_timeout (nodeTryBound) of store.SessionLockTry,
-// or what is left before ctx's deadline where that is less, so a try ends at its own bound, never at
-// ctx's. A row statement can wait on a table lock, on a tuple lock behind an earlier waiter and on
-// each transaction that holds the row in turn, and lock_timeout bounds each of those waits apart;
-// statement_timeout bounds the whole try. A try Postgres ends at either timeout (55P03 or 57014) is
-// followed by the next while ctx lasts, from the back of the row's queue.
+// bounded whole by its own statement_timeout and lock_timeout (store.RowTryBound) of
+// store.SessionLockTry, or what is left before ctx's deadline where that is less, so a try ends at
+// its own bound, never at ctx's. A row statement can wait on a table lock, on a tuple lock behind
+// an earlier waiter and on each transaction that holds the row in turn, and lock_timeout bounds
+// each of those waits apart; statement_timeout bounds the whole try. A try Postgres ends at either
+// timeout (55P03 or 57014) is followed by the next while ctx lasts, from the back of the row's
+// queue.
 func AwaitNode(ctx context.Context, db Batcher, id string) error {
 	deadline, bounded := ctx.Deadline()
 	for {
@@ -218,13 +213,13 @@ func AwaitNode(ctx context.Context, db Batcher, id string) error {
 			bound = min(bound, left)
 		}
 		try := &pgx.Batch{}
-		try.Queue(nodeTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+		try.Queue(store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
 		try.Queue(nodeLock, id)
 		err := db.SendBatch(ctx, try).Close()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if pgErr := (*pgconn.PgError)(nil); err == nil || !errors.As(err, &pgErr) || (pgErr.Code != "55P03" && pgErr.Code != "57014") {
+		if err == nil || !store.TryEndedAtBound(err) {
 			if err != nil {
 				return fmt.Errorf("wait for priority %s: %w", id, err)
 			}

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -726,7 +725,7 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 // (PutSettings, DeleteSettings, awaitPosition).
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery+" nowait", project))
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if store.IsLockNotAvailable(err) {
 		return errPositionBusy
 	}
 	if err != nil || !current.exists || (before == stateURL && current.readHolder != nil) {
@@ -829,7 +828,7 @@ func (in *Intake) position(ctx context.Context, project string) (setting Setting
 // false for a project with no setting.
 func lockPosition(ctx context.Context, tx pgx.Tx, project string) (stateURL string, current cursor, found bool, err error) {
 	stateURL, current, found, err = readPositionLocking(ctx, tx, project, " for share nowait", lockedCursorQuery+" nowait")
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if store.IsLockNotAvailable(err) {
 		return "", cursor{}, false, errPositionBusy
 	}
 	return stateURL, current, found, err

@@ -538,7 +538,7 @@ func (s *server) markInboxReadThreads(
 	// Step 0, the caller's marks lock, is held before the transaction begins and taken again
 	// inside it (lockPersonMarks), so the transaction waits for none of it. Step 1's owners are
 	// those of the threads the read under that lock finds, so they are waited for inside, after it.
-	tx, err := s.beginHolding(ctx, store.HoldKeys(store.PersonMarksKey(login, true)))
+	tx, err := s.beginHolding(ctx, store.HoldKeys(personMarksKey(login, marksBesideTheInbox)))
 	if err != nil {
 		return 0, nil, err
 	}

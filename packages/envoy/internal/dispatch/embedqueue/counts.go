@@ -730,7 +730,7 @@ func partKey(ledger, kind string, part int) store.AdvisoryKey {
 // Through an index over the 73,826 document_block rows of the corpus at scale 0.1, every page in
 // shared buffers on a test Postgres, the rows alone read in 60 ms, with the regular expression
 // alone in 331 ms and with this test in 199 ms.
-const windowHasText = `(substr(text_snapshot, 1, 64) ~ '[^[:space:]]' or text_snapshot ~ '[^[:space:]]')`
+const windowHasText = `(substr(text_snapshot, 1, 64) ~ ` + somethingToEmbedPattern + ` or text_snapshot ~ ` + somethingToEmbedPattern + `)`
 
 // windowPartCounts is how many fixed primary-key ranges, parts, each window kind is repaired in,
 // each part in a transaction of its own (repairParts); search_coverage_part_bounds names one bound
@@ -946,15 +946,12 @@ func (d CountsDeps) repairParts(pass *passTransactions, c clock.Clock, deadline 
 						if err != nil {
 							return err
 						}
-						defer rows.Close()
-						for rows.Next() {
-							var row windowPartDrift
-							if err := rows.Scan(&row.model, &row.matched, &row.dead, &row.items, &row.heldLedger); err != nil {
-								return err
-							}
-							drift = append(drift, row)
-						}
-						return rows.Err()
+						drift, err = pgx.AppendRows(drift, rows, func(row pgx.CollectableRow) (windowPartDrift, error) {
+							var drifted windowPartDrift
+							err := row.Scan(&drifted.model, &drifted.matched, &drifted.dead, &drifted.items, &drifted.heldLedger)
+							return drifted, err
+						})
+						return err
 					})
 				}
 				if !pass.start(func(ctx context.Context) error {

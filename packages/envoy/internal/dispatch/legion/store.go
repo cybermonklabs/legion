@@ -224,14 +224,9 @@ const startCursor = `
 	select $1, '' where exists (select from legion_settings where project = $1)
 	on conflict (project) do nothing`
 
-// positionTryBound sets a readiness try's bound, $1 milliseconds, as both its lock_timeout, which
-// bounds each lock wait apart, and its statement_timeout, which bounds the whole statement with its
-// table, tuple and transaction waits in turn. Both end with the try's implicit transaction.
-const positionTryBound = `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`
-
 // awaitPosition waits for each readiness statement in turn, in the order the write takes their
 // rows, each in tries of its own: every try is one implicit transaction, bounded whole
-// (positionTryBound) by store.SessionLockTry, or what is left before ctx's deadline where that is
+// (store.RowTryBound) by store.SessionLockTry, or what is left before ctx's deadline where that is
 // less, so a try ends at its own bound, never at ctx's, and neither sequential statements nor
 // sequential locks within one statement add up in one transaction. Readiness keeps no row: the
 // real attempt takes them again in its own order. A try that ends at either bound (55P03, 57014)
@@ -253,14 +248,13 @@ func awaitPosition(ctx context.Context, pool *store.Pool, project string, statem
 				bound = min(bound, left)
 			}
 			try := &pgx.Batch{}
-			try.Queue(positionTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+			try.Queue(store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
 			try.Queue(statement, project)
 			err := pool.SendBatch(ctx, try).Close()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") {
+			if store.TryEndedAtBound(err) {
 				continue
 			}
 			if err != nil {
@@ -410,7 +404,7 @@ func writeSettingRows[T any](ctx context.Context, pool *store.Pool, project stri
 func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, createdBy []byte) (Settings, string, error) {
 	var before string
 	err := tx.QueryRow(ctx, `select state_url from legion_settings where project = $1 for update nowait`, project).Scan(&before)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if store.IsLockNotAvailable(err) {
 		return Settings{}, "", errPositionBusy
 	}
 	if err == nil {
@@ -451,7 +445,7 @@ func insertSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, cre
 		return Settings{}, fmt.Errorf("bound the insert of the Legion setting of %s: %w", project, err)
 	}
 	settings, err := scanSettings(tx.QueryRow(ctx, insertSettingStatement, project, stateURL, createdBy))
-	if pgErr := (*pgconn.PgError)(nil); errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "55P03") {
+	if errors.Is(err, pgx.ErrNoRows) || store.IsLockNotAvailable(err) {
 		return Settings{}, errSettingInserted
 	}
 	if err != nil {
@@ -488,8 +482,7 @@ func awaitSettingInsert(ctx context.Context, pool *store.Pool, project string, c
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") {
+		if store.TryEndedAtBound(err) {
 			continue
 		}
 		return err
@@ -504,7 +497,7 @@ func probeSettingInsert(ctx context.Context, pool *store.Pool, project string, c
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, positionTryBound, timeout); err != nil {
+	if _, err := tx.Exec(ctx, store.RowTryBound, timeout); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, insertSettingStatement, project, "", createdBy)
@@ -527,7 +520,7 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 		defer func() { _ = tx.Rollback(ctx) }()
 		var before string
 		err = tx.QueryRow(ctx, `select state_url from legion_settings where project = $1 for update nowait`, project).Scan(&before)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if store.IsLockNotAvailable(err) {
 			return false, errPositionBusy
 		}
 		if errors.Is(err, pgx.ErrNoRows) {

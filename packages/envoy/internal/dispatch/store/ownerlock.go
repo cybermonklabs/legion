@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -834,19 +832,22 @@ func tryOwnerRows(ctx context.Context, q OwnerLocker, owners []Owner, shared boo
 	return taken, held, nil
 }
 
-// ownerRowHeads is each kind's row read without a lock clause, the head of every row lock of the
-// kind (ownerLockLevel.rowLocks).
-var ownerRowHeads = map[OwnerKind]string{
-	OwnerArtifact: ownerRowsArtifacts,
-	OwnerIssue:    ownerRowsIssues,
-	OwnerProject:  ownerRowsProjects,
+// ownerRowsRead takes no lock: its row statements read each kind's rows without a lock clause, the
+// head of every row lock of the kind (ownerLockLevel.rowLocks), grouped as a level's row locks are
+// (ownerRowLocks) for ownerRowsStanding.
+var ownerRowsRead = &ownerLockLevel{
+	rowLocks: map[OwnerKind]string{
+		OwnerArtifact: ownerRowsArtifacts,
+		OwnerIssue:    ownerRowsIssues,
+		OwnerProject:  ownerRowsProjects,
+	},
 }
 
 // ownerRowsStanding is which of owners' rows stand, read with no lock, by kind and row key.
 func ownerRowsStanding(ctx context.Context, q OwnerLocker, owners []Owner) (map[Owner]bool, error) {
 	standing := make(map[Owner]bool, len(owners))
-	for _, lock := range ownerRowLocks(owners, ownerLockTry) {
-		rows, err := q.Query(ctx, ownerRowHeads[lock.kind], lock.keys)
+	for _, lock := range ownerRowLocks(owners, ownerRowsRead) {
+		rows, err := q.Query(ctx, lock.statement, lock.keys)
 		if err != nil {
 			return nil, fmt.Errorf("read %s rows %v: %w", lock.kind, lock.keys, err)
 		}
@@ -965,8 +966,7 @@ func waitForOwnerRow(ctx context.Context, conn *pgxpool.Conn, name string, row o
 		if err == nil {
 			return nil
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || (pgErr.Code != "55P03" && pgErr.Code != "57014") {
+		if !TryEndedAtBound(err) {
 			return err
 		}
 	}

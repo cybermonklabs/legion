@@ -35,14 +35,14 @@ var heldOwnerProtocols = []heldOwnerProtocol{{"protocol-1", false}, {"protocol-0
 
 // lock is the lock a held wait's holder takes over owner under p: this build's owner lock
 // (storetest.HeldOwner), or, with a live process of an earlier build registered
-// (registerAnEarlierBuild), that build's writer's hold of owner's row, taking no owner lock
+// (registerEarlierBuild), that build's writer's hold of owner's row, taking no owner lock
 // (storetest.HeldOwnerRow), whose waiter waits on the row lock heldOwnerRowStatement spells.
 func (p heldOwnerProtocol) lock(t *testing.T, database *store.Store, owner store.Owner) storetest.HeldWaitLock {
 	t.Helper()
 	if !p.legacy {
 		return storetest.HeldOwner(owner, store.OwnerHoldStatement)
 	}
-	registerAnEarlierBuild(t, database)
+	registerEarlierBuild(t, database.Pool)
 	return storetest.HeldOwnerRow(t, database, owner, heldOwnerRowStatement(t, owner))
 }
 
@@ -62,17 +62,6 @@ func heldOwnerRowStatement(t *testing.T, owner store.Owner) string {
 	}
 	t.Fatalf("owner %s has no row", owner.LockKey())
 	return ""
-}
-
-// registerAnEarlierBuild writes a server_processes row as a live process of a build before the
-// owner lock protocol writes it, so every owner lock reads an earlier build in the fleet.
-func registerAnEarlierBuild(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), '{fingerprint}', now())`); err != nil {
-		t.Fatalf("register a process of an earlier build: %v", err)
-	}
 }
 
 // requireHeldDeliveryRunOutside readies a write (ready) and holds its owner under protocol in
@@ -120,7 +109,7 @@ func TestADeliveryWriteWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T) 
 			t.Parallel()
 			write := row.ready(t)
 			database, owner := write.database, write.owner
-			registerAnEarlierBuild(t, database)
+			registerEarlierBuild(t, database.Pool)
 			statement := heldOwnerRowStatement(t, owner)
 			holder, err := database.Pool.Begin(context.Background())
 			if err != nil {

@@ -39,16 +39,13 @@ func ownerOf(issueKey, artifactID *string) owner {
 }
 
 func (o owner) storeOwner() store.Owner {
-	switch {
-	case o.IssueKey != nil:
-		return store.IssueOwner(*o.IssueKey)
-	case o.ArtifactID != nil:
-		return store.ArtifactOwner(*o.ArtifactID)
-	case o.ProjectKey != nil:
-		return store.ProjectOwner(*o.ProjectKey)
-	default:
-		return store.Owner{}
+	if locked := store.OwnerOf(o.IssueKey, o.ArtifactID); locked != nil {
+		return *locked
 	}
+	if o.ProjectKey != nil {
+		return store.ProjectOwner(*o.ProjectKey)
+	}
+	return store.Owner{}
 }
 
 func (o owner) hold() store.HoldStep {

@@ -275,7 +275,7 @@ func TestALiveEditBehindQueuedRoomHoldersWaitsOutsideItsTransaction(t *testing.T
 	if !saw {
 		t.Errorf("the sampler saw no room try")
 	}
-	if bound := store.SessionLockTry + 250*time.Millisecond; longest >= bound {
+	if bound := storetest.HeldWaitTransactionBound; longest >= bound {
 		t.Errorf("a room try's transaction was open %v, want under %v", longest, bound)
 	}
 	if age >= time.Second {

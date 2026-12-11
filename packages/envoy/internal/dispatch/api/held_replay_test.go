@@ -500,7 +500,7 @@ func heldAttemptsOf(statements []heldTracedStatement) heldVerdict {
 		if heldRowTry.MatchString(statement.sql) {
 			verdict.tries++
 			if verdict.commit != "" {
-				verdict.after = append(verdict.after, censusSQL(statement.sql))
+				verdict.after = append(verdict.after, firstChars(statement.sql, 160))
 			}
 		}
 		if !statementWrote(statement) {
@@ -508,10 +508,10 @@ func heldAttemptsOf(statements []heldTracedStatement) heldVerdict {
 		}
 		if inTransaction {
 			if wrote == "" {
-				wrote = censusSQL(statement.sql)
+				wrote = firstChars(statement.sql, 160)
 			}
 		} else if verdict.commit == "" {
-			verdict.commit = censusSQL(statement.sql)
+			verdict.commit = firstChars(statement.sql, 160)
 		}
 	}
 	return verdict
@@ -532,13 +532,4 @@ func statementWrote(statement heldTracedStatement) bool {
 		return tag.RowsAffected() > 0
 	}
 	return tag.Select()
-}
-
-// censusSQL is sql on one line, cut short, as a failure quotes it.
-func censusSQL(sql string) string {
-	sql = strings.Join(strings.Fields(sql), " ")
-	if len(sql) > 160 {
-		sql = sql[:160] + "..."
-	}
-	return sql
 }

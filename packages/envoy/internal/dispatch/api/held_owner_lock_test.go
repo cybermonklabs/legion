@@ -222,7 +222,7 @@ func TestACommentBehindQueuedOwnerHoldersWaitsOutsideItsTransaction(t *testing.T
 	if !samples.sawTry {
 		t.Errorf("the sampler saw no try of the comment's hold")
 	}
-	if bound := store.SessionLockTry + 250*time.Millisecond; samples.longestTry >= bound {
+	if bound := storetest.HeldWaitTransactionBound; samples.longestTry >= bound {
 		t.Errorf("a try of the comment's hold was open %v, want under %v", samples.longestTry, bound)
 	}
 	if samples.longestTransaction >= time.Second {

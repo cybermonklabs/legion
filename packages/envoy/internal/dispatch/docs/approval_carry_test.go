@@ -1475,18 +1475,6 @@ func TestAServiceBuiltWithNoFormGateCarriesNoApproval(t *testing.T) {
 	})
 }
 
-// heldCarryKey is the lock the carry-hold rows below give their gate's Hold, spelled as the api
-// package's lock of a root's list of terms is.
-func heldCarryKey(root string) store.AdvisoryKey {
-	return store.AdvisoryKey{
-		What:    "the list of terms of " + root,
-		Session: `select pg_advisory_lock(hashtext('spec-terms:' || $1))`,
-		Xact:    `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`,
-		Unlock:  `select pg_advisory_unlock(hashtext('spec-terms:' || $1))`,
-		Args:    []any{root},
-	}
-}
-
 // TestTheCarrysWaitForItsHoldWaitsOutsideAnyTransaction: a transaction that met ErrFormGateBusy
 // waits for the carry's lock with no transaction open (waitForCarryHold), in tries of
 // store.SessionLockTry. Another session holds the lock for storetest.HeldWaitSpan once the wait's
@@ -1500,7 +1488,7 @@ func TestTheCarrysWaitForItsHoldWaitsOutsideAnyTransaction(t *testing.T) {
 	// of 5.5 s.
 	ctx := context.Background()
 	database := storetest.Open(t)
-	key := heldCarryKey("ACME-1")
+	key := heldTermsKey("ACME-1")
 	gate := FormGate{Breaks: formKept.Breaks, Hold: func(context.Context, *store.Pool, string) (store.HoldStep, error) {
 		return store.HoldKeys(key), nil
 	}}

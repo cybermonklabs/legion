@@ -484,7 +484,7 @@ func TestPreparedAdmissionCannotBlockAnOwnerHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nested.Release()
-	if nested.active || nested.admitted != 0 {
+	if nested.active() || nested.admitted != 0 {
 		t.Fatal("a transaction holder attempted preparation admission")
 	}
 	if err := nested.Again(ownerCtx); !errors.Is(err, store.ErrNestedAcquire) {
@@ -541,7 +541,7 @@ func TestPreparationAdmissionCoversDifferentDocumentsAndCancellation(t *testing.
 		t.Fatal("the cancelled waiter retained prepared state")
 	}
 	first.Release()
-	if first.documents != nil || first.active {
+	if first.active() {
 		t.Fatal("release retained the unadopted document")
 	}
 	if !reads.prepared.TryAcquire(reads.preparedBudget) {

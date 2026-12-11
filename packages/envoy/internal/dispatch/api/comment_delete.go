@@ -239,12 +239,8 @@ func (s *server) deleteCommentPrepared(w http.ResponseWriter, r *http.Request, a
 	var settled *docs.VersionResult
 	if rejectedInsert && !s.deleteLeavesSettlement {
 		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
-		if documentWriteRetry(err) {
-			return err
-		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		if written.Wrote {
 			settled = &written

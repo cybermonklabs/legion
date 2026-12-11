@@ -1938,8 +1938,10 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 // the transaction's own read finds a candidate held leaves out.
 func (r *WindowReconcile) parkHolding(ctx context.Context, repo windowRepo, held []int64) (bool, error) {
 	keys := make([]store.AdvisoryKey, len(held))
+	holds := make(map[int64]struct{}, len(held))
 	for index, number := range held {
 		keys[index] = headLinkReadKey(repo.full, number)
+		holds[number] = struct{}{}
 	}
 	tx, err := r.pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, store.HoldKeys(keys...))
 	if err != nil {
@@ -1955,7 +1957,7 @@ func (r *WindowReconcile) parkHolding(ctx context.Context, repo windowRepo, held
 		return false, err
 	}
 	for _, number := range numbers {
-		if !slices.Contains(held, number) {
+		if _, ok := holds[number]; !ok {
 			return false, nil
 		}
 	}

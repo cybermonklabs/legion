@@ -455,7 +455,7 @@ func TestAnAskStatesWriteWhoseHoldCannotBeReadBeginsNothing(t *testing.T) {
 			if _, err := fixture.database.Pool.Exec(ctx, row.unread); err != nil {
 				t.Fatalf("make the hold's read fail: %v", err)
 			}
-			tx, _, reserved, err := call.beginAskStatesWrite(ctx, fixture.issueKey, row.hold(call))
+			tx, reserved, err := call.beginAskStatesWrite(ctx, fixture.issueKey, row.hold(call))
 			if _, mended := fixture.database.Pool.Exec(ctx, row.mend); mended != nil {
 				t.Fatalf("give the name back: %v", mended)
 			}

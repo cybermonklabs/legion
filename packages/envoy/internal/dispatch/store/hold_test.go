@@ -1001,8 +1001,7 @@ func TestAHoldStepWithinABudgetEndsAsALockTimeoutDoes(t *testing.T) {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("the hold behind a holder that never lets go began its transaction")
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+	if !IsLockNotAvailable(err) {
 		t.Fatalf("the hold answered %v, want the lock_timeout error (55P03)", err)
 	}
 	t.Logf("waited %v of a budget of %v", waited, budget)
@@ -1142,8 +1141,7 @@ func TestATryEndedAtItsLockTimeoutGivesBackTheGrantItKept(t *testing.T) {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("the hold whose budget ended at its first try began its transaction")
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		if !IsLockNotAvailable(err) {
 			t.Fatalf("the hold answered %v, want its try's lock_timeout error (55P03)", err)
 		}
 		if got := made(); got != 1 {

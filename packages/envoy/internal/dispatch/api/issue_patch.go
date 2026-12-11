@@ -318,7 +318,7 @@ func (s *server) statusDocuments(ctx context.Context, call issueWriteCall) []str
 			return nil
 		}
 		var closed bool
-		if err := pool.QueryRow(ctx, `select closed_at is not null from issues where key = $1`, call.key).Scan(&closed); err != nil || !closed {
+		if err := pool.QueryRow(ctx, issueClosedRead, call.key).Scan(&closed); err != nil || !closed {
 			return nil
 		}
 	}

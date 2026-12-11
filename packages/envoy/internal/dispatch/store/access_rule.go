@@ -132,14 +132,11 @@ func WaitForSessionOwners(ctx context.Context, pool *Pool, people []string) erro
 // sessionOwnerKey is the SessionOwnerLock of the person login, exclusive, as RecordReachedProjects
 // takes it. It names no person in an error.
 func sessionOwnerKey(login string) AdvisoryKey {
-	return AdvisoryKey{
-		What:    "the sessions of a person who lost a project",
-		Session: `select pg_advisory_lock(hashtext('` + SessionOwnerLock + `'), hashtext($1::text))`,
-		Xact:    `select pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext($1::text))`,
-		Unlock:  `select pg_advisory_unlock(hashtext('` + SessionOwnerLock + `'), hashtext($1::text))`,
-		Args:    []any{login},
-	}
+	return sessionOwnerStatements.key("the sessions of a person who lost a project", login)
 }
+
+// sessionOwnerStatements is the SessionOwnerLock of the person $1 names, exclusive.
+var sessionOwnerStatements = statementsOf(`hashtext('`+SessionOwnerLock+`'), hashtext($1::text)`, false)
 
 // trySessionOwnersSQL takes the SessionOwnerLock of each person $1 names without waiting, in login
 // order, as lockSessionOwnersSQL takes them waiting, and answers the people whose lock another

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
@@ -86,13 +84,7 @@ const (
 // repoRenameKey is a line's advisory lock as the line holds it before its transaction begins. An
 // earlier build takes Xact inside its transaction, under its lock_timeout; the two levels of one
 // key exclude each other.
-var repoRenameKey = AdvisoryKey{
-	What:    "the repository rename pass",
-	Session: `select pg_advisory_lock($1, 0)`,
-	Xact:    `select pg_advisory_xact_lock($1, 0)`,
-	Unlock:  `select pg_advisory_unlock($1, 0)`,
-	Args:    []any{repoRenameLockNamespace},
-}
+var repoRenameKey = statementsOf(`$1, 0`, false).key("the repository rename pass", repoRenameLockNamespace)
 
 // repoRenamesLeftTimeout bounds each count of the rows left on an old name, the one before the
 // lines and the one after them. The count has a bound of its own, which the end of the pass's
@@ -265,7 +257,7 @@ func rewriteRepoRenameLineOnce(ctx context.Context, pool *Pool, line repoRenameL
 	if line.hold != nil {
 		rows := line.hold(renames)
 		keys, err := returnedKeys(ctx, tx, rows.try())
-		if isLockNotAvailable(err) {
+		if IsLockNotAvailable(err) {
 			return 0, 0, &repoRenameBusy{rows: rows}, nil
 		}
 		if err != nil {
@@ -278,7 +270,7 @@ func rewriteRepoRenameLineOnce(ctx context.Context, pool *Pool, line repoRenameL
 	if line.lockRows != nil {
 		for _, rows := range line.lockRows(renames) {
 			if _, err := tx.Exec(ctx, rows.try(), args()...); err != nil {
-				if isLockNotAvailable(err) {
+				if IsLockNotAvailable(err) {
 					return 0, 0, &repoRenameBusy{rows: rows, held: slices.Clone(held)}, nil
 				}
 				return 0, 0, nil, fmt.Errorf("lock the delivery rows before rewriting them: %w", err)
@@ -438,12 +430,11 @@ func waitForRepoRenameRows(ctx context.Context, pool *Pool, busy repoRenameBusy,
 	if err != nil {
 		return err
 	}
-	statementTimeout := strconv.FormatInt(SessionLockTry.Milliseconds(), 10)
 	for _, key := range keys {
 		for {
 			wait := min(SessionLockTry, max(time.Until(deadline), time.Millisecond))
 			try := &pgx.Batch{}
-			try.Queue(repoRenameRowTryBound, strconv.FormatInt(wait.Milliseconds(), 10), statementTimeout)
+			try.Queue(repoRenameRowTryBound, strconv.FormatInt(wait.Milliseconds(), 10), sessionLockTryTimeout)
 			try.Queue(busy.rows.one(), append(slices.Clone(held), key)...)
 			err := conn.SendBatch(ctx, try).Close()
 			if err == nil {
@@ -452,8 +443,7 @@ func waitForRepoRenameRows(ctx context.Context, pool *Pool, busy repoRenameBusy,
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			var pgErr *pgconn.PgError
-			if !isLockNotAvailable(err) && !(errors.As(err, &pgErr) && pgErr.Code == "57014") {
+			if !TryEndedAtBound(err) {
 				return err
 			}
 			if !time.Now().Before(deadline) {

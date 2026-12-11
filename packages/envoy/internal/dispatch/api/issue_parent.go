@@ -580,8 +580,8 @@ type patchHolding struct {
 // as lockPatchOwnersAndParent reads it again inside a transaction.
 var errPatchParentMoved = fmt.Errorf("%w: the parent of the issue moved", store.ErrHoldStale)
 
-// patchClosedRead reads whether an issue is closed.
-const patchClosedRead = `select closed_at is not null from issues where key = $1`
+// issueClosedRead reads whether an issue is closed.
+const issueClosedRead = `select closed_at is not null from issues where key = $1`
 
 // patchHold is the first locks writeIssue's transaction takes for call, in the order it takes
 // them, held before it begins so that it waits for none of them inside:
@@ -667,7 +667,7 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 	var closed, writesDocuments bool
 	var documents []string
 	if input.Status != nil {
-		switch err := pool.QueryRow(ctx, patchClosedRead, key).Scan(&closed); {
+		switch err := pool.QueryRow(ctx, issueClosedRead, key).Scan(&closed); {
 		case errors.Is(err, pgx.ErrNoRows):
 			return patchHolding{}, pgx.ErrNoRows
 		case err != nil:
@@ -697,7 +697,7 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 			}
 			if input.Status != nil {
 				var held bool
-				if err := q.QueryRow(ctx, patchClosedRead, key).Scan(&held); err != nil {
+				if err := q.QueryRow(ctx, issueClosedRead, key).Scan(&held); err != nil {
 					return err
 				}
 				if held != closed {

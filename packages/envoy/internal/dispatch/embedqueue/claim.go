@@ -154,12 +154,7 @@ func extendClaim(ctx context.Context, deps Deps, rows []pendingRow) error {
 // and the renewal leaves it so. It skips a row an open version insert holds, which will move it
 // too.
 const extendOwedClaimStatement = `
-	update embeddings_issue_owed o set next_attempt_at = now() + $3
-	where o.issue_key in (
-		select l.issue_key
-		from embeddings_issue_owed l
-		join unnest($1::text[], $2::timestamptz[]) as v(id, owed_at) on v.id = l.issue_key and v.owed_at = l.owed_at
-		for update of l skip locked)`
+	update embeddings_issue_owed o set next_attempt_at = now() + $3` + owedRowsAsClaimed
 
 // resolve removes committed rows from the set a claimRenewal still protects, matched by (kind,
 // id) and whether the row is owed (pendingRow.owed), since an issue's pending row and its owed row

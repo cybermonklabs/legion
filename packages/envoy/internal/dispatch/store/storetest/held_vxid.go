@@ -1006,3 +1006,20 @@ func HeldOwnerRow(t testing.TB, database *store.Store, owner store.Owner, statem
 		Statement: statement,
 	}.Under(OwnerWitnessKey(t, database, owner))
 }
+
+// EarlierBuildLive registers a live process of a build before owner locks in database's registry of
+// server processes (no owner_lock_protocol), so every owner lock beside it takes the owner's row
+// too, until t ends.
+func EarlierBuildLive(t testing.TB, database *store.Store) {
+	t.Helper()
+	var instance string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_processes (instance, signing_keys, heartbeat_at)
+		values (gen_random_uuid(), '{fingerprint}', now()) returning instance::text
+	`).Scan(&instance); err != nil {
+		t.Fatalf("register a live process of an earlier build: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		_, _ = database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance)
+	})
+}

@@ -161,9 +161,7 @@ func (r *documentReads) admitPrepared(ctx context.Context, weight int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.preparedBytes += weight
-	for r.bytes+r.preparedBytes > r.budget && r.order.Len() > 0 {
-		r.removeLocked(r.order.Back())
-	}
+	r.evictLocked()
 	return nil
 }
 
@@ -218,6 +216,12 @@ func (r *documentReads) put(read *documentRead) {
 	}
 	r.entries[read.artifactID] = r.order.PushFront(read)
 	r.bytes += read.weight
+	r.evictLocked()
+}
+
+// evictLocked drops the least recently read renderings while the cache and what is admitted of
+// prepared documents together pass the budget. Its caller holds mu.
+func (r *documentReads) evictLocked() {
 	for r.bytes+r.preparedBytes > r.budget && r.order.Len() > 0 {
 		r.removeLocked(r.order.Back())
 	}

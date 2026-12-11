@@ -56,7 +56,7 @@ func TestPositionReadinessWaitsInSeparateBoundedTransactions(t *testing.T) {
 // TestPositionReadinessBoundsSequentialHoldersOfOneRow: one try of the cursor's readiness statement
 // can wait first on the tuple lock of an earlier waiter and then on that waiter's transaction once
 // it holds the row. lock_timeout bounds each of those waits apart and starts again at the second;
-// the try's statement_timeout bounds the whole statement (positionTryBound). Here a first holder
+// the try's statement_timeout bounds the whole statement (store.RowTryBound). Here a first holder
 // keeps the cursor for most of one try while a second queues behind it and the pass behind the
 // second; then the second holds the row past storetest.HeldWaitSpan. Every sample of the pass's
 // backend shows no transaction older than storetest.HeldWaitTransactionBound, and the pass ends

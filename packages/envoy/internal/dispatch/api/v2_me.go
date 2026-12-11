@@ -885,7 +885,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 //
 // Two people's writes take no row of each other's.
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
-	tx, err := s.beginHolding(ctx, store.HoldKeys(store.PersonMarksKey(model.CanonicalLogin(actor.ID), false)))
+	tx, err := s.beginHolding(ctx, store.HoldKeys(personMarksKey(model.CanonicalLogin(actor.ID), marksAlone)))
 	if err != nil {
 		return 0, nil, err
 	}
