@@ -189,9 +189,14 @@ func nonEOF(err error) error {
 
 // parseLoaderList reads glibc's --list output, not ldd's wrapper diagnostics.
 // Addresses are ASLR state; names, resolved paths and their bytes are inputs.
+// The vDSO is kernel memory, not a file, so it is no input: glibc lists it by the soname the
+// kernel's image gives it (linux-vdso.so.1, or linux-gate.so.1 on 32-bit x86), and on GitHub's
+// ubuntu-24.04-arm runners some runs list it with an empty name, as a bare `(0x<address>)`
+// (job 150313367406 of run 48877395652). Every other object --list prints has a name and a path,
+// so one entry with no name is read as the vDSO, and a second vDSO entry is refused.
 func parseLoaderList(output string) (map[string]string, error) {
 	paths := make(map[string]string)
-	lines := 0
+	lines, vdso := 0, 0
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -199,6 +204,9 @@ func parseLoaderList(output string) (map[string]string, error) {
 		}
 		lines++
 		body, address, ok := strings.Cut(line, " (0x")
+		if !ok && strings.HasPrefix(line, "(0x") {
+			body, address, ok = "", strings.TrimPrefix(line, "(0x"), true
+		}
 		if !ok || !strings.HasSuffix(address, ")") || len(address) < 2 {
 			return nil, fmt.Errorf("unrecognized dynamic-loader response line %q", line)
 		}
@@ -207,7 +215,10 @@ func parseLoaderList(output string) (map[string]string, error) {
 				return nil, fmt.Errorf("invalid address in dynamic-loader response line %q", line)
 			}
 		}
-		if strings.HasPrefix(body, "linux-vdso.so.") || strings.HasPrefix(body, "linux-gate.so.") {
+		if body == "" || strings.HasPrefix(body, "linux-vdso.so.") || strings.HasPrefix(body, "linux-gate.so.") {
+			if vdso++; vdso > 1 {
+				return nil, fmt.Errorf("second vDSO entry in dynamic-loader response line %q", line)
+			}
 			continue
 		}
 		name, path, arrow := strings.Cut(body, " => ")
