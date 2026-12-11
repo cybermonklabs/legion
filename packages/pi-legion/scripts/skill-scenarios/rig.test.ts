@@ -4700,7 +4700,8 @@ test("own_dispatch gives each run a different event ID sequence before seeding",
       "  done",
       "done",
     ].join("\n"),
-    [path.join(root, "packages/envoy/scripts/lib/pg-url.sh"), root, batch]
+    [path.join(root, "packages/envoy/scripts/lib/pg-url.sh"), root, batch],
+    { bun_bin: "bun" }
   );
   expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
 
@@ -12382,7 +12383,7 @@ function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" | 
 set -euo pipefail
 root=$(cd "$(dirname -- "$0")/../../../.." && pwd -P)
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps
-here=$RIG_SOURCES rig_files=$RIG_SOURCES
+here=$RIG_SOURCES rig_files=$RIG_SOURCES bun_bin=$REAL_BUN
 ${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}
 printf '%s\\n' "$*" >>"$work/rig-calls"
 case $1 in
