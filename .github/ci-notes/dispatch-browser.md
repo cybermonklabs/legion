@@ -310,7 +310,7 @@ built that one itself rather than taking it from here: an artifact of it would h
 single build, uploaded and downloaded once for one reader, with its minute in front of every job
 that waits for this one.
 
-For the full lane only, this same producer also calls `ensureLegacyPre6421WebDist` from `packages/dispatch/e2e/legacy-web-dist.ts` once.
+For the full lane only, this same producer also calls `packages/dispatch/e2e/legacy-web-dist.ts#ensureLegacyPre6421WebDist` once.
 The helper uses the existing pinned commit and builder, with the historical row's existing 300,000 ms allowance.
 It uploads the helper's output root separately as `<job>-legacy-dashboard`, containing `web/` and its sibling `COMMIT`.
 Full-lane shards download that artifact to `packages/dispatch/out/dispatch-e2e-legacy-dashboard` and set `DISPATCH_E2E_LEGACY_WEB_DIST` to its absolute `web/` path before declaring bytes.

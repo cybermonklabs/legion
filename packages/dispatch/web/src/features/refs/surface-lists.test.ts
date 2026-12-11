@@ -2981,7 +2981,8 @@ function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
   const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
   const everyFile = block(source, /^ {4}name = "all_files",$/mu, "\n)");
-  const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
+  const legsData =
+    /\n {8}data = (?:[A-Za-z_][A-Za-z0-9_.]* \+ )?\[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
   if (
     !legs.includes('"references",') ||
     !legsData.includes('":e2e_data"') ||
