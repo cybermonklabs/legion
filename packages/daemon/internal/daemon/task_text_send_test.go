@@ -80,7 +80,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	}); err != nil {
 		t.Fatalf("write the plan of two tasks and the start of b's implementer: %v", err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", ServingGeneration: issue.Generation,
 	}, "")

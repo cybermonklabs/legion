@@ -281,7 +281,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 	t.Run("a start of the entry whose task the claim holds records that entry", func(t *testing.T) {
 		ctx := context.Background()
 		rig := newOneStartRig(t)
-		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
 		if err != nil {
@@ -332,7 +332,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 	t.Run("a start of a later entry, whose task the claim is still working, records nothing", func(t *testing.T) {
 		ctx := context.Background()
 		rig := newOneStartRig(t)
-		machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
 		if err != nil {

@@ -47,7 +47,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 		t.Run(string(cause), func(t *testing.T) {
 			t.Parallel()
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := sup.Create(context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause), ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause), ""); err != nil {
 				t.Fatalf("create the failed controller: %v", err)
 			}
 			k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.DiscardHandler))
@@ -113,7 +113,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 				token := mustClaimToken(t, issue.Key, tc.role)
 				held := heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: tc.role}, cause)
 				held.State = tc.state
-				if _, _, err := sup.Create(context.Background(), held, ""); err != nil {
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), held, ""); err != nil {
 					t.Fatalf("create the held %s: %v", tc.role, err)
 				}
 				failures := &claimFailures{}

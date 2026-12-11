@@ -53,7 +53,7 @@ func (r *podUpdateRig) operatorSpawns() error {
 	token := mustClaimToken(r.t, podUpdateIssue, checkerRole)
 	r.tokens[checkerRole] = token
 	r.refuseRoleThePodLacks(checkerRole)
-	m, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue,
+	m, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue,
 		Role: checkerRole, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create the checker's claim: %v", err)

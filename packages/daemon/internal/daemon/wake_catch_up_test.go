@@ -124,7 +124,7 @@ func runningArchitect(t *testing.T, pool *store.Pool, records record.Store, sup 
 	t.Helper()
 	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: key, Title: "Root " + key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
 		Role: claim.RoleArchitect, State: supervise.StateWorking,
 	}, ""); err != nil {

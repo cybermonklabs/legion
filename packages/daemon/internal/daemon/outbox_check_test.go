@@ -178,7 +178,7 @@ func suspendedImplementer(t *testing.T, sup *supervisor, issue record.Issue, by 
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: by, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1238,7 +1238,7 @@ func (r *lookRetirement) claimIn(state supervise.ClaimState, by supervise.Suspen
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: r.token, Incarnation: "4242:77", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 	}
-	machine, _, err := r.sup.Create(r.ctx, c, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, "")
 	if err != nil {
 		r.t.Fatalf("create the tester's claim %s: %v", state, err)
 	}
@@ -1361,7 +1361,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 
 	t.Run("a send in flight waits", func(t *testing.T) {
 		r := newLookRetirement(t)
-		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
+		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
 			Role: claim.RoleTester, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create the tester's claim: %v", err)

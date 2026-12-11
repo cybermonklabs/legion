@@ -203,7 +203,7 @@ func (r *lookEndsRig) seedChildCheck(opened time.Time) (claim.Token, *supervise.
 func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *supervise.Machine, *fake.Conn) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, claim.RoleTester)
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
 		State: supervise.StateQueued,
 	}, "")

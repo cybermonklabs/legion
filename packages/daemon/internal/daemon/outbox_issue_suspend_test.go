@@ -1087,7 +1087,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		started := func(issue string, role claim.Role, generation uint64, session string) claim.Token {
 			t.Helper()
 			tok := mustClaimToken(t, issue, role)
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: tok, Project: "legion", Tree: root.Tree, Issue: issue,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: tok, Project: "legion", Tree: root.Tree, Issue: issue,
 				Role: role, State: supervise.StateQueued, Generation: generation}, "")
 			if err != nil {
 				t.Fatalf("create the %s of %s: %v", role, issue, err)

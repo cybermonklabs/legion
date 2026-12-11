@@ -805,7 +805,7 @@ func TestAStopOfAnOperatorsSpawnAfterItsPauseEndedResumesItByRule(t *testing.T) 
 	stopped := supervise.Claim{Token: mustClaimToken(t, spawned, claim.RoleArchitect), Project: "legion", Tree: spawned, Issue: spawned,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
 		SuspendedBy: supervise.SuspendedByReleased, Session: "ses-operator", SessionFile: t.TempDir() + "/session.jsonl"}
-	machine, _, err := sup.Create(r.ctx, stopped, "")
+	machine, _, err := createPinnedForTest(r.t, sup, r.ctx, stopped, "")
 	if err != nil {
 		t.Fatalf("create the operator's spawn: %v", err)
 	}
@@ -847,7 +847,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 		if state == supervise.StateSuspended {
 			c.SuspendedBy = supervise.SuspendedByDaemon
 		}
-		if _, _, err := sup.Create(r.ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(r.t, sup, r.ctx, c, ""); err != nil {
 			t.Fatalf("create the %s's machine: %v", role, err)
 		}
 	}
@@ -907,11 +907,11 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	}
 	held := r.pauseLegion()
 	sup, _ := r.supervisor()
-	if _, _, err := sup.Create(r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
 		t.Fatalf("create the tester's own machine: %v", err)
 	}
 	keyed.State = supervise.StateQueued
-	if _, _, err := sup.Create(r.ctx, keyed, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, keyed, ""); err != nil {
 		t.Fatalf("create the keyed machine: %v", err)
 	}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",

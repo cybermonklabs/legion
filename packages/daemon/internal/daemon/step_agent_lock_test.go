@@ -56,7 +56,7 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	}
 	created := make(chan error, 1)
 	go func() {
-		_, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
+		_, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 			Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
 			SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner"}, "")
 		created <- err
@@ -171,7 +171,7 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 		role    claim.Role
 		session string
 	}{{tester, claim.RoleTester, "ses_taken"}, {reviewer, claim.RoleReviewer, "ses_own"}} {
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
+		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 			Issue: "LEGION-208", Role: c.role, Generation: 1, State: supervise.StateSuspended,
 			SuspendedBy: supervise.SuspendedByOperator, Session: c.session}, ""); err != nil {
 			t.Fatalf("create %s recording %s: %v", c.token, c.session, err)
@@ -208,7 +208,7 @@ func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
 	if _, err := st.HoldSessions(ctx, "legion", planner, supervise.RecordedHolds("ses-planner", "")); err != nil {
 		t.Fatalf("hold ses-planner for %s: %v", planner, err)
 	}
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 		Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
 		SuspendedBy: supervise.SuspendedByOperator, Session: "ses-planner"}, ""); err != nil {
 		t.Fatalf("create the planner: %v", err)

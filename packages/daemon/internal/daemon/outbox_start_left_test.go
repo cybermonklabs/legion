@@ -104,7 +104,7 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 			before := tc.claim
 			before.Token, before.Project, before.Tree, before.Issue, before.Role = token, "legion", issue.Tree, issue.Key, claim.RoleImplementer
-			machine, _, err := sup.Create(ctx, before, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, before, "")
 			if err != nil {
 				t.Fatalf("create the implementer claim %s: %v", before.State, err)
 			}

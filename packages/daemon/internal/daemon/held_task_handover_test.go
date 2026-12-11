@@ -362,7 +362,7 @@ func (r *heldTaskRig) put(issue record.Issue) {
 // session that goes on running across the root's park and its next run.
 func (r *heldTaskRig) launchArchitect() {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
 		Issue: heldTaskRoot, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)

@@ -738,7 +738,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		PluginContract: 24,
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := sup.Create(ctx, held, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 	if err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
@@ -789,7 +789,7 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 		t.Fatal(err)
 	}
 	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
-	if _, _, err := sup.Create(ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
 	grants := credential.New(nil)

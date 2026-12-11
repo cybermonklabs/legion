@@ -508,7 +508,7 @@ func (r *leftRig) settle() {
 func (r *leftRig) launch(issue, tree string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := r.token(issue, role)
-	if _, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		State: supervise.StateQueued}, ""); err != nil {
 		r.t.Fatalf("create the claim %s: %v", token, err)
 	}
@@ -946,7 +946,7 @@ func (r *leftRig) seedClaim(c supervise.Claim) {
 	r.t.Helper()
 	r.token(c.Issue, c.Role)
 	holdSessionName(r.t, r.pool, c.Project, c.Session, string(c.Token))
-	if _, _, err := r.sup.Create(r.ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, ""); err != nil {
 		r.t.Fatalf("create the claim %s: %v", c.Token, err)
 	}
 }
@@ -1615,7 +1615,7 @@ func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Toke
 	r.conns[token] = conn
 	r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	holdSessionName(r.t, r.pool, "legion", c.Session, string(token))
-	if _, _, err := r.sup.Create(r.ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, ""); err != nil {
 		r.t.Fatalf("create the controller's claim: %v", err)
 	}
 	return token

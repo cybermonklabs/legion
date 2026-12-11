@@ -115,7 +115,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			for _, key := range []string{basisSeedRoot, basisSeedAncestor} {
-				if _, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
+				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
 					Role: claim.RoleArchitect, State: supervise.StateWorking}, ""); err != nil {
 					t.Fatalf("create the architect claim of %s: %v", key, err)
 				}
