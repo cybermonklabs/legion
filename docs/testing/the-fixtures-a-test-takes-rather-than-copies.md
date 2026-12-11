@@ -94,7 +94,12 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()` in `packages/envoy` and on `testnats.ListenLoopback()` in `packages/daemon`: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel or Docker gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
   So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and a container's published client port (the daemon's containers' monitoring port too), so a leftover client cannot reach it, whichever port it gets.
-  So do the `nats-server` processes `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, the route tests' servers and rogues among them: each test's servers listen at one such address (`-a`).
+  `internal/testnats/cmd/natsd` serves the scripts and TypeScript stacks.
+  Without `-a`, it selects its loopback address through `testport.Claim`.
+  On Linux, its ownership record reserves that address.
+  Its client and monitor log lines report `<address>:<port>`.
+  The scripts and stacks read those endpoints instead of adding a port to a fixed host.
+  The `nats-server` processes that `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, route servers and rogue servers also listen at such addresses (`-a`).
 
 - Of those, the route check's staged hub (`clusteredhub_routecheck_fixture_live_test.go`) keeps each server's route port, and each peer's, on the `127.0.0.x` address the rows name it by, `127.0.0.1` being the pods' IP:
   the check takes a route connection from a pod IP as the hub's own, and a route from `127.0.0.1` reads as from `127.0.0.1` on any loopback (the Linux kernel's sources every loopback connection from `127.0.0.1` whatever `127/8` address it dials;
@@ -108,8 +113,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Docker asked for port 0 picks from its own record of what it has published there.
   The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
 
-- Four listeners stay where they were, each for its own reason.
-  `internal/testnats/cmd/natsd`, the standalone server of the scripts and the TypeScript stacks, stays on `127.0.0.1`: no Go test runs it.
+- Three listeners stay where they were, each for its own reason.
   `internal/smoke`'s NATS container keeps Docker's default binding: envoy-smoke runs that binary alone on its runner, and its one client, the listener container, reaches it over the Docker network.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.

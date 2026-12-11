@@ -1,6 +1,6 @@
 # A test in Dispatch's smaller packages runs beside the others
 
-These 19 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
+These 18 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
@@ -9,7 +9,7 @@ These 19 packages of `packages/envoy` hold to [the rule above](a-test-in-a-packa
   `internal/dispatch/textversions`;
 
 - `internal/cmdtest`, `internal/contracts`, `internal/integration`, `internal/pglisten`,
-  `internal/testport`, `internal/textcheck`;
+  `internal/textcheck`;
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
