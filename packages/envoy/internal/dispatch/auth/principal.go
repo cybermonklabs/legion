@@ -69,7 +69,7 @@ const (
 func IssuePrincipalSession(email string, generation int64, run string, keys SigningKeys, secure bool) (session, principal string) {
 	value := sessionCookieValue(email, generation, keys)
 	payload := principalPayload(run, value)
-	return sessionCookieHeader(value, secure), cookieHeader(PrincipalCookieName, principalFormat+"."+run+"."+keys.SignFor(principalPurpose, payload), sessionMaxAgeSeconds, secure)
+	return sessionCookieHeader(value, secure), cookieHeader(PrincipalCookieName, principalFormat+"."+run+"."+keys.SignFor(principalPurpose, payload), SessionMaxAgeSeconds, secure)
 }
 
 // ClearPrincipalCookie returns a Set-Cookie header value that removes the principal cookie at

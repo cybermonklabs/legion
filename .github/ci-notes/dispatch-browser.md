@@ -183,7 +183,7 @@ of it is the red check `dispatch-browser-pr / merge-references` and nothing a ve
 ## The inputs
 
 `lane`: which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
-and the two stubbed projects, held to the rows tagged `@pr`, and after them the
+and the three stubbed projects, held to the rows tagged `@pr`, and after them the
 reference rows, `chromium` alone over the spec files the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
 for every project, the `-alone` ones, the two-process and verified GitHub jobs among them,

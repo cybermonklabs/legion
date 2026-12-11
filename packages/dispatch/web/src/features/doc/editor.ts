@@ -29,6 +29,15 @@ export type {
 } from "@legion/proof-editor";
 
 export type EditorHandle = ProofEditorHandle;
+
+declare global {
+  interface Window {
+    /** A browser check sets this before the page loads to reach a loader the page offers no
+     *  control for. The page never sets it. */
+    __dispatchEditorHandles?: WeakMap<Element, EditorHandle>;
+  }
+}
+
 /** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
  *  stays `createEditor`'s own. */
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
@@ -133,6 +142,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   const handle = await construction.bind();
   editorHandles.set(handle.view.dom, handle);
   window.__dispatchEditorModel = readEditorModel;
+  window.__dispatchEditorHandles?.set(construction.view.dom, handle);
   return handle;
 };
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
@@ -88,10 +89,7 @@ func (c *gitHubSnippetFiles) waitForClaim(ctx context.Context, key string) error
 	if c.lost != nil {
 		c.lost(key)
 	}
-	if !waitFor(ctx, 25*time.Millisecond) {
-		return ctx.Err()
-	}
-	return nil
+	return clock.Real().Sleep(ctx, 25*time.Millisecond)
 }
 
 // gitHubSnippetPublication stores only evidence the credential actually established. A PUBLIC

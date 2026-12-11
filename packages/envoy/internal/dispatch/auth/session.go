@@ -18,9 +18,11 @@ import (
 	"time"
 )
 
+// SessionMaxAgeSeconds is the lifetime in seconds of a newly issued session cookie.
+const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
+
 const (
-	sessionMaxAgeSeconds = 30 * 24 * 60 * 60
-	sessionCookieName    = "dsession"
+	sessionCookieName = "dsession"
 	// sessionFormat leads every signed payload. The person's email is base64url-encoded so its
 	// dots cannot be read as the payload's separators; a cookie of the earlier shape, a bare
 	// GitHub login with three fields after it, has a part count of its own and never verifies.
@@ -197,14 +199,14 @@ func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure
 // keys' current key: the same v2 shape every build reads, which a principal cookie binds by its
 // exact bytes (IssuePrincipalSession).
 func sessionCookieValue(email string, generation int64, keys SigningKeys) string {
-	expiry := time.Now().Add(time.Duration(sessionMaxAgeSeconds) * time.Second).UnixMilli()
+	expiry := time.Now().Add(time.Duration(SessionMaxAgeSeconds) * time.Second).UnixMilli()
 	payload := sessionPayload(base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10))
 	return fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
 }
 
 // sessionCookieHeader is the Set-Cookie header value that sets the session cookie to value.
 func sessionCookieHeader(value string, secure bool) string {
-	return cookieHeader(sessionCookieName, value, sessionMaxAgeSeconds, secure)
+	return cookieHeader(sessionCookieName, value, SessionMaxAgeSeconds, secure)
 }
 
 func sessionPayload(encodedEmail, generation, expiry string) string {
