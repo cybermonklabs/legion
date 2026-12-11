@@ -821,17 +821,19 @@ RUN --network=none set -eu; \
     mkdir -p /out; \
     CGO_ENABLED=0 go build -o /out/gopls golang.org/x/tools/gopls
 
-# proxy-replay (tools/proxyreplay/cmd/proxy-replay), for the webkit-check stage: it checks every
-# body of the playwright-archives tree against its row, serves only the tree's recorded paths on
-# 127.0.0.1 to the one command it runs, and exits 1 when that command asked for any other path.
-# The command and its library import the standard library alone, so the build reads tools/go.mod
-# and those sources, and no module, with no network and no workspace.
+# proxy-replay and proxy-verify (tools/proxyreplay/cmd/), for the webkit-check and go-modules
+# stages. proxy-replay checks every body of the playwright-archives tree against its row, serves
+# only the tree's recorded paths on 127.0.0.1 to the one command it runs, and exits 1 when that
+# command asked for any other path. proxy-verify checks the module cache's .info files against
+# go-proxy-info.lock. Both commands and their library import the standard library alone, so the
+# build reads tools/go.mod and those sources, and no module, with no network and no workspace.
 FROM go-base AS proxy-replay
 WORKDIR /src/tools
 COPY tools/go.mod ./
 COPY tools/proxyreplay/*.go proxyreplay/
 COPY tools/proxyreplay/cmd/proxy-replay proxyreplay/cmd/proxy-replay
-RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/proxy-replay ./proxyreplay/cmd/proxy-replay
+COPY tools/proxyreplay/cmd/proxy-verify proxyreplay/cmd/proxy-verify
+RUN --network=none CGO_ENABLED=0 GOWORK=off go build -trimpath -o /out/ ./proxyreplay/cmd/proxy-replay ./proxyreplay/cmd/proxy-verify
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -877,10 +879,20 @@ RUN --network=none go work edit -dropuse=./packages/envoy/infra
 # this cache has never held. A go whose own GOMODCACHE is the image's (`docker run`, with no pod's
 # GOMODCACHE) would read a sumdb directory there as its checksum cache, and with none it fetches
 # from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
+# go.sum and go.work.sum bind each .mod and .zip the download fetches, and nothing binds the .info
+# files beside them, whose Version, Time and Origin the workers' go reads through the file proxy.
+# go-proxy-info.lock holds the SHA-256 of each of those .info files, and is copied before the
+# download so that its bytes enter this layer's cache key; the restricted RUN after it checks every
+# .info file the cache ships against the lock, and refuses one the lock does not name, before any
+# stage builds on the cache. tools/proxyreplay/cmd/proxy-info-lock writes the lock again after a
+# change to these module files.
+COPY packages/daemon/docker/go-proxy-info.lock packages/daemon/docker/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go mod download \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
+RUN --network=none --mount=type=bind,from=proxy-replay,source=/out/proxy-verify,target=/usr/local/bin/proxy-verify \
+    proxy-verify --record packages/daemon/docker/go-proxy-info.lock --root /gomodcache/cache/download --suffix .info
 
 # ------------------------------------------------------------------------------------------------
 # go-source: this checkout's daemon and Envoy modules and the carry command's tools source on

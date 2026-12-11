@@ -120,7 +120,7 @@ The image target's data then leave out what the context lacks of those two kinds
 
 The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
-Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools for the WebKit gate; that command imports only the standard library.
+Its separate proxy-replay stage builds `./proxyreplay/cmd/proxy-replay` from tools for the WebKit gate, and `./proxyreplay/cmd/proxy-verify` for the go-modules stage, which checks every shipped `.info` file against `packages/daemon/docker/go-proxy-info.lock`; both commands import only the standard library and `tools/proxyreplay`.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
@@ -149,10 +149,10 @@ The go-source stage copies only `tools/moves/cmd` and `tools/moves/internal` fro
 The context excludes tools' `_test.go` files, every `testdata` directory, and `internal/testrepo` and `internal/splittest`.
 Only tests import those two helper packages.
 The moves registry and README are not image inputs.
-The separate proxy-replay stage copies the tools module's `go.mod`, the Go files at the top of `tools/proxyreplay` and its `cmd/proxy-replay` directory, and builds with no workspace or network.
+The separate proxy-replay stage copies the tools module's `go.mod`, the Go files at the top of `tools/proxyreplay` and its `cmd/proxy-replay` and `cmd/proxy-verify` directories, and builds with no workspace or network.
 The TypeScript bridge, its manifest and its lockfile remain inputs under `internal/tsbridge`.
 The image target holds `//tools:go.mod`, `//tools:go.sum` and the `context_files` of `tools/moves/cmd/legion-carry` and of each of the eight `tools/moves/internal` packages the context keeps.
-The target also holds `//tools/proxyreplay:context_files` and `//tools/proxyreplay/cmd/proxy-replay:context_files`, and the two shared apt installer scripts that its locked package transactions bind.
+The target also holds `//tools/proxyreplay:context_files`, `//tools/proxyreplay/cmd/proxy-replay:context_files` and `//tools/proxyreplay/cmd/proxy-verify:context_files`, and the two shared apt installer scripts that its locked package transactions bind.
 It holds no file of `internal/testrepo` or `internal/splittest`, so a change to only those two packages, or only to tools' Go test files or testdata, reaches no target of the job's unit.
 
 On 2026-12-09, `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools list -deps ./moves/cmd/legion-carry`, which reads the root `go.work`, listed 178 packages.

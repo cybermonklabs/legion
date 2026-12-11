@@ -33,6 +33,7 @@ on:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
       - "tools/proxyreplay/*.go"
       - "tools/proxyreplay/cmd/proxy-replay/**"
+      - "tools/proxyreplay/cmd/proxy-verify/**"
       - "!tools/**/*_test.go"
       - "!tools/**/testdata/**"
       - "!tools/moves/internal/testrepo/**"
@@ -142,6 +143,7 @@ env:
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
     tools/moves/cmd/ tools/moves/internal/ :(glob)tools/proxyreplay/*.go tools/proxyreplay/cmd/proxy-replay/
+    tools/proxyreplay/cmd/proxy-verify/
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/go-licenses/go.mod scripts/go-licenses/go.sum
